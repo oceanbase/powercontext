@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{GateClient, GateError};
+use crate::gate_client::Replay;
+use crate::{gate_rejection, CaptureFailure, GateClient, GateError};
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
@@ -20,6 +21,25 @@ use pc_gateway_types::{
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 use url::Host;
+
+/// Cap how much of a rejected response body is retained for diagnostics.
+const MAX_GATE_ERROR_BODY: usize = 8 * 1024;
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn bounded_error_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return Some(body),
+            Err(_) => return None,
+        };
+        if body.len() + chunk.len() > MAX_GATE_ERROR_BODY {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+}
 
 /// 独立部署形态：HTTPS/TCP 直连 PowerContext Server 的公开契约。
 /// 同机组合部署用 `UdsGateClient`（HTTP over Unix Domain Socket）。
@@ -89,7 +109,7 @@ impl HttpGateClient {
         method: reqwest::Method,
         path: &str,
         body: Option<Vec<u8>>,
-        replay_safe: bool,
+        mut replay: Replay<'_>,
         resolve_target: bool,
     ) -> Result<R, GateError> {
         let url = format!("{}{}", self.base_url, path);
@@ -123,28 +143,38 @@ impl HttpGateClient {
                         }
                         // Connect failure is the only reqwest transport proof of zero
                         // application-request handoff. EOF and timeout provide no such proof.
-                        if attempt == 0
-                            && !error.is_builder()
-                            && (replay_safe || error.is_connect())
-                        {
+                        let retry = replay.transport_failure(!error.is_connect());
+                        if attempt == 0 && !error.is_builder() && retry {
                             continue;
                         }
                         return Err(GateError::GateUnavailable("http request failed".into()));
                     }
                 };
                 if !response.status().is_success() {
-                    return Err(GateError::GateRejected(response.status().as_u16()));
+                    let status = response.status().as_u16();
+                    let body =
+                        tokio::time::timeout(ERROR_BODY_TIMEOUT, bounded_error_body(response))
+                            .await
+                            .ok()
+                            .flatten();
+                    let rejection = match body {
+                        Some(body) => gate_rejection(status, &body),
+                        None => crate::GateRejection::from_status(status),
+                    };
+                    return Err(GateError::GateRejected(rejection));
                 }
                 let bytes = match response.bytes().await {
                     Ok(bytes) => bytes,
                     Err(error) if malformed_http(&error) => {
                         return Err(GateError::Malformed("invalid http response body".into()));
                     }
-                    Err(_) if attempt == 0 && replay_safe => continue,
                     Err(_) => {
+                        if replay.transport_failure(true) && attempt == 0 {
+                            continue;
+                        }
                         return Err(GateError::GateUnavailable(
                             "http response interrupted".into(),
-                        ))
+                        ));
                     }
                 };
                 return serde_json::from_slice(&bytes)
@@ -153,7 +183,10 @@ impl HttpGateClient {
             unreachable!("the last attempt always returns")
         })
         .await
-        .map_err(|_| GateError::GateUnavailable("http operation timeout".into()))?
+        .map_err(|_| {
+            replay.transport_failure(true);
+            GateError::GateUnavailable("http operation timeout".into())
+        })?
     }
 }
 
@@ -168,20 +201,43 @@ impl GateClient for HttpGateClient {
             reqwest::Method::POST,
             "/v1/context/check",
             Some(serde_json::to_vec(&request).expect("serialize check")),
-            true,
+            Replay::ReadOnly,
             resolve_target,
         )
         .await
     }
 
     async fn capabilities(&self) -> Result<serde_json::Value, GateError> {
-        self.request(reqwest::Method::GET, "/v1/capabilities", None, true, false)
-            .await
+        self.request(
+            reqwest::Method::GET,
+            "/v1/capabilities",
+            None,
+            Replay::ReadOnly,
+            false,
+        )
+        .await
+    }
+
+    async fn source_limits(&self) -> Result<serde_json::Value, GateError> {
+        self.request(
+            reqwest::Method::GET,
+            "/v1/source-limits",
+            None,
+            Replay::ReadOnly,
+            false,
+        )
+        .await
     }
 
     async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
-        self.request(reqwest::Method::GET, "/v1/access/me", None, true, false)
-            .await
+        self.request(
+            reqwest::Method::GET,
+            "/v1/access/me",
+            None,
+            Replay::ReadOnly,
+            false,
+        )
+        .await
     }
 
     async fn prepare(
@@ -192,7 +248,7 @@ impl GateClient for HttpGateClient {
             reqwest::Method::POST,
             "/v1/context/prepare",
             Some(serde_json::to_vec(&request).expect("serialize prepare")),
-            false,
+            Replay::BeforeHandoff,
             false,
         )
         .await
@@ -202,14 +258,25 @@ impl GateClient for HttpGateClient {
         &self,
         request: CaptureContentSourcesRequest,
     ) -> Result<serde_json::Value, GateError> {
+        self.capture_with_delivery(request)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    async fn capture_with_delivery(
+        &self,
+        request: CaptureContentSourcesRequest,
+    ) -> Result<serde_json::Value, CaptureFailure> {
+        let mut uncertain = false;
         self.request(
             reqwest::Method::POST,
             "/v1/sources/content/batch",
             Some(serde_json::to_vec(&request).expect("serialize capture")),
-            true,
+            Replay::Capture(&mut uncertain),
             false,
         )
         .await
+        .map_err(|error| CaptureFailure::new(error, uncertain))
     }
 }
 

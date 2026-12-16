@@ -14,7 +14,7 @@
 
 """Scope-bound inspection and explicit retry of Topic processing frontiers."""
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.artifacts.topic_memory.processing import (
@@ -24,6 +24,7 @@ from powercontext.builtin.artifacts.topic_memory.processing import (
 )
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.processing import lock_source_head
 from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE, TOPIC_MEMORY_PROCESSING_TARGETS_TABLE
 from powercontext.builtin.persistence.topic_memory_recovery import (
     get_topic_memory_block,
@@ -41,11 +42,7 @@ class TopicMemoryRecoveryService:
             block = await observe_topic_memory_block(connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
             # Current reads under the common head lock keep the response aligned
             # with the observed block, even when an earlier snapshot was pinned.
-            await connection.execute(
-                update(SOURCE_JOURNAL_HEADS_TABLE)
-                .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-                .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-            )
+            await lock_source_head(connection, scope_id)
             cursor = await SourceCursorRepository().load(
                 connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, for_update=True
             )

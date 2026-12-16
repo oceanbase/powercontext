@@ -31,6 +31,18 @@ pub struct HostState {
     pub manager: Result<ConnectionManager, SafeError>,
 }
 
+pub struct LocalModelState(pub Result<crate::local_models::LocalModelStore, SafeError>);
+
+impl LocalModelState {
+    fn store(
+        &self,
+    ) -> Result<&crate::local_models::LocalModelStore, crate::ops_bridge::OpsBridgeError> {
+        self.0
+            .as_ref()
+            .map_err(|_| crate::ops_bridge::OpsBridgeError::Storage)
+    }
+}
+
 #[tauri::command]
 pub fn session_summary<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -269,6 +281,18 @@ pub async fn remember_memory<R: tauri::Runtime>(
     manager(&window, &state)?.remember(generation, &text).await
 }
 #[tauri::command]
+pub async fn list_atomic_memories<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    lifecycle: Option<crate::transport::wire::AtomicMemoryState>,
+    cursor: Option<String>,
+) -> Result<crate::transport::wire::ListAtomicMemoryResponse, ApiFailure> {
+    manager(&window, &state)?
+        .list_atomic_memories(generation, lifecycle, cursor.as_deref())
+        .await
+}
+#[tauri::command]
 pub async fn search_memory<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
@@ -288,6 +312,43 @@ pub async fn atomic_memory_entry<R: tauri::Runtime>(
 ) -> Result<crate::transport::AtomicMemoryDetail, ApiFailure> {
     manager(&window, &state)?
         .atomic_memory_entry(generation, &artifact)
+        .await
+}
+#[tauri::command]
+pub async fn atomic_memory_state<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact_id: String,
+) -> Result<crate::transport::wire::AtomicMemoryStateResponse, ApiFailure> {
+    manager(&window, &state)?
+        .atomic_memory_state(generation, &artifact_id)
+        .await
+}
+#[tauri::command]
+pub async fn replace_atomic_memory<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact: crate::transport::wire::ArtifactReference,
+    kind: String,
+    text: String,
+    description: Option<String>,
+) -> Result<crate::connections::session::AtomicMemoryEditOutcome, ApiFailure> {
+    manager(&window, &state)?
+        .replace_atomic_memory(generation, &artifact, &kind, &text, description.as_deref())
+        .await
+}
+#[tauri::command]
+pub async fn forget_atomic_memory<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact: crate::transport::wire::ArtifactReference,
+    state_version: i64,
+) -> Result<crate::connections::session::WriteOutcome, ApiFailure> {
+    manager(&window, &state)?
+        .forget_atomic_memory(generation, &artifact, state_version)
         .await
 }
 #[tauri::command]
@@ -426,9 +487,8 @@ pub async fn connect_local_server<R: tauri::Runtime>(
         return Err(SafeError::StaleContext.into());
     }
     let host = ops.inner().clone();
-    let qualifications = manager.state()?.compatibility_profiles;
-    let (endpoint, qualification, version) =
-        tauri::async_runtime::spawn_blocking(move || host.connection_target(&qualifications))
+    let (endpoint, version) =
+        tauri::async_runtime::spawn_blocking(move || host.connection_target())
             .await
             .map_err(|_| SafeError::ProcessFailure)?
             .map_err(|error| match error {
@@ -445,7 +505,82 @@ pub async fn connect_local_server<R: tauri::Runtime>(
                 }
                 _ => SafeError::ProcessFailure,
             })?;
-    manager
-        .connect_local(generation, endpoint, qualification, version)
+    manager.connect_local(generation, endpoint, version).await
+}
+
+#[tauri::command]
+pub async fn ops_local_model_status<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    ops: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    models: tauri::State<'_, LocalModelState>,
+) -> Result<crate::ops_bridge::OpsLocalModelStatusReply, crate::ops_bridge::OpsBridgeError> {
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    let host = ops.inner().clone();
+    let store = models.store()?.clone();
+    tauri::async_runtime::spawn_blocking(move || host.model_status(Some(&store)))
         .await
+        .map_err(|_| crate::ops_bridge::OpsBridgeError::ProcessFailure)
+}
+
+#[tauri::command]
+pub async fn ops_check_local_model<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    ops: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    models: tauri::State<'_, LocalModelState>,
+    input: crate::ops_bridge::OpsLocalModelCheckInput,
+) -> Result<crate::ops_bridge::OpsLocalModelCheckReply, crate::ops_bridge::OpsBridgeError> {
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    let host = ops.inner().clone();
+    let store = models.store()?.clone();
+    tauri::async_runtime::spawn_blocking(move || host.check_local_model(Some(&store), input))
+        .await
+        .map_err(|_| crate::ops_bridge::OpsBridgeError::ProcessFailure)
+}
+
+#[tauri::command]
+pub async fn ops_save_local_model_config<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    ops: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    models: tauri::State<'_, LocalModelState>,
+    input: crate::ops_bridge::OpsLocalModelSaveInput,
+) -> Result<crate::ops_bridge::OpsLocalModelSaveReply, crate::ops_bridge::OpsBridgeError> {
+    use tauri::Emitter;
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    let host = ops.inner().clone();
+    let store = models.store()?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        host.save_local_model_config(&store, input, move |event| {
+            let _ = window.emit_to(
+                tauri::EventTarget::webview_window("main"),
+                crate::ops_bridge::PROGRESS_EVENT,
+                event,
+            );
+        })
+    })
+    .await
+    .map_err(|_| crate::ops_bridge::OpsBridgeError::ProcessFailure)
+}
+
+#[tauri::command]
+pub async fn ops_check_agent_model_config<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    ops: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    models: tauri::State<'_, LocalModelState>,
+    input: crate::ops_bridge::OpsAgentModelCheckInput,
+) -> Result<crate::ops_bridge::OpsAgentModelCheckReply, crate::ops_bridge::OpsBridgeError> {
+    use tauri::Emitter;
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    let host = ops.inner().clone();
+    let store = models.store()?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        host.check_agent_model_config(&store, input, move |event| {
+            let _ = window.emit_to(
+                tauri::EventTarget::webview_window("main"),
+                crate::ops_bridge::PROGRESS_EVENT,
+                event,
+            );
+        })
+    })
+    .await
+    .map_err(|_| crate::ops_bridge::OpsBridgeError::ProcessFailure)
 }

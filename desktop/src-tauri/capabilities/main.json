@@ -31,8 +31,12 @@
     "allow-notify-connection-lost",
     "allow-connect-local-server",
     "allow-remember-memory",
+    "allow-list-atomic-memories",
     "allow-search-memory",
     "allow-atomic-memory-entry",
+    "allow-atomic-memory-state",
+    "allow-replace-atomic-memory",
+    "allow-forget-atomic-memory",
     "allow-cancel-memory-reads",
     "allow-observe-runtime-liveness",
     "allow-observe-runtime-capabilities",
@@ -63,6 +67,10 @@
     "allow-ops-operation-status",
     "allow-ops-cancel",
     "allow-ops-resume",
+    "allow-ops-local-model-status",
+    "allow-ops-check-local-model",
+    "allow-ops-save-local-model-config",
+    "allow-ops-check-agent-model-config",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

@@ -41,15 +41,19 @@ import type {
   StatsPeriod,
   StorageChoice,
 } from "../generated/ipc";
-import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
 import {
   activeCheckReport,
-  operationSupported,
+  checkReportFailure,
+  connectionCheckReport,
+  connectionEndpointKey,
+  isActiveReportVerified,
+  canAttemptOperation,
   refreshConnectionState,
 } from "./context";
 import {
+  checkReportFailureMessage,
   connectionError,
   connectionErrorCode,
   connectionMessages,
@@ -92,6 +96,7 @@ import {
   EyeOff,
   Laptop,
   Plug,
+  TriangleAlert,
 } from "lucide-react";
 import { AgentConnectionMenu } from "./AgentConnectionMenu";
 import localAgentIllustration from "../assets/local-agent-gradient-c.png";
@@ -649,7 +654,6 @@ const copy = {
     active: "使用中",
     inactive: "已停用",
     loading: "正在读取当前空间的统计…",
-    interrupted: "连接已中断。请重试以返回原空间。",
     initial: "读取统计后，可查看当前空间的使用价值和活跃情况。",
     unavailable:
       "当前服务暂不支持空间统计。Agent 接入和记忆功能仍可按实际能力使用。",
@@ -724,8 +728,6 @@ const copy = {
     active: "Active",
     inactive: "Inactive",
     loading: "Loading statistics for this Scope…",
-    interrupted:
-      "The connection was interrupted. Retry to return to your space.",
     initial: "Load statistics to see value and activity for this Scope.",
     unavailable:
       "This service does not currently support Space statistics. Agent connection and memory features remain available according to actual capabilities.",
@@ -743,21 +745,313 @@ const copy = {
   },
 } as const;
 
+export type StartupConfirmationReason =
+  | "identity_changed"
+  | "endpoint_changed"
+  | "credential_missing"
+  | "unverifiable"
+  | "confirm_saved";
+
+export type StartupConnectionNotice =
+  | {
+      kind: "unreachable";
+      profileId: string;
+      error?: unknown;
+    }
+  | {
+      kind: "confirm";
+      reason: StartupConfirmationReason;
+      preferredProfileId?: string;
+    }
+  | {
+      kind: "space_changed";
+    };
+
+function startupConfirmMessage(
+  reason: StartupConfirmationReason,
+  language: Language,
+  singleServiceName?: string,
+): string {
+  const t = messages[language];
+  if (!singleServiceName) {
+    return {
+      identity_changed: t.confirmConnectionIdentityChanged,
+      endpoint_changed: t.confirmConnectionEndpointChanged,
+      credential_missing: t.confirmConnectionCredentialMissing,
+      unverifiable: t.confirmConnectionUnverifiable,
+      confirm_saved: t.confirmConnectionSaved,
+    }[reason];
+  }
+  if (language === "zh") {
+    return {
+      identity_changed: `上次使用的服务「${singleServiceName}」身份已变更。`,
+      endpoint_changed: `服务「${singleServiceName}」的配置已变更，请重新确认。`,
+      credential_missing: `服务「${singleServiceName}」的仅本次会话凭据已失效，请重新提供凭据后再连接。`,
+      unverifiable: `无法验证服务「${singleServiceName}」的身份，请确认后再连接。`,
+      confirm_saved: `请确认是否使用已保存的服务「${singleServiceName}」。`,
+    }[reason];
+  }
+  return {
+    identity_changed: `The identity of ${singleServiceName} has changed.`,
+    endpoint_changed: `The saved settings for ${singleServiceName} have changed.`,
+    credential_missing: `The session-only credential for ${singleServiceName} expired when Desktop closed.`,
+    unverifiable: `The identity of ${singleServiceName} could not be verified.`,
+    confirm_saved: `Confirm that you want to use ${singleServiceName}.`,
+  }[reason];
+}
+
+export function SavedConnectionEmptyState({
+  profiles,
+  notice,
+  language,
+  busy,
+  onManageConnections,
+  onUseConnection,
+  onRetry,
+}: {
+  profiles: ProfileView[];
+  notice: Exclude<StartupConnectionNotice, { kind: "space_changed" }>;
+  language: Language;
+  busy: boolean;
+  onManageConnections: (profileId?: string) => void;
+  onUseConnection: (profileId: string) => void;
+  onRetry: () => void;
+}) {
+  const t = messages[language];
+  const selectId = useId();
+  const titleId = useId();
+  const preferredId =
+    notice.kind === "unreachable"
+      ? notice.profileId
+      : notice.preferredProfileId;
+  const fallbackId =
+    (preferredId && profiles.some((item) => item.id === preferredId)
+      ? preferredId
+      : profiles[0]?.id) ?? "";
+  const [selectedId, setSelectedId] = useState(fallbackId);
+  useEffect(() => {
+    setSelectedId(fallbackId);
+  }, [fallbackId]);
+  const effectiveId = profiles.some((item) => item.id === selectedId)
+    ? selectedId
+    : fallbackId;
+  const selectedProfile = profiles.find((item) => item.id === effectiveId);
+
+  if (notice.kind === "unreachable") {
+    const unreachableMessage = selectedProfile
+      ? language === "zh"
+        ? `暂时无法连接到「${selectedProfile.name}」，服务恢复后可点击重试。`
+        : `Could not reach ${selectedProfile.name}. Retry when the service is available.`
+      : t.serviceUnreachableHint;
+    return (
+      <section
+        className="first-run-home startup-confirmation-home"
+        aria-labelledby={titleId}
+      >
+        <header className="first-run-hero startup-confirmation-hero">
+          <h2 id={titleId} className="startup-confirmation-title">
+            <TriangleAlert
+              className="startup-confirmation-icon"
+              aria-hidden="true"
+            />
+            <span>{t.serviceUnreachableTitle}</span>
+          </h2>
+          <p>{unreachableMessage}</p>
+        </header>
+        <div className="startup-confirmation-actions">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onManageConnections(effectiveId || undefined)}
+          >
+            {t.manageConnections}
+          </Button>
+          <Button type="button" disabled={busy} onClick={onRetry}>
+            {busy ? t.retryingConnection : t.retryConnection}
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
+  const singleServiceName =
+    profiles.length === 1 ? selectedProfile?.name : undefined;
+  return (
+    <section
+      className="first-run-home startup-confirmation-home"
+      aria-labelledby={titleId}
+    >
+      <header className="first-run-hero startup-confirmation-hero">
+        <h2 id={titleId} className="startup-confirmation-title">
+          <TriangleAlert
+            className="startup-confirmation-icon"
+            aria-hidden="true"
+          />
+          <span>{t.confirmConnectionTitle}</span>
+        </h2>
+        <p>
+          {startupConfirmMessage(notice.reason, language, singleServiceName)}
+        </p>
+      </header>
+      {profiles.length > 1 && (
+        <div className="startup-confirmation-field">
+          <label htmlFor={selectId}>{t.confirmConnectionServiceLabel}</label>
+          <Select
+            value={effectiveId}
+            onValueChange={setSelectedId}
+            disabled={busy}
+          >
+            <SelectTrigger
+              id={selectId}
+              className="startup-confirmation-select"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {profiles.map((profile) => (
+                <SelectItem key={profile.id} value={profile.id}>
+                  {profile.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
+      <div className="startup-confirmation-actions">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() => onManageConnections(effectiveId || undefined)}
+        >
+          {t.manageConnections}
+        </Button>
+        <Button
+          type="button"
+          disabled={busy || !effectiveId}
+          onClick={() => onUseConnection(effectiveId)}
+        >
+          {busy ? t.connectingService : t.useThisConnection}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+export function SpaceSelectionEmptyState({
+  language,
+  canChooseSpace,
+  spaceAccessChanged,
+  onManageConnections,
+}: {
+  language: Language;
+  canChooseSpace: boolean;
+  spaceAccessChanged: boolean;
+  onManageConnections: () => void;
+}) {
+  const t = messages[language];
+  const titleId = useId();
+  return (
+    <section
+      className="first-run-home startup-confirmation-home"
+      aria-labelledby={titleId}
+    >
+      <header className="first-run-hero startup-confirmation-hero">
+        <h2 id={titleId} className="startup-confirmation-title">
+          {!canChooseSpace && (
+            <TriangleAlert
+              className="startup-confirmation-icon"
+              aria-hidden="true"
+            />
+          )}
+          <span>
+            {canChooseSpace
+              ? t.chooseServiceSpaceTitle
+              : t.spacePickerUnavailableTitle}
+          </span>
+        </h2>
+        <p>
+          {canChooseSpace
+            ? spaceAccessChanged
+              ? t.spaceAccessChangedHint
+              : t.chooseServiceSpaceHint
+            : t.spacePickerUnavailableHint}
+        </p>
+      </header>
+      {!canChooseSpace && (
+        <div className="startup-confirmation-actions">
+          <Button type="button" variant="outline" onClick={onManageConnections}>
+            {t.manageConnections}
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function ConnectionFailureEmptyState({
+  serviceName,
+  report,
+  language,
+  busy,
+  onManageConnections,
+  onRetry,
+}: {
+  serviceName?: string;
+  report: CheckReport;
+  language: Language;
+  busy: boolean;
+  onManageConnections: () => void;
+  onRetry: () => void;
+}) {
+  const t = messages[language];
+  const titleId = useId();
+  const detail = checkReportFailureMessage(report, language);
+  const message = serviceName
+    ? language === "zh"
+      ? `${serviceName}：${detail}`
+      : `${serviceName}: ${detail}`
+    : detail;
+  return (
+    <section
+      className="first-run-home startup-confirmation-home"
+      aria-labelledby={titleId}
+    >
+      <header className="first-run-hero startup-confirmation-hero">
+        <h2 id={titleId} className="startup-confirmation-title">
+          <TriangleAlert
+            className="startup-confirmation-icon"
+            aria-hidden="true"
+          />
+          <span>{t.connectionFailedTitle}</span>
+        </h2>
+        <p>{message}</p>
+      </header>
+      <div className="startup-confirmation-actions">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={onManageConnections}
+        >
+          {t.manageConnections}
+        </Button>
+        <Button type="button" disabled={busy} onClick={onRetry}>
+          {busy ? t.retryingConnection : t.retryConnection}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function Overview(props: Props) {
   if (!props.state) return null;
   const { active, retryGeneration } = props.state;
-  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
-    const zh = props.language === "zh";
+  if (!active?.scope && canAttemptOperation(active?.report, "list_scopes")) {
     return (
-      <PageFeedback
-        kind="empty"
-        title={zh ? "选择记忆空间" : "Choose a memory space"}
-      >
-        <p>
-          {zh
-            ? "请使用顶部的空间选择器继续。"
-            : "Use the space picker above to continue."}
-        </p>
+      <PageFeedback kind="empty" title={messages[props.language].chooseSpace}>
+        <p>{messages[props.language].chooseSpaceHint}</p>
       </PageFeedback>
     );
   }
@@ -823,7 +1117,7 @@ function FirstRunHome(props: Props) {
 }
 
 export type QuickConnectResult =
-  | { kind: "success"; name: string }
+  | { kind: "success"; name: string; needsSpace?: boolean }
   | { kind: "error"; cause: unknown; savedProfile: ProfileView | null };
 
 export function QuickConnectDialog({
@@ -860,9 +1154,6 @@ export function QuickConnectDialog({
   const [authentication, setAuthentication] = useState<Authentication>(
     initialProfile?.authentication ?? "bearer",
   );
-  const [compatibility, setCompatibility] = useState(
-    initialProfile?.compatibility ?? "",
-  );
   const [credential, setCredential] = useState("");
   const [storage, setStorage] = useState<StorageChoice>(
     initialProfile?.credentialState === "session_only"
@@ -893,6 +1184,7 @@ export function QuickConnectDialog({
     savedProfile?.name === connectionName ? savedProfile : null;
   const supportsCustomCa =
     !preview && endpoint.trim().toLowerCase().startsWith("https://");
+  const certificate = supportsCustomCa ? caPem.trim() || null : null;
   const certificateError =
     supportsCustomCa &&
     advancedOpen &&
@@ -906,22 +1198,14 @@ export function QuickConnectDialog({
     usesCredential &&
     retryProfile?.authentication === authentication &&
     retryProfile.endpoint === endpoint.trim() &&
+    retryProfile.caPem === certificate &&
     (retryProfile.credentialState === "stored" ||
       retryProfile.credentialState === "session_only");
   const needsCredential = usesCredential && !canKeepCredential;
-  const profiles =
-    state?.compatibilityProfiles.filter(
-      (profile) =>
-        profile.contractSha256 === contractSha256 ||
-        (usesCredential &&
-          profile.authenticatedClients?.includes(contractSha256)),
-    ) ?? [];
-  const qualified = profiles.some((profile) => profile.id === compatibility);
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
     credential: submitted && needsCredential && !credential.trim(),
-    compatibility: submitted && !preview && !qualified,
   };
 
   useEffect(() => {
@@ -935,8 +1219,7 @@ export function QuickConnectDialog({
     if (
       !name.trim() ||
       !endpoint.trim() ||
-      (needsCredential && !credential.trim()) ||
-      (!preview && !qualified)
+      (needsCredential && !credential.trim())
     ) {
       setSubmitted(true);
       setError(null);
@@ -950,6 +1233,7 @@ export function QuickConnectDialog({
     submitting.current = true;
     onStart();
     setError(null);
+    let failureState: DesktopState | null = null;
     let attemptedProfile = retryProfile;
     try {
       if (preview) {
@@ -973,8 +1257,7 @@ export function QuickConnectDialog({
         name: connectionName,
         endpoint: endpoint.trim(),
         authentication,
-        caPem: supportsCustomCa && caPem.trim() ? caPem : null,
-        compatibility,
+        caPem: certificate,
         keepCredential: canKeepCredential && !credential.trim(),
         credential:
           usesCredential && credential.trim()
@@ -987,37 +1270,78 @@ export function QuickConnectDialog({
       if (!profile) throw { code: "not_found" };
       attemptedProfile = profile;
       setSavedProfile(profile);
-      const checked = await desktopApi.check(profile.id, true);
-      const active = checked.active;
-      if (active?.connectionId !== profile.id)
-        throw { code: "compatibility_unverified" };
-      if (!active.report.compatibilityVerified) {
-        const { discovery, connectionIdentity, liveness } = active.report;
-        const tlsError = [
-          discovery?.error,
-          connectionIdentity?.error,
-          liveness.error,
-        ].find((error) => error?.code === "tls");
-        throw tlsError ?? { code: "compatibility_unverified" };
-      }
-      const defaultScope = await desktopApi.defaultScope(active.generation);
-      const selected = await desktopApi.selectScope(
-        active.generation,
-        defaultScope.scope_id,
+      setEndpoint((current) =>
+        current.trim() === endpoint.trim() ? profile.endpoint : current,
       );
+      const checked = await desktopApi.check(profile.id, true);
       if (
-        selected.active?.connectionId !== profile.id ||
-        selected.active.scope?.scope_id !== defaultScope.scope_id ||
-        !selected.active.report.compatibilityVerified ||
-        !onState(selected)
-      )
-        throw { code: "stale_context" };
-      onResult({ kind: "success", name: profile.name });
+        checked.active?.connectionId !== profile.id ||
+        !isActiveReportVerified(checked.active.report)
+      ) {
+        const report =
+          checked.active?.connectionId === profile.id
+            ? checked.active.report
+            : connectionCheckReport(checked, profile.id);
+        const tlsError = [
+          report?.discovery?.error,
+          report?.connectionIdentity?.error,
+          report?.identity.error,
+          report?.liveness.error,
+        ].find((error) => error?.code === "tls");
+        throw (
+          tlsError ??
+          checkReportFailure(report) ?? {
+            code: "compatibility_unverified",
+          }
+        );
+      }
+      const { generation, report } = checked.active;
+      const canChooseById = canAttemptOperation(report, "get_scope");
+      let activeState = checked;
+      if (canAttemptOperation(report, "get_default_scope") || !canChooseById) {
+        try {
+          const scope = await desktopApi.defaultScope(generation);
+          const selected = await desktopApi.selectScope(
+            generation,
+            scope.scope_id,
+          );
+          if (
+            selected.active?.connectionId !== profile.id ||
+            selected.active.scope?.scope_id !== scope.scope_id ||
+            !isActiveReportVerified(selected.active.report)
+          )
+            throw { code: "stale_context" };
+          activeState = selected;
+        } catch (cause) {
+          const code = connectionErrorCode(cause);
+          if (code !== "forbidden" && code !== "not_found") throw cause;
+
+          // Native identity revalidation can also return these errors and clear
+          // the activation. Offer a picker only for the still-verified service.
+          const refreshed = await desktopApi.state().catch(() => null);
+          if (
+            refreshed?.active?.connectionId !== profile.id ||
+            refreshed.active.generation !== generation ||
+            !isActiveReportVerified(refreshed.active.report)
+          ) {
+            failureState = refreshed;
+            throw cause;
+          }
+          activeState = refreshed;
+        }
+      }
+      if (!onState(activeState)) throw { code: "stale_context" };
+      onResult({
+        kind: "success",
+        name: profile.name,
+        needsSpace: !activeState.active?.scope,
+      });
     } catch (cause) {
       if (connectionErrorCode(cause) === "invalid_certificate") {
         setAdvancedOpen(true);
       }
-      if (!preview) {
+      if (failureState) onState(failureState);
+      else if (!preview) {
         await refreshConnectionState((next) => {
           // A check can expose a diagnostic profile before a Space is selected.
           // Do not present that provisional activation as a successful switch.
@@ -1025,6 +1349,7 @@ export function QuickConnectDialog({
           onState(
             active &&
               active.connectionId === attemptedProfile?.id &&
+              isActiveReportVerified(active.report) &&
               !active.scope
               ? { ...next, active: null }
               : next,
@@ -1102,7 +1427,15 @@ export function QuickConnectDialog({
                         : undefined
                     }
                     onChange={(event) => {
-                      setEndpoint(event.target.value);
+                      const next = event.target.value;
+                      if (
+                        connectionEndpointKey(next) !==
+                        connectionEndpointKey(endpoint)
+                      ) {
+                        setCredential("");
+                        setCredentialVisible(false);
+                      }
+                      setEndpoint(next);
                       setError(null);
                     }}
                   />
@@ -1126,7 +1459,6 @@ export function QuickConnectDialog({
                   value={authentication}
                   onValueChange={(value) => {
                     setAuthentication(value as Authentication);
-                    setCompatibility("");
                     setError(null);
                   }}
                 >
@@ -1141,42 +1473,6 @@ export function QuickConnectDialog({
                   </SelectContent>
                 </Select>
               </Field>
-              {!preview && (
-                <Field>
-                  <FieldLabel htmlFor="quick-connection-compatibility">
-                    {t.compatibility}
-                  </FieldLabel>
-                  <Select
-                    value={compatibility}
-                    onValueChange={setCompatibility}
-                  >
-                    <SelectTrigger
-                      id="quick-connection-compatibility"
-                      aria-invalid={fieldErrors.compatibility || undefined}
-                      aria-describedby="quick-connection-compatibility-help"
-                    >
-                      <SelectValue placeholder={t.compatibility} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {profiles.map((profile) => (
-                        <SelectItem key={profile.id} value={profile.id}>
-                          {profile.id}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <FieldDescription id="quick-connection-compatibility-help">
-                    {t.compatibilityHint}
-                  </FieldDescription>
-                  {fieldErrors.compatibility && (
-                    <FieldError>
-                      {zh
-                        ? "请选择已验证兼容配置"
-                        : "Select a verified compatibility profile"}
-                    </FieldError>
-                  )}
-                </Field>
-              )}
               {usesCredential && (
                 <Field>
                   <FieldLabel>
@@ -1381,14 +1677,12 @@ export function demoConnectedState(
         endpoint,
         authentication,
         caPem: null,
-        compatibility: null,
         credentialState:
           authentication === "bearer" ? "stored" : "not_required",
       },
     ],
     reports: [report],
     active: { connectionId, generation, report, scope },
-    compatibilityProfiles: [],
     pendingCredentialCleanup: 0,
     lastWrite: null,
   };
@@ -1408,7 +1702,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   const enabled =
     !contextPending &&
     !!active?.scope &&
-    (preview || !!report?.supportedOperations.includes("get_stats"));
+    (preview || canAttemptOperation(report, "get_stats"));
   const [reload, setReload] = useState(0);
   const [period, setPeriod] = useState<HomeStatsPeriod>("30d");
   const [data, setData] = useState<ExactScopeStatistics | null>(null);
@@ -1522,7 +1816,11 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     return (
       <PageFeedback
         kind="error"
-        title={error == null ? t.interrupted : connectionError(error, language)}
+        title={
+          error == null
+            ? messages[language].interruptedConnection
+            : connectionError(error, language)
+        }
         action={retryAction}
       />
     );

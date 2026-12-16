@@ -970,6 +970,22 @@ class ScopedPromptApplication:
     async def read_configuration(self, key: str, /) -> PromptConfiguration:
         return (await self.read_configurations((key,)))[0]
 
+    async def read_assignment(self) -> tuple[str | None, int]:
+        async with self._runtime._scope_operation(self.scope_id):
+            service = self._runtime._prompt_service
+            if service is None:
+                raise PromptError("prompt_customization_unavailable")
+            assignment = await service.read_assignment(self.scope_id)
+            return (None, 0) if assignment is None else (assignment.content.entry_id, assignment.revision)
+
+    async def write_assignment(self, entry_id: str | None, expected_revision: int, /) -> tuple[str | None, int]:
+        async with self._runtime._scope_operation(self.scope_id):
+            service = self._runtime._prompt_service
+            if service is None:
+                raise PromptError("prompt_customization_unavailable")
+            assignment = await service.write_assignment(self.scope_id, entry_id, expected_revision)
+            return (None, 0) if assignment is None else (assignment.content.entry_id, assignment.revision)
+
     async def read_configurations(self, keys: tuple[str, ...], /) -> tuple[PromptConfiguration, ...]:
         async with self._runtime._scope_operation(self.scope_id):
             service = self._runtime._prompt_service
@@ -2185,17 +2201,18 @@ class ScopedContextApplication:
                 dropped = sum(len(group.hits) for group in before) - sum(len(group.hits) for group in after)
                 evidence.omitted[(family, "family_limit")] += dropped
         atomic = self._runtime.atomic_memory
+        query = request.query.strip()
         topic_embedding = topic_reuse.get(self.scope_id)
         if (
             self.scope_id not in topic_reuse
             and atomic is not None
             and self._runtime._topic_memory_embedding_model is atomic._application.embedding_model
-            and bounded_topic_memory_query(request.query.strip()) == request.query
+            and bounded_topic_memory_query(query) == query
         ):
             topic_embedding = shared_embedding
         topic_outcome = (
             await self._topic_memory_hits(
-                request.query.strip(),
+                query,
                 builder.topic_memory_candidate_limit,
                 admission=admission,
                 reuse=topic_embedding,
@@ -2253,7 +2270,7 @@ class ScopedContextApplication:
                     policy = self._runtime.recall_sufficiency_policy
                     try:
                         result = await atomic.for_scope(scope_id).search(
-                            request.query,
+                            request.query.strip(),
                             limit=memory_limit,
                             mode="auto",
                             admission=admission,
@@ -4487,6 +4504,7 @@ class BuiltinRuntime:
         publication_application: ArtifactPublicationApplication | None = None,
         scope_application: ScopeApplication | None = None,
         readiness: RuntimeReadinessChecks | None = None,
+        supervisor_required: bool = False,
         clock: Clock | None = None,
         tracing: RuntimeTracing | None = None,
         remote_ingestion: RemoteIngestion | None = None,
@@ -4582,6 +4600,7 @@ class BuiltinRuntime:
         self.publications = publication_application
         self.scopes = scope_application
         self._scope_operations: dict[tuple[asyncio.Task[Any] | None, str], ScopeDescriptor] = {}
+        self._supervisor_required = supervisor_required
         self._readiness = RuntimeReadinessChecks() if readiness is None else readiness
         self._clock = _utc_now if clock is None else clock
         self._tracing = tracing
@@ -4688,16 +4707,21 @@ class BuiltinRuntime:
         """Read dependency observations without probing storage or inference providers."""
 
         snapshot = self._readiness.snapshot()
-        if (
-            self._closing
-            or self._closed
-            or (
-                self.artifact_processing_supervisor is not None
-                and self.artifact_processing_supervisor.status.value == "degraded"
-            )
-        ):
+        if self._closing or self._closed:
             return replace(snapshot, status=RuntimeReadinessStatus.NOT_READY)
+        supervisor = self.artifact_processing_supervisor
+        if supervisor is not None and supervisor.status.value == "degraded":
+            status = self._supervisor_fault_status(snapshot.status)
+            if status is not None:
+                return replace(snapshot, status=status)
         return snapshot
+
+    def _supervisor_fault_status(self, dependency_status: str) -> RuntimeReadinessStatus | None:
+        if self._supervisor_required:
+            return RuntimeReadinessStatus.NOT_READY
+        if dependency_status == RuntimeReadinessStatus.READY:
+            return RuntimeReadinessStatus.DEGRADED
+        return None
 
     async def readiness(self) -> RuntimeReadiness:
         """Check whether the Runtime and its assembled dependencies can accept work."""
@@ -4711,7 +4735,7 @@ class BuiltinRuntime:
         )
         status = dependencies.status
         if supervisor_status == "degraded":
-            status = RuntimeReadinessStatus.NOT_READY
+            status = self._supervisor_fault_status(status) or status
         return RuntimeReadiness(
             status=status,
             checks={

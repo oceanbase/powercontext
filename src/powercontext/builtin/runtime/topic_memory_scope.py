@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
@@ -26,7 +26,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGe
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError, GenerationConflictError
-from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
+from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE, TOPIC_MEMORY_PROCESSING_TARGETS_TABLE
@@ -180,10 +180,7 @@ class TopicMemoryScopeProcessor:
 
     async def _target(self, assignment: ArtifactProcessingWorkAssignment) -> TopicMemoryProcessingTarget | None:
         async with self._database.transaction() as connection:
-            await self._leases.require_fence(connection, assignment.fence)
-            # Lock the Source head before the intent, matching capture's order.
-            # SQLite's no-op UPDATE also establishes a real write transaction.
-            await self._lock_source_head(connection, assignment.scope_id)
+            await self._leases.lock_source_window(connection, assignment.fence, assignment.scope_id)
             intent = await self._intents.load(connection, assignment.scope_id, assignment.binding_name, for_update=True)
             if intent is None or assignment.claimed_request_generation > intent.requested_generation:
                 raise TopicMemoryGenerationError("unaccepted_invocation")
@@ -246,7 +243,7 @@ class TopicMemoryScopeProcessor:
                 cursor = await self._cursors.load(connection, assignment.scope_id, assignment.binding_name)
                 source_after = 0 if cursor is None else cursor.cursor.sequence
                 if source_after >= target.source_through:
-                    await self._lock_source_head(connection, assignment.scope_id)
+                    await lock_source_head(connection, assignment.scope_id)
                     if self._commit_authorizer is not None:
                         await self._commit_authorizer(connection, assignment.scope_id, ())
                     await self._finish_target(connection, assignment, target)
@@ -347,14 +344,6 @@ class TopicMemoryScopeProcessor:
             table.c.source_through == target.source_through,
             table.c.captured_flush_generation == target.captured_flush_generation,
             table.c.observed_dirty_generation == target.observed_dirty_generation,
-        )
-
-    @staticmethod
-    async def _lock_source_head(connection: AsyncConnection, scope_id: str) -> None:
-        await connection.execute(
-            update(SOURCE_JOURNAL_HEADS_TABLE)
-            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
         )
 
     @staticmethod

@@ -74,6 +74,7 @@ class _Evidence(BaseModel):
     compatibility_pending: dict[str, Any] | None = None
     compatibility_rebuild: dict[str, Any] | None = None
     compatibility_processing_counter: bool = False
+    compatibility_processing_markers: tuple[str, ...] = ()
     compatibility_complete: bool = True
 
     @model_validator(mode="after")
@@ -84,6 +85,8 @@ class _Evidence(BaseModel):
             raise ValueError("Historical conversion requires its original definitions and checkpoint")  # noqa: TRY003
         if self.compatibility_processing_counter and self.compatibility_complete:
             raise ValueError("The temporary Processing counter must be removed before adoption")  # noqa: TRY003
+        if self.compatibility_processing_markers and self.compatibility_complete:
+            raise ValueError("The temporary Processing markers must be removed before adoption")  # noqa: TRY003
         if self.compatibility_pending is not None:
             pending = self.compatibility_pending
             if (

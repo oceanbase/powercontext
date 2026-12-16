@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome};
+use crate::{
+    AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome,
+    TransportObservation,
+};
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
@@ -36,7 +39,11 @@ fn forbidden_override() -> bool {
     .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
 }
 
-pub(super) async fn send(executable: &OsString, send: AdmittedSend) -> SendOutcome {
+pub(super) async fn send(
+    executable: &OsString,
+    send: AdmittedSend,
+    observation: &mut TransportObservation,
+) -> SendOutcome {
     if forbidden_override() {
         return SendOutcome::NotSent(NotSentReason::RejectedLocally);
     }
@@ -153,6 +160,10 @@ pub(super) async fn send(executable: &OsString, send: AdmittedSend) -> SendOutco
     if bytes.len() > pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT {
         return SendOutcome::Indeterminate(SendIndeterminateReason::BufferLimitExceeded);
     }
+    observation.anthropic_usage = output
+        .get("usage")
+        .filter(|value| value.is_object())
+        .cloned();
     SendOutcome::Delivered(RawResponse {
         upstream_payload: None,
         status: 200,

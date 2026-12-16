@@ -240,7 +240,7 @@ vi.mock("radix-ui", async (importOriginal) => {
         disabled={disabled}
         onClick={(event) => {
           onSelect?.(event as never);
-          menu.close();
+          if (!event.defaultPrevented) menu.close();
         }}
       >
         {children}
