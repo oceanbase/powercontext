@@ -958,12 +958,42 @@ class AtomicMemorySourceWindowProcessor:
         self, scope_id, eligible, pipeline, context, extraction_input, *, local_policy, extraction_preview
     ):
         """Prepare one conversation, falling back to per-candidate comparison when necessary."""
-        conversation, evidence = self._one_pass_request(pipeline, extraction_input)
+        if pipeline.conversation is None:
+            raise InferenceUnavailableError(
+                "atomic-memory-generation", "One-pass processing requires a conversation generator"
+            )
+        extraction_prompt = current_prompt("atomic_memory.extract")
         reconciliation_prompt = current_prompt("atomic_memory.reconcile")
         prompt_refs = tuple(
             prompt.artifact
-            for prompt in (current_prompt("atomic_memory.extract"), reconciliation_prompt)
+            for prompt in (extraction_prompt, reconciliation_prompt)
             if prompt is not None and prompt.artifact is not None
+        )
+        extraction_rules = (
+            pipeline.extraction_instructions if extraction_prompt is None else extraction_prompt.compiled_instructions
+        )
+        # Apply deployment rules and Scope guidance within the one-pass conversation's own reply contract.
+        reconciliation_system_prompt = (
+            None if reconciliation_prompt is None else reconciliation_prompt.system_prompt_instructions
+        )
+        guidance = _one_pass_scope_guidance(reconciliation_prompt)
+        metadata = None if extraction_prompt is None else extraction_prompt.trace_attributes()
+        reconciliation_metadata = None if reconciliation_prompt is None else reconciliation_prompt.trace_attributes()
+        conversation = _OnePassConversation(
+            pipeline,
+            pipeline.conversation,
+            one_pass_instructions(
+                extraction_rules, guidance, reconciliation_system_prompt=reconciliation_system_prompt
+            ),
+            metadata,
+            self.config.input_tokens_limit,
+            reconciler=pipeline.reconciliation_conversation,
+            reconciliation_metadata=reconciliation_metadata,
+        )
+        evidence = (
+            extraction_input.model_dump_json()
+            if pipeline.input_renderer is None
+            else pipeline.input_renderer(extraction_input)
         )
         if not conversation.fits(evidence):
             _log_one_pass("fallback", conversation, "entries_input_over_budget", conversation.estimate(evidence))
