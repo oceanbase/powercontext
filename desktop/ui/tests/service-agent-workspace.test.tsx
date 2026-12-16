@@ -255,7 +255,13 @@ test("keeps all service content visible without collapse controls", async () => 
   expect(screen.getAllByText("http://127.0.0.1:8000")).toHaveLength(1);
   expect(screen.queryByText("本机 Agent")).toBeNull();
   expect(screen.queryByText("绑定空间")).toBeNull();
-  expect(screen.getByText("Codex")).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "Codex" })).getByRole(
+      "heading",
+      { name: "Codex" },
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "管理连接：Codex" })).toBeTruthy();
   expect(screen.getByText("Cursor")).toBeTruthy();
   expect(screen.queryByText("默认空间")).toBeNull();
   expect(screen.getAllByText("OCP产品研发")).toHaveLength(2);
