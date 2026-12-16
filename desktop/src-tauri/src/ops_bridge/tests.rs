@@ -140,7 +140,13 @@ def digest(v): return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(','
 components=dict(support='supported',registration='not_installed',definition='unknown',manager_ownership='not_loaded',manager='inactive',liveness='unreachable',readiness='not_probed',endpoint=None,maintenance=None,resources='missing_executable',configuration='missing_or_invalid')
 action=request['action']
 behavior=(root/'behavior').read_text() if (root/'behavior').exists() else ''
-if action=='inspect':
+if action=='agent_discover':
+ assert sys.argv[-1]=='--host-only' and '--target-file' not in sys.argv
+ assert request['protocol_version']==2 and request['hosts']==['codex','minimax']
+ with (root/'reads').open('a') as out: print(request['refresh_host_versions'],file=out)
+ if behavior=='slow': time.sleep(15)
+ print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='succeeded',schema_version=1,hosts=[],other_configurations=[])))
+elif action=='inspect':
  emit(outcome='succeeded',components=components)
 elif action=='config_validate':
  emit(outcome='rejected',error=dict(code='configuration_invalid'));sys.exit(1)
@@ -600,6 +606,9 @@ fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
         .write(true)
         .open(f.support.join("bundles/provision.lock"))
         .unwrap();
+    lock.lock_shared().unwrap();
+    assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
+    lock.unlock().unwrap();
     lock.lock().unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
     drop(lock);
@@ -1653,4 +1662,217 @@ fn agent_model_check_handles_unchanged_staged_rejected_and_applied() {
         |_| {},
     );
     assert_eq!(staged_matching.status, OpsAgentModelCheckStatus::Unchanged);
+}
+
+fn discovery_fixture(endpoint: &str) -> Value {
+    json!({
+        "protocol_version":2,"request_id":"req","type":"result","outcome":"succeeded","schema_version":1,
+        "hosts":[{
+            "host_id":"codex","instance_ref":"b".repeat(64),"display_name":"Codex",
+            "declared_availability":"master_only","install_state":"installed",
+            "integration_status":"configured","plugin_enabled":true,"configured_endpoint":endpoint,
+            "allow_insecure_http":false,"credential_status":"configured","binding_scope_kind":"workspace_dynamic",
+            "configured_scope_id":null,"capture_prompts":true,"host_version":"0.174.0","plugin_version":"1.6.1",
+            "bundled_plugin_version":"1.6.2","update_available":true,"host_guidance_code":null,
+            "diagnostic_code":null,"supported_actions":["verify"]
+        }],
+        "other_configurations":[{"host_id":"minimax","source":"known_override","location_hint":null}]
+    })
+}
+
+#[test]
+fn discovery_rejects_untrusted_or_incomplete_frames() {
+    let valid = discovery_fixture("https://service.example/Team");
+    let request = json!({"action":"agent_discover","protocol_version":2,"request_id":"req"});
+    for line in [
+        valid
+            .to_string()
+            .replace("\"host_id\":", "\"host_id\":\"codex\",\"host_id\":"),
+        valid
+            .to_string()
+            .replace("\"protocol_version\":2", "\"protocol_version\":1"),
+        valid.to_string().replace("\"req\"", "\"other\""),
+    ] {
+        assert!(
+            wire::Stream::new(&request)
+                .unwrap()
+                .line(line.as_bytes())
+                .is_err()
+        );
+    }
+    assert!(wire::agent_discovery(&valid, 1).is_err());
+    for (key, value) in [
+        ("host_id", json!("other")),
+        ("supported_actions", json!(["apply"])),
+        ("instance_ref", Value::Null),
+        ("instance_ref", json!("B".repeat(64))),
+        ("extra", json!(false)),
+        ("host_version", json!("/private/path")),
+        ("plugin_enabled", json!("false")),
+        ("diagnostic_code", json!("unexpected")),
+    ] {
+        let mut frame = valid.clone();
+        frame["hosts"][0][key] = value;
+        assert!(wire::agent_discovery(&frame, 0).is_err(), "{key}");
+    }
+    for endpoint in [
+        "https://user@host",
+        "https://host?x",
+        "https://host#x",
+        "http://remote",
+        "ftp://host",
+        "https://host/\n",
+        "https://host/../team",
+    ] {
+        assert!(wire::agent_discovery(&discovery_fixture(endpoint), 0).is_err());
+    }
+    let mut frame = valid.clone();
+    frame["hosts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("host_version");
+    assert!(wire::agent_discovery(&frame, 0).is_err());
+    let mut frame = valid.clone();
+    frame["hosts"] = json!([valid["hosts"][0], valid["hosts"][0]]);
+    assert!(wire::agent_discovery(&frame, 0).is_err());
+    let mut frame = valid.clone();
+    frame["other_configurations"][0]["instance_ref"] = json!("b".repeat(64));
+    assert!(wire::agent_discovery(&frame, 0).is_err());
+    let mut http = discovery_fixture("http://remote/Team");
+    http["hosts"][0]["allow_insecure_http"] = json!(true);
+    assert!(wire::agent_discovery(&http, 0).is_ok());
+}
+
+#[test]
+fn discovery_correlates_complete_bases_without_selecting_credentials() {
+    use crate::connections::profiles::{Authentication, CredentialState, ProfileView};
+    let profile = |id: &str, endpoint: &str| ProfileView {
+        id: id.into(),
+        revision: 1,
+        name: id.into(),
+        endpoint: endpoint.into(),
+        authentication: Authentication::Bearer,
+        ca_pem: None,
+        credential_state: CredentialState::Stored,
+    };
+    let mut reply =
+        wire::agent_discovery(&discovery_fixture("HTTPS://EXAMPLE.org:443/Team/mcp/"), 0).unwrap();
+    reply.correlate(
+        &[
+            profile("wrong", "https://example.org/team/mcp/"),
+            profile("short", "https://example.org/Team/"),
+            profile("a", "https://example.org/Team/mcp/"),
+            profile("b", "https://example.org/Team/mcp/"),
+        ],
+        Some("b"),
+    );
+    assert_eq!(reply.hosts[0].matched_profile_ids, ["a", "b"]);
+    assert_eq!(
+        reply.hosts[0].service_relation,
+        AgentServiceRelation::ActiveService
+    );
+    for (base, alias) in [
+        ("http://localhost:9000/Team", true),
+        ("http://localhost:9000/team", false),
+        ("http://localhost/Team", false),
+        ("https://localhost:9000/Team", false),
+    ] {
+        let mut reply = wire::agent_discovery(&discovery_fixture(base), 0).unwrap();
+        reply.correlate(&[profile("a", "http://127.0.0.1:9000/Team/")], Some("a"));
+        assert!(reply.hosts[0].matched_profile_ids.is_empty());
+        assert_eq!(
+            reply.hosts[0].service_relation,
+            AgentServiceRelation::OtherService
+        );
+        assert_eq!(
+            reply.hosts[0].endpoint_match_kind,
+            alias.then_some(AgentEndpointMatch::LoopbackAlias)
+        );
+    }
+}
+
+#[tokio::test]
+async fn discovery_shares_only_equivalent_reads_and_reserves_control_slots() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.support.join("target.json")).unwrap();
+    let host = fixture.host();
+    let _ordinary = (0..4)
+        .map(|_| host.enter(OpsAction::Inspect).unwrap())
+        .collect::<Vec<_>>();
+    let read = |refresh_host_versions| {
+        host.agent_discover(AgentDiscoverInput {
+            refresh_host_versions,
+        })
+    };
+    let (one, two, manual, control) = tokio::join!(read(false), read(false), read(true), async {
+        (
+            host.enter(OpsAction::OperationStatus),
+            host.enter(OpsAction::Cancel),
+        )
+    });
+    assert!(one.unwrap().hosts.is_empty());
+    assert!(two.is_ok() && manual.is_ok() && control.0.is_ok() && control.1.is_ok());
+    let reads = fs::read_to_string(fixture.support.join("reads")).unwrap();
+    let mut flags = reads.lines().collect::<Vec<_>>();
+    flags.sort();
+    assert_eq!(flags, ["False", "True"]);
+    fs::write(fixture.support.join("bundle/entry.py"), "changed").unwrap();
+    assert_eq!(
+        read(false).await.unwrap_err(),
+        OpsBridgeError::IntegrityFailure
+    );
+}
+
+#[tokio::test]
+async fn discovery_timeout_is_shared_and_does_not_block_cancel() {
+    let fixture = Fixture::new();
+    fixture.behavior("slow");
+    let mut host = fixture.host();
+    Arc::get_mut(&mut host.0).unwrap().deadline = Some(Duration::from_millis(250));
+    let read = || {
+        host.agent_discover(AgentDiscoverInput {
+            refresh_host_versions: false,
+        })
+    };
+    let (first, second) = tokio::join!(read(), read());
+    assert_eq!(first.unwrap_err(), OpsBridgeError::Timeout);
+    assert_eq!(second.unwrap_err(), OpsBridgeError::Timeout);
+    assert!(host.enter(OpsAction::Cancel).is_ok());
+}
+
+#[test]
+#[ignore = "requires a prepared Python with Ops v2 installed"]
+fn real_agent_discovery_without_a_server() {
+    let dir = fixture_dir();
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    private(&home);
+    let python = PathBuf::from(
+        std::env::var_os("POWERCONTEXT_OPS_TEST_PYTHON").expect("set explicit prepared Python"),
+    );
+    let host = OpsHost::new(None, None, None);
+    let (value, code) = process::run(
+        trust::Launch {
+            executable: python,
+            args: ["-I", "-B", "-m", "powercontext.ops", "--host-only"]
+                .map(String::from)
+                .to_vec(),
+            env: std::collections::BTreeMap::from([
+                ("HOME".into(), home.to_str().unwrap().into()),
+                ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+            ]),
+            cwd: dir.path().into(),
+        },
+        request(
+            OpsAction::AgentDiscover,
+            json!({"hosts":["codex","minimax"],"refresh_host_versions":false}),
+        ),
+        Duration::from_secs(5),
+        host.enter(OpsAction::AgentDiscover).unwrap(),
+        |_| {},
+    )
+    .unwrap();
+    let reply = wire::agent_discovery(&value, code).unwrap();
+    assert_eq!(reply.hosts.len(), 2);
+    assert!(reply.hosts.iter().all(|h| h.configured_endpoint.is_none()));
 }

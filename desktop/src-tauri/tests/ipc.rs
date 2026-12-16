@@ -333,9 +333,13 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
     let vault = std::sync::Arc::new(powercontext_desktop::credentials::NativeVault);
     let app = mock_builder()
         .manage(OpsHost::new(None, None, None))
+        .manage(commands::HostState {
+            manager: Err(powercontext_desktop::error::SafeError::Storage),
+        })
         .manage(LocalModelState(Ok(LocalModelStore::ephemeral(vault))))
         .invoke_handler(tauri::generate_handler![
             commands::ops_inspect,
+            commands::ops_agent_discover,
             commands::ops_config_validate,
             commands::ops_preflight,
             commands::ops_apply,
@@ -376,6 +380,20 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
     };
     for (command, body, expected_error) in [
         ("ops_inspect", json!({}), None),
+        (
+            "ops_agent_discover",
+            json!({"input":{"refreshHostVersions":false}}),
+            Some(
+                if cfg!(all(
+                    any(target_os = "macos", target_os = "linux"),
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                )) {
+                    "unavailable"
+                } else {
+                    "unsupported_platform"
+                },
+            ),
+        ),
         ("ops_config_validate", json!({}), None),
         ("ops_references", json!({}), None),
         (
@@ -431,6 +449,19 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
             assert_ne!(error, json!(expected_error), "{command} {label} {origin}");
         }
     }
+    let unexpected = invoke(
+        "main",
+        LOCAL_ORIGIN,
+        "ops_agent_discover",
+        json!({"input":{"refreshHostVersions":true,"hosts":["unknown"]}}),
+    )
+    .unwrap_err();
+    assert!(
+        unexpected
+            .as_str()
+            .unwrap()
+            .contains("unknown field `hosts`")
+    );
     for (input, expected) in [
         (
             json!({"operation":"stop","options":{},"executable":"/bin/sh"}),

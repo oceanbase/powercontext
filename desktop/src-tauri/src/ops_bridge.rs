@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-//! Native-only approvals and durable references for independent Ops v1 invocations.
+//! Native-only approvals and durable references for independent Ops invocations.
 
 use crate::{
     credentials::StorageChoice,
@@ -36,6 +36,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod agents;
+pub use agents::*;
 mod process;
 mod trust;
 mod types;
@@ -81,6 +83,7 @@ struct Host {
     trust: trust::Trust,
     approvals: Mutex<HashMap<String, Approval>>,
     references: Mutex<trust::References>,
+    discovery: agents::DiscoveryFlights,
     active: Arc<Active>,
     #[cfg(test)]
     deadline: Option<Duration>,
@@ -95,7 +98,7 @@ struct Approval {
 }
 #[derive(Default)]
 struct Active {
-    counts: Mutex<[usize; 2]>,
+    counts: Mutex<[usize; 3]>,
     ready: Condvar,
     closing: AtomicBool,
 }
@@ -124,6 +127,7 @@ impl OpsHost {
                 references: Mutex::new(trust::References::new(trust.support.clone())),
                 trust,
                 approvals: Mutex::new(HashMap::new()),
+                discovery: Default::default(),
                 active: Arc::new(Active::default()),
                 #[cfg(test)]
                 deadline: None,
@@ -149,10 +153,11 @@ impl OpsHost {
         }
     }
     fn enter(&self, action: OpsAction) -> Result<CallGuard, OpsBridgeError> {
-        let lane = usize::from(matches!(
-            action,
-            OpsAction::OperationStatus | OpsAction::Cancel
-        ));
+        let lane = match action {
+            OpsAction::OperationStatus | OpsAction::Cancel => 1,
+            OpsAction::AgentDiscover => 2,
+            _ => 0,
+        };
         let mut counts = self
             .0
             .active
@@ -163,7 +168,7 @@ impl OpsHost {
             return Err(OpsBridgeError::ShuttingDown);
         }
         // Two reserved control slots stay available while ordinary requests are running.
-        if counts[lane] >= [4, 2][lane] {
+        if counts[lane] >= [4, 2, 2][lane] {
             return Err(OpsBridgeError::Busy);
         }
         counts[lane] += 1;
@@ -1153,7 +1158,7 @@ fn map_credential_error_to_check_reply(error: crate::error::SafeError) -> OpsLoc
     }
 }
 fn request(action: OpsAction, mut fields: Value) -> Value {
-    fields["protocol_version"] = 1.into();
+    fields["protocol_version"] = action.protocol_version().into();
     fields["request_id"] = Uuid::new_v4().to_string().into();
     fields["action"] = action.wire_name().into();
     fields

@@ -238,7 +238,7 @@ test.each([
   { comparable: 0, estimate: "暂无估算" },
   { comparable: 3, estimate: "0" },
 ])(
-  "reports an unchecked Agent and token reduction with $comparable comparable samples",
+  "keeps the preview Agent guide out of live token reduction with $comparable comparable samples",
   async ({ comparable, estimate }) => {
     const scopeId = "project:token-comparison";
     vi.mocked(desktopApi.stats).mockResolvedValueOnce(
@@ -247,9 +247,7 @@ test.each([
 
     render(<Overview {...connectedOverviewProps("zh", scopeId)} />);
 
-    expect(
-      screen.getByRole("heading", { name: "Agent 连接未检查" }),
-    ).toBeTruthy();
+    expect(screen.queryByText("Agent 连接未检查")).toBeNull();
     expect(screen.queryByText("尚未连接本地 Agent")).toBeNull();
     const tokenMetric = (await screen.findByText("Token 节约")).parentElement!;
     expect(within(tokenMetric).getByText(estimate)).toBeTruthy();
