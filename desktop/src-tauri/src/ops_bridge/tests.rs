@@ -146,6 +146,20 @@ if action=='agent_discover':
  with (root/'reads').open('a') as out: print(request['refresh_host_versions'],file=out)
  if behavior=='slow': time.sleep(15)
  print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='succeeded',schema_version=1,hosts=[],other_configurations=[])))
+elif action=='agent_verify':
+ assert sys.argv[-1]=='--host-only' and '--target-file' not in sys.argv
+ assert request['protocol_version']==2 and request['host_id']=='codex'
+ assert request['options']==dict(probe_native_mcp=True,probe_server=True)
+ (root/'verifying').write_text(str(os.getpid()))
+ if behavior=='slow':
+  try: time.sleep(30)
+  finally: (root/'stopped').write_text('done')
+ rows=[dict(id=i,status='ok',code=c) for i,c in [('host_binary','host_found'),('plugin','plugin_installed'),('plugin_enabled','plugin_enabled'),('mcp_configuration','mcp_configured'),('authorization','no_credential'),('mcp_tools','tools_discovered'),('server_liveness','server_live')]]
+ rows[5]['count']=63
+ if behavior=='raw': rows[5]['stdout']='private'
+ if behavior=='malformed': rows[1]['code']='private'
+ if behavior=='missing': rows.pop()
+ print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='succeeded',host_id='codex',instance_ref='b'*64 if behavior=='stale' else request['instance_ref'],host_version='0.174.0',plugin_version='1.1.0',verification_status='verified',checks=rows,diagnostic_code=None,repairable=False,repair_codes=[])))
 elif action=='inspect':
  emit(outcome='succeeded',components=components)
 elif action=='config_validate':
@@ -1875,4 +1889,78 @@ fn real_agent_discovery_without_a_server() {
     let reply = wire::agent_discovery(&value, code).unwrap();
     assert_eq!(reply.hosts.len(), 2);
     assert!(reply.hosts.iter().all(|h| h.configured_endpoint.is_none()));
+}
+
+fn verify_input() -> AgentVerifyInput {
+    AgentVerifyInput {
+        host_id: AgentHostId::Codex,
+        instance_ref: "a".repeat(64),
+        probe_native_mcp: true,
+        probe_server: true,
+    }
+}
+
+#[tokio::test]
+async fn agent_verify_binds_reply_to_target_and_accepts_only_structured_checks() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.support.join("target.json")).unwrap();
+    let host = fixture.host();
+    let mut forged = verify_input();
+    forged.instance_ref = "/other".into();
+    assert_eq!(
+        host.agent_verify(forged).await.unwrap_err(),
+        OpsBridgeError::InvalidInput
+    );
+    assert!(!fixture.support.join("verifying").exists());
+    let reply = host.agent_verify(verify_input()).await.unwrap();
+    assert_eq!(reply.checks[5].count, Some(63));
+    for behavior in ["raw", "malformed", "missing", "stale"] {
+        fixture.behavior(behavior);
+        assert_eq!(
+            host.agent_verify(verify_input()).await.unwrap_err(),
+            OpsBridgeError::InvalidResponse
+        );
+    }
+}
+
+#[tokio::test]
+async fn agent_verify_cancel_interrupts_only_the_active_verification() {
+    let fixture = Fixture::new();
+    fixture.behavior("slow");
+    let host = fixture.host();
+    let (result, ()) = tokio::join!(host.agent_verify(verify_input()), async {
+        let start = Instant::now();
+        while !fixture.support.join("verifying").exists() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            host.agent_verify(verify_input()).await.unwrap_err(),
+            OpsBridgeError::Busy
+        );
+        let mut unrelated = verify_input();
+        unrelated.host_id = AgentHostId::Minimax;
+        host.cancel_agent_verify(unrelated).unwrap();
+        assert!(host.enter(OpsAction::Cancel).is_ok());
+        host.cancel_agent_verify(verify_input()).unwrap();
+    });
+    assert_eq!(result.unwrap_err(), OpsBridgeError::ShuttingDown);
+    let start = Instant::now();
+    while !fixture.support.join("stopped").exists() {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn agent_verify_enforces_the_overall_deadline() {
+    let fixture = Fixture::new();
+    fixture.behavior("slow");
+    let mut host = fixture.host();
+    Arc::get_mut(&mut host.0).unwrap().deadline = Some(Duration::from_millis(250));
+    assert_eq!(
+        host.agent_verify(verify_input()).await.unwrap_err(),
+        OpsBridgeError::Timeout
+    );
+    host.shutdown();
 }

@@ -374,6 +374,26 @@ pub async fn ops_references<R: tauri::Runtime>(
         .map_err(|_| crate::ops_bridge::OpsBridgeError::ProcessFailure)?
 }
 #[tauri::command]
+pub async fn ops_agent_verify<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    input: crate::ops_bridge::AgentVerifyInput,
+) -> Result<crate::ops_bridge::AgentVerifyReply, crate::ops_bridge::OpsBridgeError> {
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    state.agent_verify(input).await
+}
+
+#[tauri::command]
+pub fn ops_cancel_agent_verify<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    input: crate::ops_bridge::AgentVerifyInput,
+) -> Result<(), crate::ops_bridge::OpsBridgeError> {
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    state.cancel_agent_verify(input)
+}
+
+#[tauri::command]
 pub async fn ops_agent_discover<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, crate::ops_bridge::OpsHost>,

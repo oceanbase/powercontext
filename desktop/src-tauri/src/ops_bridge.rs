@@ -36,6 +36,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod agent_verify;
+pub use agent_verify::*;
 mod agents;
 pub use agents::*;
 mod process;
@@ -84,6 +86,7 @@ struct Host {
     approvals: Mutex<HashMap<String, Approval>>,
     references: Mutex<trust::References>,
     discovery: agents::DiscoveryFlights,
+    verification: agent_verify::Verification,
     active: Arc<Active>,
     #[cfg(test)]
     deadline: Option<Duration>,
@@ -103,8 +106,18 @@ struct Active {
     closing: AtomicBool,
 }
 struct CallGuard {
+    verification: Option<Arc<AtomicBool>>,
     active: Arc<Active>,
     lane: usize,
+}
+impl CallGuard {
+    fn cancelled(&self) -> bool {
+        self.active.closing.load(Ordering::Acquire)
+            || self
+                .verification
+                .as_ref()
+                .is_some_and(|v| v.load(Ordering::Acquire))
+    }
 }
 impl Drop for CallGuard {
     fn drop(&mut self) {
@@ -128,6 +141,7 @@ impl OpsHost {
                 trust,
                 approvals: Mutex::new(HashMap::new()),
                 discovery: Default::default(),
+                verification: Default::default(),
                 active: Arc::new(Active::default()),
                 #[cfg(test)]
                 deadline: None,
@@ -173,6 +187,7 @@ impl OpsHost {
         }
         counts[lane] += 1;
         Ok(CallGuard {
+            verification: None,
             active: self.0.active.clone(),
             lane,
         })

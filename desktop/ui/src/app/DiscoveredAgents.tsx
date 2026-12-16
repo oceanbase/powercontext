@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { AgentHealthDialog } from "./AgentHealthDialog";
 import type { AgentHostStatus, DesktopState } from "../generated/ipc";
 import { AgentConnections, type AgentCardState } from "./AgentConnections";
 import { agentCatalog } from "./agent-catalog";
@@ -105,6 +106,12 @@ export function DiscoveredAgents(props: Props) {
             ?.endpoint
         }
         cards={cards}
+        renderCardAction={(id) => {
+          const host = reply?.hosts.find((h) => h.hostId === id);
+          return host ? (
+            <AgentHealthDialog language={language} host={host} />
+          ) : null;
+        }}
         status={
           discovery?.status === "ready" && unsupported
             ? "unsupported"

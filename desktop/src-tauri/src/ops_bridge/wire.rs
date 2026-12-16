@@ -807,7 +807,7 @@ impl Stream {
                 match self.request["action"].as_str() {
                     // Discovery is one terminal frame, projected with the actual exit
                     // code by agent_discovery after the child has exited.
-                    Some("agent_discover") => {}
+                    Some("agent_discover" | "agent_verify") => {}
                     Some("inspect") => {
                         inspection(&v, 0)?;
                     }
