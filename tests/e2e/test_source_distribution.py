@@ -259,3 +259,53 @@ def test_each_subscriber_rechecks_original_and_binding_after_first_delivery(muta
                     assert state["blocked_reason"] == "invalid_source"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("migration_backend", ["sqlite", "oceanbase"], indirect=True)
+def test_members_stopping_and_rejoining_during_group_writes_observe_their_own_cutoffs(migration_backend):
+    async def scenario():
+        async with open_builtin_runtime(BuiltinConfig(database=migration_backend.config)) as runtime:
+            assert runtime.source_sharing is not None
+            sharing = runtime.source_sharing
+            group = await _scope(runtime, "group")
+            members = [await _scope(runtime, f"member-{i}") for i in range(12)]
+
+            async def subscribe(revision):
+                await asyncio.gather(
+                    *(
+                        sharing.put_subscription(member, group, expected_revision=revision, rule="all")
+                        for member in members
+                    )
+                )
+
+            async def stop(member):
+                first, replay = await asyncio.gather(
+                    *(sharing.stop_subscription(member, group, expected_revision=1) for _ in range(2))
+                )
+                assert first == replay
+
+            await subscribe(0)
+            await _write(runtime, group, "before")
+            await asyncio.gather(
+                _write(runtime, group, "at-stop"), sharing.drain_once(), *(stop(member) for member in members)
+            )
+            await _write(runtime, group, "outside")
+            await asyncio.gather(subscribe(2), _write(runtime, group, "at-rejoin"), sharing.drain_once())
+            await _write(runtime, group, "after")
+            await _drain(sharing)
+
+            repo = SourceRepository(BUILTIN_SOURCE_REGISTRY)
+            for member in members:
+                active, stopped, original = (await sharing.list_subscriptions(member, group))["items"]
+                end = original["stop_after"]
+                start = active["start_after"]
+                assert end in (1, 2) and start in (3, 4)
+                assert original["distribution_watermark"] == stopped["start_after"] == stopped["stop_after"] == end
+                assert active["distribution_watermark"] == 5
+                # Each racing message may land on either side of this member's cutoff.
+                expected = [(group, pos) for pos in range(1, 6) if pos <= end or pos > start]
+                async with runtime.primary_database.transaction() as connection:
+                    received = await repo.list(connection, member)
+                assert [(item.origin_scope_id, item.origin_journal_position) for item in received] == expected
+
+    asyncio.run(scenario())

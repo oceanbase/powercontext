@@ -16,9 +16,8 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing, nullcontext
+from contextlib import aclosing
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Literal, cast
@@ -28,7 +27,6 @@ import rfc8785
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.pool import QueuePool
 
 from powercontext.artifacts import Artifact, ArtifactRef, StableHandle
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
@@ -59,7 +57,7 @@ from powercontext.builtin.persistence.rollback import (
     prepare_profile_command,
     require_matching_source,
 )
-from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
+from powercontext.builtin.persistence.sources import SourceRepository, StoredSource, _source_writer_slots
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
     ARTIFACT_REVISION_COLUMNS,
@@ -153,11 +151,7 @@ class RelationalRecordService:
         topic_memory_list_reader: ArtifactListReader | None = None,
     ) -> None:
         self._database = database
-        # Queue bulk writers before checkout. Let discovery and subscription
-        # delivery use the pool's overflow capacity during sustained bursts.
-        pool = database.engine.pool
-        slots = pool.size() if database.engine.dialect.name == "mysql" and isinstance(pool, QueuePool) else 0
-        self._capture_slots = asyncio.Semaphore(slots) if slots else nullcontext()
+        self._capture_slots = _source_writer_slots(database.engine)
         self._sources = sources
         self._artifacts = artifacts
         self._family_writers = family_writers

@@ -57,6 +57,7 @@ from powercontext.builtin.persistence.sources import (
     _joined_binding,
     _lock_journal_head,
     _mark_plugin_bindings_dirty,
+    _source_writer_slots,
     _sources_with_bindings,
 )
 from powercontext.builtin.persistence.tables import (
@@ -198,6 +199,9 @@ class SourceSharingService:
     def __init__(self, database: AsyncDatabase, sources: SourceRepository) -> None:
         self._database = database
         self._sources = sources
+        # Queue subscription changes separately from captures. Both can
+        # otherwise tie up connections waiting for the same group's head.
+        self._revision_slots = _source_writer_slots(database.engine)
         self._after: tuple[str, str] | None = None
 
     async def _original(
@@ -416,7 +420,7 @@ class SourceSharingService:
     ) -> tuple[dict[str, Any], bool]:
         if source == target:
             raise SourceSharingError(422, "self_delivery")
-        async with self._database.transaction() as connection:
+        async with self._revision_slots, self._database.transaction() as connection:
             high = (await _heads(connection, source, target))[source]
             current = (
                 (

@@ -16,11 +16,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 import logging
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
-from contextlib import suppress
+from contextlib import AbstractAsyncContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
@@ -36,7 +37,8 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 from sqlalchemy import ColumnElement, Table, and_, bindparam, func, insert, literal, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncTransaction
+from sqlalchemy.pool import QueuePool
 
 from powercontext.builtin.artifacts.experience import EXPERIENCE_INCUBATION_CURSOR_NAME
 from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING
@@ -1533,6 +1535,14 @@ def _dump_source(
         return rfc8785.dumps(envelope.model_dump(mode="json", exclude_none=True))
     except (TypeError, ValueError) as error:
         raise InvalidStoredPayloadError("source", name, "value is not JSON serializable") from error
+
+
+def _source_writer_slots(engine: AsyncEngine) -> AbstractAsyncContextManager[object]:
+    """Queue competing journal writers before checkout, leaving room for discovery and delivery."""
+
+    pool = engine.pool
+    slots = pool.size() if engine.dialect.name == "mysql" and isinstance(pool, QueuePool) else 0
+    return asyncio.Semaphore(slots) if slots else nullcontext()
 
 
 async def _lock_journal_head(connection: AsyncConnection, scope_id: str) -> int:
