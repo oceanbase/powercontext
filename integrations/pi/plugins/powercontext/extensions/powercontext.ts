@@ -18,6 +18,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
+import { configurationWarning, showConfigurationWarning } from '../src/config-notice.ts'
 import { createPendingSourceFlusher } from '../src/flush.ts'
 import { createDiagnosticEmitter, diagnosticWriter, failureEvent } from '../src/diagnostics.ts'
 import { recallBeforeAgentStart, type PluginRuntime } from '../src/recall.ts'
@@ -80,8 +81,11 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   let runtime: PluginRuntime | undefined
   try {
     runtime = createRuntime()
-  } catch {
-    // Invalid local configuration must not prevent Pi from starting.
+  } catch (error) {
+    // Invalid local configuration must not prevent Pi from starting. Pi's UI is not available yet while it loads
+    // extensions, so the warning waits for the session to start.
+    const warning = configurationWarning(error)
+    pi.on('session_start', (_event, ctx) => showConfigurationWarning(ctx, warning))
   }
 
   if (runtime) {
