@@ -81,7 +81,6 @@ def _payload_bytes():
     )
 
 
-_SWEEP_LOCK_NAME = "powercontext.prepare-diagnostics.sweep"
 _SWEEP_LOCKS: dict[str, threading.Lock] = {}
 _SWEEP_LOCKS_GUARD = threading.Lock()
 
@@ -91,29 +90,36 @@ def _process_sweep_lock(key: str) -> threading.Lock:
         return _SWEEP_LOCKS.setdefault(key, threading.Lock())
 
 
-def _acquire_sqlite_file_lock(path: str):
+def _open_sqlite_lock_file(path: str):
     handle = open(path, "a+b")  # noqa: SIM115 - held open while the sweep lock is held
     if handle.seek(0, os.SEEK_END) == 0:
         handle.write(b"\0")
         handle.flush()
     handle.seek(0)
-    if sys.platform == "win32":
-        import msvcrt
-
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
     return handle
+
+
+def _try_lock_sqlite_file(handle) -> bool:
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
 def _release_sqlite_file_lock(handle) -> None:
     try:
-        handle.seek(0)
         if sys.platform == "win32":
             import msvcrt
 
+            handle.seek(0)
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         else:
             import fcntl
@@ -132,38 +138,46 @@ async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]:
         raw_path = database.engine.url.database
         if not raw_path or ":memory:" in raw_path:
             lock = _process_sweep_lock(f"memory:{id(database)}")
-            await asyncio.to_thread(lock.acquire)
+            while not lock.acquire(blocking=False):  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
             try:
                 yield
             finally:
                 lock.release()
             return
         lock_path = str(Path(raw_path).with_name(Path(raw_path).name + ".prepare-diagnostics.lock"))
-        handle = await asyncio.to_thread(_acquire_sqlite_file_lock, lock_path)
+        handle = _open_sqlite_lock_file(lock_path)
+        acquired = False
         try:
+            # Non-blocking attempts in this task make cancellation unable to
+            # leave a background thread holding the lock without its owner.
+            while not acquired:
+                acquired = _try_lock_sqlite_file(handle)
+                if not acquired:
+                    await asyncio.sleep(0.05)
             yield
         finally:
-            await asyncio.to_thread(_release_sqlite_file_lock, handle)
+            if acquired:
+                _release_sqlite_file_lock(handle)
+            else:
+                handle.close()
         return
-    if dialect == "mysql":
-        async with database.engine.connect() as connection:
-            acquired = await connection.execute(
-                text("SELECT GET_LOCK(:name, :timeout)"),
-                {"name": _SWEEP_LOCK_NAME, "timeout": 30},
+    if dialect in {"mysql", "oceanbase"}:
+        # Lock a schema-revision row as a portable mutex; OceanBase GET_LOCK
+        # can allow two sessions to acquire the same fresh lock name. The row
+        # lock is released automatically when this transaction closes.
+        async with database.engine.connect() as connection, connection.begin():
+            locked = await connection.execute(
+                text("SELECT version_num FROM pc_schema_revision ORDER BY version_num LIMIT 1 FOR UPDATE")
             )
-            if acquired.scalar_one() != 1:
-                raise RuntimeError("Could not acquire the prepare diagnostics sweep lock")  # noqa: TRY003
-            try:
-                yield
-            finally:
-                await connection.execute(
-                    text("SELECT RELEASE_LOCK(:name)"),
-                    {"name": _SWEEP_LOCK_NAME},
-                )
+            if locked.first() is None:
+                raise RuntimeError("prepare diagnostics sweep lock row is missing")  # noqa: TRY003
+            yield
         return
     # Unknown dialects fall back to process serialization.
     lock = _process_sweep_lock(f"dialect:{dialect}:{id(database)}")
-    await asyncio.to_thread(lock.acquire)
+    while not lock.acquire(blocking=False):  # noqa: ASYNC110
+        await asyncio.sleep(0.05)
     try:
         yield
     finally:
@@ -529,14 +543,24 @@ async def retention_monitor(database: AsyncDatabase, config: DiagnosticsConfig) 
             report = await retention.sweep(database, policy, max_chunks=1)
             _log_sweep("startup", report)
         except Exception as error:
-            log_safely(logger, logging.WARNING, "prepare diagnostics startup sweep failed", exc_info=error)
+            log_safely(
+                logger,
+                logging.WARNING,
+                "prepare diagnostics startup sweep failed",
+                extra={"error_category": _sweep_error_category(error)},
+            )
         while True:
             await asyncio.sleep(sweep_seconds)
             try:
                 report = await retention.sweep(database, policy)
                 _log_sweep("scheduled", report)
             except Exception as error:
-                log_safely(logger, logging.WARNING, "prepare diagnostics scheduled sweep failed", exc_info=error)
+                log_safely(
+                    logger,
+                    logging.WARNING,
+                    "prepare diagnostics scheduled sweep failed",
+                    extra={"error_category": _sweep_error_category(error)},
+                )
 
     task = asyncio.create_task(run(), name="powercontext-prepare-diagnostics")
     try:
@@ -545,6 +569,15 @@ async def retention_monitor(database: AsyncDatabase, config: DiagnosticsConfig) 
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+def _sweep_error_category(error: Exception) -> str:
+    # Keep failure records content-free: paths and driver messages are not logged.
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        return "timeout"
+    if isinstance(error, PermissionError):
+        return "configuration"
+    return "internal"
 
 
 def _log_sweep(trigger: str, report: DiagnosticsSweep) -> None:
