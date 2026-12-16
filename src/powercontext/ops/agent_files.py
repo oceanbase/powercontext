@@ -72,7 +72,7 @@ class Directory:
             raise ValueError
         return names
 
-    def size(self, relative: str | Path) -> int | None:
+    def size(self, relative: str | Path, *, private: bool = False) -> int | None:
         path = Path(relative)
         try:
             with self.child(path.parent) as parent:
@@ -80,6 +80,8 @@ class Directory:
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError
                 _owned(info)
+                if private and info.st_mode & 0o077:
+                    raise PermissionError
                 return info.st_size
         except FileNotFoundError:
             return None

@@ -44,7 +44,7 @@ from typing_extensions import override
 
 from powercontext.cli.dsh_runtime import DshProfile, resolve_dsh_target
 from powercontext.cli.hosts import stdin_is_tty
-from powercontext.cli.installation import SetupError, setup
+from powercontext.cli.installation import SetupError, codex_cache, setup
 from powercontext.cli.probe_process import PROBE_SECONDS, probe_environment, probe_process
 from powercontext.cli.transport import is_remote_http
 from powercontext.client.settings import normalize_server_url
@@ -445,9 +445,9 @@ def doctor(
 def _codex_plugin_root(marketplace: str, plugin_version: str) -> Path:
     """Return the directory where Codex installed this plugin version."""
 
-    if any(part in {"", ".", ".."} or "/" in part or "\\" in part for part in (marketplace, plugin_version)):
+    if plugin_version in {"", ".", ".."} or "/" in plugin_version or "\\" in plugin_version:
         raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
-    return _codex_home() / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version
+    return _codex_home() / codex_cache(marketplace) / plugin_version
 
 
 def _codex_home() -> Path:

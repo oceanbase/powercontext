@@ -22,6 +22,7 @@ import plistlib
 import re
 import shlex
 import sqlite3
+import stat
 import sys
 import tomllib
 from contextlib import suppress
@@ -30,6 +31,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from powercontext.cli.authorization import inspect_authorization
+from powercontext.cli.installation import codex_cache
 from powercontext.cli.minimax_config import endpoint_url, mcp_entry, private_enabled
 from powercontext.ops.agent_files import Directory, mapping
 from powercontext.ops.protocol import decode
@@ -116,7 +118,7 @@ def codex(root: Directory, status: dict[str, Any]) -> bool:
 def _codex_plugin(root: Directory, status: dict[str, Any], market: str, registration: dict[str, Any]) -> bool:
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,95}", market):
         raise ValueError
-    cache = Path("plugins/cache") / market / "powercontext"
+    cache = codex_cache(market)
     versions = root.names(cache, limit=32)
     if len(versions) != 1:
         _repair(status, "target_conflict" if versions else "plugin_damaged")
@@ -145,6 +147,10 @@ def _codex_plugin(root: Directory, status: dict[str, Any], market: str, registra
     if market != "powercontext":
         status["diagnostic_code"] = "external_ownership"
         return False
+    return _codex_credentials(root, status, entry)
+
+
+def _codex_credentials(root: Directory, status: dict[str, Any], entry: dict[str, Any]) -> bool:
     credentials = "powercontext/credentials.json"
     helper = entry.get("http_headers_helper")
     if helper is not None and (
@@ -152,6 +158,9 @@ def _codex_plugin(root: Directory, status: dict[str, Any], market: str, registra
     ):
         _repair(status, "target_conflict")
         return False
+    # Reject redirected credential files before inspecting their content. A malformed
+    # record is a credential issue; a redirected path invalidates the target itself.
+    root.size(credentials)
     status["credential_status"] = inspect_authorization(
         lambda: root.read(credentials, private=True), server_url=status["configured_endpoint"]
     )
@@ -167,7 +176,7 @@ def _plugin_enabled(root: Directory) -> bool | None:
     database = root.optional(path)
     if database is None:
         return True
-    if not hasattr(sqlite3.Connection, "deserialize") or database[18:20] == b"\x02\x02":
+    if root.size(path + "-wal") or not hasattr(sqlite3.Connection, "deserialize") or database[18:20] == b"\x02\x02":
         return None
     connection = sqlite3.connect(":memory:")
     try:
@@ -212,7 +221,10 @@ def minimax(root: Directory, status: dict[str, Any], record: dict[str, Any]) -> 
     metadata = mapping(decode(manifest))
     config = mapping(decode(bundle))
     if (
-        metadata.get("schemaVersion") != 1
+        type(metadata.get("schemaVersion")) is not int
+        or metadata["schemaVersion"] != 1
+        or type(config.get("schemaVersion")) is not int
+        or not isinstance(metadata.get("mcpServers"), list)
         or config.get("schemaVersion") != 1
         or "powercontext.mcp.json" not in metadata.get("mcpServers", [])
     ):
@@ -274,7 +286,7 @@ def _headers(root: Directory, status: dict[str, Any], entry: dict[str, Any], pat
         status["credential_status"] = "not_configured"
         return
     try:
-        root.read(path, private=True)
+        root.size(path, private=True)
     except PermissionError:
         status["credential_status"] = "unsafe_permissions"
     else:
@@ -296,7 +308,7 @@ def executable(home: Directory, host: str, status: dict[str, Any]) -> Path | Non
         if not candidate.is_file() or not os.access(candidate, os.X_OK):
             continue
         resolved = candidate.resolve(strict=True)
-        if not resolved.is_relative_to(prefix) or resolved.stat().st_uid not in (0, os.getuid()):
+        if not resolved.is_relative_to(prefix) or not _trusted_binary(resolved):
             continue
         package = prefix / "lib/node_modules" / npm
         try:
@@ -308,8 +320,13 @@ def executable(home: Directory, host: str, status: dict[str, Any]) -> Path | Non
                 status["host_version"] = version(resolved.parent.parent.name)
         except (ValueError, OSError):
             pass
-        return candidate
+        return resolved
     return _codex_app(home, status) if sys.platform == "darwin" and host == "codex" else None
+
+
+def _trusted_binary(path: Path) -> bool:
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.getuid()) and not info.st_mode & stat.S_IWOTH
 
 
 def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
@@ -321,16 +338,24 @@ def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
         with suppress(ValueError, OSError, plistlib.InvalidFileException):
             status["host_version"] = version(_metadata(contents / "Info.plist").get("CFBundleShortVersionString"))
         candidate = contents / "Resources/codex"
-        if candidate.is_file() and candidate.resolve() == candidate and os.access(candidate, os.X_OK):
+        if (
+            candidate.is_file()
+            and candidate.resolve() == candidate
+            and _trusted_binary(candidate)
+            and os.access(candidate, os.X_OK)
+        ):
             return candidate
     return None
 
 
 def _metadata(path: Path) -> dict[str, Any]:
-    if path.resolve(strict=True) != path or not path.is_file():
+    if path.resolve(strict=True) != path or not _trusted_binary(path):
         raise ValueError
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024 or info.st_nlink != 1:
+            raise ValueError
         data = stream.read(2 * 1024 * 1024 + 1)
     if len(data) > 2 * 1024 * 1024:
         raise ValueError
