@@ -1028,6 +1028,7 @@ def _probe_codex_mcp_status(
     authorization: str | None = None,
     credential_file: Path | None = None,
     executable: str | None = None,
+    plugin_version: str | None = None,
 ) -> dict[str, Any]:
     """Project just the selected HTTP integration into a disposable Codex profile."""
     command = _codex_command("app-server", "--listen", "stdio://", executable=executable)
@@ -1041,11 +1042,17 @@ def _probe_codex_mcp_status(
             environment["POWERCONTEXT_CODEX_AUTHORIZATION"] = authorization
         # Never copy executable helpers, hooks, marketplace sources, or other MCP
         # entries from a user's config. Codex reads the projected cache directly.
-        plugin = home / "plugins/cache/powercontext/powercontext/1.0.0"
+        # Keep an unparseable CLI version out of the filesystem path.
+        release = (
+            plugin_version
+            if isinstance(plugin_version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", plugin_version)
+            else "0.0.0"
+        )
+        plugin = home / codex_cache(PLUGIN_NAME) / release
         (plugin / ".codex-plugin").mkdir(parents=True)
         (home / "config.toml").write_text('[plugins."powercontext@powercontext"]\nenabled = true\n', encoding="utf-8")
         manifest = plugin / ".codex-plugin/plugin.json"
-        manifest.write_text('{"name":"powercontext","version":"1.0.0"}', encoding="utf-8")
+        manifest.write_text(json.dumps({"name": PLUGIN_NAME, "version": release}), encoding="utf-8")
         entry: dict[str, Any] = {
             "type": "http",
             "url": mcp_url,
@@ -1823,6 +1830,7 @@ class CodexInstaller:
 
             native_server = _probe_codex_mcp_status(
                 mcp_url=mcp_url,
+                plugin_version=plugin.get("version") if plugin else None,
                 authorization=native_authorization,
                 credential_file=credential_path("codex") if credential_helper else None,
             )

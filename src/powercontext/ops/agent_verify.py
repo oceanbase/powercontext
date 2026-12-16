@@ -91,6 +91,7 @@ def _native(target: Instance) -> tuple[str, int | None]:
         status = _probe_codex_mcp_status(
             executable=str(target.executable),
             mcp_url=endpoint + "/mcp/",
+            plugin_version=target.status["plugin_version"],
             credential_file=credential if target.status["credential_status"] == "configured" else None,
         )
         tools = status.get("tools")

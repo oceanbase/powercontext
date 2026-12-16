@@ -87,38 +87,55 @@ if sys.platform == "win32":
             kernel.CloseHandle(job)
 
 
+def _terminate_group(process: subprocess.Popen[str]) -> None:
+    process.poll()  # Reap an already exited leader before signaling (Darwin).
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+        until = time.monotonic() + 0.5
+        while time.monotonic() < until:
+            process.poll()
+            os.killpg(process.pid, 0)
+            time.sleep(0.01)
+
+
 @contextmanager
 def probe_process(command: list[str], *, env: dict[str, str], cwd: Path) -> Iterator[subprocess.Popen[str]]:
-    process = subprocess.Popen(  # noqa: S603 - fixed native probe, no shell
-        command,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        cwd=cwd,
-        start_new_session=sys.platform != "win32",
-        creationflags=0x08000004 if sys.platform == "win32" else 0,  # CREATE_NO_WINDOW | CREATE_SUSPENDED
-    )
+    # On POSIX the bridge interrupts this worker with SIGINT. Do not
+    # deliver it between fork and installation of the process group guard.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT}) if os.name == "posix" else None
+    try:
+        process = subprocess.Popen(  # noqa: S603 - fixed native probe, no shell
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            cwd=cwd,
+            start_new_session=sys.platform != "win32",
+            creationflags=0x08000004 if sys.platform == "win32" else 0,  # CREATE_NO_WINDOW | CREATE_SUSPENDED
+        )
+    except BaseException:
+        if mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        raise
     try:
         if sys.platform == "win32":
             with _windows_job(process):
                 yield process
         else:
             try:
+                if mask is not None:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
                 yield process
             finally:
                 # Do not return on leader exit. A grandchild can still own a pipe.
-                process.poll()  # Reap an already exited leader before signaling (Darwin).
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
-                    until = time.monotonic() + 0.5
-                    while time.monotonic() < until:
-                        process.poll()
-                        os.killpg(process.pid, 0)
-                        time.sleep(0.01)
-                    os.killpg(process.pid, signal.SIGKILL)
+                try:
+                    _terminate_group(process)
+                finally:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
     finally:
         if process.poll() is None:
             process.kill()

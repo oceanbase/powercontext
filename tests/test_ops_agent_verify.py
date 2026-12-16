@@ -165,3 +165,60 @@ print(json.dumps({{"installed":[{{"name":"powercontext","marketplaceName":"local
             assert result["checks"][-2] == {"id": "native_snapshot", "code": "snapshot_verified", "status": "ok"}
             assert requests == ["/team-a/health/live"]
             assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+
+
+def test_interrupted_verifier_terminates_host_and_ignoring_grandchild(home):
+    import os
+    import signal
+    import subprocess
+    import time
+
+    _codex(home)
+    marker = home / "running"
+    # The grandchild confirms that its SIGTERM handler is installed before the
+    # bridge-style interrupt arrives. Its parent exits on SIGTERM.
+    _write(
+        home / ".local/bin/codex",
+        f"""#!{sys.executable} -S
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-S", "-c", '''
+import os, pathlib, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pathlib.Path({str(marker)!r}).write_text(str(os.getpgrp()))
+time.sleep(30)
+'''])
+time.sleep(30)
+""",
+    )
+    ref = agents.discover(["codex"])["hosts"][0]["instance_ref"]
+    with subprocess.Popen(
+        [sys.executable, "-I", "-B", "-m", "powercontext.ops", "--host-only"],
+        cwd=home,
+        env={"HOME": str(home), "PATH": ""},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        assert process.stdin
+        process.stdin.write(protocol.canonical({**_REQUEST, "instance_ref": ref}) + b"\n")
+        process.stdin.flush()
+        try:
+            deadline = time.monotonic() + 10
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            group = int(marker.read_text())
+            process.send_signal(signal.SIGINT)
+            process.wait(timeout=3)
+            assert process.returncode != 0
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                try:
+                    os.killpg(group, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail("A native process survived cancellation")
+        finally:
+            if process.poll() is None:
+                process.kill()

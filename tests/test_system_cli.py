@@ -429,7 +429,9 @@ def test_codex_diagnostics_probe_without_url_mismatched_stored_authorization(
         assert "POWERCONTEXT_CODEX_AUTHORIZATION" in diagnostics["mcp_tools"].detail
     assert credential.read_bytes() == original_credential
     assert "saved-token" not in json.dumps({key: value.as_json() for key, value in diagnostics.items()})
-    probe.assert_called_once_with(mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization=None)
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, plugin_version=ANY, authorization=None
+    )
 
 
 def test_codex_app_server_probe_clears_process_authorization(monkeypatch) -> None:
@@ -692,7 +694,7 @@ def test_codex_diagnostics_use_matching_windows_user_authorization(tmp_path: Pat
         "desktop_restart": "configured",
     }
     probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="Bearer saved-token"
+        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, plugin_version=ANY, authorization="Bearer saved-token"
     )
 
 
@@ -737,7 +739,10 @@ def test_codex_diagnostics_prefer_process_authorization_over_stale_stored_creden
     assert "setup-managed credential is stale" in diagnostics["authorization"].detail
     assert diagnostics["mcp_tools"].status is DiagnosticStatus.OK
     probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="Bearer replacement-token"
+        mcp_url="http://127.0.0.1:8000/mcp",
+        credential_file=ANY,
+        plugin_version=ANY,
+        authorization="Bearer replacement-token",
     )
     report = json.dumps(diagnostics["authorization"].as_json())
     assert "old-token" not in report
@@ -834,7 +839,10 @@ def test_codex_diagnostics_probe_lowercase_bearer_header_without_rewriting_it(tm
     }
     assert diagnostics["mcp_tools"].status is DiagnosticStatus.OK
     probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="bearer replacement-token"
+        mcp_url="http://127.0.0.1:8000/mcp",
+        credential_file=ANY,
+        plugin_version=ANY,
+        authorization="bearer replacement-token",
     )
 
 
@@ -879,7 +887,10 @@ def test_codex_diagnostics_do_not_replace_process_authorization_with_windows_use
     }
     assert "Windows user authorization differs" in diagnostics["authorization"].detail
     probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="Bearer replacement-token"
+        mcp_url="http://127.0.0.1:8000/mcp",
+        credential_file=ANY,
+        plugin_version=ANY,
+        authorization="Bearer replacement-token",
     )
 
 
@@ -923,7 +934,10 @@ def test_codex_diagnostics_report_matching_desktop_override_separately_from_stal
         "desktop_restart": "matches_current_process",
     }
     probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="Bearer replacement-token"
+        mcp_url="http://127.0.0.1:8000/mcp",
+        credential_file=ANY,
+        plugin_version=ANY,
+        authorization="Bearer replacement-token",
     )
 
 
@@ -969,6 +983,7 @@ def test_codex_diagnostics_probe_the_native_credential_helper_without_injecting_
     probe.assert_called_once_with(
         mcp_url="http://127.0.0.1:8000/mcp",
         credential_file=ANY,
+        plugin_version=ANY,
         authorization="Bearer override-test-token" if process_override else None,
     )
     report = json.dumps({key: value.as_json() for key, value in diagnostics.items()})
