@@ -18,14 +18,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sqlite3
+import sys
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.types import LargeBinary
 
@@ -77,6 +81,95 @@ def _payload_bytes():
     )
 
 
+_SWEEP_LOCK_NAME = "powercontext.prepare-diagnostics.sweep"
+_SWEEP_LOCKS: dict[str, threading.Lock] = {}
+_SWEEP_LOCKS_GUARD = threading.Lock()
+
+
+def _process_sweep_lock(key: str) -> threading.Lock:
+    with _SWEEP_LOCKS_GUARD:
+        return _SWEEP_LOCKS.setdefault(key, threading.Lock())
+
+
+def _acquire_sqlite_file_lock(path: str):
+    handle = open(path, "a+b")  # noqa: SIM115 - held open while the sweep lock is held
+    if handle.seek(0, os.SEEK_END) == 0:
+        handle.write(b"\0")
+        handle.flush()
+    handle.seek(0)
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
+
+
+def _release_sqlite_file_lock(handle) -> None:
+    try:
+        handle.seek(0)
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+@asynccontextmanager
+async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]:
+    """Keep one sweep budget active per database across processes."""
+
+    dialect = database.engine.dialect.name
+    if dialect == "sqlite":
+        raw_path = database.engine.url.database
+        if not raw_path or ":memory:" in raw_path:
+            lock = _process_sweep_lock(f"memory:{id(database)}")
+            await asyncio.to_thread(lock.acquire)
+            try:
+                yield
+            finally:
+                lock.release()
+            return
+        lock_path = str(Path(raw_path).with_name(Path(raw_path).name + ".prepare-diagnostics.lock"))
+        handle = await asyncio.to_thread(_acquire_sqlite_file_lock, lock_path)
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(_release_sqlite_file_lock, handle)
+        return
+    if dialect == "mysql":
+        async with database.engine.connect() as connection:
+            acquired = await connection.execute(
+                text("SELECT GET_LOCK(:name, :timeout)"),
+                {"name": _SWEEP_LOCK_NAME, "timeout": 30},
+            )
+            if acquired.scalar_one() != 1:
+                raise RuntimeError("Could not acquire the prepare diagnostics sweep lock")  # noqa: TRY003
+            try:
+                yield
+            finally:
+                await connection.execute(
+                    text("SELECT RELEASE_LOCK(:name)"),
+                    {"name": _SWEEP_LOCK_NAME},
+                )
+        return
+    # Unknown dialects fall back to process serialization.
+    lock = _process_sweep_lock(f"dialect:{dialect}:{id(database)}")
+    await asyncio.to_thread(lock.acquire)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 class _ScopeStream:
     """One Scope's keyset cursor over (finished_at, record_id)."""
 
@@ -101,6 +194,17 @@ class PrepareDiagnosticsRetention:
         self._chunk_size = chunk_size
 
     async def sweep(
+        self,
+        database: AsyncDatabase,
+        policy: DiagnosticsRetentionPolicy,
+        *,
+        dry_run: bool = False,
+        max_chunks: int | None = None,
+    ) -> DiagnosticsSweep:
+        async with _sweep_serialization(database):
+            return await self._sweep(database, policy, dry_run=dry_run, max_chunks=max_chunks)
+
+    async def _sweep(
         self,
         database: AsyncDatabase,
         policy: DiagnosticsRetentionPolicy,
