@@ -24,6 +24,7 @@ import importlib
 import io
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import sys
@@ -1224,6 +1225,87 @@ def test_resume_finishes_the_service_switch_of_an_apply_killed_after_migrating(w
     assert code == 0, resumed
     assert _registered_core(root) == (NEW, "active")
     assert _maintenance_phase(root) is None
+
+
+def _copy_in_place(path: Path) -> None:
+    """Put an identical copy (a new inode) where ``path`` was."""
+
+    original = path.with_name(f"{path.name}.original")
+    path.rename(original)
+    shutil.copy2(original, path)
+    path.chmod(0o600)
+    assert read_protected_file(path).content == read_protected_file(original).content
+
+
+def test_a_migrated_rollback_without_core_settings_file_is_refused_before_anything_stops(world: World) -> None:
+    root = _real_service(world)
+    _sqlite_migration(world)
+    code, result = _pc("--yes", "--accept-db-migrate")
+    assert code == 0, result
+    env = world.config / "core.env"
+    moved = env.with_name("core.env.moved")
+    env.rename(moved)
+
+    code, refused = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 2, refused
+    assert refused["action"] == "refused"
+    assert str(env) in refused["message"]
+    assert world.installed() == NEW
+    assert world.revision() == 2
+    assert _registered_core(root) == (NEW, "active")
+
+    moved.rename(env)
+    code, rolled = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 0, rolled
+    assert rolled["action"] == "rolled_back"
+    assert _registered_core(root) == (OLD, "active")
+    assert world.installed() == OLD
+    assert world.revision() == 1
+
+
+def test_a_migrated_rollback_refuses_a_copy_of_core_settings_file_before_anything_stops(world: World) -> None:
+    # Core's registration pins the exact file, so db-migrate --manage-service would refuse the copy halfway through.
+    root = _real_service(world)
+    _sqlite_migration(world)
+    code, result = _pc("--yes", "--accept-db-migrate")
+    assert code == 0, result
+    _copy_in_place(world.config / "core.env")
+
+    code, refused = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 2, refused
+    assert refused["action"] == "refused"
+    assert world.installed() == NEW
+    assert world.revision() == 2
+    assert _registered_core(root) == (NEW, "active")
+
+
+def test_an_unmigrated_rollback_only_needs_core_settings_file_to_be_readable(world: World) -> None:
+    publish(world, NEW, migration_from=[])
+    code, result = _pc("--yes")
+    assert code == 0, result
+    env = world.config / "core.env"
+    saved = env.with_name("core.env.saved")
+    env.rename(saved)
+
+    code, refused = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 2, refused
+    assert refused["action"] == "refused"
+    assert world.installed() == NEW
+    assert world.read()["core_running"] is True
+
+    # Without a migration Core is registered afresh, so a readable copy (a new inode) is enough.
+    shutil.copy2(saved, env)
+    env.chmod(0o600)
+    code, rolled = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 0, rolled
+    assert rolled["action"] == "rolled_back"
+    assert world.installed() == OLD
+    assert f"{OLD}:service install --env-file {env}" in world.service_calls()
 
 
 def test_rollback_imports_what_it_needs_before_the_old_package_is_put_back(

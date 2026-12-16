@@ -1759,6 +1759,7 @@ def _rollback_plan(record: UpdateRecord) -> _RollbackPlan:
         items = snapshots.verify(directory)
     except snapshots.SnapshotError as error:
         raise UpdateError(f"{error}; nothing was changed") from error
+    _check_core_env_file(record)
     database = _database_target(record)
     restore = record.database.migration_started and database.local and database.location is not None
     saved_database = saved_state = recovery = None
@@ -1779,6 +1780,33 @@ def _rollback_plan(record: UpdateRecord) -> _RollbackPlan:
                     "recorded checksum; nothing was changed"
                 )
     return _RollbackPlan(restore, database, saved_database, saved_state, recovery)
+
+
+def _check_core_env_file(record: UpdateRecord) -> None:
+    """Refuse a rollback whose Core settings file cannot be used again, before anything is stopped.
+
+    Without a migration, ``service install --env-file`` registers Core afresh, so the file only has to be readable.
+    After one, ``db-migrate --manage-service`` requires the very file Core is registered with (path, inode, mtime):
+    a copy put back in its place is refused as well.
+    """
+
+    if not record.core_registered or not record.core_env_file:
+        return
+    path = Path(record.core_env_file)
+    try:
+        identity = read_protected_file(path).identity
+        if record.database.migration_started:
+            core = up_module.core_control().inspect()
+            usable = core.definition is not None and core.definition.env_file == identity
+        else:
+            usable = True
+    except (OSError, ProtectedEnvironmentFileError, up_module.UpError):
+        usable = False
+    if not usable:
+        raise UpdateError(
+            f"Core's settings file {path} is missing or is not the file Core is registered with; "
+            "move the original file back and run this again; nothing was changed"
+        )
 
 
 def _confirm_rollback(record: UpdateRecord, plan: _RollbackPlan, options: Options) -> None:
