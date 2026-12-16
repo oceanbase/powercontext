@@ -24,6 +24,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -202,7 +203,7 @@ async def check(
     return decision
 
 
-async def call(
+async def _call(
     arm: str,
     core: httpx.AsyncClient,
     gateway: httpx.AsyncClient,
@@ -265,7 +266,26 @@ async def call(
     )
 
 
-async def verify_strict_rejections(  # noqa: C901 - one two-phase invariant.
+async def call(
+    arm: str,
+    core: httpx.AsyncClient,
+    gateway: httpx.AsyncClient,
+    upstream: httpx.AsyncClient,
+    scope: str,
+    client_body: bytes,
+    rendered_body: bytes | None,
+    response: bytes,
+    timeout_seconds: float = 30,
+) -> tuple[int, float | None, float | None, float | None, float | None]:
+    """Apply one end-to-end deadline to admission, provider I/O and release."""
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            return await _call(arm, core, gateway, upstream, scope, client_body, rendered_body, response)
+    except TimeoutError as error:
+        raise BenchmarkError("sample exceeded its end-to-end deadline", outcome="timeout") from error
+
+
+async def verify_strict_rejections(
     core: httpx.AsyncClient,
     gateway: httpx.AsyncClient,
     upstream: httpx.AsyncClient,
@@ -279,19 +299,15 @@ async def verify_strict_rejections(  # noqa: C901 - one two-phase invariant.
         raise BenchmarkError("negative test cannot inject a synthetic forbidden value")
     blocked_request = request.replace(b"x" * len(forbidden), forbidden, 1)
     blocked_rendered = rendered.replace(b"x" * len(forbidden), forbidden, 1)
-    before = provider_probe.received_count
-    try:
-        await check(core, scope, "before_send", blocked_rendered)
-    except BenchmarkError as error:
-        if error.outcome != "before_send_block":
-            raise
-    else:
-        raise BenchmarkError("direct before_send approved forbidden input")
+    before_input_probe = provider_probe.received_count
+    await verify_direct_input_rejection(
+        core, gateway, upstream, provider_probe, scope, blocked_request, blocked_rendered, response_body(len(request))
+    )
     result = await gateway.post(
         "/gateway/v1/chat/completions", content=blocked_request, headers={"content-type": "application/json"}
     )
     require_body_free_block(result)
-    if provider_probe.received_count != before:
+    if provider_probe.received_count != before_input_probe:
         raise BenchmarkError("Gateway input rejection did not guarantee zero upstream bytes")
 
     original = response_body(len(request))
@@ -318,6 +334,29 @@ async def verify_strict_rejections(  # noqa: C901 - one two-phase invariant.
     finally:
         provider_probe.configure_response(original)
     return {"before_send_zero_send": True, "before_release_zero_content": True}
+
+
+async def verify_direct_input_rejection(
+    core: httpx.AsyncClient,
+    gateway: httpx.AsyncClient,
+    upstream: httpx.AsyncClient,
+    provider_probe: Any,
+    scope: str,
+    blocked_request: bytes,
+    blocked_rendered: bytes,
+    response: bytes,
+) -> None:
+    """Exercise direct admission through the same request path as timed samples."""
+    before = provider_probe.received_count
+    try:
+        await call("direct", core, gateway, upstream, scope, blocked_request, blocked_rendered, response)
+    except BenchmarkError as error:
+        if error.outcome != "before_send_block":
+            raise
+    else:
+        raise BenchmarkError("direct before_send approved forbidden input")
+    if provider_probe.received_count != before:
+        raise BenchmarkError("direct input rejection did not guarantee zero upstream bytes")
 
 
 def require_body_free_block(response: httpx.Response) -> None:
@@ -360,6 +399,7 @@ async def batch(
     rendered: bytes,
     response: bytes,
     processes: tuple[psutil.Process, ...],
+    timeout_seconds: float = 30,
 ) -> tuple[list[Sample], float, dict[str, float | int | None]]:
     samples: list[Sample] = []
     next_attempt = 0
@@ -378,9 +418,9 @@ async def batch(
             first_byte = first_release = full = upstream_first_byte = None
             try:
                 _, first_byte, first_release, full, upstream_first_byte = await call(
-                    arm, core, gateway, upstream, scope, request, rendered, response
+                    arm, core, gateway, upstream, scope, request, rendered, response, timeout_seconds
                 )
-            except httpx.TimeoutException:
+            except (httpx.TimeoutException, TimeoutError):
                 status = "timeout"
             except httpx.HTTPStatusError as error:
                 status = f"http_{error.response.status_code}"
@@ -526,6 +566,56 @@ def acceptance_status(coverage: str, budget_pass: bool | None) -> str:
     return "complete" if budget_pass else "failed"
 
 
+def asyncio_debug_settings() -> dict[str, bool]:
+    """Record and require matching debug mode for the runner and inherited Core process."""
+    benchmark_debug = asyncio.get_running_loop().get_debug()
+    core_debug = os.environ.get("PYTHONASYNCIODEBUG") == "1"
+    if benchmark_debug != core_debug:
+        raise BenchmarkError("benchmark and Core asyncio debug modes differ")
+    return {"benchmark": benchmark_debug, "core": core_debug}
+
+
+async def run_evaluation(args: argparse.Namespace, output: Path) -> dict[str, Any]:
+    """Cancel cleanly on SIGTERM so fixture context managers reap their servers."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    if task is None:
+        raise RuntimeError("benchmark task is missing")
+    installed = False
+    previous_handler: Any = None
+    terminating = False
+
+    def request_shutdown() -> None:
+        nonlocal terminating
+        if not terminating:
+            terminating = True
+            task.cancel()
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, request_shutdown)
+        installed = True
+    except (NotImplementedError, RuntimeError):
+        try:
+            previous_handler = signal.getsignal(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(request_shutdown))
+            installed = True
+        except (OSError, RuntimeError, ValueError):
+            pass
+    # Normalize asyncio diagnostics for both this event loop and the fixture's
+    # inherited Core environment so measurements always compare like with like.
+    os.environ["PYTHONASYNCIODEBUG"] = "0"
+    loop.set_debug(False)
+    try:
+        return await evaluate(args, output)
+    finally:
+        if installed:
+            try:
+                loop.remove_signal_handler(signal.SIGTERM)
+            except (NotImplementedError, RuntimeError):
+                if previous_handler is not None:
+                    signal.signal(signal.SIGTERM, previous_handler)
+
+
 async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
     source = args.core_source.resolve()
     fixture_class = load_fixture_class()
@@ -560,6 +650,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             "deployment": "loopback TCP",
             "fixture": "shared_2466_gateway_process_fixture",
             "target_binding": "required",
+            "asyncio_debug": asyncio_debug_settings(),
             "protection": "enforcing",
             "enhancement": "off",
             "usage": "unknown",
@@ -669,6 +760,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                                 rendered,
                                 response,
                                 monitored,
+                                args.timeout,
                             )
                             samples, seconds, resources = await batch(
                                 arm,
@@ -685,6 +777,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                                 rendered,
                                 response,
                                 monitored,
+                                args.timeout,
                             )
                             with (output / "samples.jsonl").open("a", encoding="utf-8") as sample_file:
                                 for sample in (*warm, *samples):
@@ -782,7 +875,9 @@ def main() -> None:
         parser.error("each workload size may be selected only once")
     args.output.mkdir(parents=True, exist_ok=False)
     try:
-        results = asyncio.run(evaluate(args, args.output))
+        results = asyncio.run(run_evaluation(args, args.output))
+    except asyncio.CancelledError:
+        raise SystemExit(128 + signal.SIGTERM) from None
     except Exception as error:
         (args.output / "failure.json").write_text(
             json.dumps(

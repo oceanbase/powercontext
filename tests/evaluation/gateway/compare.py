@@ -89,6 +89,14 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
             raise ValueError("missing shared fixture provenance")  # noqa: TRY003
         if environment.get("target_binding") != "required":
             raise ValueError("benchmark must use required Core target binding")  # noqa: TRY003
+        debug_mode = environment.get("asyncio_debug")
+        if (
+            not isinstance(debug_mode, dict)
+            or type(debug_mode.get("benchmark")) is not bool
+            or type(debug_mode.get("core")) is not bool
+            or debug_mode["benchmark"] != debug_mode["core"]
+        ):
+            raise ValueError("missing or inconsistent benchmark/Core asyncio debug modes")  # noqa: TRY003
     for field in (
         "platform",
         "logical_cpus",
@@ -106,6 +114,7 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
         "process_fixture_sha256",
         "fixture",
         "target_binding",
+        "asyncio_debug",
     ):
         if before["environment"].get(field) != after["environment"].get(field):
             raise ValueError(f"different measurement environment: {field}")  # noqa: TRY003

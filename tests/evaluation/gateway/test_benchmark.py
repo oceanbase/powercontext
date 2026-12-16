@@ -24,6 +24,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
@@ -121,6 +122,31 @@ def test_formal_budget_failure_is_reported_as_failure(coverage: str, budget: boo
     assert benchmark.acceptance_status(coverage, budget) == expected
 
 
+def test_asyncio_debug_mode_must_match_for_benchmark_and_core(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONASYNCIODEBUG", "1")
+
+    async def exercise() -> dict[str, bool]:
+        asyncio.get_running_loop().set_debug(True)
+        return benchmark.asyncio_debug_settings()
+
+    assert asyncio.run(exercise()) == {"benchmark": True, "core": True}
+    monkeypatch.setenv("PYTHONASYNCIODEBUG", "0")
+
+    async def normalized_zero() -> dict[str, bool]:
+        asyncio.get_running_loop().set_debug(False)
+        return benchmark.asyncio_debug_settings()
+
+    assert asyncio.run(normalized_zero()) == {"benchmark": False, "core": False}
+    monkeypatch.setenv("PYTHONASYNCIODEBUG", "1")
+
+    async def mismatch() -> None:
+        asyncio.get_running_loop().set_debug(False)
+        with pytest.raises(BenchmarkError, match="debug modes differ"):
+            benchmark.asyncio_debug_settings()
+
+    asyncio.run(mismatch())
+
+
 @pytest.mark.parametrize("phase", ["before_send", "before_release"])
 @pytest.mark.parametrize(
     "invalid",
@@ -191,6 +217,163 @@ def test_direct_arm_never_sends_to_a_target_core_did_not_approve() -> None:
     asyncio.run(exercise())
     assert checked == ["true"]
     assert sent == []
+
+
+def test_forbidden_input_probe_runs_the_direct_admission_path() -> None:
+    provider_requests: list[httpx.Request] = []
+    core_requests: list[dict[str, Any]] = []
+
+    def core_response(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        core_requests.append(body)
+        return httpx.Response(200, json={"decision": "block", "reason_codes": ["forbidden_content"]})
+
+    def provider_response(request: httpx.Request) -> httpx.Response:
+        provider_requests.append(request)
+        return httpx.Response(200, content=b"{}")
+
+    async def exercise() -> None:
+        async with (
+            httpx.AsyncClient(base_url="http://core.test", transport=httpx.MockTransport(core_response)) as core,
+            httpx.AsyncClient() as gateway,
+            httpx.AsyncClient(
+                base_url="http://provider.test", transport=httpx.MockTransport(provider_response)
+            ) as upstream,
+        ):
+            probe = type("Probe", (), {"received_count": 0})()
+            await benchmark.verify_direct_input_rejection(
+                core,
+                gateway,
+                upstream,
+                probe,
+                "scope",
+                b'{"content":"synthetic-forbidden-value"}',
+                b'{"content":"synthetic-forbidden-value"}',
+                b"{}",
+            )
+
+    asyncio.run(exercise())
+    assert len(core_requests) == 1
+    assert "synthetic-forbidden-value" in core_requests[0]["payload"]["body"]
+    assert provider_requests == []
+
+
+@pytest.mark.parametrize("arm", ["direct", "gateway"])
+def test_sample_deadline_covers_the_complete_arm(arm: str) -> None:
+    async def delayed(_: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        return httpx.Response(200, content=b"{}")
+
+    async def exercise() -> None:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(delayed)) as client,
+            httpx.AsyncClient(base_url="http://provider.test", transport=httpx.MockTransport(delayed)) as upstream,
+        ):
+            with pytest.raises(BenchmarkError) as error:
+                await benchmark.call(arm, client, client, upstream, "scope", b"{}", b"{}", b"{}", 0.005)
+            assert error.value.outcome == "timeout"
+
+    asyncio.run(exercise())
+
+
+def test_sample_deadline_is_shared_across_all_stages(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def staged(*args: Any, **kwargs: Any) -> tuple[int, None, None, None, None]:
+        for _ in range(3):
+            await asyncio.sleep(0.02)
+        return 200, None, None, None, None
+
+    async def exercise() -> None:
+        monkeypatch.setattr(benchmark, "_call", staged)
+        async with (
+            httpx.AsyncClient() as client,
+            httpx.AsyncClient() as upstream,
+        ):
+            with pytest.raises(BenchmarkError, match="end-to-end deadline"):
+                await benchmark.call("direct", client, client, upstream, "scope", b"{}", b"{}", b"{}", 0.04)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGTERM process lifecycle regression requires POSIX")
+def test_sigterm_reaps_real_benchmark_fixture(tmp_path: Path) -> None:
+    binary = os.environ.get("PC_GATEWAY_BINARY")
+    if not binary:
+        pytest.skip("Set PC_GATEWAY_BINARY to exercise real Core/Gateway SIGTERM cleanup")
+    output = tmp_path / "sigterm"
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("benchmark.py")),
+            "--gateway-binary",
+            binary,
+            "--output",
+            str(output),
+            "--samples",
+            "1000",
+            "--warmup",
+            "200",
+            "--rounds",
+            "3",
+            "--sizes",
+            "S",
+        ],
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        fixture_log = output / "fixture-S" / "core.log"
+        while time.monotonic() < deadline and not fixture_log.exists():
+            if process.poll() is not None:
+                break
+            time.sleep(0.01)
+        assert fixture_log.exists(), "real Core fixture did not start"
+        descendants = psutil.Process(process.pid).children(recursive=True)
+        process.send_signal(signal.SIGTERM)
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=10) == 143
+        assert not (output / "fixture-S" / "core-workspace").exists()
+        for child in descendants:
+            assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+    finally:
+        if process.poll() is None:
+            stop_smoke_process_tree(process)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGTERM process lifecycle regression requires POSIX")
+def test_sigterm_cancels_cli_evaluation_for_fixture_teardown(tmp_path: Path) -> None:
+    marker = tmp_path / "teardown-ran"
+    started = tmp_path / "started"
+    code = f"""
+import asyncio, sys
+from pathlib import Path
+from tests.evaluation.gateway import benchmark
+marker = Path({str(marker)!r})
+started = Path({str(started)!r})
+async def evaluate(*args):
+    started.write_text('started')
+    try:
+        await asyncio.sleep(60)
+    finally:
+        marker.write_text('done')
+benchmark.evaluate = evaluate
+sys.argv = ['benchmark', '--gateway-binary', sys.executable, '--output', str(marker.parent / 'out')]
+benchmark.main()
+"""
+    process = subprocess.Popen([sys.executable, "-c", code, str(marker)])
+    try:
+        import time
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not started.exists():
+            if process.poll() is not None:
+                break
+            time.sleep(0.01)
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=5) == 143
+        assert marker.read_text() == "done"
+    finally:
+        if process.poll() is None:
+            process.kill()
 
 
 def test_denial_probe_requires_the_body_free_forbidden_content_envelope() -> None:
@@ -519,6 +702,7 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
             "provider_delay_ms": 20,
             "fixture": "shared_2466_gateway_process_fixture",
             "target_binding": "required",
+            "asyncio_debug": {"benchmark": False, "core": False},
             "runner_sha256": "runner-hash",
             "fixture_contract_sha256": "fixture-contract-hash",
             "process_fixture_sha256": "process-fixture-hash",
@@ -634,6 +818,18 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert failure.returncode != 0
     assert "must use required Core target binding" in failure.stderr
+    after.write_text(json.dumps(candidate), encoding="utf-8")
+    mismatched_debug_mode = copy.deepcopy(candidate)
+    mismatched_debug_mode["environment"]["asyncio_debug"] = {"benchmark": True, "core": True}
+    after.write_text(json.dumps(mismatched_debug_mode), encoding="utf-8")
+    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "different measurement environment: asyncio_debug" in failure.stderr
+    mismatched_debug_mode["environment"]["asyncio_debug"] = {"benchmark": True, "core": False}
+    after.write_text(json.dumps(mismatched_debug_mode), encoding="utf-8")
+    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "inconsistent benchmark/Core asyncio debug modes" in failure.stderr
     after.write_text(json.dumps(candidate), encoding="utf-8")
     template["g8a_acceptance"] = "complete"
     candidate["g8a_acceptance"] = "failed"
