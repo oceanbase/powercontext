@@ -137,6 +137,10 @@ class Ops:
         request_id = None
         try:
             request = protocol.request(value)
+            if request["protocol_version"] == protocol.AGENT_PROTOCOL_VERSION:
+                from powercontext.ops import agents
+
+                return agents.handle(request)
             request_id = request["request_id"]
             send = lambda message: emit(self._message(request_id, **message)) if emit else None
             result = self._dispatch(request, send)

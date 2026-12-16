@@ -1,0 +1,372 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Observe the public discovery process with no catalog, target, host session or Server."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from powercontext.ops import agents, protocol
+from powercontext.paths import powercontext_data_dir
+
+_REQUEST = {"protocol_version": 2, "action": "agent_discover", "request_id": "req-01"}
+_ENDPOINT = "https://service.example/Team-a"
+_INTEGRATIONS = Path(__file__).resolve().parents[1] / "integrations"
+
+
+def _write(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+
+def _launch(home: Path, request: bytes = protocol.canonical(_REQUEST), /, *args: str, **env: str) -> dict[str, Any]:
+    process = subprocess.run(
+        [sys.executable, "-B", "-m", "powercontext.ops", *(args or ("--host-only",))],
+        cwd=home,
+        env={"HOME": str(home), "PATH": "", **env},
+        input=request + b"\n",
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert not process.stderr
+    assert process.stdout.count(b"\n") == 1
+    assert b"secret" not in process.stdout and os.fsencode(home) not in process.stdout
+    result = json.loads(process.stdout)
+    assert process.returncode == (0 if result["outcome"] == "succeeded" else 1)
+    return result
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    if not agents._supported():
+        pytest.skip("Requires POSIX Agent discovery")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key in (
+        "POWERCONTEXT_HOME",
+        "XDG_DATA_HOME",
+        "MINIMAX_DATA_DIR",
+        "MAVIS_DATA_DIR",
+        "MAVIS_PROFILE",
+        "CODEX_HOME",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    for binary in ("codex", "mcode"):
+        path = tmp_path / ".local/bin" / binary
+        _write(path, '#!/bin/sh\necho executed > "$HOME/unexpected"\n')
+        path.chmod(0o700)
+    return tmp_path
+
+
+def _codex(home: Path, *, enabled: bool = True) -> Path:
+    root = home / ".codex"
+    _write(root / "config.toml", f'[plugins."powercontext@powercontext"]\nenabled = {str(enabled).lower()}')
+    plugin = root / "plugins/cache/powercontext/powercontext/1.0.9"
+    _write(
+        plugin / ".codex-plugin/plugin.json", {"name": "powercontext", "version": "1.0.9", "mcpServers": "./.mcp.json"}
+    )
+    _write(
+        plugin / ".mcp.json",
+        {"mcpServers": {"powercontext": {"type": "http", "url": "https://SERVICE.example:443/Team-a/mcp/"}}},
+    )
+    _write(
+        plugin / "hooks/hooks.json",
+        {"hooks": {event: [{}] for event in ("SessionStart", "PreToolUse", "UserPromptSubmit")}},
+    )
+    return root
+
+
+def _minimax(home: Path) -> Path:
+    root = home / ".minimax"
+    plugin = root / "plugins/powercontext"
+    entry = {"type": "streamable-http", "url": _ENDPOINT + "/mcp"}
+    _write(root / "mcp.json", {"mcpServers": {"powercontext": entry}})
+    manifest = ".minimax-plugin/plugin.json"
+    bundle = "powercontext.mcp.json"
+    _write(plugin / manifest, {"schemaVersion": 1, "version": "0.2.0", "name": "powercontext", "mcpServers": [bundle]})
+    _write(plugin / bundle, {"schemaVersion": 1, "mcpServers": {"powercontext": entry}})
+    name = hashlib.sha256(os.fsencode(root)).hexdigest() + ".json"
+    files = {key: hashlib.sha256((plugin / key).read_bytes()).hexdigest() for key in (bundle, manifest)}
+    _write(
+        powercontext_data_dir() / "installations/minimax" / name, {"version": 1, "data_dir": str(root), "files": files}
+    )
+    return root
+
+
+def test_host_only_process_with_large_minimax_wal_is_offline_and_read_only(home: Path) -> None:
+    _codex(home)
+    root = _minimax(home)
+    database = root / "v2/sqlite/runtime-state.sqlite"
+    _write(database, "x" * 1_294_336)
+    _write(database.with_name(database.name + "-wal"), "x" * 4_128_272)
+    # Refuse process, network and write attempts in the actual helper, including
+    # writes outside HOME. Retain evidence even if discovery catches the exception.
+    _write(
+        home / "sitecustomize.py",
+        """
+import sys, os
+def audit(event, args):
+    if event in ("subprocess.Popen", "os.system", "os.posix_spawn", "os.mkdir", "os.remove", "os.rename") or event.startswith("socket.") or (
+        event == "open" and args[2] & (os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_RDWR)
+    ):
+        os._exit(42)
+sys.addaudithook(audit)
+""",
+    )
+    before = {file: file.stat().st_mtime_ns for file in home.rglob("*")}
+    reply = _launch(home, PYTHONPATH=str(home))
+    assert reply["protocol_version"] == 2 and reply["schema_version"] == 1
+    assert reply["request_id"] == "req-01" and reply["other_configurations"] == []
+    codex, minimax = reply["hosts"]
+    for status in (codex, minimax):
+        assert status["install_state"] == "installed"
+        assert status["integration_status"] == "configured"
+        assert status["configured_endpoint"] == _ENDPOINT
+        assert status["binding_scope_kind"] == "workspace_dynamic" and status["configured_scope_id"] is None
+        assert status["supported_actions"] == ["verify"]
+        assert len(status["instance_ref"]) == 64
+        assert agents.revalidate_instance(status["host_id"], status["instance_ref"]).root == home / (
+            "." + status["host_id"]
+        )
+    assert codex["plugin_version"] == "1.0.9" and codex["update_available"]
+    assert codex["plugin_enabled"] is True and codex["capture_prompts"]
+    assert minimax["plugin_version"] == "0.2.0" and not minimax["update_available"]
+    assert minimax["plugin_enabled"] is None and minimax["capture_prompts"] is False
+    assert before == {file: file.stat().st_mtime_ns for file in home.rglob("*")}
+
+
+def test_missing_default_and_standard_mcp_do_not_establish_plugin_ownership(home: Path) -> None:
+    before = _launch(home, protocol.canonical(_REQUEST), "--catalog-file", "missing.json")
+    assert all(
+        h["install_state"] == "installed" and h["integration_status"] == "not_installed" for h in before["hosts"]
+    )
+    assert all(h["instance_ref"] is None and not h["supported_actions"] for h in before["hosts"])
+    _write(home / ".codex/config.toml", f'[mcp_servers.powercontext]\nurl = "{_ENDPOINT}/mcp/"')
+    _write(
+        home / ".minimax/mcp.json",
+        {"mcpServers": {"powercontext": {"type": "streamable-http", "url": _ENDPOINT + "/mcp"}}},
+    )
+    for status in _launch(home)["hosts"]:
+        assert status["configured_endpoint"] == _ENDPOINT
+        assert status["diagnostic_code"] == "mcp_only"
+        assert status["plugin_enabled"] is status["plugin_version"] is status["instance_ref"] is None
+        assert status["supported_actions"] == []
+
+
+def test_records_and_overrides_only_give_redacted_notices(home: Path) -> None:
+    alternate = home / "secret-other"
+    _codex(alternate)
+    _minimax(alternate)
+    _write(
+        home / ".config/powercontext/clients.json",
+        {
+            "version": 1,
+            "hosts": {
+                "minimax": {"minimax_data_dir": str(alternate / ".minimax"), "server_url": "https://secret.example"}
+            },
+        },
+    )
+    env = {"CODEX_HOME": str(alternate / ".codex"), "MAVIS_DATA_DIR": str(alternate / ".minimax")}
+    reply = _launch(home, **env)
+    assert all(h["configured_endpoint"] is None and not h["supported_actions"] for h in reply["hosts"])
+    assert {n["source"] for n in reply["other_configurations"]} == {
+        "installation_record",
+        "connection_record",
+        "known_override",
+    }
+    assert all(n["location_hint"] is None for n in reply["other_configurations"])
+    _minimax(home)
+    other = _launch(home, **env)["hosts"][1]
+    assert other["configured_endpoint"] == _ENDPOINT
+    assert other["diagnostic_code"] == "target_conflict" and other["instance_ref"] is None
+
+
+@pytest.mark.parametrize("broken", ["duplicate", "symlink", "fifo", "oversize", "unsafe_url", "include"])
+def test_bad_host_isolated(home: Path, broken: str) -> None:
+    _codex(home)
+    path = home / ".minimax/mcp.json"
+    path.parent.mkdir()
+    if broken == "duplicate":
+        _write(path, '{"mcpServers": {}, "mcpServers": {}}')
+    elif broken == "symlink":
+        path.symlink_to(home / "secret-other")
+    elif broken == "fifo":
+        os.mkfifo(path)
+    elif broken == "oversize":
+        _write(path, "{}" + " " * 2**21)
+    elif broken == "include":
+        _write(path, {"$include": "secret-other"})
+    else:
+        _write(
+            path, {"mcpServers": {"powercontext": {"type": "streamable-http", "url": "https://secret@example.com/mcp"}}}
+        )
+    codex, minimax = _launch(home)["hosts"]
+    assert codex["integration_status"] == "configured"
+    assert minimax["integration_status"] == minimax["diagnostic_code"] == "unreadable_config"
+    assert minimax["instance_ref"] is None and minimax["supported_actions"] == []
+
+
+def test_revalidate_rejects_replaced_root_and_ambiguous_cache(home: Path) -> None:
+    root = _codex(home, enabled=False)
+    original = agents.discover(["codex"])["hosts"][0]
+    assert original["plugin_enabled"] is False and original["integration_status"] == "disabled"
+    old = root.rename(home / "old")
+    shutil.copytree(old, root)
+    with pytest.raises(protocol.OpsError, match="instance_changed"):
+        agents.revalidate_instance("codex", original["instance_ref"])
+    current = agents.discover(["codex"])["hosts"][0]
+    assert current["instance_ref"] and current["instance_ref"] != original["instance_ref"]
+    (root / "plugins/cache/powercontext/powercontext/0.9.0").mkdir()
+    with pytest.raises(protocol.OpsError, match="instance_changed"):
+        agents.revalidate_instance("codex", current["instance_ref"])
+
+
+def test_disabled_minimax_plugin_does_not_disable_independent_private_mcp(home: Path) -> None:
+    if not hasattr(sqlite3.Connection, "deserialize"):
+        pytest.skip("SQLite deserialization unavailable")
+    root = _minimax(home)
+    db = root / "v2/sqlite/runtime-state.sqlite"
+    db.parent.mkdir(parents=True)
+    connection = sqlite3.connect(db)
+    try:
+        connection.execute("CREATE TABLE local_runtime_plugin_local_disabled (canonical_root TEXT)")
+        connection.execute(
+            "INSERT INTO local_runtime_plugin_local_disabled VALUES (?)", (str(root / "plugins/powercontext"),)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    status = agents.discover(["minimax"])["hosts"][0]
+    assert status["integration_status"] == "configured" and status["plugin_enabled"] is False
+    (root / "mcp.json").unlink()
+    assert agents.discover(["minimax"])["hosts"][0]["integration_status"] == "disabled"
+
+
+@pytest.mark.parametrize("expected", ["configured", "invalid", "url_mismatch", "unsafe_permissions"])
+def test_redacted_credential_status(home: Path, expected: str) -> None:
+    path = _codex(home) / "powercontext/credentials.json"
+    data = {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT}
+    if expected == "url_mismatch":
+        data["server_url"] = _ENDPOINT + "-other"
+    if expected == "invalid":
+        del data["authorization"]
+    _write(path, data)
+    path.chmod(0o644 if expected == "unsafe_permissions" else 0o600)
+    status = _launch(home)["hosts"][0]
+    assert status["credential_status"] == expected
+    assert status["integration_status"] == ("configured" if expected == "configured" else "needs_repair")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"hosts": ["other"]},
+        {"hosts": ["codex", "codex"]},
+        {"hosts": None},
+        {"refresh_host_versions": 1},
+        {"root": "secret"},
+        {"action": "inspect"},
+        {"protocol_version": 1},
+    ],
+)
+def test_strict_protocol(home: Path, fields: dict[str, Any]) -> None:
+    reply = _launch(home, protocol.canonical(_REQUEST | fields))
+    assert reply["outcome"] == "rejected"
+    assert reply["error"]["code"] in {"unsupported_action", "invalid_request"}
+
+
+def test_malformed_wire_and_no_v1_server_binding(home: Path) -> None:
+    for data in (b'{"protocol_version":2,"action":"agent_discover","hosts":[],"hosts":[]}', b"\xff", b"x" * 65537):
+        assert _launch(home, data)["outcome"] == "rejected"
+    result = _launch(home, protocol.canonical(_REQUEST | {"protocol_version": 1, "action": "inspect"}))
+    assert result["protocol_version"] == 1 and result["error"]["code"] == "invalid_target_binding"
+
+
+def test_unqualified_platform_and_release_pins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agents, "_supported", lambda: False)
+    assert agents.discover()["hosts"] == []
+    capabilities = tomllib.loads((_INTEGRATIONS / "capabilities.toml").read_text(encoding="utf-8"))["integrations"]
+    for status in agents.discover(["codex", "minimax"])["hosts"]:
+        assert status["integration_status"] == status["install_state"] == "unsupported_on_platform"
+        assert status["instance_ref"] is None and not status["supported_actions"]
+        host = status["host_id"]
+        assert status["declared_availability"] == next(
+            item["availability"] for item in capabilities if item["id"] == host
+        )
+        manifest = _INTEGRATIONS / host / "plugins/powercontext" / f".{host}-plugin/plugin.json"
+        assert status["bundled_plugin_version"] == json.loads(manifest.read_text(encoding="utf-8"))["version"]
+
+
+def test_external_plugin_stale_record_and_missing_launcher(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _minimax(home)
+    monkeypatch.setattr(agents.agent_hosts, "executable", lambda *_: None)
+    current = agents.discover(["minimax"])["hosts"][0]
+    assert current["install_state"] == "config_only_cli_not_found"
+    assert current["configured_endpoint"] == _ENDPOINT and current["supported_actions"] == []
+    plugin = root / "plugins/powercontext"
+    manifest = plugin / ".minimax-plugin/plugin.json"
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    external = agents.discover(["minimax"])["hosts"][0]
+    assert external["diagnostic_code"] == "external_ownership" and external["instance_ref"] is None
+    shutil.rmtree(plugin)
+    (root / "mcp.json").unlink()
+    stale = agents.discover(["minimax"])["hosts"][0]
+    assert stale["diagnostic_code"] == "plugin_damaged" and not stale["supported_actions"]
+
+
+def test_static_npm_version_for_one_requested_host(home: Path) -> None:
+    binary = home / ".local/bin/mcode"
+    package = home / ".local/lib/node_modules/@minimax-ai/code"
+    _write(package / "package.json", {"name": "@minimax-ai/code", "version": "0.8.8"})
+    target = binary.rename(package / "mcode")
+    binary.symlink_to(target)
+    selected = _launch(home, protocol.canonical(_REQUEST | {"hosts": ["minimax"], "refresh_host_versions": True}))
+    assert len(selected["hosts"]) == 1 and selected["hosts"][0]["host_version"] == "0.8.8"
+    assert not (home / "unexpected").exists()
+
+
+def test_symlinked_root_is_never_a_second_managed_configuration(home: Path) -> None:
+    root = _codex(home)
+    (home / ".minimax").symlink_to(root)
+    codex, minimax = agents.discover()["hosts"]
+    assert codex["instance_ref"] and minimax["instance_ref"] is None
+    assert minimax["integration_status"] == "unreadable_config" and not minimax["supported_actions"]
+
+
+def test_remote_http_consent_cannot_move_between_prefixes(home: Path) -> None:
+    _write(home / ".codex/config.toml", '[mcp_servers.powercontext]\nurl = "http://service.example/Team-a/mcp/"')
+    saved = home / ".config/powercontext/clients.json"
+    for prefix in ["Team-b", "Team-a"]:
+        _write(
+            saved,
+            {
+                "version": 1,
+                "hosts": {"codex": {"server_url": f"http://service.example/{prefix}", "allow_insecure_http": True}},
+            },
+        )
+        status = agents.discover(["codex"])["hosts"][0]
+        assert status["allow_insecure_http"] == (prefix == "Team-a")
+        assert status["configured_endpoint"] == ("http://service.example/Team-a" if prefix == "Team-a" else None)

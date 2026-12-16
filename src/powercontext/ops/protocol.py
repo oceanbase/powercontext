@@ -22,6 +22,8 @@ import re
 from typing import Any, cast
 
 PROTOCOL_VERSION = 1
+AGENT_PROTOCOL_VERSION = 2
+AGENT_HOSTS = ("codex", "minimax")
 MAX_MESSAGE_BYTES = 64 * 1024
 OPERATIONS = {"register", "start", "stop", "restart", "remove_registration", "config_apply", "install", "repair"}
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}\Z")
@@ -108,12 +110,39 @@ def object_fields(value: object, fields: set[str]) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
+def _agent_request(value: dict[str, Any]) -> dict[str, Any]:
+    if value.get("action") != "agent_discover":
+        raise OpsError("unsupported_action")
+    allowed = {"protocol_version", "request_id", "action", "hosts", "refresh_host_versions"}
+    identifier(value.get("request_id"))
+    if not value.keys() <= allowed or type(value.get("refresh_host_versions", False)) is not bool:
+        raise OpsError("invalid_request")
+    if "hosts" in value:
+        hosts = value["hosts"]
+        if (
+            not isinstance(hosts, list)
+            or any(host not in AGENT_HOSTS for host in hosts)
+            or len(set(hosts)) != len(hosts)
+        ):
+            raise OpsError("invalid_request")
+    if len(canonical(value)) > MAX_MESSAGE_BYTES:
+        raise OpsError("request_too_large")
+    return value
+
+
 def request(value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise OpsError("invalid_request")
     value = cast(dict[str, Any], value)
-    if type(value.get("protocol_version")) is not int or value.get("protocol_version") != PROTOCOL_VERSION:
+    version = value.get("protocol_version")
+    if type(version) is int and version == AGENT_PROTOCOL_VERSION:
+        return _agent_request(value)
+    if type(version) is not int or version != PROTOCOL_VERSION:
         raise OpsError("unsupported_protocol")
+    return _server_request(value)
+
+
+def _server_request(value: dict[str, Any]) -> dict[str, Any]:
     action = value.get("action")
     if not isinstance(action, str) or action not in _REQUEST_FIELDS:
         raise OpsError("unsupported_action")
