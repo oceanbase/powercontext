@@ -63,3 +63,21 @@ class ScopeBindingNotFoundError(ScopeError, LookupError):
 
     def __init__(self) -> None:
         super().__init__("no Scope binding is available")
+
+
+class MemoryPromotionError(ScopeError):
+    """Base failure for memory promotion between Scopes."""
+
+
+class MemoryEntryNotFoundError(MemoryPromotionError, LookupError):
+    def __init__(self, entry_id: str, scope_id: str) -> None:
+        self.entry_id = entry_id
+        self.scope_id = scope_id
+        super().__init__(f"memory entry {entry_id} not found in scope {scope_id}")
+
+
+class MemoryPromotionConflictError(MemoryPromotionError, RuntimeError):
+    def __init__(self, entry_id: str, reason: str) -> None:
+        self.entry_id = entry_id
+        self.reason = reason
+        super().__init__(f"memory entry {entry_id} cannot be promoted: {reason}")

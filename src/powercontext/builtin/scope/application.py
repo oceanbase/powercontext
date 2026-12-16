@@ -37,6 +37,8 @@ from powercontext.builtin.scope.errors import (
     ScopeVersionConflictError,
 )
 from powercontext.builtin.scope.models import (
+    MemoryPromotionRequest,
+    MemoryPromotionResult,
     ScopeBinding,
     ScopeBindingKey,
     ScopeDescriptor,
@@ -354,6 +356,15 @@ class ScopeApplication:
                 )
             await self._required(connection, referenced_scope_id)
 
+
+    async def promote_memory(self, request: MemoryPromotionRequest, /) -> MemoryPromotionResult:
+        """Move memory entries from source to target Scope, preserving source evidence."""
+        async with self._write_lock:
+            async with self._database.transaction() as connection:
+                # Validate both scopes exist
+                await self._required(connection, request.source_scope_id)
+                await self._required(connection, request.target_scope_id)
+                return await self._repository.promote_memory_entries(connection, request)
 
 def generate_scope_id() -> str:
     """Generate the RFC-defined 128-bit opaque Scope identity."""

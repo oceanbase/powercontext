@@ -46,6 +46,7 @@ class AccessAction(StrEnum):
     HANDOFF_EVIDENCE_INSPECT = "handoff.evidence.inspect"
     HANDOFF_ACKNOWLEDGE = "handoff.acknowledge"
     PROMPT_USE = "prompt.use"
+    MEMORY_PROMOTE = "memory.promote"
 
 
 PUBLIC_ACCESS_ACTIONS = tuple(action for action in AccessAction if action is not AccessAction.ACCESS_SELF)

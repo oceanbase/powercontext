@@ -952,6 +952,42 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /v1/scopes/memory/promote:
+    post:
+      tags: [scopes]
+      summary: Move memory entries from one Scope to another
+      description: >-
+        Move memory entries from a source Scope to a target Scope, preserving the source evidence chain.
+        Requires memory.promote action on both source and target Scopes. Entries are moved (not copied);
+        the source Scope no longer contains the promoted entries.
+      operationId: promote_memory
+      x-powercontext-access: {resolver: memory_promotion_access}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemoryPromotionRequest"
+      responses:
+        "200":
+          description: Memory entries moved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryPromotionResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
   /v1/scopes/selection/resolve:
     post:
       tags: [scopes]
@@ -7497,6 +7533,51 @@ components:
           items:
             $ref: "#/components/schemas/ScopeExternalReference"
           default: []
+    MemoryPromotionRequest:
+      type: object
+      additionalProperties: false
+      required: [source_scope_id, target_scope_id, entry_ids]
+      properties:
+        source_scope_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '.*\S.*'
+        target_scope_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '.*\S.*'
+        entry_ids:
+          type: array
+          items:
+            type: string
+          minItems: 1
+    MemoryPromotionResult:
+      type: object
+      additionalProperties: false
+      required: [source_scope_id, target_scope_id, promoted_entry_ids]
+      properties:
+        source_scope_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '.*\S.*'
+        target_scope_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '.*\S.*'
+        promoted_entry_ids:
+          type: array
+          items:
+            type: string
+        skipped_entry_ids:
+          type: array
+          items:
+            type: string
+          default: []
+
     SetDefaultScopeRequest:
       type: object
       additionalProperties: false

@@ -1082,3 +1082,36 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
     finally:
         for signum in installed:
             loop.remove_signal_handler(signum)
+
+
+@app.command("memory-promote")
+def memory_promote(
+    source_scope_id: Annotated[str, typer.Option(help="Source Scope ID.")],
+    target_scope_id: Annotated[str, typer.Option(help="Target Scope ID.")],
+    entry_ids: Annotated[list[str], typer.Option(help="Memory entry IDs to promote.")],
+    env_file: Annotated[
+        Path | None,
+        typer.Option(help="Load Server settings from this environment file."),
+    ] = None,
+) -> None:
+    """Move memory entries from one Scope to another."""
+
+    import asyncio
+
+    from powercontext.builtin.scope import MemoryPromotionRequest
+
+    async def _run() -> None:
+        async with _open_runtime(env_file) as runtime:
+            if runtime.scopes is None:
+                raise typer.BadParameter("scope management is not configured")  # noqa: TRY003
+            request = MemoryPromotionRequest(
+                source_scope_id=source_scope_id,
+                target_scope_id=target_scope_id,
+                entry_ids=tuple(entry_ids),
+            )
+            result = await runtime.scopes.promote_memory(request)
+            typer.echo(f"Promoted {len(result.promoted_entry_ids)} entries to {result.target_scope_id}")
+            if result.skipped_entry_ids:
+                typer.echo(f"Skipped {len(result.skipped_entry_ids)} entries")
+
+    asyncio.run(_run())

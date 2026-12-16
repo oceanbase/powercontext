@@ -27,6 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
 from powercontext.builtin.persistence.tables import (
+    MEMORY_ENTRY_HEADS_TABLE,
+    MEMORY_ENTRY_VERSIONS_TABLE,
     SCOPE_BINDINGS_TABLE,
     SCOPE_CONTEXT_REFERENCES_TABLE,
     SCOPE_CREATION_REQUESTS_TABLE,
@@ -35,6 +37,8 @@ from powercontext.builtin.persistence.tables import (
     SCOPES_TABLE,
 )
 from powercontext.builtin.scope.models import (
+    MemoryPromotionRequest,
+    MemoryPromotionResult,
     ScopeBinding,
     ScopeBindingKey,
     ScopeDescriptor,
@@ -521,3 +525,51 @@ class ScopeRepository:
                     for ordinal, reference in enumerate(external_references)
                 ],
             )
+
+    async def promote_memory_entries(
+        self,
+        connection: AsyncConnection,
+        request: MemoryPromotionRequest,
+    ) -> MemoryPromotionResult:
+        """Move memory entries from source to target scope, preserving source evidence."""
+        from powercontext.builtin.scope.errors import MemoryEntryNotFoundError
+
+        # Find entries that exist in the source scope
+        existing_entries = await connection.execute(
+            select(MEMORY_ENTRY_VERSIONS_TABLE.c.entry_id)
+            .where(
+                MEMORY_ENTRY_VERSIONS_TABLE.c.scope_id == request.source_scope_id,
+                MEMORY_ENTRY_VERSIONS_TABLE.c.entry_id.in_(request.entry_ids),
+            )
+        )
+        existing_entry_ids = {row[0] for row in existing_entries}
+
+        # Check for missing entries
+        missing_entry_ids = set(request.entry_ids) - existing_entry_ids
+        if missing_entry_ids:
+            missing_id = next(iter(missing_entry_ids))
+            raise MemoryEntryNotFoundError(missing_id, request.source_scope_id)
+
+        # Move entries: update scope_id on both versions and heads tables
+        await connection.execute(
+            update(MEMORY_ENTRY_VERSIONS_TABLE)
+            .where(
+                MEMORY_ENTRY_VERSIONS_TABLE.c.scope_id == request.source_scope_id,
+                MEMORY_ENTRY_VERSIONS_TABLE.c.entry_id.in_(request.entry_ids),
+            )
+            .values(scope_id=request.target_scope_id)
+        )
+        await connection.execute(
+            update(MEMORY_ENTRY_HEADS_TABLE)
+            .where(
+                MEMORY_ENTRY_HEADS_TABLE.c.scope_id == request.source_scope_id,
+                MEMORY_ENTRY_HEADS_TABLE.c.entry_id.in_(request.entry_ids),
+            )
+            .values(scope_id=request.target_scope_id)
+        )
+
+        return MemoryPromotionResult(
+            source_scope_id=request.source_scope_id,
+            target_scope_id=request.target_scope_id,
+            promoted_entry_ids=request.entry_ids,
+        )
