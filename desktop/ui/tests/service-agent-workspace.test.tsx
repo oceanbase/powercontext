@@ -130,13 +130,8 @@ test("requires the new address credential and keeps it in the session for a save
 });
 
 test.each([
-  ["zh", "暂无可用的服务与 Agent", "安装服务", "连接服务"],
-  [
-    "en",
-    "No available Services & Agents",
-    "Install service",
-    "Connect service",
-  ],
+  ["zh", "尚未添加服务", "安装服务", "连接服务"],
+  ["en", "No service added", "Install service", "Connect service"],
 ] as const)(
   "shows new-user onboarding when no service exists in %s",
   (language, title, deploy, connect) => {
@@ -154,8 +149,8 @@ test.each([
     expect(
       screen.getByText(
         language === "zh"
-          ? /请先安装或连接 PowerContext 服务/
-          : /Install or connect a PowerContext service first/,
+          ? /安装或连接 PowerContext 服务后/
+          : /Install or connect a PowerContext service to save/,
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: deploy })).toBeTruthy();
@@ -178,9 +173,7 @@ test("shows onboarding in the disconnected development preview", () => {
     />,
   );
 
-  expect(
-    screen.getByRole("heading", { name: "暂无可用的服务与 Agent" }),
-  ).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "尚未添加服务" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "安装服务" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "连接服务" })).toBeTruthy();
   expect(screen.queryByText("团队远程服务")).toBeNull();
@@ -198,9 +191,7 @@ test("explains unavailable native local service installation from onboarding", a
     />,
   );
 
-  expect(
-    screen.getByRole("heading", { name: "暂无可用的服务与 Agent" }),
-  ).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "尚未添加服务" })).toBeTruthy();
   expect(screen.queryByText("运行中")).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "安装服务" }));

@@ -14,7 +14,13 @@
  * limitations under the License.
  */
 
-import { useId, useRef, useState, type ReactNode } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpRight, ChevronRight, Copy, Info } from "lucide-react";
@@ -78,7 +84,7 @@ export function AgentLink({
         </a>
       </Button>
       {failed && (
-        <FieldError role="alert">
+        <FieldError role="alert" className="wrap-anywhere">
           {language === "zh"
             ? "无法打开链接，请在浏览器中访问"
             : "Could not open the link. Visit in a browser"}{" "}
@@ -107,6 +113,10 @@ export function AgentSetupDialog({
   const [host, setHost] = useState<AgentId | undefined>(initialHost);
   const title = useRef<HTMLHeadingElement>(null);
   const lastChoice = useRef<AgentId>(undefined);
+  const previousButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (lastChoice.current) (host ? title : previousButton).current?.focus();
+  }, [host]);
   const zh = language === "zh";
   const close = zh ? "关闭" : "Close";
   return (
@@ -139,18 +149,7 @@ export function AgentSetupDialog({
             language={language}
             host={host}
             endpoint={endpoint}
-            onBack={
-              initialHost
-                ? undefined
-                : () => {
-                    setHost(undefined);
-                    requestAnimationFrame(() =>
-                      document
-                        .getElementById(`agent-choice-${lastChoice.current}`)
-                        ?.focus(),
-                    );
-                  }
-            }
+            onBack={initialHost ? undefined : () => setHost(undefined)}
           />
         ) : (
           <>
@@ -167,12 +166,13 @@ export function AgentSetupDialog({
                     <Button
                       variant="outline"
                       key={id}
-                      id={`agent-choice-${id}`}
+                      ref={
+                        id === lastChoice.current ? previousButton : undefined
+                      }
                       className="h-auto justify-start gap-3 px-3 py-3.5 text-left whitespace-normal"
                       onClick={() => {
                         lastChoice.current = id;
                         setHost(id);
-                        requestAnimationFrame(() => title.current?.focus());
                       }}
                     >
                       <img
@@ -189,7 +189,7 @@ export function AgentSetupDialog({
                     </Button>
                   ))}
               </div>
-              <p className="flex items-start gap-2 text-muted-foreground">
+              <p className="m-0 flex items-start gap-2 text-muted-foreground">
                 <Info size={16} className="shrink-0" aria-hidden="true" />
                 {zh
                   ? "这里只生成提示词，不会在你的电脑上安装或修改插件。"
@@ -229,6 +229,8 @@ function PromptPreview({
   );
   const zh = language === "zh";
   const id = useId();
+  const copyLabel = zh ? "复制提示词" : "Copy prompt";
+  const copiedLabel = zh ? "已复制" : "Copied";
   async function copyPrompt() {
     setCopy("pending");
     try {
@@ -260,7 +262,7 @@ function PromptPreview({
         </Field>
         {address && (
           <Field>
-            <FieldLabel className="flex items-start gap-2">
+            <FieldLabel className="flex min-h-8 cursor-pointer items-center gap-2">
               <Checkbox
                 checked={include}
                 disabled={copy === "pending"}
@@ -291,7 +293,7 @@ function PromptPreview({
           </AgentLink>
         </div>
         {copy === "failed" && (
-          <FieldError role="alert">
+          <FieldError role="alert" className="wrap-anywhere">
             {zh
               ? "复制失败，请选中预览文字手动复制。"
               : "Could not copy. Select the preview and copy it manually."}
@@ -311,16 +313,11 @@ function PromptPreview({
           aria-disabled={copy === "pending"}
         >
           <Copy aria-hidden="true" />
-          <span role="status">
-            {copy === "copied"
-              ? zh
-                ? "已复制"
-                : "Copied"
-              : zh
-                ? "复制提示词"
-                : "Copy prompt"}
-          </span>
+          {copy === "copied" ? copiedLabel : copyLabel}
         </Button>
+        <span className="sr-only" role="status">
+          {copy === "copied" ? copiedLabel : ""}
+        </span>
       </DialogFooter>
     </>
   );
