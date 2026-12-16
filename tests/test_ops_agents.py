@@ -370,3 +370,30 @@ def test_remote_http_consent_cannot_move_between_prefixes(home: Path) -> None:
         status = agents.discover(["codex"])["hosts"][0]
         assert status["allow_insecure_http"] == (prefix == "Team-a")
         assert status["configured_endpoint"] == ("http://service.example/Team-a" if prefix == "Team-a" else None)
+
+
+def test_credential_redirect_revokes_previous_instance(home: Path) -> None:
+    root = _codex(home)
+    status = agents.discover(["codex"])["hosts"][0]
+    assert status["instance_ref"]
+    alternate = home / "secret-other"
+    _write(alternate / "credentials.json", {"version": 1, "authorization": "Bearer secret", "server_url": _ENDPOINT})
+    (root / "powercontext").symlink_to(alternate, target_is_directory=True)
+    with pytest.raises(protocol.OpsError, match="instance_changed"):
+        agents.revalidate_instance("codex", status["instance_ref"])
+    rejected = _launch(home)["hosts"][0]
+    assert rejected["integration_status"] == "unreadable_config"
+    assert rejected["instance_ref"] is None and rejected["supported_actions"] == []
+
+
+def test_minimax_private_credentials_are_redacted_and_permission_checked(home: Path) -> None:
+    path = home / ".minimax/mcp.json"
+    entry = {"type": "streamable-http", "url": _ENDPOINT + "/mcp", "headers": {"Authorization": "Bearer secret"}}
+    _write(path, {"mcpServers": {"powercontext": entry}})
+    path.chmod(0o644)
+    bad = _launch(home)["hosts"][1]
+    assert bad["credential_status"] == "unsafe_permissions" and bad["integration_status"] == "needs_repair"
+    path.chmod(0o600)
+    good = _launch(home)["hosts"][1]
+    assert good["credential_status"] == "configured" and good["integration_status"] == "configured"
+    assert good["instance_ref"] is None

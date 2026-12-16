@@ -94,7 +94,7 @@ def _installation(home: Directory, root: Path, notices: list[dict[str, Any]]) ->
                 notices.append({"host_id": "minimax", "source": "installation_record", "location_hint": None})
             continue
         default = home.json(directory / name)
-        if default.get("version") != 1 or default.get("data_dir") != str(root):
+        if type(default.get("version")) is not int or default["version"] != 1 or default.get("data_dir") != str(root):
             raise ValueError
     return default
 
@@ -199,9 +199,12 @@ def revalidate_instance(host_id: str, instance_ref: str) -> Instance:
 
 def discover(hosts: list[str] | None = None, *, refresh_host_versions: bool = False) -> dict[str, Any]:
     """Always refresh static metadata; only explicit verification can execute host commands."""
-    selected = hosts if hosts is not None else list(protocol.AGENT_HOSTS) if _supported() else []
+    if hosts is None:
+        hosts = list(protocol.AGENT_HOSTS) if _supported() else []
+    if any(host not in protocol.AGENT_HOSTS for host in hosts) or len(hosts) != len(set(hosts)):
+        raise OpsError("invalid_request")
     notices: list[dict[str, Any]] = []
-    results = [_inspect(host, notices).status for host in selected]
+    results = [_inspect(host, notices).status for host in hosts]
     return {"schema_version": 1, "hosts": results, "other_configurations": notices[:8]}
 
 
