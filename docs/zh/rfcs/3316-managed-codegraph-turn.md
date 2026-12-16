@@ -1,11 +1,11 @@
 ---
-title: RFC 0000：在工具调用之间保持 CodeGraph 代码片段不变
+title: RFC 3316：在工具调用之间保持 CodeGraph 代码片段不变
 description: 允许 Managed 路径在工具续轮中复用编辑前的代码片段，直至原有的五分钟绑定到期。
 ---
 
 - Proposal Name: `managed_codegraph_turn`
 - Start Date: 2026-12-16
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3316](https://github.com/oceanbase/powercontext/pull/3316)
 
 # Summary
 

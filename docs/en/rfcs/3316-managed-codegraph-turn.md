@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Keep CodeGraph excerpts stable across tool calls"
+title: "RFC 3316: Keep CodeGraph excerpts stable across tool calls"
 description: "Allow Managed tool continuations to reuse the original code excerpts after edits until the existing five-minute binding expires."
 ---
 
 - Proposal Name: `managed_codegraph_turn`
 - Start Date: 2026-12-16
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3316](https://github.com/oceanbase/powercontext/pull/3316)
 
 # Summary
 
