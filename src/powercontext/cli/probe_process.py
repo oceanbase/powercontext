@@ -87,14 +87,30 @@ if sys.platform == "win32":
             kernel.CloseHandle(job)
 
 
+def _signal_group(process: subprocess.Popen[str], sig: int) -> None:
+    try:
+        os.killpg(process.pid, sig)
+    except PermissionError as denied:
+        # Darwin returns EPERM for an unreaped zombie, even for signal 0.
+        # Reap the leader and retry the group so live descendants still get
+        # the signal and persistent permission errors remain visible.
+        if sys.platform != "darwin":
+            raise
+        try:
+            process.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            raise denied from None
+        os.killpg(process.pid, sig)
+
+
 def _terminate_group(process: subprocess.Popen[str]) -> None:
-    process.poll()  # Reap an already exited leader before signaling (Darwin).
+    process.poll()
     with suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGTERM)
+        _signal_group(process, signal.SIGTERM)
         until = time.monotonic() + 0.5
         while time.monotonic() < until:
             process.poll()
-            os.killpg(process.pid, 0)
+            _signal_group(process, 0)
             time.sleep(0.01)
 
 
@@ -135,7 +151,7 @@ def probe_process(command: list[str], *, env: dict[str, str], cwd: Path) -> Iter
                     _terminate_group(process)
                 finally:
                     with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
+                        _signal_group(process, signal.SIGKILL)
     finally:
         if process.poll() is None:
             process.kill()

@@ -156,3 +156,42 @@ def test_snapshot_reads_committed_wal_without_opening_live_database(tmp_path, mo
         installer._native_snapshot()
         assert operations == (["disable", "list"] if disabled else ["list"])
         assert {p: p.read_bytes() for p in database.parent.iterdir()} == before
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin signals an unreaped group leader with EPERM")
+def test_leader_exit_between_poll_and_signal_does_not_invalidate_probe(tmp_path, monkeypatch):
+    import signal
+
+    send = os.killpg
+
+    def exit_before_signal(group, sig):
+        if sig == signal.SIGTERM:
+            # Let the process exit without reaping it, as when a native CLI
+            # returns its last answer just before the caller begins cleanup.
+            send(group, signal.SIGKILL)
+            time.sleep(0.05)
+        send(group, sig)
+
+    monkeypatch.setattr(os, "killpg", exit_before_signal)
+    with probe_process(
+        [sys.executable, "-S", "-c", "print('ready',flush=True);input()"], env=dict(os.environ), cwd=tmp_path
+    ) as process:
+        assert process.stdout
+        assert process.stdout.readline().strip() == "ready"
+    assert not _alive(process.pid)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin-only exit race handling")
+def test_live_group_permission_error_remains_visible(tmp_path, monkeypatch):
+    def denied(_group, _sig):
+        raise PermissionError("persistent denial")  # noqa: TRY003
+
+    monkeypatch.setattr(os, "killpg", denied)
+    with (
+        pytest.raises(PermissionError, match="persistent denial"),
+        probe_process(
+            [sys.executable, "-S", "-c", "print('ready',flush=True);input()"], env=dict(os.environ), cwd=tmp_path
+        ) as process,
+    ):
+        assert process.stdout
+        assert process.stdout.readline().strip() == "ready"
