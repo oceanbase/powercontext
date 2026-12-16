@@ -415,9 +415,12 @@ def _plan_gateway(options: Options, manager: gateway_service.GatewayService, not
         listen = _gateway_port_listen(listen, options.gateway_port, notices)
     url = endpoints.gateway_endpoint({endpoints.GATEWAY_LISTEN_ENV: listen} if listen else {}).url
     _reject_self_loop(os.environ.get(OPENAI_BASE_URL_ENV), url, "your environment")
+    # Only the registered service already listening on ``url`` may be answering there; anything else holds the port.
     ours = (
         registration.state is gateway_service.RegistrationState.INSTALLED
         and registration.manager is gateway_service.ManagerState.ACTIVE
+        and registration.definition is not None
+        and endpoints.same_origin(_registered_gateway_url(registration.definition), url)
     )
     state, _ready, detail = status.probe_gateway(url)
     if state is not GatewayState.NOT_RUNNING and not ours:
@@ -426,6 +429,16 @@ def _plan_gateway(options: Options, manager: gateway_service.GatewayService, not
             "or choose another port with `--gateway-port PORT`"
         )
     return GatewayPlan(target=target, url=url, registration=registration, listen=listen)
+
+
+def _registered_gateway_url(definition: gateway_service.GatewayDefinition) -> str:
+    """The address the registered service listens on, from the settings file it starts with, not the active one."""
+
+    try:
+        values = endpoints.read_gateway_env(Path(definition.env_file.path))
+    except (OSError, ValueError):  # EnvironmentFileError is a ValueError.
+        values = {}
+    return endpoints.gateway_endpoint(values).url
 
 
 def _gateway_port_listen(saved: str | None, port: int, notices: list[str]) -> str:
@@ -795,7 +808,11 @@ def _apply_gateway(
     )
 
     def healthy() -> bool:
-        return status.probe_gateway(plan.url)[0] is GatewayState.RUNNING
+        # The service itself must still run: another pc-gateway answering plan.url does not count.
+        return (
+            manager.adapter.state() is gateway_service.ManagerState.ACTIVE
+            and status.probe_gateway(plan.url)[0] is GatewayState.RUNNING
+        )
 
     content = manager.adapter.render(definition)
     if (
