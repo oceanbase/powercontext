@@ -166,7 +166,20 @@ cp .env.example .env
 docker compose up -d
 curl --fail http://127.0.0.1:8787/healthz
 curl --fail http://127.0.0.1:8787/v1/server-info
+curl http://127.0.0.1:8787/gateway/v1/chat/completions \
+  --header 'Authorization: Bearer <PC_GATEWAY_API_KEY>' \
+  --header 'X-PowerContext-Scope-ID: <scope_id>' \
+  --header 'Content-Type: application/json' \
+  --data '{"model":"<model>","messages":[{"role":"user","content":"ping"}]}'
 ```
+
+Replace the placeholders with the key from `.env`, an existing Scope and the model your client sends. A fresh
+database has no Scope, and a model request for a missing Scope returns HTTP 503 `gate_paused`: create one with
+`POST /v1/scopes`, then send its `scope_id` in `X-PowerContext-Scope-ID` or set `PC_GATEWAY_DEFAULT_SCOPE` in `.env`.
+The model routes also need a Core target for the Gateway profile `default`, set through
+`POWERCONTEXT_SERVER_INFERENCE_PROTECTION` in `.env` as shown in `.env.example`. Without one, every model request
+returns HTTP 400 `target_unsupported`; see
+[Configure a supported target](../docs/en/docs/operate/inference-protection.md#configure-a-supported-target).
 
 The Gateway starts only after Core reports healthy through the socket. The first start initializes embedded seekdb and
 can take several minutes; the Core health check allows up to ten minutes, and `docker compose up -d` waits for it.
