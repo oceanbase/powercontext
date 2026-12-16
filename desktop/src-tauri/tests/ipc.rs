@@ -383,7 +383,16 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
         (
             "ops_agent_discover",
             json!({"input":{"refreshHostVersions":false}}),
-            Some(missing_host),
+            Some(
+                if cfg!(all(
+                    any(target_os = "macos", target_os = "linux"),
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                )) {
+                    "unavailable"
+                } else {
+                    "unsupported_platform"
+                },
+            ),
         ),
         ("ops_config_validate", json!({}), None),
         ("ops_references", json!({}), None),

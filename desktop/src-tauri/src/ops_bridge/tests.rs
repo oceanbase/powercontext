@@ -606,6 +606,9 @@ fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
         .write(true)
         .open(f.support.join("bundles/provision.lock"))
         .unwrap();
+    lock.lock_shared().unwrap();
+    assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
+    lock.unlock().unwrap();
     lock.lock().unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
     drop(lock);
@@ -1705,7 +1708,7 @@ fn discovery_rejects_untrusted_or_incomplete_frames() {
         ("instance_ref", json!("B".repeat(64))),
         ("extra", json!(false)),
         ("host_version", json!("/private/path")),
-        ("plugin_enabled", json!(false)),
+        ("plugin_enabled", json!("false")),
         ("diagnostic_code", json!("unexpected")),
     ] {
         let mut frame = valid.clone();

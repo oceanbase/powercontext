@@ -165,8 +165,7 @@ fn agent_host(v: &Value) -> Result<AgentHostStatus> {
         || supported_actions.len() > 1
         || (!supported_actions.is_empty() && instance_ref.is_none())
         || (integration_status == AgentIntegrationStatus::Configured
-            && (configured_endpoint.is_none() || plugin_enabled == Some(false)))
-        || (integration_status == AgentIntegrationStatus::Disabled && plugin_enabled == Some(true))
+            && configured_endpoint.is_none())
     {
         return Err(INVALID);
     }
