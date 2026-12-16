@@ -1,0 +1,19 @@
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_e35e48f4e4a7e8::t_6db0f3fec40db3 810
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "408946cd818f660ea267770df0b9324ba9b88208",
+  "prompts": {},
+  "sessions": {
+    "s_e35e48f4e4a7e8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26df5-c44c-7e03-a430-40fdbc3eae0d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
