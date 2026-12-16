@@ -45,7 +45,7 @@ Test identical injected bytes after an edit, strict behavior across turns and ta
 
 An edit can remove sensitive text while leaving the file eligible. The original excerpt may still be sent. Keep strict mode where edits must take effect immediately.
 
-Task 22 illustrates a cost risk. On its first attempt, strict replay lost the excerpt at request 14. The experiment kept it until request 20, after 304 seconds of cumulative Gateway time. By then the prefix was longer. Assuming the same 8,064-token cache read at the later break, the 24 known requests cost an estimated 0.51495 points more. Request 25 was interrupted. A separate 231-second run saved an estimated 1.84248 points on a different trajectory.
+Task 22 illustrates a cost risk. On its first attempt, the strict path lost the excerpt at request 14. The experiment kept it until request 20, after 304 seconds of cumulative Gateway time. By then the prefix was longer. Assuming the same 8,064-token cache read at the later break, the 24 known requests cost an estimated 0.51495 points more. Request 25 was interrupted. A separate 231-second run saved an estimated 1.84248 points on a different trajectory.
 
 # Rationale and alternatives
 
