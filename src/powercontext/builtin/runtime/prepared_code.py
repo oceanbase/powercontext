@@ -138,20 +138,27 @@ def _fit(
     included: Sequence[PreparedCodeCandidate], candidate: PreparedCodeCandidate, budget: int
 ) -> PreparedCodeCandidate | None:
     lines = source_lines(candidate.content)
-    while lines:
-        content = "".join(lines)
+    low, high = 1, len(lines)
+    # Try the full snippet first. Each additional JSON-encoded line strictly increases the rendered size.
+    count = high
+    fitted = None
+    while low <= high:
+        content = "".join(lines[:count])
         origin = replace(
             candidate.origin,
-            end_line=candidate.origin.start_line + len(lines) - 1,
+            end_line=candidate.origin.start_line + count - 1,
             snippet_sha256=digest_bytes(content.encode()),
         )
         shortened = replace(
             candidate, origin=origin, content=content, truncated=candidate.truncated or content != candidate.content
         )
         if len(_render((*included, shortened)).encode()) <= budget:
-            return shortened
-        lines.pop()
-    return None
+            fitted = shortened
+            low = count + 1
+        else:
+            high = count - 1
+        count = (low + high) // 2
+    return fitted
 
 
 def assemble_code(

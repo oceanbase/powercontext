@@ -1249,6 +1249,40 @@ def test_code_only_prepare_and_unavailable_code_preserve_empty_contract() -> Non
     assert empty.context.content_bytes == 0
 
 
+def test_code_keeps_the_longest_whole_line_prefix_within_the_remaining_bytes() -> None:
+    first, second = _code_candidates(2)
+    lines = ['a = "预算"\r\n', "b = 2\n", "c = 3\n", "d = 4\n"]
+
+    def build(count: int, budget: int) -> PreparedContextBuild:
+        content = "".join(lines[:count])
+        candidate = PreparedCodeCandidate(
+            origin=replace(
+                second.origin, start_line=9, end_line=8 + count, snippet_sha256=digest_bytes(content.encode())
+            ),
+            content=content,
+            truncated=count < len(lines),
+        )
+        request = PrepareContextRequest(
+            query="budget",
+            include_code=True,
+            include_receipt=True,
+            max_bytes=budget,
+            assembly=ContextAssembly(sections=()),
+        )
+        return PreparedContextBuilder().build_scopes_result(
+            request=request, current_scope_id="scope", code_candidates=(first, candidate)
+        )
+
+    expected = build(2, 4096)
+    budget = expected.context.content_bytes
+    assert build(4, budget).context == expected.context
+    single = build(1, 4096)
+    assert build(4, budget - 1).context == single.context
+    omitted = build(4, single.context.content_bytes - 1)
+    assert omitted.code_origins == (first.origin,)
+    assert omitted.omitted == (("code", "no_fitting_truncation", 1),)
+
+
 def test_receipt_preserves_selected_history_and_truncated_code_identity() -> None:
     content = "".join(f"line {number} value\n" for number in range(250))
     candidate = PreparedCodeCandidate(
