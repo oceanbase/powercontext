@@ -15,7 +15,14 @@
  */
 
 import { useState, type ReactNode } from "react";
-import { Clipboard, Info, RefreshCw, ScanSearch } from "lucide-react";
+import {
+  Clipboard,
+  Clock,
+  CircleAlert,
+  Info,
+  RefreshCw,
+  ScanSearch,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageActionButton } from "@/components/ui/page-action-button";
 import type { Language } from "./messages";
@@ -33,6 +40,8 @@ export interface AgentCardState {
     | "unsupported_on_platform"
     | "unknown"
     | "failed";
+  pluginEnabled?: boolean | null;
+  mcpOnly?: boolean;
   serviceName?: string;
   serviceStopped?: boolean;
   detail?: ReactNode;
@@ -57,7 +66,9 @@ const labels = {
     unknown: "未确认默认配置",
     not_installed: "未检测到默认配置",
     installed_not_configured: "尚未接入",
-    configured: "已启用，尚未确认使用",
+    configured: "已配置，尚未确认使用",
+    enabled: "已启用，尚未确认使用",
+    mcp: "仅配置了 MCP，尚未确认使用",
     disabled: "已停用",
     needs_repair: "接入需要修复",
     unreadable_config: "无法读取配置",
@@ -72,13 +83,63 @@ const labels = {
     unknown: "Default configuration unconfirmed",
     not_installed: "Default configuration not detected",
     installed_not_configured: "Not connected",
-    configured: "Enabled · Usage unconfirmed",
+    configured: "Configured · Usage unconfirmed",
+    enabled: "Enabled · Usage unconfirmed",
+    mcp: "MCP only · Usage unconfirmed",
     disabled: "Disabled",
     needs_repair: "Integration needs repair",
     unreadable_config: "Cannot read configuration",
     stopped: "Local service stopped",
   },
 };
+
+function cardSummary(card: AgentCardState) {
+  if (card.status !== "configured") return card.status;
+  if (card.serviceStopped) return "stopped";
+  if (card.mcpOnly) return "mcp";
+  // The MCP settings can be readable even when the host's plugin state isn't.
+  return card.pluginEnabled === true ? "enabled" : "configured";
+}
+
+function cardHint(
+  state: keyof typeof labels.en,
+  name: string,
+  language: Language,
+) {
+  const zh = language === "zh";
+  switch (state) {
+    case "stopped":
+      return zh
+        ? "请先启动本机服务，再尝试保存或查找记忆。"
+        : "Start the local service before saving or finding a memory.";
+    case "disabled":
+      return zh
+        ? `如需使用，请在 ${name} 中重新启用 PowerContext。`
+        : `To use memory, re-enable PowerContext in ${name}.`;
+    case "enabled":
+    case "mcp":
+      return zh
+        ? "请新开会话，尝试保存或查找记忆。"
+        : "Start a session and try saving or finding a memory.";
+    case "configured":
+      return zh
+        ? `请在 ${name} 中确认接入状态，再尝试保存或查找记忆。`
+        : `Check the integration in ${name}, then try saving or finding a memory.`;
+    case "needs_repair":
+    case "unreadable_config":
+      return zh
+        ? "记忆读写可能不可用，请先检查当前配置。"
+        : "Memory access may be unavailable. Check the active configuration.";
+    case "unavailable":
+      return zh
+        ? "请检查 Desktop 安装，或在当前会话中使用接入提示词。"
+        : "Check your Desktop installation or use the setup prompt in your current session.";
+    default:
+      return zh
+        ? `已在使用 ${name}？在当前会话中粘贴接入提示词。`
+        : `Already using ${name}? Paste the setup prompt into your current session.`;
+  }
+}
 
 export function AgentConnections({
   language,
@@ -140,9 +201,17 @@ export function AgentConnections({
         {hosts.map((id) => {
           const host = agentCatalog[id];
           const card = status === "ready" || stale ? cards?.[id] : undefined;
-          const state = card?.status ?? fallback;
+          const state = card ? cardSummary(card) : fallback;
           const missing = state === "not_installed";
-          const stopped = state === "configured" && card?.serviceStopped;
+          const Icon = missing
+            ? ScanSearch
+            : state === "failed" ||
+                state === "needs_repair" ||
+                state === "unreadable_config"
+              ? CircleAlert
+              : state === "enabled" || state === "checking"
+                ? Clock
+                : Info;
           const action =
             status === "ready" &&
             card &&
@@ -174,30 +243,13 @@ export function AgentConnections({
                   role="status"
                   className="flex items-center gap-2 font-medium"
                 >
-                  <ScanSearch size={18} aria-hidden="true" />
+                  <Icon size={18} className="shrink-0" aria-hidden="true" />
                   <span>
                     <span className="sr-only">{host.name} </span>
-                    {t[stopped ? "stopped" : state]}
+                    {t[state]}
                   </span>
                 </div>
-                <p>
-                  {stopped
-                    ? zh
-                      ? "插件已启用。请先启动本机服务。"
-                      : "The plugin is enabled. Start the local service first."
-                    : state === "configured"
-                      ? zh
-                        ? "请新开会话，尝试保存或查找记忆。"
-                        : "Start a session and try saving or finding a memory."
-                      : state === "needs_repair" ||
-                          state === "unreadable_config"
-                        ? zh
-                          ? "记忆读写可能不可用，请先检查当前配置。"
-                          : "Memory access may be unavailable. Check the active configuration."
-                        : zh
-                          ? `已在使用 ${host.name}？在当前会话中粘贴接入提示词。`
-                          : `Already using ${host.name}? Paste the setup prompt into your current session.`}
-                </p>
+                <p>{cardHint(state, host.name, language)}</p>
                 {card?.detail}
               </div>
               <footer className="flex flex-wrap items-center gap-4">
