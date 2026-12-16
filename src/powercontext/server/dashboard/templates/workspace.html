@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+{% set independent_plugin = plugin_page and plugin_page.scope_mode == 'independent' %}
 <div id="workspace" class="page" hx-boost="true" hx-target="#workspace" hx-select="#workspace" hx-swap="outerHTML" hx-sync="#workspace:replace" hx-indicator="#request-status">
   <style>
     me .page-body { overflow-wrap: anywhere; }
@@ -24,7 +25,9 @@ limitations under the License.
   {% include "components/navigation.html" %}
   <div class="page-wrapper">
     <div class="dashboard-topbar">
-      {% if not record_only %}{% include 'components/scope-context.html' %}{% endif %}
+      {% if independent_plugin %}
+      <h2 class="page-title" id="plugin-title">{{ plugin_page.title }}</h2>
+      {% elif not record_only %}{% include 'components/scope-context.html' %}{% endif %}
       {% include 'components/preferences.html' %}
     </div>
     <div id="request-status" class="htmx-indicator pe-none position-fixed top-0 end-0 m-3 p-2 bg-surface rounded shadow-sm z-3 small" role="status"><span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>{{ t.loading }}</div>

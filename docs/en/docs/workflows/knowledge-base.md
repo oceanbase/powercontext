@@ -153,10 +153,10 @@ restrictions.
 
 Use the deployment's normal authentication and authorization configuration. After signing in, open
 `/dashboard/plugins/knowledge-base` and select a space and knowledge base in the plugin's navigation.
-Plugin-created Scopes are hidden from the host Scope picker's default listings. An explicit
-`?scope=<knowledge-base-scope-id>` URL opens that knowledge base in its owning space without changing the user's default
-space. An ordinary or inaccessible knowledge-base Scope shows a notice and lets the user choose a knowledge base from
-the default space or switch spaces.
+The plugin has its own navigation. Returning to the Dashboard restores the previous content Scope.
+Choosing a knowledge base updates `?scope=<knowledge-base-scope-id>` so refreshing or sharing the URL opens the
+library in its owning space without changing the default space. Switching spaces clears the library selection.
+If the link is unavailable, select a knowledge base from the default space or switch spaces.
 
 Space creation/renaming, knowledge-base creation and processing configuration require `server.admin`;
 imports require Scope contribution and searches require Scope read. Editing and forgetting also enforce Artifact authority.

@@ -431,11 +431,14 @@ plugin = ArtifactPlugin(..., pages=PluginPages(directory="ui", entry="index.html
 ```
 
 - 页面出现在 Dashboard 左侧导航中，地址是 `/dashboard/plugins/<插件名>`。
+- 页面默认使用 Dashboard 的内容范围。自行选择资源的页面可在 `PluginPages` 中设置 `scope_mode="independent"`。
+  只有显式的 `?scope=` 深链接会提供初始 `scopeId`。使用 `client.setLocationScope(id)` 或 `client.setLocationScope(null)`
+  更新或清除深链接，宿主范围保持不变。调用 Artifact 接口时需显式传递 `options.scopeId`。Server 对每次请求检查权限。
 - 页面运行在沙箱 iframe 中，拿不到用户的登录会话；请求由 Dashboard 以当前用户的身份转发，只能调用本插件声明的路由和本插件
   family 的通用 Artifact 接口。
 - `client.request(method, path, options)` 的 `options` 可以有 `json`、`body`（例如文件的 `ArrayBuffer`）、`contentType` 和
   `query`；返回 `status`、`ok`、`json`、`blob`、`filename`。
-- **调用通用 Artifact 接口**：`client.artifacts(method, path, options)` 直接调用本插件 family 的通用接口（无需声明路由）。`path` 拼接在 `/v1/scopes/{scope_id}/artifacts/{family}` 后（如 `""` 对应列表/新建、`/{artifact_id}` 对应读写、`/{artifact_id}/forget` 对应遗忘）；`options` 支持 `scopeId` 和 `ifMatch`，返回值额外包含 `etag` 和 `location`。页面无法访问其他 family。
+- **调用通用 Artifact 接口**：`client.artifacts(method, path, options)` 直接调用本插件 family 的通用接口（无需声明路由）。`path` 拼接在 `/v1/scopes/{scope_id}/artifacts/{family}` 后（如 `""` 对应列表/新建、`/{artifact_id}` 对应读写、`/{artifact_id}/forget` 对应遗忘）；`options` 支持 `scopeId`（在宿主模式下默认为 Dashboard 当前范围）和 `ifMatch`，返回值额外包含 `etag` 和 `location`。页面无法访问其他 family。
 - 页面要做成单页应用：页面跳转后 Dashboard 会停止转发，提示用户重新打开。沙箱中不能使用 `alert`、`confirm` 等浏览器对话框。
 - 只提供静态文件（HTML、JavaScript、CSS、图片、字体），单个文件不超过 5 MiB；脚本只能来自插件自己的目录和
   `/dashboard/plugins/_client.js`。

@@ -45,14 +45,14 @@ limitations under the License.
       {% if plugin_pages %}<li class="nav-group"><details {% if plugin_page %}open{% endif %}><summary>{{ t.nav_plugins }}</summary><ul class="list-unstyled m-0">{% endif %}
       {% for item in plugin_pages %}
       {% set active = plugin_page and plugin_page.name == item.name %}
-      <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {'scope': scope or '', 'lang': language}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
+      <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {('host_scope' if item.scope_mode == 'independent' else 'scope'): scope or '', 'lang': language, 'period': period}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
         {{ icon('plugin') }}<span class="nav-link-title">{{ item.title }}</span>
       </a></li>
       {% endfor %}
       {% if plugin_pages %}</ul></details></li>{% endif %}
     </ul>
     </div>
-    {% if not record_only %}
+    {% if not record_only and not independent_plugin %}
     <section class="scope-hub" hidden aria-label="{{ t.scope_pinned }}">
       <div class="hub-title">
         <button type="button" data-fold-pins aria-controls="pinned-scopes">{{ t.scope_pinned }} <span></span></button>

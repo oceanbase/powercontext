@@ -486,14 +486,18 @@ plugin = ArtifactPlugin(..., pages=PluginPages(directory="ui", entry="index.html
 ```
 
 - The page appears in the Dashboard's side navigation at `/dashboard/plugins/<plugin name>`.
+- Pages use the Dashboard Scope by default. Set `scope_mode="independent"` in `PluginPages` for a page that selects
+  its own resources. Only an explicit `?scope=` deep link supplies the initial `scopeId`. Use
+  `client.setLocationScope(id)` or `client.setLocationScope(null)` to update or clear that link without changing the
+  host Scope. Pass `options.scopeId` explicitly for Artifact calls. The Server checks access on each request.
 - The page runs in a sandboxed iframe without the user's session; the Dashboard forwards its requests as the current user,
   only to routes the plugin declares and to the generic Artifact API of the plugin's family.
 - `client.request(method, path, options)` accepts `json`, `body` (such as a file's `ArrayBuffer`), `contentType`, and
   `query`, and returns `status`, `ok`, `json`, `blob`, and `filename`.
 - `client.artifacts(method, path, options)` calls the generic Artifact API of this plugin's family, with no route to
   declare. `path` follows `/v1/scopes/{scope_id}/artifacts/{family}`: an empty string lists (`GET`) or creates (`POST`),
-  `/{artifact_id}` reads or edits, `/{artifact_id}/forget` forgets, and so on. `options` also takes `scopeId` (the page's
-  current Scope by default) and `ifMatch`, and the result also has `etag` and `location`. Permissions, version checks,
+  `/{artifact_id}` reads or edits, `/{artifact_id}/forget` forgets, and so on. `options` also takes `scopeId` (defaults to the
+  Dashboard Scope in host mode) and `ifMatch`, and the result also has `etag` and `location`. Permissions, version checks,
   and provenance are the same as calling the generic API directly, and the page cannot name another family.
 - Build the page as a single-page app: after the page navigates, the Dashboard stops forwarding and asks the user to reopen
   it. Browser dialogs such as `alert` and `confirm` are unavailable in the sandbox.

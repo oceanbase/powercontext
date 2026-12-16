@@ -74,6 +74,7 @@ def plugin_pages(request: Request, language: str) -> list[dict[str, str]]:
             entries.append({
                 "name": name,
                 "title": title.get(language, title["en"]),
+                "scope_mode": manifest.spec.pages.scope_mode,
                 "path": f"/dashboard/plugins/{name}",
             })
     return entries
@@ -144,7 +145,7 @@ async def plugin_page(request: Request, name: str) -> HTMLResponse:
     entry = next(item for item in ctx["plugin_pages"] if item["name"] == name)
     api = DashboardAPI(request)
     try:
-        descriptor = await default_scope(api, ctx)
+        descriptor = await default_scope(api, ctx) if pages.scope_mode == "host" else None
         if ctx["scope"]:
             await scope_context(api, ctx, descriptor)
     except ReadError as error:
@@ -154,9 +155,15 @@ async def plugin_page(request: Request, name: str) -> HTMLResponse:
         ctx["scope"] = None
     finally:
         await api.client.aclose()
+    initial_scope = ctx["scope"]
+    if pages.scope_mode == "independent":
+        # Only the explicit deep link belongs to the frame. Host links resume the previous location.
+        ctx["scope"] = request.query_params.get("host_scope")
+        ctx["scope_descriptor"] = None
     ctx["page_title"] = entry["title"]
     ctx["plugin_page"] = {
         **entry,
+        "initial_scope": initial_scope,
         "src": f"/dashboard/plugins/{name}/ui/{pages.entry}",
         "api": f"/dashboard/plugins/{name}/api",
         # Only Artifact plugins have a family whose generic API the page may call.

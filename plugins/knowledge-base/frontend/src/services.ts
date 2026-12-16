@@ -39,6 +39,7 @@ type Response = { ok: boolean; status: number; json: any };
 declare global {
   interface Window {
     powercontextPluginClient(): {
+      setLocationScope(scope: string | null): void;
       context(): Promise<{ scopeId: string | null }>;
       request(method: string, path: string, options?: Options): Promise<Response>;
       artifacts(method: string, path: string, options?: Options): Promise<Response>;

@@ -59,6 +59,7 @@ function Workspace({
                 selectedKeys: [location?.scope ?? selected],
                 items: items.map((item) => ({ key: item.scope_id, label: item.value.title })),
                 onClick: ({ key }) => {
+                  window.powercontextPluginClient().setLocationScope(key);
                   setSelected(key);
                   setLocation(undefined);
                 },
@@ -154,6 +155,7 @@ export function App() {
           selectedKeys: space ? [space.space_scope_id] : [],
           items: (spaces.data?.items || []).map((item) => ({ key: item.space_scope_id, label: item.title })),
           onClick: ({ key }) => {
+            window.powercontextPluginClient().setLocationScope(null);
             setSelected(key);
             changeDefault.reset();
           },
