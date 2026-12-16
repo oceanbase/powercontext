@@ -609,9 +609,10 @@ def _undo_mcp(record: LinkRecord, ledger_path: Path) -> Change:
     if registered is None:
         ledger.forget(ledger_path, record)
         return change("gone", "already removed")
-    if not ledger.same_url(registered.url, record.url) and registered.url is not None:
+    if not ledger.same_url(registered.url, record.url):
         ledger.forget(ledger_path, record)
-        return change("kept", f"now points to {registered.url}, not the address pc added; left as is")
+        where = registered.url or "a server without a URL"
+        return change("kept", f"now points to {where}, not the address pc added; left as is")
     arguments = cli.remove_arguments(name)
     command = _display(cli, arguments)
     completed = ledger.run([executable, *arguments])

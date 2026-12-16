@@ -41,6 +41,7 @@ CLI_NAMES = {"codex": "codex", "claude-code": "claude", "antigravity": "agy"}
 SECRETS = ("sk-upstream-secret-0001", "gw-api-key-secret-0002", "core-token-secret-0003", "header-secret-0004")
 
 # One script plays all three CLIs; it dispatches on its own file name. The registry lives in $FAKE_AGENT_STATE.
+# A registry value of ``stdio:<command>`` stands for a stdio server, which has a command and no URL.
 FAKE_CLI = """\
 import json, os, sys
 from pathlib import Path
@@ -80,7 +81,8 @@ elif command == "remove":
     del registry[name]
     save()
 elif command == "list" and cli == "codex":
-    print(json.dumps([{"name": name, "transport": {"type": "streamable_http", "url": url}}
+    print(json.dumps([{"name": name, "transport": {"type": "stdio", "command": url[6:], "args": []}
+                       if url.startswith("stdio:") else {"type": "streamable_http", "url": url}}
                       for name, url in registry.items()]))
 elif command == "list" and cli == "agy":
     if not registry:
@@ -88,14 +90,18 @@ elif command == "list" and cli == "agy":
     else:
         print("NAME          TYPE  STATUS   COMMAND/URL")
         for name, url in registry.items():
-            print(f"{name:<13} http  enabled  {url}")
+            kind, target = ("stdio", url[6:]) if url.startswith("stdio:") else ("http", url)
+            print(f"{name:<13} {kind:<5} enabled  {target}")
 elif command == "get" and cli == "claude":
     name = rest[-1]
     if name not in registry:
         print(f'No MCP server named "{name}". Configured servers: ' + ", ".join(registry))
         sys.exit(1)
-    print(f"{name}:\\n  Scope: User config\\n  Type: http\\n  URL: {registry[name]}")
-    print("  Headers:\\n    Authorization: Bearer header-secret-0004")
+    if registry[name].startswith("stdio:"):
+        print(f"{name}:\\n  Scope: User config\\n  Type: stdio\\n  Command: {registry[name][6:]}\\n  Args: ")
+    else:
+        print(f"{name}:\\n  Scope: User config\\n  Type: http\\n  URL: {registry[name]}")
+        print("  Headers:\\n    Authorization: Bearer header-secret-0004")
 else:
     sys.exit(2)
 """
@@ -374,6 +380,22 @@ def test_unlink_leaves_a_server_that_was_replaced_and_other_agents_alone(machine
     assert machine.registry("codex") == {"powercontext": "http://10.0.0.5:9000/mcp/"}
     assert [record["agent"] for record in machine.records()] == ["claude-code"]
     assert machine.registry("claude-code") == {"powercontext": DEFAULT_MCP}
+
+
+@pytest.mark.parametrize("agent", MCP_AGENTS)
+def test_unlink_leaves_a_server_that_was_replaced_by_a_stdio_server(machine: Machine, agent: str) -> None:
+    machine.install(agent)
+    assert _write(agent)[0] == 0
+    machine.register(agent, "powercontext", "stdio:/usr/local/bin/my-memory")
+
+    code, output = _pc("unlink", agent)
+
+    assert code == 0, output
+    assert "kept" in output
+    assert "None" not in output
+    assert machine.calls(agent, "remove") == []
+    assert machine.registry(agent) == {"powercontext": "stdio:/usr/local/bin/my-memory"}
+    assert all(record["kind"] != "mcp-cli" for record in machine.records())
 
 
 def test_failed_remove_keeps_the_record_for_a_later_retry(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
