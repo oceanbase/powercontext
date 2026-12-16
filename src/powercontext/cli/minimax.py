@@ -34,7 +34,17 @@ from typing import Any, cast
 from powercontext.cli.authorization import normalize_authorization, setup_authorization_value
 from powercontext.cli.guidance import SKILL_DIRECTORY, GuidanceError, skill_resources
 from powercontext.cli.installation import SetupError, publish
-from powercontext.client.transport_policy import load_client_settings, normalize_client_url, resolve_client_transport
+from powercontext.cli.minimax_config import (
+    endpoint_url as _endpoint,
+)
+from powercontext.cli.minimax_config import (
+    installation_filename,
+    private_enabled,
+)
+from powercontext.cli.minimax_config import (
+    mcp_entry as _mcp_entry,
+)
+from powercontext.client.transport_policy import load_client_settings, resolve_client_transport
 from powercontext.paths import powercontext_data_dir
 
 _MANIFEST = ".minimax-plugin/plugin.json"
@@ -166,43 +176,6 @@ def require_minimax_package(package: Path) -> dict[str, str]:
     return _files(package)
 
 
-def _mcp_entry(config: dict[str, Any], *, required: bool = False) -> dict[str, Any] | None:
-    servers = config.get("mcpServers", {})
-    if not isinstance(servers, dict):
-        raise SetupError("MiniMax mcpServers must be a JSON object")
-    entry = servers.get("powercontext")
-    if entry is None and not required:
-        return None
-    if not isinstance(entry, dict) or entry.get("type") != "streamable-http":
-        raise SetupError("MiniMax powercontext MCP entry must use streamable-http")
-    if not isinstance(entry.get("enabled", True), bool):
-        raise SetupError("MiniMax MCP enabled must be a boolean")
-    _endpoint(entry)
-    headers = entry.get("headers", {})
-    if not isinstance(headers, dict) or any(
-        not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()
-    ):
-        raise SetupError("MiniMax MCP headers must be a string-valued object")
-    if any("${" in value for value in headers.values()):
-        raise SetupError("MiniMax private MCP headers must contain literal values")
-    authorization = [value for key, value in headers.items() if key.lower() == "authorization"]
-    if len(authorization) > 1:
-        raise SetupError("MiniMax MCP has duplicate Authorization headers")
-    if authorization:
-        normalize_authorization(authorization[0])
-    return entry
-
-
-def _endpoint(entry: dict[str, Any]) -> str:
-    value = entry.get("url")
-    if not isinstance(value, str) or "${" in value:
-        raise SetupError("MiniMax MCP URL must be a literal HTTP(S) endpoint")
-    endpoint = normalize_client_url(value)
-    if not endpoint.endswith("/mcp"):
-        raise SetupError("MiniMax powercontext MCP URL must end in /mcp")
-    return endpoint.removesuffix("/mcp")
-
-
 def _verify_discovery(result: object, package: Path) -> None:
     if not isinstance(result, dict) or not isinstance(result.get("installed"), list):
         raise SetupError("MiniMax plugin list returned an unsupported schema")
@@ -252,13 +225,12 @@ class MiniMaxInstaller:
         self.command = _command(minimax_command, saved, selected)
         self.data_dir = _data_dir(minimax_data_dir, saved, self.command, read_only=read_only)
         self.plugin = self.data_dir / "plugins/powercontext"
-        identity = hashlib.sha256(str(self.data_dir).encode()).hexdigest()
-        self.record = powercontext_data_dir() / "installations/minimax" / f"{identity}.json"
+        self.record = powercontext_data_dir() / "installations/minimax" / installation_filename(self.data_dir)
 
     def native_entry(self) -> dict[str, Any] | None:
         """Read the private connection, or the bundle when the private entry is disabled."""
         entry = _mcp_entry(_object(self.data_dir / "mcp.json"))
-        if entry is not None and entry.get("enabled", True):
+        if private_enabled(entry):
             return entry
         return _mcp_entry(_object(self.plugin / _MCP))
 

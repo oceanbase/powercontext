@@ -20,13 +20,13 @@ import json
 import os
 from pathlib import Path
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
 
-from pydantic import HttpUrl, ModelWrapValidatorHandler, PrivateAttr, TypeAdapter, ValidationError, model_validator
+from pydantic import ModelWrapValidatorHandler, PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource
 from typing_extensions import override
 
-_HTTP_URL = TypeAdapter(HttpUrl)
+from powercontext.transport import normalize_client_url
+
 _DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
 
 
@@ -35,21 +35,6 @@ def client_config_file() -> Path:
 
     override = os.environ.get("POWERCONTEXT_CLIENT_CONFIG_FILE")
     return Path(override).expanduser() if override else Path.home() / ".config" / "powercontext" / "clients.json"
-
-
-def normalize_client_url(value: str) -> str:
-    """Validate an HTTP(S) endpoint without deciding whether plaintext is allowed."""
-
-    try:
-        normalized = str(_HTTP_URL.validate_python(value)).rstrip("/")
-    except ValidationError as error:
-        raise ValueError("PowerContext Server URL must be a valid HTTP or HTTPS URL") from error  # noqa: TRY003
-    parsed = urlsplit(normalized)
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("PowerContext Server URL must not contain credentials")  # noqa: TRY003
-    if parsed.query or parsed.fragment:
-        raise ValueError("PowerContext Server URL must not contain a query or fragment")  # noqa: TRY003
-    return normalized
 
 
 def _endpoint(value: str) -> str:

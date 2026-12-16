@@ -1,0 +1,337 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Read static facts from the two qualified host formats."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import plistlib
+import re
+import shlex
+import sqlite3
+import sys
+import tomllib
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from powercontext.cli.authorization import inspect_authorization
+from powercontext.cli.minimax_config import endpoint_url, mcp_entry, private_enabled
+from powercontext.ops.agent_files import Directory, mapping
+from powercontext.ops.protocol import decode
+from powercontext.transport import is_loopback_host
+
+# Release pins. The contract test compares these to both source manifests and capabilities.toml.
+HOSTS = {
+    "codex": ("Codex", "master_only", "1.1.0"),
+    "minimax": ("MiniMax Code", "experimental", "0.2.0"),
+}
+
+
+def version(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}", value):
+        raise ValueError
+    return value
+
+
+def _plugin_version(status: dict[str, Any], manifest: dict[str, Any]) -> str:
+    if manifest.get("name") != "powercontext":
+        raise ValueError
+    installed = version(manifest.get("version"))
+    status["plugin_version"] = installed
+    status["update_available"] = tuple(map(int, installed.split("."))) < tuple(
+        map(int, status["bundled_plugin_version"].split("."))
+    )
+    return installed
+
+
+def _enabled(entry: dict[str, Any]) -> bool:
+    value = entry.get("enabled", True)
+    if not isinstance(value, bool):
+        raise TypeError
+    return value
+
+
+def _mcp(status: dict[str, Any], entry: dict[str, Any]) -> None:
+    value = entry.get("url")
+    if not isinstance(value, str) or re.search(r"[\x00-\x20\x7f?#\\]|%(?![0-9a-fA-F]{2})", value):
+        raise ValueError
+    raw = urlsplit(value)
+    if not raw.hostname or "@" in raw.netloc:
+        raise ValueError
+    for segment in raw.path.split("/"):
+        decoded = unquote(segment, errors="strict")
+        if decoded in (".", "..") or re.search(r"[\x00-\x1f\x7f/\\%]", decoded):
+            raise ValueError
+    endpoint = endpoint_url(entry)
+    if len(endpoint) > 2048 or is_loopback_host(raw.hostname) != is_loopback_host(urlsplit(endpoint).hostname):
+        raise ValueError
+    status.update(
+        configured_endpoint=endpoint,
+        integration_status="configured" if _enabled(entry) else "disabled",
+        binding_scope_kind="workspace_dynamic",
+    )
+
+
+def _repair(status: dict[str, Any], code: str) -> None:
+    status.update(integration_status="needs_repair", diagnostic_code=code)
+
+
+def codex(root: Directory, status: dict[str, Any]) -> bool:
+    """A standalone MCP table is not evidence of a plugin or its credential helper."""
+    config = mapping(tomllib.loads((root.optional("config.toml") or b"").decode("utf-8")))
+    plugins = mapping(config.get("plugins", {}))
+    registered = [key for key in plugins if key.startswith("powercontext@")]
+    servers = mapping(config.get("mcp_servers", {}))
+    if "powercontext" in servers:
+        if registered:
+            _repair(status, "target_conflict")
+        else:
+            _mcp(status, mapping(servers["powercontext"]))
+            status["diagnostic_code"] = "mcp_only"
+        return False
+    if not registered:
+        return False
+    if len(registered) != 1:
+        _repair(status, "target_conflict")
+        return False
+    key = registered[0]
+    return _codex_plugin(root, status, key.partition("@")[2], mapping(plugins[key]))
+
+
+def _codex_plugin(root: Directory, status: dict[str, Any], market: str, registration: dict[str, Any]) -> bool:
+    if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,95}", market):
+        raise ValueError
+    cache = Path("plugins/cache") / market / "powercontext"
+    versions = root.names(cache, limit=32)
+    if len(versions) != 1:
+        _repair(status, "target_conflict" if versions else "plugin_damaged")
+        return False
+    plugin = cache / version(versions[0])
+    manifest = root.json(plugin / ".codex-plugin/plugin.json")
+    if not manifest or _plugin_version(status, manifest) != versions[0]:
+        _repair(status, "plugin_damaged")
+        return False
+    status["plugin_enabled"] = _enabled(registration)
+    mcp = mapping(root.json(plugin / ".mcp.json").get("mcpServers", {}))
+    if "powercontext" not in mcp or manifest.get("mcpServers") != "./.mcp.json":
+        _repair(status, "plugin_damaged")
+        return False
+    entry = mapping(mcp["powercontext"])
+    if entry.get("type") != "http":
+        raise ValueError
+    _mcp(status, entry)
+    hooks = mapping(root.json(plugin / "hooks/hooks.json").get("hooks", {}))
+    if not all(hooks.get(event) for event in ("SessionStart", "PreToolUse", "UserPromptSubmit")):
+        _repair(status, "plugin_damaged")
+        return False
+    status["capture_prompts"] = True
+    if not status["plugin_enabled"]:
+        status["integration_status"] = "disabled"
+    if market != "powercontext":
+        status["diagnostic_code"] = "external_ownership"
+        return False
+    credentials = "powercontext/credentials.json"
+    helper = entry.get("http_headers_helper")
+    if helper is not None and (
+        not isinstance(helper, str) or shlex.split(helper)[-2:] != ["--credential-file", str(root.path / credentials)]
+    ):
+        _repair(status, "target_conflict")
+        return False
+    status["credential_status"] = inspect_authorization(
+        lambda: root.read(credentials, private=True), server_url=status["configured_endpoint"]
+    )
+    return True
+
+
+def _plugin_enabled(root: Directory) -> bool | None:
+    # The native loader stores disabled roots in SQLite. Never open the live DB, even
+    # read-only, since that may write SHM. Do not guess across an unmerged WAL.
+    path = "v2/sqlite/runtime-state.sqlite"
+    if root.size(path + "-wal") or (root.size(path) or 0) > 2 * 1024 * 1024:
+        return None
+    database = root.optional(path)
+    if database is None:
+        return True
+    if not hasattr(sqlite3.Connection, "deserialize") or database[18:20] == b"\x02\x02":
+        return None
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.deserialize(database)
+        connection.execute("PRAGMA trusted_schema=OFF")
+        connection.execute("PRAGMA query_only=ON")
+        connection.set_progress_handler(lambda: 1, 100_000)
+        table = connection.execute(
+            "SELECT type FROM sqlite_master WHERE name='local_runtime_plugin_local_disabled'"
+        ).fetchone()
+        if table != ("table",):
+            raise ValueError
+        return (
+            connection.execute(
+                "SELECT 1 FROM local_runtime_plugin_local_disabled WHERE canonical_root=? LIMIT 1",
+                (str(root.path / "plugins/powercontext"),),
+            ).fetchone()
+            is None
+        )
+    finally:
+        connection.close()
+
+
+def minimax(root: Directory, status: dict[str, Any], record: dict[str, Any]) -> bool:
+    private = mcp_entry(root.json("mcp.json"))
+    plugin = Path("plugins/powercontext")
+    manifest_path = plugin / ".minimax-plugin/plugin.json"
+    bundle_path = plugin / "powercontext.mcp.json"
+    manifest = root.optional(manifest_path)
+    bundle = root.optional(bundle_path)
+    if manifest is None and bundle is None:
+        if private is not None:
+            _mcp(status, private)
+            status["diagnostic_code"] = "mcp_only"
+            _headers(root, status, private, "mcp.json")
+        elif record:
+            _repair(status, "plugin_damaged")
+        return False
+    if manifest is None or bundle is None:
+        _repair(status, "plugin_damaged")
+        return False
+    metadata = mapping(decode(manifest))
+    config = mapping(decode(bundle))
+    if (
+        metadata.get("schemaVersion") != 1
+        or config.get("schemaVersion") != 1
+        or "powercontext.mcp.json" not in metadata.get("mcpServers", [])
+    ):
+        raise ValueError
+    _plugin_version(status, metadata)
+    bundled = mcp_entry(config, required=True)
+    if bundled is None:
+        raise ValueError
+    enabled = _plugin_enabled(root)
+    status["plugin_enabled"] = enabled
+    if not _minimax_connection(root, status, private, bundled, bundle_path, enabled):
+        return False
+    return _owned_minimax(status, record, {str(manifest_path.relative_to(plugin)): manifest, bundle_path.name: bundle})
+
+
+def _owned_minimax(status: dict[str, Any], record: dict[str, Any], files: dict[str, bytes]) -> bool:
+    inventory = mapping(record.get("files", {}))
+    if not inventory:
+        status["diagnostic_code"] = "external_ownership"
+        return False
+    for path, data in files.items():
+        if inventory.get(path) != hashlib.sha256(data).hexdigest():
+            _repair(status, "external_ownership")
+            return False
+    return True
+
+
+def _minimax_connection(
+    root: Directory,
+    status: dict[str, Any],
+    private: dict[str, Any] | None,
+    bundled: dict[str, Any],
+    bundle_path: Path,
+    enabled: bool | None,
+) -> bool:
+    active = private if private_enabled(private) else bundled if enabled else None
+    _mcp(status, active or bundled)
+    if active is None:
+        if enabled is None:
+            _repair(status, "target_conflict")
+        else:
+            status["integration_status"] = "disabled"
+    if (
+        active is private
+        and enabled
+        and private is not None
+        and (endpoint_url(private) != endpoint_url(bundled) or private.get("headers", {}) != bundled.get("headers", {}))
+    ):
+        _repair(status, "endpoint_mismatch")
+        return False
+    _headers(root, status, active or bundled, "mcp.json" if active is private and private else bundle_path)
+    if active is private and enabled and status["credential_status"] != "unsafe_permissions":
+        _headers(root, status, bundled, bundle_path)
+    return True
+
+
+def _headers(root: Directory, status: dict[str, Any], entry: dict[str, Any], path: str | Path) -> None:
+    if not any(key.lower() == "authorization" for key in entry.get("headers", {})):
+        status["credential_status"] = "not_configured"
+        return
+    try:
+        root.read(path, private=True)
+    except PermissionError:
+        status["credential_status"] = "unsafe_permissions"
+    else:
+        status["credential_status"] = "configured"
+
+
+def executable(home: Directory, host: str, status: dict[str, Any]) -> Path | None:
+    """Search fixed launch locations only. Never execute a candidate to identify it."""
+    name, npm = ("codex", "@openai/codex") if host == "codex" else ("mcode", "@minimax-ai/code")
+    prefixes = [
+        home.path / ".local",
+        home.path / ".npm-global",
+        Path("/opt/homebrew"),
+        Path("/usr/local"),
+        Path("/usr"),
+    ]
+    for prefix in prefixes:
+        candidate = prefix / "bin" / name
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        resolved = candidate.resolve(strict=True)
+        if not resolved.is_relative_to(prefix) or resolved.stat().st_uid not in (0, os.getuid()):
+            continue
+        package = prefix / "lib/node_modules" / npm
+        try:
+            if resolved.is_relative_to(package):
+                metadata = _metadata(package / "package.json")
+                if metadata.get("name") == npm:
+                    status["host_version"] = version(metadata.get("version"))
+            elif resolved.parent.parent.parent == prefix / "Caskroom" / name:
+                status["host_version"] = version(resolved.parent.parent.name)
+        except (ValueError, OSError):
+            pass
+        return candidate
+    return _codex_app(home, status) if sys.platform == "darwin" and host == "codex" else None
+
+
+def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
+    for apps in (home.path / "Applications", Path("/Applications")):
+        contents = apps / "Codex.app/Contents"
+        if not contents.is_dir() or contents.resolve() != contents:
+            continue
+        status["install_state"] = "installed"
+        with suppress(ValueError, OSError, plistlib.InvalidFileException):
+            status["host_version"] = version(_metadata(contents / "Info.plist").get("CFBundleShortVersionString"))
+        candidate = contents / "Resources/codex"
+        if candidate.is_file() and candidate.resolve() == candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _metadata(path: Path) -> dict[str, Any]:
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        data = stream.read(2 * 1024 * 1024 + 1)
+    if len(data) > 2 * 1024 * 1024:
+        raise ValueError
+    return mapping(plistlib.loads(data) if path.suffix == ".plist" else decode(data))
