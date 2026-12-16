@@ -312,3 +312,11 @@ __all__ = [
     "validate_setup_authorization",
     "write_stored_authorization",
 ]
+
+
+if __name__ == "__main__":
+    # Private response pipe for the isolated Codex native MCP client. Bind to
+    # the projected URL again at read time and never put a token in argv.
+    path, url = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    header = read_stored_authorization(Path(path), server_url=url.rstrip("/").removesuffix("/mcp")).authorization
+    print(json.dumps({"Authorization": header} if header else {}))

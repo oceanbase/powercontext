@@ -25,7 +25,7 @@ from email.message import Message
 from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -429,7 +429,7 @@ def test_codex_diagnostics_probe_without_url_mismatched_stored_authorization(
         assert "POWERCONTEXT_CODEX_AUTHORIZATION" in diagnostics["mcp_tools"].detail
     assert credential.read_bytes() == original_credential
     assert "saved-token" not in json.dumps({key: value.as_json() for key, value in diagnostics.items()})
-    probe.assert_called_once_with(authorization=None)
+    probe.assert_called_once_with(mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization=None)
 
 
 def test_codex_app_server_probe_clears_process_authorization(monkeypatch) -> None:
@@ -463,13 +463,15 @@ def test_codex_app_server_probe_clears_process_authorization(monkeypatch) -> Non
         def wait(self, timeout: float) -> int:
             return 0
 
-    popen = Mock(return_value=Process())
+    from contextlib import nullcontext
+
+    popen = Mock(return_value=nullcontext(Process()))
     monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", "Bearer process-token")
     monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
     monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli.subprocess, "Popen", popen)
+    monkeypatch.setattr(system_cli, "probe_process", popen)
 
-    status = _probe_codex_mcp_status()
+    status = _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp")
 
     assert set(status["tools"]) == {"remember_memory", "search_memory"}
     assert "POWERCONTEXT_CODEX_AUTHORIZATION" not in popen.call_args.kwargs["env"]
@@ -505,12 +507,14 @@ def test_codex_app_server_probe_uses_resolved_authorization(monkeypatch) -> None
         def wait(self, timeout: float) -> int:
             return 0
 
-    popen = Mock(return_value=Process())
+    from contextlib import nullcontext
+
+    popen = Mock(return_value=nullcontext(Process()))
     monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
     monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli.subprocess, "Popen", popen)
+    monkeypatch.setattr(system_cli, "probe_process", popen)
 
-    _probe_codex_mcp_status(authorization="Bearer resolved-token")
+    _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp", authorization="Bearer resolved-token")
 
     assert popen.call_args.kwargs["env"]["POWERCONTEXT_CODEX_AUTHORIZATION"] == "Bearer resolved-token"
 
@@ -687,7 +691,9 @@ def test_codex_diagnostics_use_matching_windows_user_authorization(tmp_path: Pat
         "setup_managed": "matches_desktop_restart",
         "desktop_restart": "configured",
     }
-    probe.assert_called_once_with(authorization="Bearer saved-token")
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="Bearer saved-token"
+    )
 
 
 def test_codex_diagnostics_prefer_process_authorization_over_stale_stored_credential(
@@ -730,7 +736,9 @@ def test_codex_diagnostics_prefer_process_authorization_over_stale_stored_creden
     }
     assert "setup-managed credential is stale" in diagnostics["authorization"].detail
     assert diagnostics["mcp_tools"].status is DiagnosticStatus.OK
-    probe.assert_called_once_with(authorization="Bearer replacement-token")
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="Bearer replacement-token"
+    )
     report = json.dumps(diagnostics["authorization"].as_json())
     assert "old-token" not in report
     assert "replacement-token" not in report
@@ -825,7 +833,9 @@ def test_codex_diagnostics_probe_lowercase_bearer_header_without_rewriting_it(tm
         "desktop_restart": "matches_current_process",
     }
     assert diagnostics["mcp_tools"].status is DiagnosticStatus.OK
-    probe.assert_called_once_with(authorization="bearer replacement-token")
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="bearer replacement-token"
+    )
 
 
 def test_codex_diagnostics_do_not_replace_process_authorization_with_windows_user_value(
@@ -868,7 +878,9 @@ def test_codex_diagnostics_do_not_replace_process_authorization_with_windows_use
         "desktop_restart": "differs_from_current_process",
     }
     assert "Windows user authorization differs" in diagnostics["authorization"].detail
-    probe.assert_called_once_with(authorization="Bearer replacement-token")
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="Bearer replacement-token"
+    )
 
 
 def test_codex_diagnostics_report_matching_desktop_override_separately_from_stale_storage(
@@ -910,7 +922,9 @@ def test_codex_diagnostics_report_matching_desktop_override_separately_from_stal
         "setup_managed": "stale",
         "desktop_restart": "matches_current_process",
     }
-    probe.assert_called_once_with(authorization="Bearer replacement-token")
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, authorization="Bearer replacement-token"
+    )
 
 
 @pytest.mark.parametrize("process_override", [False, True])
@@ -952,7 +966,11 @@ def test_codex_diagnostics_probe_the_native_credential_helper_without_injecting_
 
     assert diagnostics["authorization"].ok
     assert diagnostics["mcp_tools"].ok
-    probe.assert_called_once_with(authorization="Bearer override-test-token" if process_override else None)
+    probe.assert_called_once_with(
+        mcp_url="http://127.0.0.1:8000/mcp",
+        credential_file=ANY,
+        authorization="Bearer override-test-token" if process_override else None,
+    )
     report = json.dumps({key: value.as_json() for key, value in diagnostics.items()})
     assert "saved-test-token" not in report
     assert "override-test-token" not in report
@@ -1412,7 +1430,7 @@ def test_codex_batch_runners_reject_unsafe_executable_path(
         elif runner == "mcp":
             _run_codex_mcp_list()
         else:
-            _probe_codex_mcp_status()
+            _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp")
 
     assert not marker.exists()
 
