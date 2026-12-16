@@ -43,8 +43,8 @@ def test_memory_promotion_moves_entries_between_scopes(tmp_path) -> None:
             json={"title": "Target", "summary": "Target scope", "idempotency_key": "target-scope"},
         ).json()
 
-        # Create a memory entry in the source scope
-        memory_entry = client.post(
+        # Create a memory artifact in the source scope (entry_id is server-assigned)
+        created = client.post(
             f"/v1/scopes/{source_scope['scope_id']}/artifacts",
             json={
                 "family": "memory",
@@ -53,13 +53,19 @@ def test_memory_promotion_moves_entries_between_scopes(tmp_path) -> None:
                         {
                             "kind": "fact",
                             "text": "Test memory entry",
-                            "entry_id": "test-entry-1",
                         }
                     ]
                 },
             },
         )
-        assert memory_entry.status_code == 201
+        assert created.status_code == 201
+        artifact_id = created.json()["artifact_id"]
+
+        # Read the artifact to get the server-assigned entry_id
+        artifact = client.get(
+            f"/v1/scopes/{source_scope['scope_id']}/artifacts/memory/{artifact_id}"
+        ).json()
+        entry_id = artifact["content"]["entries"][0]["entry_id"]
 
         # Promote the memory entry to the target scope
         promotion = client.post(
@@ -67,14 +73,22 @@ def test_memory_promotion_moves_entries_between_scopes(tmp_path) -> None:
             json={
                 "source_scope_id": source_scope["scope_id"],
                 "target_scope_id": target_scope["scope_id"],
-                "entry_ids": ["test-entry-1"],
+                "entry_ids": [entry_id],
             },
         )
         assert promotion.status_code == 200
         result = promotion.json()
         assert result["source_scope_id"] == source_scope["scope_id"]
         assert result["target_scope_id"] == target_scope["scope_id"]
-        assert "test-entry-1" in result["promoted_entry_ids"]
+        assert entry_id in result["promoted_entry_ids"]
+
+        # Verify the entry is now in the target scope
+        target_artifact = client.get(
+            f"/v1/scopes/{target_scope['scope_id']}/artifacts/memory/{artifact_id}"
+        )
+        assert target_artifact.status_code == 200
+        target_entries = target_artifact.json()["content"]["entries"]
+        assert any(e["entry_id"] == entry_id for e in target_entries)
 
 
 def test_memory_promotion_rejects_missing_entry(tmp_path) -> None:
