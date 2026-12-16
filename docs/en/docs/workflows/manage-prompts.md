@@ -77,6 +77,11 @@ Assigning the entry does not enable it: the Prompt read view still reports `disa
 `provider_not_configured` without an effective entry ID. The Server’s Atomic Memory processor uses
 `atomic_memory.extract` and `atomic_memory.reconcile`; configure those keys to guide that processing.
 
+When deployment guidance is used for `handoff.generate`, the Handoff records the entry ID and version selected at
+generation time, including when a Custom Prompt is applied. Upgrade clients and integrations to versions that
+accept these fields before assigning Handoff guidance. Older clients with strict response validation, including the
+v1.6.3 Python client, can reject the new fields in finalize or continue responses.
+
 A Server administrator can read the Scope assignment with `GET /v1/scopes/{scope_id}/prompt-assignment`. Send a
 `PUT` to the same path with `{"entry_id":"personal","expected_revision":0}` for the first assignment. Use the returned
 revision for later writes. Set `entry_id` to null to clear the assignment. Both routes require `server.admin` in enforced

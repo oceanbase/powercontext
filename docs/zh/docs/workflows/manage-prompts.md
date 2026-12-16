@@ -96,6 +96,10 @@ Prompt 读取接口仍返回 `disabled` / `provider_not_configured`，不返回�
 Server 的 Atomic Memory 处理器使用 `atomic_memory.extract` 和 `atomic_memory.reconcile`；
 如需为该处理流程提供指导，请配置这两个 key。
 
+为 `handoff.generate` 使用部署指导时，Handoff 会记录生成时选中的条目 ID 和版本，叠加 Custom Prompt 时也是如此。
+绑定 Handoff 指导前，请先将客户端和集成升级至支持这两个字段的版本。采用严格响应校验的旧版客户端（包括
+v1.6.3 Python 客户端）可能拒绝含有新字段的 finalize 或 continue 响应。
+
 Server 管理员可用 `GET /v1/scopes/{scope_id}/prompt-assignment` 读取当前 Scope 的绑定。首次绑定时向同一路径
 发送 `PUT`，请求体为 `{"entry_id":"personal","expected_revision":0}`。后续修改携带返回的版本，
 将 `entry_id` 置为 null 可清除绑定。在 enforced 模式下，这两个接口都要求 `server.admin`。
