@@ -93,14 +93,31 @@ export class HandoffRecords<T extends { schema: string }> {
     }
   }
 
-  private makeRoom(reclaim?: (record: T) => boolean): void {
-    const directory = opendirSync(this.root)
+  reclaim(shouldRemove: (record: T) => boolean): void {
+    for (const key of this.keys(true)) {
+      let record: T | undefined
+      try { record = this.read(key) } catch { continue } // Preserve unreadable or unsupported records.
+      if (record && shouldRemove(record)) unlinkSync(this.path(key))
+    }
+  }
+
+  private keys(allowMissing = false): string[] {
+    let directory
+    try { directory = opendirSync(this.root) } catch (error) {
+      if (allowMissing && (error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
     const keys: string[] = []
     try {
       for (let item = directory.readSync(); item !== null; item = directory.readSync()) {
         if (/^[0-9a-f]{64}\.json$/.test(item.name)) keys.push(item.name.slice(0, -5))
       }
     } finally { directory.closeSync() }
+    return keys
+  }
+
+  private makeRoom(reclaim?: (record: T) => boolean): void {
+    const keys = this.keys()
     if (keys.length < this.maxRecords) return
     // Inspect at most one full store, only when the file count reaches capacity.
     const needed = keys.length - this.maxRecords + 1
