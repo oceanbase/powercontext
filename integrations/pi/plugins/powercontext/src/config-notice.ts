@@ -18,8 +18,13 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 
 const SAVED_FILE = 'saved client configuration (POWERCONTEXT_CLIENT_CONFIG_FILE, default '
   + '~/.config/powercontext/clients.json)'
-const SERVER_URL = 'The Server URL (POWERCONTEXT_PI_BASE_URL, POWERCONTEXT_CLIENT_SERVER_URL, or the saved client '
-  + 'configuration)'
+/** The variables that select the Server URL, in the order `resolveTransport` reads them; the saved URL comes after. */
+const SERVER_URL_VARIABLES = [
+  'POWERCONTEXT_PI_BASE_URL',
+  'POWERCONTEXT_PI_SERVER_URL',
+  'POWERCONTEXT_PI_ENDPOINT',
+  'POWERCONTEXT_CLIENT_SERVER_URL',
+]
 
 /**
  * The errors that loading the configuration raises, each with the text to show. Every pattern matches a whole message
@@ -35,12 +40,13 @@ const REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^(POWERCONTEXT_[A-Z_]+ must not exceed POWERCONTEXT_[A-Z_]+)$/, '$1'],
   [/^PowerContext context assembly must be a JSON object$/, 'POWERCONTEXT_PI_CONTEXT_ASSEMBLY must be a JSON object'],
   [
-    /^POWERCONTEXT_PI_BASE_URL must (be a valid HTTP\(S\) URL|use HTTP or HTTPS|not contain credentials, a query, or a fragment)$/,
-    `${SERVER_URL} must $1`,
+    // The loader uses this name for the selected URL, wherever it comes from; `configurationWarning` corrects it.
+    /^(POWERCONTEXT_PI_BASE_URL must (?:be a valid HTTP\(S\) URL|use HTTP or HTTPS|not contain credentials, a query, or a fragment))$/,
+    '$1',
   ],
   [
-    /^POWERCONTEXT_PI_BASE_URL must use HTTPS outside loopback; explicitly enable allow_insecure_http to permit plaintext HTTP$/,
-    `${SERVER_URL} must use HTTPS outside loopback, unless POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true permits plaintext HTTP`,
+    /^(POWERCONTEXT_PI_BASE_URL must use HTTPS outside loopback); explicitly enable allow_insecure_http to permit plaintext HTTP$/,
+    '$1, unless POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true permits plaintext HTTP',
   ],
   [/^Unable to read PowerContext client configuration$/, `The ${SAVED_FILE} cannot be read`],
   [/^PowerContext client configuration (must be valid JSON|must have version 1)$/, `The ${SAVED_FILE} $1`],
@@ -58,11 +64,18 @@ const REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^allow_insecure_http must be a boolean$/, `allow_insecure_http in the ${SAVED_FILE} must be true or false`],
 ]
 
-/** The warning for an error raised while loading the configuration. An unknown error is never quoted. */
-export function configurationWarning(error: unknown): string {
+/** The setting that the selected Server URL comes from. The default URL is valid, so it never needs a name. */
+function selectedServerUrl(env: NodeJS.ProcessEnv): string {
+  return SERVER_URL_VARIABLES.find((name) => env[name]?.trim()) ?? `server_url in the ${SAVED_FILE}`
+}
+
+/** The warning for an error raised while loading the configuration from `env`. An unknown error is never quoted. */
+export function configurationWarning(error: unknown, env: NodeJS.ProcessEnv = process.env): string {
   const message = error instanceof Error ? error.message : ''
   const known = REASONS.find(([pattern]) => pattern.test(message))
-  const reason = known ? message.replace(...known) : 'The configuration could not be loaded'
+  const reason = known
+    ? message.replace(...known).replace(/^POWERCONTEXT_PI_BASE_URL/, selectedServerUrl(env))
+    : 'The configuration could not be loaded'
   return `The PowerContext extension is off for this session. ${reason}. Correct it, then restart Pi.`
 }
 

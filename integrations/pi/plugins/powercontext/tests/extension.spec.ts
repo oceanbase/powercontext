@@ -1195,10 +1195,15 @@ describe('PowerContext Pi extension', () => {
 })
 
 describe('PowerContext Pi rejected configuration', () => {
-  const SERVER_URL = 'The Server URL (POWERCONTEXT_PI_BASE_URL, POWERCONTEXT_CLIENT_SERVER_URL, or the saved client '
-    + 'configuration)'
   const SAVED_FILE = 'saved client configuration (POWERCONTEXT_CLIENT_CONFIG_FILE, default '
     + '~/.config/powercontext/clients.json)'
+  // In the order in which the loader selects them.
+  const SERVER_URL_VARIABLES = [
+    'POWERCONTEXT_PI_BASE_URL',
+    'POWERCONTEXT_PI_SERVER_URL',
+    'POWERCONTEXT_PI_ENDPOINT',
+    'POWERCONTEXT_CLIENT_SERVER_URL',
+  ]
   let home: string
 
   beforeEach(() => {
@@ -1241,13 +1246,13 @@ describe('PowerContext Pi rejected configuration', () => {
     ['POWERCONTEXT_PI_REQUEST_TIMEOUT_MS', '29999',
       'POWERCONTEXT_PI_REQUEST_TIMEOUT_MS must not exceed POWERCONTEXT_PI_HTTP_BUDGET_MS'],
     ['POWERCONTEXT_PI_CONTEXT_ASSEMBLY', '[secret-value', 'POWERCONTEXT_PI_CONTEXT_ASSEMBLY must be a JSON object'],
-    ['POWERCONTEXT_PI_BASE_URL', 'secret-value', `${SERVER_URL} must be a valid HTTP(S) URL`],
-    ['POWERCONTEXT_PI_BASE_URL', 'ftp://secret-value.test', `${SERVER_URL} must use HTTP or HTTPS`],
+    ['POWERCONTEXT_PI_BASE_URL', 'secret-value', 'POWERCONTEXT_PI_BASE_URL must be a valid HTTP(S) URL'],
+    ['POWERCONTEXT_PI_BASE_URL', 'ftp://secret-value.test', 'POWERCONTEXT_PI_BASE_URL must use HTTP or HTTPS'],
     ['POWERCONTEXT_PI_BASE_URL', 'https://user:secret-value@memory.test',
-      `${SERVER_URL} must not contain credentials, a query, or a fragment`],
+      'POWERCONTEXT_PI_BASE_URL must not contain credentials, a query, or a fragment'],
     ['POWERCONTEXT_CLIENT_SERVER_URL', 'http://secret-value.test',
-      `${SERVER_URL} must use HTTPS outside loopback, unless POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true permits `
-      + 'plaintext HTTP'],
+      'POWERCONTEXT_CLIENT_SERVER_URL must use HTTPS outside loopback, unless POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true '
+      + 'permits plaintext HTTP'],
   ])('warns once when %s is %s, without repeating the value', async (name, value, reason) => {
     vi.stubEnv(name, value)
 
@@ -1270,7 +1275,11 @@ describe('PowerContext Pi rejected configuration', () => {
       `server_url in the ${SAVED_FILE} must be a non-empty string`],
     ['{"version": 1, "hosts": {"pi": {"allow_insecure_http": "secret-value"}}}',
       `allow_insecure_http in the ${SAVED_FILE} must be true or false`],
-    ['{"version": 1, "hosts": {"pi": {"server_url": "secret-value"}}}', `${SERVER_URL} must be a valid HTTP(S) URL`],
+    ['{"version": 1, "hosts": {"pi": {"server_url": "secret-value"}}}',
+      `server_url in the ${SAVED_FILE} must be a valid HTTP(S) URL`],
+    ['{"version": 1, "hosts": {"pi": {"server_url": "http://secret-value.test"}}}',
+      `server_url in the ${SAVED_FILE} must use HTTPS outside loopback, unless `
+      + 'POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true permits plaintext HTTP'],
   ])('warns once about the saved client configuration %s, without repeating its contents', async (contents, reason) => {
     saveClientConfiguration(contents)
 
@@ -1280,6 +1289,22 @@ describe('PowerContext Pi rejected configuration', () => {
       [`The PowerContext extension is off for this session. ${reason}. Correct it, then restart Pi.`, 'warning'],
     ])
     expect(String(notifications[0]?.[0])).not.toContain('secret-value')
+  })
+
+  it.each(SERVER_URL_VARIABLES)('names %s when the rejected Server URL comes from it', async (selected) => {
+    // A blank variable before the selected one is ignored, and a valid URL after it is not used.
+    const position = SERVER_URL_VARIABLES.indexOf(selected)
+    SERVER_URL_VARIABLES.forEach((name, index) => vi.stubEnv(name, index < position ? ' ' : 'https://memory.test'))
+    vi.stubEnv(selected, 'demo:secret-value')
+    saveClientConfiguration('{"version": 1, "hosts": {"pi": {"server_url": "https://memory.test"}}}')
+
+    const { notifications } = await startSession()
+
+    expect(notifications).toEqual([[
+      `The PowerContext extension is off for this session. ${selected} must use HTTP or HTTPS. `
+      + 'Correct it, then restart Pi.',
+      'warning',
+    ]])
   })
 
   it('names the saved server_url when only it is invalid and a variable overrides it', async () => {
@@ -1313,6 +1338,20 @@ describe('PowerContext Pi rejected configuration', () => {
     expect(configurationWarning(new Error("ENOENT: no such file or directory, open '/home/secret-value'"))).toBe(generic)
     expect(configurationWarning(new Error('POWERCONTEXT_PI_MAX_BYTES must be a boolean, not secret-value'))).toBe(generic)
     expect(configurationWarning('secret-value')).toBe(generic)
+  })
+
+  it('warns once per session when Pi repeats session_start for it', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'ture')
+    const notify = vi.fn()
+
+    // Pi loads the extension again for each session. In RPC mode, Pi 0.82.1 sends session_start twice for a new one.
+    for (const [reason, events, warnings] of [['startup', 1, 1], ['new', 2, 2], ['new', 2, 3]] as const) {
+      const handlers = installExtension()
+      for (let event = 0; event < events; event += 1) {
+        await handlers.get('session_start')?.({ type: 'session_start', reason }, { hasUI: true, ui: { notify } })
+      }
+      expect(notify).toHaveBeenCalledTimes(warnings)
+    }
   })
 
   it('writes the warning to standard error when Pi has no UI', async () => {
