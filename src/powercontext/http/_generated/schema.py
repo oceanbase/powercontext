@@ -11738,6 +11738,17 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "artifact": {"$ref": "#/components/schemas/ArtifactReference", "nullable": True},
                     "definition_version": {"type": "string", "maxLength": 256, "minLength": 1},
                     "builtin_version": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "system_prompt_id": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "description": "Deployment Prompt entry selected when the Handoff was generated, if any.",
+                    },
+                    "system_prompt_version": {
+                        "type": "integer",
+                        "minimum": 1.0,
+                        "description": "Version of the deployment Prompt entry selected at generation time.",
+                    },
                     "compiled_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                     "original_draft_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                     "edit_status": {"type": "string", "enum": ["unchanged", "edited"]},

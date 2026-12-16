@@ -415,6 +415,15 @@ def _with_code_validation(source: str, schemas: dict[str, Schema | Reference]) -
     return source
 
 
+_WIRE_COMPATIBLE_OPTIONAL_FIELDS = {
+    "SourceReference": ("locator",),
+    "SourceTypeReference": ("locator",),
+    "DreamSourceReference": ("locator",),
+    "Candidate": ("auto_approved_by",),
+    "HandoffGenerationMetadata": ("system_prompt_id", "system_prompt_version"),
+}
+
+
 def _with_wire_compatible_defaults(source: str, schemas: dict[str, Schema | Reference]) -> str:
     """Omit absent extension fields for older readers and validate Source line ranges."""
 
@@ -422,13 +431,8 @@ def _with_wire_compatible_defaults(source: str, schemas: dict[str, Schema | Refe
         if not isinstance(schema, Schema):
             continue
         is_range = (schema.model_extra or {}).get("x-powercontext-source-line-range")
-        if is_range:
-            field = "heading_path"
-        elif name in {"SourceReference", "SourceTypeReference", "DreamSourceReference"}:
-            field = "locator"
-        elif name == "Candidate":
-            field = "auto_approved_by"
-        else:
+        fields = ("heading_path",) if is_range else _WIRE_COMPATIBLE_OPTIONAL_FIELDS.get(name, ())
+        if not fields:
             continue
         header = f"class {name}(BaseModel):"
         start = source.find(header)
@@ -440,22 +444,23 @@ def _with_wire_compatible_defaults(source: str, schemas: dict[str, Schema | Refe
         lines = block.splitlines(keepends=True)
         tree = ast.parse(block)
         model = next(node for node in tree.body if isinstance(node, ast.ClassDef))
-        declaration = next(
-            node
-            for node in model.body
-            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == field
-        )
-        # The generator may wrap a field in Annotated/Field for its description or bounds.
-        # Only replace its default, retaining all generated constraints.
-        if declaration.value is None:
-            raise ContractGenerationError("generated model default", field)  # noqa: TRY003
-        line = declaration.value.lineno - 1
-        old = lines[line]
-        lines[line] = (
-            old[: declaration.value.col_offset]
-            + "Field(default=None, exclude_if=lambda value: value is None)"
-            + old[declaration.value.end_col_offset :]
-        )
+        for field in fields:
+            declaration = next(
+                node
+                for node in model.body
+                if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == field
+            )
+            # The generator may wrap a field in Annotated/Field for its description or bounds.
+            # Only replace its default, retaining all generated constraints.
+            if declaration.value is None:
+                raise ContractGenerationError("generated model default", field)  # noqa: TRY003
+            line = declaration.value.lineno - 1
+            old = lines[line]
+            lines[line] = (
+                old[: declaration.value.col_offset]
+                + "Field(default=None, exclude_if=lambda value: value is None)"
+                + old[declaration.value.end_col_offset :]
+            )
         block = "".join(lines)
         if is_range:
             source = _with_model_validator_import(source)
