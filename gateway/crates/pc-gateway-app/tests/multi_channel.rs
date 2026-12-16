@@ -18,13 +18,17 @@ use axum::{
     body::Bytes,
     extract::State,
     http::{HeaderMap, Uri},
+    response::IntoResponse,
     routing::post,
     Json, Router,
 };
 use serde_json::{json, Value};
 use std::{
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -34,6 +38,7 @@ struct Peers {
     checks: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
     captures: Mutex<Vec<Value>>,
+    discovery_ready: AtomicBool,
 }
 
 async fn upstream(
@@ -85,14 +90,15 @@ async fn responses_upstream(
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
-) -> Json<Value> {
+) -> impl IntoResponse {
+    let stream = serde_json::from_slice::<Value>(&body).unwrap()["stream"] == true;
     let channel = uri.path().split('/').nth(1).unwrap().to_owned();
     peers
         .sends
         .lock()
         .unwrap()
         .push((uri.path().to_owned(), headers, body));
-    Json(json!({
+    let response = json!({
         "id": format!("resp-{channel}"),
         "object": "response",
         "status": "completed",
@@ -100,7 +106,17 @@ async fn responses_upstream(
         "output": [{"type": "message", "role": "assistant",
             "content": [{"type": "output_text", "text": "fixture result"}]}],
         "usage": {"input_tokens": 1, "output_tokens": 1}
-    }))
+    });
+    if stream {
+        let completed = json!({"type": "response.completed", "response": response});
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            format!("event: response.completed\ndata: {completed}\n\n"),
+        )
+            .into_response()
+    } else {
+        Json(response).into_response()
+    }
 }
 
 async fn check(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) -> Json<Value> {
@@ -169,7 +185,18 @@ impl Gateway {
     }
 
     async fn start_with_channels(memory: bool, channels: TestChannels) -> Self {
+        Self::start_config(memory, channels, false).await
+    }
+
+    async fn start_config(
+        memory: bool,
+        channels: TestChannels,
+        recovering_independent: bool,
+    ) -> Self {
         let peers = Arc::new(Peers::default());
+        peers
+            .discovery_ready
+            .store(!recovering_independent, Ordering::Relaxed);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_base = format!("http://{}", listener.local_addr().unwrap());
         let router = Router::new()
@@ -178,15 +205,23 @@ impl Gateway {
             .route("/v1/sources/content/batch", post(capture))
             .route(
                 "/v1/capabilities",
-                axum::routing::get(|| async {
+                axum::routing::get(move |State(peers): State<Arc<Peers>>| async move {
+                    if !peers.discovery_ready.load(Ordering::Acquire) {
+                        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let versions = if recovering_independent {
+                        json!(["powercontext.context-check.v1", "powercontext.gateway-independent.v1"])
+                    } else {
+                        json!(["powercontext.context-check.v1"])
+                    };
                     Json(json!({"context_protection": {
-                        "check_versions": ["powercontext.context-check.v1"],
+                        "check_versions": versions,
                         "payload_versions": ["powercontext.model-json-payload.v1"],
-                        "reuse_versions": [], "reuse_families": [], "enforcing": true,
+                        "reuse_versions": [], "reuse_families": [], "enforcing": !recovering_independent,
                         "limits": {"payload_bytes": 1_048_576, "binding_bytes": 8192,
                             "prepared_contexts": 16, "dependencies": 256,
                             "send_seconds": 60, "correlate_seconds": 300, "capture_batch_sources": 128}
-                    }}))
+                    }})).into_response()
                 }),
             )
             .route("/alpha/v1/chat/completions", post(upstream))
@@ -813,4 +848,94 @@ async fn a_subscription_channel_coexists_without_affecting_api_key_channels() {
     let (path, _, body) = gateway.last_send();
     assert_eq!(path, "/alpha/v1/chat/completions");
     assert_eq!(body["model"], "alpha-upstream");
+}
+
+#[tokio::test]
+async fn discovery_recovery_publishes_all_channels_without_unconfirmed_sends() {
+    let gateway = Gateway::start_config(false, TestChannels::Multi, true).await;
+    let alpha = [("X-PowerContext-Channel", "alpha")];
+    let beta = [("X-PowerContext-Channel", "beta")];
+    for channel in [&alpha[..], &beta[..]] {
+        let before = gateway.response(channel, "shared").await;
+        assert_eq!(before.status(), 503);
+    }
+    assert!(gateway.peers.sends.lock().unwrap().is_empty());
+    gateway.peers.discovery_ready.store(true, Ordering::Release);
+    let health = gateway.base.replace("/gateway/v1", "/healthz");
+    wait_for_model_ready(&gateway, &health).await;
+    let (first, second) = tokio::join!(
+        gateway.response(&alpha, "shared"),
+        gateway.response(&beta, "shared")
+    );
+    assert_eq!(first.json::<Value>().await.unwrap()["id"], "resp-alpha");
+    assert_eq!(second.json::<Value>().await.unwrap()["id"], "resp-beta");
+    assert_eq!(gateway.peers.sends.lock().unwrap().len(), 2);
+    assert!(gateway.peers.checks.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn live_responses_register_continuation_on_the_original_channel_and_scope() {
+    let gateway = Gateway::start_config(false, TestChannels::Multi, true).await;
+    gateway.peers.discovery_ready.store(true, Ordering::Release);
+    let health = gateway.base.replace("/gateway/v1", "/healthz");
+    wait_for_model_ready(&gateway, &health).await;
+    let alpha = [("X-PowerContext-Channel", "alpha")];
+    let beta = [("X-PowerContext-Channel", "beta")];
+    let wrong_scope = [
+        ("X-PowerContext-Channel", "alpha"),
+        ("X-PowerContext-Scope-ID", "wrong"),
+    ];
+    let mut stream = gateway
+        .response_with_body(
+            &alpha,
+            json!({"model":"shared", "input":"start", "stream":true}),
+        )
+        .await;
+    assert_eq!(stream.status(), 200);
+    let chunk = stream.chunk().await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&chunk).contains("event: response.completed"));
+    // Continue immediately after the terminal frame, without waiting for EOF.
+    for (field, id) in [
+        ("previous_response_id", "resp-alpha"),
+        ("conversation", "conv-alpha"),
+    ] {
+        let body = json!({"model":"shared", "input":"continue", (field):id});
+        for channel in [&beta[..], &wrong_scope[..]] {
+            assert_eq!(
+                gateway
+                    .response_with_body(channel, body.clone())
+                    .await
+                    .status(),
+                409
+            );
+        }
+        assert_eq!(gateway.response_with_body(&alpha, body).await.status(), 200);
+    }
+    let sends = gateway.peers.sends.lock().unwrap();
+    assert_eq!(sends.len(), 3);
+    assert!(sends
+        .iter()
+        .all(|(path, _, _)| path == "/alpha/v1/responses"));
+}
+
+async fn wait_for_model_ready(gateway: &Gateway, health: &str) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let report: Value = gateway
+                .client
+                .get(health)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if report["model_ready"] == true {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

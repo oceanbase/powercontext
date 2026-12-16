@@ -167,26 +167,13 @@ def synthetic_target(root: Path, target: str) -> str:
 
 @pytest.fixture
 def legs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    wheel_shas = {synthetic_target(tmp_path, target) for target in REQUIRED_TARGETS}
-    [wheel_sha] = wheel_shas
-    matching = {
-        "id": "matching",
-        "serverCommit": SERVER_SOURCE,
-        "contractSha256": OPERATIONS["contractSha256"],
-        "artifactSha256": wheel_sha,
-        "operations": list(OPERATIONS["operations"]),
-    }
-    profiles = [
-        matching,
-        {**matching, "id": "wrong-wheel", "artifactSha256": "d" * 64},
-        {**matching, "id": "desktop-source", "serverCommit": SOURCE},
-        {**matching, "id": "old-operation-set", "operations": ["remember_memory"]},
-        {**matching, "id": "ci-fixture"},
-    ]
+    for target in REQUIRED_TARGETS:
+        synthetic_target(tmp_path, target)
 
     def read_commit(command: str, object_name: str) -> bytes:
         assert command == "show"
-        return json_bytes(OPERATIONS if object_name.endswith("/operations.json") else profiles)
+        assert object_name.endswith("/operations.json")
+        return json_bytes(OPERATIONS)
 
     monkeypatch.setattr("desktop_candidate.git", read_commit)
     return tmp_path
@@ -203,7 +190,7 @@ def test_assemble_without_linux_and_never_promote_a_candidate(legs: Path) -> Non
     assert manifest["publishable"] is False
     assert set(manifest["targets"]) == {"windows-x86_64", "macos-arm64", "macos-x86_64"}
     target = manifest["targets"]["macos-arm64"]
-    assert target["qualification"]["matching_product_records"] == [{"id": "matching"}]
+    assert target["qualification"]["status"] == UNQUALIFIED
     assert target["assets"]["desktop"]["name"] == "macos-arm64/powercontext-desktop-1.0.0-macos-arm64.dmg"
 
 
@@ -225,7 +212,7 @@ def test_assembly_rejects_incomplete_or_unbound_required_outputs(legs: Path, wro
     if wrong_leg == "missing-intel":
         (legs / "macos-x86_64").rename(legs / "linux-x86_64")
     elif wrong_leg == "internal":
-        (target / "ci-compatibility.json").write_text("{}", encoding="utf-8")
+        (target / "unexpected-internal.json").write_text("{}", encoding="utf-8")
     elif wrong_leg == "wrong-wheel":
         next(target.glob("*.whl")).write_bytes(b"wrong")
     elif wrong_leg == "wrong-pin":

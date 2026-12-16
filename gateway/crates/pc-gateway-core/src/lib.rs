@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! 执行器核心：一次托管调用的状态机。
+//! Model calls use either Core's explicit startup authorization for the local
+//! upstream or the managed two-phase protocol below.
 //!
 //! 对应 RFC「一次托管调用」时序图（PR #2199 两阶段检查形态）：
 //!
@@ -25,6 +26,8 @@
 //! 网关无策略：每一步的裁决都来自 `GateClient`（check API 或嵌入式等价物），
 //! 本 crate 只负责把裁决串成正确的控制流，并守住失败语义。
 
+mod capture;
+pub use capture::CaptureStats;
 mod capture_coverage;
 mod disambiguation;
 mod executor;
@@ -36,7 +39,7 @@ mod replay_cache;
 pub mod replay_epoch;
 mod transcript;
 mod turn;
-mod turn_message;
+use pc_gateway_protocol::turn_message;
 mod uds_gate_client;
 
 pub use executor::*;
@@ -44,8 +47,10 @@ pub use gate_client::*;
 pub use http_gate_client::*;
 pub use lifecycle::*;
 pub use prefix_store::{
-    PrefixBudget, PrefixEntry, PrefixOutput, PREFIX_TTL_MS, UPSTREAM_SESSION_HEADER,
+    PrefixBudget, PrefixEntry, PrefixOutput, SharedMemoryBudget, PREFIX_TTL_MS,
+    UPSTREAM_SESSION_HEADER,
 };
+pub use replay_cache::message_anchor;
 pub use transcript::source_token_limit;
 pub use turn::TurnCounterSnapshot;
 pub use uds_gate_client::*;

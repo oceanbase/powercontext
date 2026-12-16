@@ -310,7 +310,9 @@ async fn run_mixed_gateway_fixture(active: usize) {
             None,
             None,
         )),
-        channels: crate::channels::ChannelRegistry::new(channels, None).unwrap(),
+        models: std::sync::OnceLock::from(crate::ModelRoutes::for_test(
+            crate::channels::ChannelRegistry::new(channels, None).unwrap(),
+        )),
         evidence,
         api_key: None,
         injection: crate::Injection::Off,
@@ -319,10 +321,8 @@ async fn run_mixed_gateway_fixture(active: usize) {
         sediment: false,
         steering: None,
         default_scope: "fixture-scope".into(),
-        max_body_bytes: 1024 * 1024,
         target_posture: TargetPosture::Bound,
         degrade: DegradePolicy::Pause,
-        degradation_allowed: false,
     };
     let gateway = crate::router(Arc::new(state), crate::proxy::ProxyState::from_env());
     let ids = cases()
