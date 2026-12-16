@@ -79,7 +79,6 @@ function connectedState(
     endpoint: "https://memory.example.com",
     authentication: "bearer" as const,
     caPem: null,
-    compatibility: "sqlite-scope-mutations-v1",
     credentialState: "stored" as const,
   };
   const noFact = { value: null, error: null };
@@ -105,7 +104,6 @@ function connectedState(
       report,
       scope,
     },
-    compatibilityProfiles: [],
     pendingCredentialCleanup: 0,
     lastWrite: null,
   };

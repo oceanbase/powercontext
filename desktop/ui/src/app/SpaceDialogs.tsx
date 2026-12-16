@@ -45,7 +45,7 @@ import {
 } from "./connection-messages";
 import {
   connectionEndpointKey,
-  operationSupported,
+  canAttemptOperation,
   refreshConnectionState,
 } from "./context";
 import type { Language } from "./messages";
@@ -401,9 +401,9 @@ export function CreateSpaceDialog({
   const previewScope =
     preview ?? Boolean(active?.scope?.scope_id.startsWith("preview-"));
   const canCreate =
-    previewScope || operationSupported(active?.report, "create_scope");
+    previewScope || canAttemptOperation(active?.report, "create_scope");
   const canListScopes =
-    !previewScope && operationSupported(active?.report, "list_scopes");
+    !previewScope && canAttemptOperation(active?.report, "list_scopes");
   const capabilityError = !canCreate
     ? (operationRestriction(active?.report, "create_scope", language) ??
       (zh
@@ -679,7 +679,7 @@ export function RenameSpaceDialog({
   const previewScope =
     preview ?? Boolean(scope.scope_id.startsWith("preview-"));
   const canUpdate =
-    previewScope || operationSupported(active?.report, "update_scope");
+    previewScope || canAttemptOperation(active?.report, "update_scope");
   const capabilityError = !canUpdate
     ? (operationRestriction(active?.report, "update_scope", language) ??
       (zh

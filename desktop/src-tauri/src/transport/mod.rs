@@ -19,9 +19,10 @@ pub mod wire;
 pub use api::{
     ApiFailure, AtomicMemoryDetail, DiscoveryDocument, ExactRecallTokenStatistics,
     ExactScopeStatistics, ExactScopeStatisticsItem, MemorySaveResponse, MemorySearchHit,
-    MemorySearchResponse, ServerApi, validate_context_references, validate_expected_version,
-    validate_external_references, validate_idempotency_key, validate_scope, validate_scope_summary,
-    validate_scope_title, validate_text,
+    MemorySearchResponse, ServerApi, validate_artifact_id, validate_atomic_reference,
+    validate_context_references, validate_expected_version, validate_external_references,
+    validate_idempotency_key, validate_kind, validate_scope, validate_scope_summary,
+    validate_scope_title, validate_state_version, validate_text,
 };
 
 // Only native adapters use this transport; it is not an IPC fetch primitive.

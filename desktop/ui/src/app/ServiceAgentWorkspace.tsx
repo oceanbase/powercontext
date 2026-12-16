@@ -830,7 +830,6 @@ export function ServiceAgentWorkspace({
           revision: 1,
           authentication: "unauthenticated_loopback" as const,
           caPem: null,
-          compatibility: null,
           credentialState: "not_required" as const,
         }),
         name: localConnectionName,
@@ -842,7 +841,6 @@ export function ServiceAgentWorkspace({
           revision: 1,
           authentication: "unauthenticated_loopback" as const,
           caPem: null,
-          compatibility: null,
           credentialState: "not_required" as const,
         }),
         name: matchedLocalService?.profile.name ?? t.local,
@@ -3837,7 +3835,6 @@ function EditConnectionDialog({
           endpoint: savedEndpoint,
           authentication: profile.authentication,
           caPem: profile.caPem,
-          compatibility: profile.compatibility,
           keepCredential:
             !credential &&
             !addressChanged &&
