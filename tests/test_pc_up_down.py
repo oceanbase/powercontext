@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from powercontext.cli.pc import components, gateway_release, gateway_service, profiles, status
+from powercontext.cli.pc import components, endpoints, gateway_release, gateway_service, profiles, status
 from powercontext.cli.pc import up as up_module
 from powercontext.cli.pc.app import app
 from powercontext.cli.pc.status import CoreOwner, GatewayState
@@ -166,6 +166,8 @@ class World:
     gateway: FakeGatewayAdapter
     binary: Path
     foreign_listener: bool = False
+    # Addresses where a pc-gateway that pc does not manage answers.
+    independent_gateways: set[str] = field(default_factory=set)
     # `create` of every default-Scope lookup, and every dependency install that would have run uv.
     scope_creates: list[bool] = field(default_factory=list)
     installs: list[tuple[str, ...]] = field(default_factory=list)
@@ -199,8 +201,15 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     binary.chmod(0o755)
     current = World(tmp_path, calls, core, gateway, binary)
 
+    def listening() -> str:
+        # The managed Gateway answers only on the address of the settings file its service starts with.
+        env_file = gateway_service.registered_env_file(gateway)
+        return endpoints.gateway_endpoint(endpoints.read_gateway_env(env_file) if env_file else {}).url
+
     def probe(url: str) -> tuple[GatewayState, bool | None, str | None]:
-        if gateway.running:
+        if any(endpoints.same_origin(url, other) for other in current.independent_gateways):
+            return GatewayState.RUNNING, True, None
+        if gateway.running and endpoints.same_origin(url, listening()):
             return GatewayState.RUNNING, True, None
         if current.foreign_listener:
             return GatewayState.CONFLICT, None, "another program answers there"
@@ -582,6 +591,43 @@ def test_a_foreign_listener_on_the_gateway_port_stops_before_any_change(world: W
     assert code == 2
     assert "--gateway-port" in result["error"]
     assert world.calls.log == []
+
+
+def test_a_port_held_by_an_unmanaged_gateway_is_refused_before_the_running_one_is_touched(world: World) -> None:
+    assert _up(world, "--without", "seekdb", "--gateway-port", "9100")[0] == 0
+    unit = world.gateway.artifact_path.read_bytes()
+    profile = world.active("gateway")
+    world.independent_gateways.add("http://127.0.0.1:9200")
+    world.calls.log.clear()
+
+    code, result = _up(world, "--gateway-port", "9200")
+
+    assert code == 2
+    assert "http://127.0.0.1:9200 is already in use" in result["error"]
+    assert world.calls.log == []
+    assert world.gateway.artifact_path.read_bytes() == unit
+    assert world.active("gateway") == profile
+    assert world.gateway.running is True
+
+
+def test_a_gateway_that_does_not_stay_running_is_not_taken_for_one_answering_its_port(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.gateway.fail_starts = 1
+    original_start = world.gateway.start
+
+    def start() -> None:
+        # Another pc-gateway takes the port between planning and starting; the managed one exits.
+        world.independent_gateways.add(endpoints.gateway_endpoint({}).url)
+        original_start()
+
+    monkeypatch.setattr(world.gateway, "start", start)
+
+    code, result = _up(world, "--without", "seekdb")
+
+    assert code == 1
+    assert result["gateway"]["action"] == "failed"
+    assert world.calls.log[-1] == "gateway:stop"
 
 
 def test_a_running_pc_up_blocks_a_second_one(world: World) -> None:
