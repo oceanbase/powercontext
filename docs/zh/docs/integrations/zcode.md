@@ -287,7 +287,9 @@ ZCode 0.16.9 仅首次将 `~/.zcode/cli/config.json` 复制到 `~/.zcode/v2/prov
 ```
 
 - **流式与 Responses API**：ZCode 始终发起流式请求，请使用 Responses 路由（gateway 以非流式调用上游模型后再重放流式响应）。
-- **容量与压缩阈值**：gateway 单请求上限为 1 MiB（包含注入上下文与成本指引，无法通过配置调高；到达即超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`），见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。ZCode 0.16.9 会在 `contextWindow - 34000`（示例 `128000` 约为 `94000` token）时触发压缩，为注入内容留出充足余量。
+- **容量与压缩阈值**：受管路由的请求 JSON 默认上限为 1 MiB，最高可调至 8 MiB，见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。入站时超限返回 HTTP 413。若加入可选召回内容后超限，gateway 会移除这部分内容并将请求交给 Core 重新检查。若含成本指引的请求或检查报文仍超出各自的字节上限，则返回 HTTP 403 `request_payload_too_large`。
+
+  ZCode 每次发送完整历史，其对这两类错误的处理尚未验证。ZCode 0.16.9 会在 `contextWindow - 34000`（示例 `128000` 约为 `94000` token，按每个 token 约 4 字节估算，未计 JSON 开销时约为 376 KB）时触发压缩，为注入内容留出充足余量。
 - **Scope 请求头**：`X-PowerContext-Scope-ID` 应设为 `node ~/.zcode/cli/plugins/powercontext/scripts/scope.mjs resolve --cwd /absolute/project` 输出的 `scope_id`（并在启动环境同步设置 `POWERCONTEXT_ZCODE_SCOPE_ID`）；未发送该头时 gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`（默认 `gateway:default`）。注意任何可调用 gateway 的客户端均能使用凭据有权访问的任意 Scope，见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。在组合部署（`PC_GATEWAY_CORE_UDS`）中，插件的 Server URL 可直接指向 gateway 地址。
 
 ### 3. 关闭插件的提示词时召回和采集
@@ -314,9 +316,9 @@ $env:POWERCONTEXT_ZCODE_CAPTURE_PROMPTS = 'false'
 - `PC_GATEWAY_API_KEY`：设为 ZCode provider 中的 key（监听非环回地址时必填）。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
 - `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`；开启采集须用 `scope.contributor` 而非 `scope.viewer`）。
-- **会话推导与压缩**：ZCode 不使用 `previous_response_id` 或 `conversation`，且 gateway 不读取 `x-session-id` / `x-zcode-session-type`，因此 gateway 按请求前缀（system 消息与 Skill 列表）在同一进程内推导会话 ID（请勿在 provider `headers` 中固定 `X-PowerContext-Conversation-ID`；无会话头时不支持跨重启会话标识与前缀提取）。压缩请求以及 `subagent` / 标题请求会按各自的请求流单独准备和采集。
+- **会话推导与压缩**：ZCode 不使用 `previous_response_id` 或 `conversation`，且 gateway 不读取 `x-session-id` / `x-zcode-session-type`，因此 gateway 按请求前缀（system 消息与 Skill 列表）在同一进程内推导会话 ID（请勿在 provider `headers` 中固定 `X-PowerContext-Conversation-ID`；无会话头时不支持跨重启会话标识与前缀提取）。gateway 通常在同一用户消息的工具循环中复用上下文。在受管路由上，携带完整历史的工具续写可在绑定临近过期或过期后重新准备上下文。压缩请求以及 `subagent` / 标题请求会按各自的请求流单独准备和采集。
 
-参见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+参见[网关上下文注入与长时间工具调用](../operate/deploy-server.md#网关上下文注入)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 ## 连接启用鉴权的本地 Server
 
 Server 启用访问控制后，在设置好完整 Authorization 请求头的环境中运行 `setup`，使 MCP 配置通过 `${POWERCONTEXT_ZCODE_AUTHORIZATION}` 引用运行时环境变量（启动 ZCode 的进程也须带有该变量，切勿将 token 写入 `.mcp.json`、`powercontext.json` 或 Server URL）：

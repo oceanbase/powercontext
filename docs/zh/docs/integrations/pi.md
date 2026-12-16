@@ -125,7 +125,9 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 
 使用 `/model` 或 `pi --provider powercontext-gateway --model approved-model` 选中该模型。
 
-- **容量与压缩阈值**：gateway 单请求上限为 1 MiB（包含注入上下文与成本指引，无法通过配置调高；到达即超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`），见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。enforcing 模式下 Core 的示例目标会在超过约 368,000 字节（`400000 - 32000`）时触发 `context_window_exceeded`。由于 Pi 每次发送完整会话历史，请合理设置 `contextWindow` 让 Pi 提前触发压缩：Pi 会在每轮结束后检测上下文是否超过 `contextWindow - compaction.reserveTokens`（默认 16384），示例中的 `80000` 会在约 63,616 token（约 254 KB）时触发压缩，非 enforcing 模式下设为 `128000` 会在约 111,616 token（约 446 KB）时触发，为注入块与工具结果留出充足余量（设置过小会导致频繁压缩）。
+- **容量与压缩阈值**：受管路由的请求 JSON 默认上限为 1 MiB，最高可调至 8 MiB，见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。入站时超限返回 HTTP 413。若加入可选召回内容后超限，gateway 会移除这部分内容并将请求交给 Core 重新检查。若含成本指引的请求或检查报文仍超出各自的字节上限，则返回 HTTP 403 `request_payload_too_large`。
+
+  enforcing 模式下 Core 还会检查模型窗口。示例中 `context_window_tokens = 400000`，扣除输出上限（`maxTokens = 32000`）和默认协议预留的 64 个 token，按每个 UTF-8 字节计一个 token 保守估算，输入预算为 367,936 字节。超过预算可能返回 HTTP 400 `context_window_exceeded`。由于 Pi 每次发送完整会话历史，请合理设置 `contextWindow` 让 Pi 提前触发压缩：Pi 会在每轮结束后检测上下文是否超过 `contextWindow - compaction.reserveTokens`（默认 16384），示例中的 `80000` 会在约 63,616 token（约 254 KB）时触发压缩，非 enforcing 模式下设为 `128000` 会在约 111,616 token（约 446 KB，低于默认字节上限）时触发，为注入块与工具结果留出充足余量（设置过小会导致频繁压缩）。
 - **使用 Responses API**：Pi 始终发起流式请求。在 Responses 路由上，gateway 以非流式调用上游模型后再重放流式结果，可正常完成检查与采集；若使用 `openai-completions`，enforcing 模式的 Core 会拦截流式响应并返回 HTTP 400（非 enforcing 模式原样放行并在 `PC_GATEWAY_SEDIMENT=on` 时采集完成回合）。
 - **组合部署转发**：在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 会携带客户端自身凭据转发 Core API 请求，因此 `POWERCONTEXT_PI_BASE_URL` 可直接指向 gateway 地址。
 
@@ -142,7 +144,7 @@ pi
 
 关闭召回后，扩展不再发起 `prepare` 请求、不向 system prompt 追加上下文，也不提供 `pc_prepare_context` 工具；其余 `pc_*` 工具、`/pc` 命令与边界 flush 正常可用（若保留 `POWERCONTEXT_PI_CAPTURE_PROMPTS=true` 仍会采集提示词）。
 
-- **自动附带会话与内部轮次头**：扩展会在每个模型请求中附带 `X-PowerContext-Conversation-ID`（Pi 会话 ID），并为压缩及分支摘要请求添加 `X-PowerContext-Turn: internal`（使 gateway 跳过准备、注入与采集，仅过 Core 检查）。即使未附带会话头，组合部署也可从完整历史前缀推导会话；显式会话头可区分同前缀会话并在重启后保持连续。Pi 会将这些头发送给所选的任意 provider，见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+- **自动附带会话与内部轮次头**：扩展会在每个模型请求中附带 `X-PowerContext-Conversation-ID`（Pi 会话 ID），并为压缩及分支摘要请求添加 `X-PowerContext-Turn: internal`（使 gateway 跳过准备、注入与采集，仅过 Core 检查）。即使未附带会话头，组合部署也可从完整历史前缀推导会话；显式会话头可区分同前缀会话并在重启后保持连续。gateway 通常在同一用户消息的工具循环中复用上下文。在受管路由上，携带完整历史的工具续写可在绑定临近过期或过期后重新准备上下文。Pi 会将这些头发送给所选的任意 provider，见[网关上下文注入与长时间工具调用](../operate/deploy-server.md#网关上下文注入)。
 - **旧会话迁移**：修改配置后请重启 Pi。只要旧会话尚未把历史 `pc_prepare_context` 工具结果复制进压缩或分支摘要，gateway 都会自动将其替换为占位文本；若已进入摘要文本导致 Core 拒绝，请开启新会话。
 
 - **Gateway Provider Scope 透传**：`POWERCONTEXT_PI_GATEWAY_PROVIDER` 指定 `models.json` 中指向 gateway 的 provider。关闭召回后，扩展会为该 provider 的每个请求（含摘要请求）自动附带工作区 Scope 请求头 `X-PowerContext-Scope-ID`（即 `/pc` 打印的 Scope，按每条提示词重新解析并沿用于整轮工具循环及排队的 steer/follow-up 消息，binding 变更自下一条提示词生效），其他 provider 不带该头。扩展通过内部请求头识别对应 provider 并在发出前移除，因此运行中切换模型时 Scope 随之跟随；注意后注册同一 provider 请求头的扩展会覆盖先注册者。未设置该变量，或扩展因该 provider 的请求头被后注册的扩展覆盖而无法识别其请求时，这些请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。

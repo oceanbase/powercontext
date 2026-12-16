@@ -541,16 +541,16 @@ Keep other rules already in the file. ZCode stores the API key in this file, so 
 API. ZCode always streams. On the Responses route, the gateway calls the model without streaming and replays the
 checked response to ZCode as a stream, so the turn completes and is captured.
 
-The gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost guidance,
-and configuration cannot raise this ceiling; see
-[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails
-with HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
-`request_payload_too_large`, before the model is called. How ZCode reacts to either was not observed. ZCode sends the
-whole history on every request, so a long session reaches the ceiling unless ZCode compacts it first.
+Managed routes limit the request JSON to 1 MiB by default. To raise the limit up to 8 MiB, see
+[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). Oversized incoming requests return HTTP 413.
+If optional context does not fit, the gateway asks Core to check the request without it. If the request with cost
+guidance or the check envelope still exceeds its byte limit, the gateway returns HTTP 403 `request_payload_too_large`.
+
+ZCode's response to either error was not tested. ZCode sends the full session history on every request.
 ZCode 0.16.9 compacts when a session's tokens reach `contextWindow` minus 34000 (an output reserve of 21000 and a
 buffer of 13000), counted from the model's reported input tokens plus an estimate for newer messages. With the
-example's `128000`, ZCode compacts at about 94000 tokens, which stays well below 1 MiB at about four UTF-8 bytes per
-token plus JSON overhead. In the recorded runs, the first request with ZCode's 79 tools was about 195 KB, each tool
+example's `128000`, ZCode compacts at about 94000 tokens, about 376 KB at four UTF-8 bytes per token before JSON
+overhead. In the recorded runs, the first request with ZCode's 79 tools was about 195 KB, each tool
 step added about 1.3 KB, and the gateway added about 1.2 KB. The value is derived from ZCode's source and these
 sizes; a session near the ceiling was not run.
 
@@ -615,8 +615,9 @@ context again with later turns, so a resumed session carries no block that the g
   sends its session ID as `x-session-id`, which the gateway does not read, and a provider's `headers` are the same for
   every session, so the gateway infers the conversation from the request instead. ZCode sends the whole history on
   every request, without `previous_response_id` or `conversation`, opening with its system messages and its Skill
-  listing as the first user message. The gateway therefore prepares once per user message and replays that context to
-  the tool-loop steps.
+  listing as the first user message.
+  The gateway normally reuses context across tool steps for the same user message.
+  On managed routes, a tool step with full history can refresh context when its binding nears expiry or has expired.
 - The inferred ID is local to the gateway process and serves only this replay. Sessions that open with the same system
   messages and Skill listing share one. The gateway still captures each completed turn. Without a conversation header,
   capture has no conversation identity that survives a gateway restart, and prefix extraction is not available.
@@ -634,7 +635,7 @@ context again with later turns, so a resumed session carries no block that the g
   `X-PowerContext-Conversation-ID` in the provider's `headers`, because the gateway would then treat every session as
   one conversation.
 
-See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection) and
+See [Gateway context injection and long tool calls](../operate/deploy-server.md#gateway-context-injection) and
 [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 
 ## Connect to an authenticated local Server

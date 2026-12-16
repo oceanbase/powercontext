@@ -165,21 +165,22 @@ Use the Responses API. Kimi always streams. On the Responses route, the gateway 
 replays the checked response to Kimi as a stream, so the turn completes and is captured. On the Chat Completions route
 (`type = "openai"`), an enforcing Core withholds the streamed response and the turn fails.
 
-The gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost guidance,
-and configuration cannot raise this ceiling; see [Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity).
-A request that arrives larger fails with HTTP 413, and one that grows past it through injection or cost guidance fails with
-HTTP 403 `request_payload_too_large`, before the model is called. The window check of an enforcing Core, which counts
-each byte as a token (see [Choose the Core target](#choose-the-core-target)), is tighter: with the example's
-`max_output_size` of 32000, a target with `context_window_tokens = 400000` withholds a request of more than about
-368,000 bytes with `context_window_exceeded`. Kimi sends the whole history on every request, so a long session reaches
-these limits unless Kimi compacts it first. Set `max_context_size` low enough that Kimi compacts well before a request
-reaches them.
+Managed routes limit the request JSON to 1 MiB by default. To raise the limit up to 8 MiB, see
+[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). Oversized incoming requests return HTTP 413.
+If optional context does not fit, the gateway asks Core to check the request without it. If the request with cost
+guidance or the check envelope still exceeds its byte limit, the gateway returns HTTP 403 `request_payload_too_large`.
+
+An enforcing Core also checks the model window (see [Choose the Core target](#choose-the-core-target)). With
+`context_window_tokens = 400000`, `max_output_size = 32000` and the default 64-token protocol reserve, the
+conservative one-token-per-byte budget leaves 367,936 bytes for input. Larger requests can return HTTP 400
+`context_window_exceeded`. Kimi sends the full history on every request. Set `max_context_size` low enough that
+Kimi compacts before reaching either limit.
 
 Kimi 2.1.1's compaction trigger was not recorded, so the example assumes that Kimi compacts only when the context
 reaches `max_context_size`. The example's `64000` then compacts at about 256 KB at four UTF-8 bytes per token, and
 leaves the rest of that target's limit for injected context, cost guidance, JSON overhead, and the tool results of one
-prompt. With a non-enforcing Core, only the 1 MiB ceiling applies, and `128000`, about 512 KB, fits. These values are
-derived from the limits; they were not measured against Kimi's compaction.
+prompt. With a non-enforcing Core, `128000` (about 512 KB) is within the default byte limit. These values are
+estimates based on the limits. They were not measured against Kimi's compaction.
 
 `X-PowerContext-Scope-ID` selects the Scope in which the gateway prepares, checks, and captures. The gateway uses the
 Scope that this header names, or `PC_GATEWAY_DEFAULT_SCOPE` without it (`gateway:default` when that is unset), not the
@@ -236,8 +237,9 @@ session.
   2.1.1 sends no per-session header, and a provider's `custom_headers` are the same for every session, so the gateway
   infers the conversation from the request instead. Kimi sends the whole history on every request, without
   `previous_response_id` or `conversation`. It sends the same `instructions` on every request of a session, and the
-  history starts with the first user message. The gateway therefore prepares once per user message and replays that
-  context to the tool-loop steps.
+  history starts with the first user message.
+  The gateway normally reuses context across tool steps for the same user message.
+  On managed routes, a tool step with full history can refresh context when its binding nears expiry or has expired.
 - The inferred ID is local to the gateway process and serves only this replay. Sessions that open with the same
   instructions and first user message share one. The gateway still captures each completed turn. Without a
   conversation header, capture has no conversation identity that survives a gateway restart, and prefix extraction is
@@ -252,7 +254,7 @@ session.
   `X-PowerContext-Conversation-ID` in `custom_headers`, because the gateway would then treat every session as one
   conversation.
 
-See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection) and
+See [Gateway context injection and long tool calls](../operate/deploy-server.md#gateway-context-injection) and
 [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 
 ## Diagnose

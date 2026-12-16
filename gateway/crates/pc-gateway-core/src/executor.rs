@@ -731,15 +731,13 @@ where
                     Some(branch) => Some(branch.preparing.lock().await),
                     None => None,
                 };
-                self.enrich(
-                    &mut call,
-                    &mut recall,
-                    replay,
-                    renderer,
-                    recording,
-                    execution,
-                )
-                .await;
+                if let Some(prepared) = self
+                    .select_context(&call, &mut recall, replay, renderer, recording, execution)
+                    .await
+                {
+                    recall.rewritten_query = prepared.rewritten_query;
+                    self.inject(&mut call, &prepared.block, &prepared.binding, list_key);
+                }
             } else {
                 recall.record_query(RecallQueryPath::Bypass);
                 evidence.record_prepare(PrepareResult::Skipped);
@@ -1354,22 +1352,22 @@ where
         entry
     }
 
-    /// 用户回合准备并注入；受管工具续写只在本轮已获准注入且证明即将或已经过期时重新准备。
+    /// 用户回合准备上下文；受管工具续写只在本轮已获准注入且证明即将或已经过期时重新准备。
     /// 有重放会话 ID 时：同一消息锚点（工具续写、重试）精确重放已准备的内容与绑定，不再检索；
     /// 新锚点（新的用户消息）准备一次。没有重放身份时每个用户回合各自准备，不继承任何旧注入，
     /// 因此没有重放身份的工具续写既不准备也不注入。
     /// 复用证明失效后的重试由 `RecallPolicy::reprepare` 放行一次：非用户回合也重新准备，
     /// 不把可恢复的失效直接交给客户端；调用方保证每个请求至多放行一次。
     /// 准备失败不写入，下一次请求重试，且不阻塞本次请求；空结果同样重放。
-    async fn enrich<R: WireRenderer>(
+    async fn select_context<R: WireRenderer>(
         &self,
-        call: &mut ManagedCall,
+        call: &ManagedCall,
         policy: &mut RecallPolicy<'_>,
         replay: Option<(&str, u64)>,
         renderer: &R,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) {
+    ) -> Option<PreparedBlock> {
         let mut leader = None;
         let managed_prepare = !self.independent()
             && replay.is_some()
@@ -1377,11 +1375,20 @@ where
                 || (policy.kind == TurnKind::ToolContinuation
                     && !call.internal
                     && !references_provider_history(&call.request, renderer.message_list_key())));
+        let continuation_only = !policy.allows_prepare();
+        // Both the leader and waiters must recheck validity after the await.
+        // A failed renewal never extends a binding or revives a rejected one.
+        let renewal_fallback = || {
+            let (id, anchor) = replay.filter(|_| continuation_only)?;
+            self.replays
+                .get(&call.scope_id, id, anchor, now_ms())
+                .flatten()
+        };
         let cached = match replay {
             Some((id, anchor)) if managed_prepare => {
                 match self
                     .replays
-                    .managed_prepare(&call.scope_id, id, anchor, !policy.allows_prepare())
+                    .managed_prepare(&call.scope_id, id, anchor, continuation_only)
                     .await
                 {
                     ManagedPrepare::Replay(value) => Some(value),
@@ -1397,14 +1404,14 @@ where
                         policy.record_query(RecallQueryPath::Bypass);
                         recording.prepare_failed();
                         recording.sink().record_prepare(PrepareResult::Failed);
-                        return;
+                        return renewal_fallback();
                     }
                 }
             }
             Some((id, anchor)) => self.replays.get(&call.scope_id, id, anchor, now_ms()),
             None => None,
         };
-        if cached.is_none() && leader.is_none() && !policy.allows_prepare() {
+        if cached.is_none() && leader.is_none() && continuation_only {
             self.turn_counters.record_skipped_prepare();
             recording.prepare_skipped();
             recording.sink().record_prepare(PrepareResult::Skipped);
@@ -1412,9 +1419,9 @@ where
                 turn_kind = policy.kind.as_str(),
                 "skipping prepare for a non-user turn without a replay entry"
             );
-            return;
+            return None;
         }
-        let prepared = match cached {
+        match cached {
             Some(prepared) => {
                 policy.record_query(RecallQueryPath::Replay);
                 recording.sink().record_prepare(PrepareResult::Replay);
@@ -1429,7 +1436,7 @@ where
                         .original
                         .get_or_insert_with(|| renderer.render(&call.request, None))
                     else {
-                        return;
+                        return None;
                     };
                     // Two escaped newlines separate user text and the block.
                     // JSON escaping and changes of content shape are checked again
@@ -1444,13 +1451,13 @@ where
                         self.turn_counters.record_skipped_prepare();
                         recording.prepare_skipped();
                         recording.sink().record_prepare(PrepareResult::Skipped);
-                        return;
+                        return None;
                     }
                     max_bytes = room.min(max_bytes as usize) as u32;
                 }
                 let Some(original) = last_user_text(&call.request) else {
                     policy.record_query(RecallQueryPath::Bypass);
-                    return;
+                    return None;
                 };
                 let decision = if self.context_disambiguation
                     && !policy.reprepare
@@ -1465,7 +1472,7 @@ where
                     None
                 };
                 if execution.checkpoint().is_err() {
-                    return;
+                    return None;
                 }
                 let (prepared, expires_at) = match decision {
                     Some(RecallDecision::Skip) => {
@@ -1498,8 +1505,11 @@ where
                             None => {
                                 if let Some(guard) = &mut leader {
                                     guard.failed = execution.checkpoint().is_ok();
+                                    if guard.failed {
+                                        return renewal_fallback();
+                                    }
                                 }
-                                return;
+                                return None;
                             }
                         };
                         if let Some(block) = &mut prepared {
@@ -1529,17 +1539,7 @@ where
                     None => prepared,
                 }
             }
-        };
-        let Some(PreparedBlock {
-            block,
-            binding,
-            rewritten_query,
-        }) = prepared
-        else {
-            return;
-        };
-        policy.rewritten_query = rewritten_query;
-        self.inject(call, &block, &binding, renderer.message_list_key());
+        }
     }
 
     async fn disambiguate<R: WireRenderer>(
@@ -1672,7 +1672,7 @@ where
                     evidence.record_rewritten_prepare(PrepareResult::Failed, 0);
                 }
                 recording.prepare_failed();
-                tracing::warn!("prepare failed; injecting nothing");
+                tracing::warn!("context preparation failed");
                 return None;
             }
         };

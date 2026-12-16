@@ -3350,7 +3350,68 @@ async fn only_the_original_full_history_tool_turn_can_recover_after_expiry() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn managed_tools_renew_in_the_last_minute_and_stop_after_the_recovery_window() {
+async fn failed_tool_renewal_replays_only_still_valid_memory_for_leader_and_waiter() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        for expires_while_waiting in [false, true] {
+            let (executor, _, transport, gate) =
+                harness(allow_runs(4), (0..4).map(|_| raw_response()).collect(), 2);
+            gate.prepare_queue.lock().unwrap().extend([
+                Ok(reuse_result("original-memory")),
+                Err(GateError::GateUnavailable("down".into())),
+                Ok(reuse_result("fresh-memory")),
+            ]);
+            let run = |step| {
+                executor.run(
+                    request_control(),
+                    tool_loop_call("hello", step, responses),
+                    &renderer,
+                    &NoopEvidenceSink,
+                )
+            };
+            assert!(matches!(run(0).await, ManagedOutcome::Released { .. }));
+            tokio::time::advance(std::time::Duration::from_secs(241)).await;
+            let hold = Arc::new(tokio::sync::Notify::new());
+            gate.prepare_holds
+                .lock()
+                .unwrap()
+                .push_back(Some(hold.clone()));
+            let (a, b, _) = tokio::join!(biased; run(1), run(2), async {
+                assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+                assert_eq!(transport.sends.lock().unwrap().len(), 1);
+                if expires_while_waiting {
+                    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+                }
+                hold.notify_one();
+            });
+            assert!(matches!(a, ManagedOutcome::Released { .. }));
+            assert!(matches!(b, ManagedOutcome::Released { .. }));
+            let checked = sends(&gate);
+            assert_eq!(checked.len(), 3);
+            for (body, contexts) in &checked[1..] {
+                assert_eq!(body.contains("original-memory"), !expires_while_waiting);
+                if expires_while_waiting {
+                    assert!(contexts.is_empty());
+                } else {
+                    assert_eq!(contexts.len(), 1);
+                    assert_eq!(contexts[0].binding, checked[0].1[0].binding);
+                }
+            }
+            // A failure neither extends the old proof nor suppresses the next renewal.
+            assert!(matches!(run(3).await, ManagedOutcome::Released { .. }));
+            assert!(sends(&gate)[3].0.contains("fresh-memory"));
+            assert_eq!(gate.seen.lock().unwrap().len(), 8);
+            assert_eq!(transport.sends.lock().unwrap().len(), 4);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_tools_renew_before_a_long_model_call_and_stop_after_the_recovery_window() {
     let (executor, renderer, _, gate) =
         harness(allow_runs(5), (0..5).map(|_| raw_response()).collect(), 2);
     gate.prepare_queue.lock().unwrap().extend([
@@ -3358,7 +3419,7 @@ async fn managed_tools_renew_in_the_last_minute_and_stop_after_the_recovery_wind
         Ok(reuse_result("second-memory")),
     ]);
     let r = RendererRef(renderer);
-    for (step, seconds) in [0, 239, 2, 1, 35 * 60].into_iter().enumerate() {
+    for (step, seconds) in [0, 174, 1, 1, 35 * 60].into_iter().enumerate() {
         tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
         let result = executor
             .run(

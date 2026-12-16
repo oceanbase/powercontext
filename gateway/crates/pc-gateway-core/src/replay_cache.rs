@@ -189,8 +189,10 @@ const MAX_ANCHORS_PER_CONVERSATION: usize = 8;
 pub(crate) const MAX_REPLAY_MS: u64 = 5 * 60 * 1000;
 // Preserve only the turn key after expiry, under the same replay entry limits.
 const MAX_RECOVERY_MS: u64 = 30 * 60 * 1000;
-// One Core send-validity interval. Never renew a just-issued short proof.
-const RENEW_MS: u64 = 60 * 1000;
+// Avoid repeatedly renewing a newly issued short proof.
+const MIN_RENEW_AGE_MS: u64 = 60 * 1000;
+// Allow for the managed HTTP timeout (120 s) plus a small margin for Core checks.
+const RENEW_LEAD_MS: u64 = 125 * 1000;
 
 /// 一次准备的结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,9 +237,9 @@ impl Entry {
     fn needs_renewal(&self, now_ms: u64) -> bool {
         let age_ms = self.stored_at.elapsed().as_millis() as u64;
         self.admitted
-            && age_ms >= RENEW_MS
-            && (self.expires_ms <= now_ms.saturating_add(RENEW_MS)
-                || age_ms >= MAX_REPLAY_MS - RENEW_MS)
+            && age_ms >= MIN_RENEW_AGE_MS
+            && (self.expires_ms <= now_ms.saturating_add(RENEW_LEAD_MS)
+                || age_ms >= MAX_REPLAY_MS - RENEW_LEAD_MS)
     }
 }
 
@@ -646,6 +648,25 @@ mod tests {
         assert!(matches!(
             cache.managed_prepare("s", "c", 1, true).await,
             ManagedPrepare::Miss
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_binding_is_reused_for_the_first_minute_before_renewal() {
+        let cache = ReplayCache::default();
+        let expires = crate::executor::now_ms() + 120_000;
+        cache.put_if_absent("s", "c", 1, block("initial"), expires);
+        cache.admit("s", "c", 1, "b");
+
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(matches!(
+            cache.managed_prepare("s", "c", 1, true).await,
+            ManagedPrepare::Replay(Some(_))
+        ));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(matches!(
+            cache.managed_prepare("s", "c", 1, true).await,
+            ManagedPrepare::Leader(_, _)
         ));
     }
 

@@ -107,7 +107,7 @@ hermes powercontext search "Python package manager"
 
 ## 把提示词时上下文交给 gateway
 
-当 Hermes 的模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
+当 Hermes 的模型请求经过 PowerContext gateway 时，由 gateway 为每轮对话准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
 
 Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。provider 召回在返回内容时会向该次提示词追加该块，因此 Scope 中尚无相关记忆时请求可以通过，召回命中后则会被拒绝。经 gateway 时请关闭召回；gateway 已接管轮次采集，turn 采集也请一并关闭；直连模型时保留默认值即可。
 
@@ -164,7 +164,7 @@ Hermes 0.20.4 发往自定义端点的 Responses 请求默认带有 `store: fals
 - **基础环境**：设置 `PC_GATEWAY_UPSTREAM_URL_RESPONSES`、`PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`、`PC_GATEWAY_API_KEY`（Hermes 发送的密钥）以及 `PC_GATEWAY_SEDIMENT=on`。
 - **Core 鉴权**：Core 启用鉴权时，将 `PC_GATEWAY_CORE_TOKEN` 设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`；启用采集时还须在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`；仅读模式仅需 `scope.viewer`）。
 - **Scope 选择与请求头**：gateway 优先读取 `X-PowerContext-Scope-ID`，未携带时使用 `PC_GATEWAY_DEFAULT_SCOPE`。如果 gateway 仅服务 Hermes，直接将 `PC_GATEWAY_DEFAULT_SCOPE` 设为 `hermes powercontext status` 输出的 `scope_id` 即可；如需由 Hermes 主动传递该头，可加在 `providers.powercontext-gateway.extra_headers` 下（若加在全局 `model.extra_headers` 下，Hermes 会将其一并发送给其他 OpenAI 兼容端点；加在 provider 条目下时，Hermes 0.20.4 构建的标题/摘要辅助请求不会携带该头，会使用 `PC_GATEWAY_DEFAULT_SCOPE`）。由于静态头对所有会话相同，不要在 `extra_headers` 中设置固定 `X-PowerContext-Conversation-ID`。
-- **会话推导（组合部署）**：请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway（独立部署 `PC_GATEWAY_CORE_BASE` 需显式设置 `PC_GATEWAY_INJECTION=on`）。Hermes 0.20.4 不发送按会话区分的请求头，gateway 会从完整历史前缀（`instructions` + 首条用户消息）推导会话并在当前进程内重放工具循环的上下文（系统提示词与首条消息相同的会话会共享推导 ID，压缩重建系统提示词后会推导出新 ID；无会话头时不支持前缀提取和跨重启会话连续性）。
+- **会话推导（组合部署）**：请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway（独立部署 `PC_GATEWAY_CORE_BASE` 需显式设置 `PC_GATEWAY_INJECTION=on`）。Hermes 0.20.4 不发送按会话区分的请求头，gateway 会从完整历史前缀（`instructions` + 首条用户消息）推导会话并在当前进程内重放工具循环的上下文（系统提示词与首条消息相同的会话会共享推导 ID，压缩重建系统提示词后会推导出新 ID；无会话头时不支持前缀提取和跨重启会话连续性）。在受管路由上，携带完整历史的工具续写可在绑定临近过期或过期后重新准备上下文。
 - **屏蔽标题与压缩摘要辅助请求（Hermes 0.22.7+）**：在 Hermes 0.22.7 及以上版本中，可通过新增带 `X-PowerContext-Turn: internal` 的内部 provider 条目并将 `title_generation` 与 `compression` 指向它，让 gateway 跳过上下文准备、注入与采集（Core 仍执行常规检查）：
 
   ```yaml
@@ -202,7 +202,7 @@ Hermes 0.20.4 发往自定义端点的 Responses 请求默认带有 `store: fals
 
   （关闭后仍可手动执行 `/refine` 按需复盘，gateway 对其按常规回合处理。）
 
-详见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)、[网关认证边界](../operate/deploy-server.md#网关认证边界)和[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+详见[网关上下文注入与长时间工具调用](../operate/deploy-server.md#网关上下文注入)、[网关认证边界](../operate/deploy-server.md#网关认证边界)和[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 ## 只在需要时启用自动提取
 

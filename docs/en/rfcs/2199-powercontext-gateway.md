@@ -102,8 +102,8 @@ curl https://pc.example/gateway/v1/chat/completions \
 4. It persists the exact injection, position, and reuse dependencies before rendering, obtaining #2086 final admission,
    and sending the actual request.
 5. After the complete raw response passes output-release checks, it delivers through the client's protocol.
-6. The client executes tools and submits its history and results. The gateway restores existing injections exactly,
-   performs no new retrieval for this round, and still checks the complete input.
+6. The client executes tools and submits its history and results. The gateway normally replays the existing injection
+   exactly. It checks the complete input even when it renews or recovers the context.
 7. A new user message can trigger one new bounded preparation. Refresh, revocation, or resource invalidation establishes
    a new boundary; invalid content is not retained for caching.
 
@@ -390,7 +390,8 @@ Request classification affects optional enhancement only:
 | Type | Prepare | Replay existing injection | Input/output checks |
 | --- | --- | --- | --- |
 | Initial/new user message | At most one bounded preparation | After validation | Required |
-| Tool result, continuation, or provably unsent retry | No new preparation | Exact validated replay | Required for every actual attempt |
+| Tool result or continuation | Only for managed tool renewal or recovery with full history | Exact validated replay while eligible | Required for every actual attempt |
+| Provably unsent retry | No new preparation | Exact validated replay | Required for every actual attempt |
 | Recognized title/housekeeping requests | No enhancement or automatic capture | Only as required by a validated protocol | Separate complete checks |
 | No trusted conversation or host ownership | No automatic preparation | No inherited gateway blocks | Required |
 | Unrecognized history edit, client compaction, or deletion | Stop the old epoch | Do not guess missing history | Explicit conflict or new-boundary requirement |
@@ -403,7 +404,11 @@ preserved. Tool definitions, arguments, results, error text, and new host materi
 New messages obtain one PreparedContext through existing `ScopedContextApplication.prepare`, retaining assembly and
 Builder citations, trust wrapping, UTF-8 limits, and omissions.
 Do not assemble a separate gateway Memory catalog or call prepare again as a safety preflight.
-Read existing blocks by the same anchor first; validate and reuse an existing block without another preparation.
+Look up the same anchor first. Ordinarily, validate and reuse its block without preparing again.
+A managed tool continuation with full history can prepare again to renew a previously admitted nonempty block near
+expiry or to recover the same turn after expiry. If renewal fails, each waiting request and the initiating request can
+reuse the original block and binding only while valid, within budget and subject to both Core checks.
+Recovery never replays expired text, bindings or rewritten queries.
 Persist a content-free marker for empty results to avoid repeated retrieval on retry.
 An uncommitted candidate can be recomputed after a crash: the guarantee is one exact committed representation, not
 exactly-once preparation computation.

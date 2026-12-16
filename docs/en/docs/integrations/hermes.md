@@ -143,7 +143,7 @@ Disabling generation does not disable Source capture; accepting a Source does no
 ## Leave prompt-time context to the gateway
 
 When Hermes sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
+each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
 the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The provider's recall appends such a block to a prompt
 whenever recall returns content, so a request can pass while the Scope holds nothing relevant and fail once recall finds
@@ -259,8 +259,9 @@ discovers the mode at startup. See [Context reuse and final admission](../operat
   Hermes 0.20.4 sends no per-session header to a custom Responses endpoint, and a provider's `extra_headers` are the
   same for every session, so the gateway infers the conversation from the request instead. Hermes sends the whole
   history on every request, without `previous_response_id` or `conversation`. It puts the system prompt, which it
-  builds once per session, in `instructions`, and the history starts with the first user message. The gateway
-  therefore prepares once per user message and replays that context to the tool-loop steps.
+  builds once per session, in `instructions`, and the history starts with the first user message.
+  The gateway normally reuses context across tool steps for the same user message.
+  On managed routes, a tool step with full history can refresh context when its binding nears expiry or has expired.
 - The inferred ID is local to the gateway process and serves only this replay. Sessions that open with the same
   system prompt and first user message share one. The gateway still captures each completed turn. Without a
   conversation header, capture has no conversation identity that survives a gateway restart, and prefix extraction is
@@ -323,8 +324,8 @@ discovers the mode at startup. See [Context reuse and final admission](../operat
   `X-PowerContext-Conversation-ID` in `extra_headers`, because the gateway would then treat every session as one
   conversation.
 
-See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection) and [Gateway authentication
-boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
+See [Gateway context injection and long tool calls](../operate/deploy-server.md#gateway-context-injection) and
+[Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 
 ## Enable automatic extraction only when needed
 

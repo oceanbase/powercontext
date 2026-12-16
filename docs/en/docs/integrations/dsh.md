@@ -761,13 +761,14 @@ context carries no routing. In `/pc`, the `injection` stage reports `skipped` wi
 `prepare` once the Scope is resolved.
 
 While recall is off, the plugin also sends the DSH session ID as `X-PowerContext-Conversation-ID` on each model request
-of the session's agent loop. A combined deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a
-conversation and replays that context to the tool-loop steps of the message. Without the header, it infers the
-conversation from the opening of the request, which DSH's full-history requests also allow. The header still keeps
-apart sessions that open the same way, and gives capture and prefix extraction a conversation identity that stays the
-same across gateway restarts; an inferred ID is local to the gateway process and serves only preparation replay. A
-standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. See
-[Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
+of the session's agent loop. A combined deployment (`PC_GATEWAY_CORE_UDS`) normally prepares context once per user
+message and reuses it across tool steps.
+On managed routes, a tool step with full history can refresh context when its binding nears expiry or has expired.
+Without the header, the gateway infers the conversation from the opening of DSH's full-history requests.
+The header distinguishes sessions that open the same way and gives capture and prefix extraction a conversation ID
+that survives gateway restarts. An inferred ID is local to the gateway process and serves only preparation replay.
+A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. See
+[Gateway context injection and long tool calls](../operate/deploy-server.md#gateway-context-injection).
 
 DSH's compaction, session-title, and auto-review requests are not turns of the session's conversation. The plugin
 sends no conversation header on them and marks them with `X-PowerContext-Turn: internal` instead. The gateway still

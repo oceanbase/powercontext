@@ -209,11 +209,16 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 
 在受管路由上，网关在最新用户消息的最后一个文本片段后追加两个换行和记忆块。客户端每轮只需发送原始历史。即使召回内容变化，上游仍有机会复用截至用户原文末尾的前缀。实际命中取决于上游。召回查询超过 8,192 个 Unicode 字符时，网关保留开头 4,096 个字符、一个换行和末尾 4,095 个字符。模型仍收到完整用户原文。
 
-同一网关进程收到并发的受管用户请求时，如果 Scope、会话标识、截至最后一条用户消息的历史和代码注入设置都相同，网关只准备一次上下文。每个请求仍独立接受 Core 的发送前检查和放行前检查，并各自调用模型。准备失败时，等待中的请求不注入上下文，后续请求可以重新准备。
+同一网关进程收到并发的受管用户请求时，如果 Scope、会话标识、截至最后一条用户消息的历史和代码注入设置都相同，网关只准备一次上下文。每个请求仍独立接受 Core 的发送前检查和放行前检查，并各自调用模型。首次准备失败时，等待中的请求不注入上下文，仍须接受检查，后续请求可以重新准备。
 
-没有匹配重放身份的非用户回合跳过召回。判定规则见 [Gateway 调用证据](gateway-evidence.md#回合类型)。
+准备结果为空时不注入上下文。没有匹配重放身份的非用户回合跳过召回。判定规则见 [Gateway 调用证据](gateway-evidence.md#回合类型)。
 
-**长时间工具调用。** 受管路由最多重放五分钟，Core 绑定先过期时以绑定为准。对于已获准注入的非空结果，完整历史的工具续写可以在有效期的最后一分钟重新准备，前提是结果已存在至少一分钟。过期后，网关仅凭回合标识和过期时间信息最多再识别该回合 30 分钟，基于最后一条用户原文重新召回，不复用过期的上下文、绑定或改写查询。召回结果可能变化。并发续写共享一次准备，每个请求仍各自接受 Core 两阶段检查。条目被淘汰、进程重启或请求引用上游托管历史时，无法这样恢复。
+**长时间工具调用。** 受管路由最多重放五分钟，Core 绑定先过期时以绑定为准。对于已获准注入的非空结果，缓存满 60 秒且剩余有效期不超过 125 秒时，携带完整历史的工具续写可以触发续期。该阈值计入了 120 秒的 HTTP 超时和 5 秒的 Core 检查余量。
+
+- **过期前。** 如果续期失败，网关会为发起续期的请求和每个等待中的请求分别复查缓存。只有原记忆块和绑定仍有效且符合该请求的输入预算时，才会复用。续期失败不会延长原有效期。若绑定在模型生成期间过期，Core 仍可能暂扣回复，网关返回 HTTP 409 `context-refresh-required`。
+- **过期后。** 网关仅凭回合标识和过期时间信息最多再识别该回合 30 分钟，基于最后一条用户原文重新召回，不复用过期的上下文、绑定或改写查询。召回结果可能变化。条目被淘汰、进程重启或请求引用上游托管历史时，无法这样恢复。
+
+并发续写共享一次准备。每个请求仍须独立接受 Core 的发送前检查和放行前检查。
 
 网关按以下优先级识别会话标识：
 
@@ -225,7 +230,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 | `thread-id`（仅 Responses 入口） | Codex | 线程（子代理使用独立线程 ID） |
 
 - **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 使用 Anthropic Messages API，需前端代理先转换为 Chat/Responses 并转发上述头才生效。缺少请求头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
-- **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；准备为空或失败时直接放行）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
+- **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；首次准备为空或失败时不注入上下文，受管路由仍须接受检查）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
 - **代码证据注入**：设置 `PC_GATEWAY_INJECTION_CODE=on`（默认关闭）后，在 Scope 已配置代码仓库的前提下附带代码证据；若重放时因引用文件变更导致校验失败，网关自动丢弃旧重放并重新准备一次，不直接向客户端返回 `withhold`。
 
 ### 查看网关缓存用量
@@ -237,7 +242,7 @@ pc-gateway cache
 pc-gateway cache --json
 ```
 
-- **Local replays**（`local.hit_replay`）统计本地重放次数，包含空结果。每次重放省去一次 Core 召回，无法据此判断上游复用了多少 token。
+- **Local replays**（`local.hit_replay`）统计本地重放次数，包含空结果。每次重放省去一次 Core 召回，无法据此判断上游复用了多少 token。续期失败计入 `local.failed`，即使网关复用了仍有效的记忆块。
 - **Provider hits**（`provider.hit_rate`）统计已知缓存读取量的完整主响应中，读取量大于零的比例。辅助调用不计入。
 - **Cached input**（`provider.token_share`）仅统计同时上报缓存读取量和输入量的响应，用缓存 token 总数除以输入 token 总数。**Usage coverage**（`provider.usage_coverage`）表示同时上报两项的响应占完整主响应的比例。缺少数据或比例无法计算时显示 `unknown`，JSON 中为 `null`。
 
@@ -290,7 +295,9 @@ updated=$(printf '%s' "${POWERCONTEXT_SERVER_INFERENCE_PROTECTION:?}" | jq -ce '
   export POWERCONTEXT_SERVER_INFERENCE_PROTECTION="$updated"
 ```
 
-实际输入上限取 Core 声明的 `limits.payload_bytes`、`PC_GATEWAY_MAX_BODY_BYTES`（默认 16 MiB）与 8 MiB 三者中的最小值。网关配置为零时禁用模型输入，返回 HTTP 503 `input_capacity_disabled`。要使用超过 1 MiB 的输入，请同时升级两端。按**完整 UTF-8 JSON** 计算大小，包括历史、工具结果和内联图片的 Base64 字符串。一张 3 MiB 的图片仅编码后就已占 4 MiB，还要计算外层 JSON。强制保护模式的文本与工具检查仍会拒绝不支持的图片内容。模型上下文窗口和上游限制仍然生效。
+实际输入上限取 Core 声明的 `limits.payload_bytes`、`PC_GATEWAY_MAX_BODY_BYTES`（默认 16 MiB）与 8 MiB 三者中的最小值。网关配置为零时禁用模型输入，返回 HTTP 503 `input_capacity_disabled`。要使用超过 1 MiB 的输入，请同时升级两端。按**完整 UTF-8 JSON** 计算大小，包括历史、工具结果和内联图片的 Base64 字符串。一张 3 MiB 的图片仅编码后就已占 4 MiB，还要计算外层 JSON。强制保护模式的文本与工具检查仍会拒绝不支持的图片内容。上游限制仍然生效。
+
+调高 `max_payload_bytes` 不会扩大模型上下文窗口。在 `enforcing` 模式下，Core 按每个请求字节至少 1 个 token 估算输入预算，再加上 `protocol_token_reserve` 和请求指定的输出上限。若 `context_window_tokens` 设为 1,000,000，即使输入上限调到 8 MiB，1.5 MiB 的文本请求仍会收到 HTTP 400 `context_window_exceeded`。
 
 - **入口检查。** 网关检查 Content-Length 和分块读取的实际字节数。输入过大时返回 HTTP 413。网关启动时向 `/v1/capabilities` 发送 `X-PowerContext-Check-Limits: 1`。支持此能力的 Server 还会按 `http.max_request_body_bytes`（默认 16 MiB）声明 `limits.check_request_bytes`。完整的 `before_send` 请求须满足这一独立限制，包括绑定和 JSON 二次转义。
 - **记忆召回。** 网关先为渲染后的客户端请求和固定指令预留空间，单次准备上限为 8,192 字节，扣除分隔符后不足 512 字节则跳过本次准备。注入或重放后再次核对实际正文和检查请求的大小。若记忆块放不下，网关会移除整个块，将完整原请求重新提交 Core 审核。遇到模型窗口拒绝，仅在 Core 同时明确返回 `context_window_exceeded` 和 `optional-context-does-not-fit` 时才能这样处理。必须提供记忆的目标仍须满足该要求。用户原文、图片和工具输出均不裁剪。若原请求仍超过任一字节上限，发送模型前返回 HTTP 403 `request_payload_too_large`。

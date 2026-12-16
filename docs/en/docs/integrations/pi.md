@@ -169,23 +169,23 @@ the gateway key as its `apiKey`; Pi sends it as the bearer token:
 Export the gateway's `PC_GATEWAY_API_KEY` value as `PC_GATEWAY_KEY` where Pi starts, then select the model with
 `/model` or `pi --provider powercontext-gateway --model approved-model`.
 
-The gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost guidance,
-and configuration cannot raise this ceiling; see
-[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails with
-HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
-`request_payload_too_large`, before the model is called. The window check of an enforcing Core is tighter: it counts
-each byte as a token, so the example target withholds a request of more than about 368,000 bytes (400000 minus the
-32000 output limit) with `context_window_exceeded`. Pi sends the session's full history on every request, so a long
-session reaches these limits unless Pi compacts it first. Set `contextWindow` low enough that Pi compacts well before
-a request reaches them.
+Managed routes limit the request JSON to 1 MiB by default. To raise the limit up to 8 MiB, see
+[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). Oversized incoming requests return HTTP 413.
+If optional context does not fit, the gateway asks Core to check the request without it. If the request with cost
+guidance or the check envelope still exceeds its byte limit, the gateway returns HTTP 403 `request_payload_too_large`.
+
+An enforcing Core also checks the model window. The example target reserves 32,000 tokens for output and 64 for
+the protocol, leaving 367,936 of its 400,000 tokens for input. A larger UTF-8 request exceeds this conservative
+one-token-per-byte budget and can return HTTP 400 `context_window_exceeded`. Pi sends the full session history on
+every request. Set `contextWindow` low enough that Pi compacts before reaching either limit.
 
 According to its source, Pi 0.82.1 compacts when the context that the model last reported, which includes the tool
 definitions and system prompt, exceeds `contextWindow` minus `compaction.reserveTokens` (16384 by default). It checks
 after each prompt's run ends and before the next prompt, not between the model requests of a tool loop. The example's
 `80000` therefore compacts above 63,616 tokens, about 254 KB at four UTF-8 bytes per token, and leaves the rest of the
 example target's limit for injected context, cost guidance, JSON overhead, and the tool results of one prompt. With a
-non-enforcing Core, only the 1 MiB ceiling applies, and `128000` compacts above 111,616 tokens, about 446 KB. These
-values are derived from Pi's source and the limits; they were not measured. A much smaller value makes Pi compact
+non-enforcing Core, `128000` compacts above 111,616 tokens, about 446 KB, within the default byte limit. These
+values are estimates based on Pi's source and the limits. A much smaller value makes Pi compact
 often, because after compaction a request still carries the tool definitions, system prompt, summary, and about 20000
 recent tokens (`compaction.keepRecentTokens`).
 
@@ -217,12 +217,14 @@ while `POWERCONTEXT_PI_CAPTURE_PROMPTS` is `true`; with both off, it sends no re
 tools, `/pc` commands, and boundary flushes keep working.
 
 While recall is off, the package also sends Pi's session ID as `X-PowerContext-Conversation-ID` on every model request.
-A combined deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a conversation and replays that context
-to the tool-loop steps of the message. Without the header, it infers the conversation from the opening of the request:
+A combined deployment (`PC_GATEWAY_CORE_UDS`) normally reuses context across tool steps for the same user message.
+On managed routes, a tool step with full history can refresh context when its binding nears expiry or has expired.
+Without the header, the gateway infers the conversation from the opening of the request.
 Pi sends the session's full history on every request, opening with its system prompt and the first user message, so its
 requests qualify. The header still keeps apart sessions that open the same way, and gives capture and prefix extraction
 a conversation identity that stays the same across gateway restarts; an inferred ID is local to the gateway process and
-serves only preparation replay. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
+serves only preparation replay. See
+[Gateway context injection and long tool calls](../operate/deploy-server.md#gateway-context-injection).
 Pi sends the header to whichever provider serves the request, including one it calls directly; Pi's own Responses
 requests already carry the same ID as `prompt_cache_key` unless `PI_CACHE_RETENTION=none`. Pi's compaction and
 branch-summary requests carry no conversation header. The package marks them with `X-PowerContext-Turn: internal`
