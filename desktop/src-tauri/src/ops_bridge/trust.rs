@@ -213,7 +213,7 @@ impl Trust {
         if self.binding()?.fingerprint != binding.fingerprint {
             return Err(Error::StaleApproval);
         }
-        let mut launch = self.verified_launch()?;
+        let mut launch = self.verified_launch(false)?;
         let support = &launch.cwd;
         let p = self.provision.as_ref().map_err(|e| *e)?;
         // Digest-named copies remain immutable across concurrent operations and catalog updates.
@@ -255,12 +255,12 @@ impl Trust {
         )) {
             return Err(Error::UnsupportedPlatform);
         }
-        let mut launch = self.verified_launch()?;
+        let mut launch = self.verified_launch(true)?;
         launch.args.push("--host-only".into());
         Ok(launch)
     }
 
-    fn verified_launch(&self) -> Result<Launch, Error> {
+    fn verified_launch(&self, host_only: bool) -> Result<Launch, Error> {
         if !cfg!(any(windows, target_os = "macos", target_os = "linux")) {
             return Err(Error::UnsupportedPlatform);
         }
@@ -272,15 +272,15 @@ impl Trust {
             .as_ref()
             .ok_or(Error::Unavailable)?
             .join("ops");
-        let (root, executable) = match fs::symlink_metadata(&packaged) {
+        let root = match fs::symlink_metadata(&packaged) {
+            // Host reads have no lifetime beyond this invocation. Verify and run
+            // the packaged tree in place, without provisioning a Server runtime.
+            Ok(_) if host_only => packaged,
             Ok(_) => provision_bundle(&packaged, support, &p.bundle_manifest_sha256)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let root = support.join("bundle");
-                let executable = verify_bundle(&root, &p.bundle_manifest_sha256)?;
-                (root, executable)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => support.join("bundle"),
             Err(_) => return Err(Error::Unavailable),
         };
+        let executable = verify_bundle(&root, &p.bundle_manifest_sha256)?;
         let args = vec![
             "-I".into(),
             "-S".into(),
@@ -455,7 +455,7 @@ struct Manifest {
 // Only the application's pinned helper is copied here; Server installation and
 // service mutation remain approved Ops operations. Never overwrite the legacy
 // user-provisioned bundle, journals, configuration or Server data.
-fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<(PathBuf, PathBuf), Error> {
+fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<PathBuf, Error> {
     verify_bundle(source, pin)?;
     let bundles = support.join("bundles");
     private_directory(&bundles, true)?;
@@ -469,22 +469,13 @@ fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<(PathBuf
         .open(&lock_path)
         .map_err(|_| Error::Storage)?;
     security::restrict(&lock_path, false)?;
-    let lock_error = |error| match error {
+    lock.try_lock().map_err(|error| match error {
         std::fs::TryLockError::WouldBlock => Error::Busy,
         std::fs::TryLockError::Error(_) => Error::Storage,
-    };
-    // Routine reads can verify concurrently. Return the executable from this
-    // launch's verification, never a cached path or a previous launch's verdict.
-    lock.try_lock_shared().map_err(lock_error)?;
+    })?;
     let destination = bundles.join(pin);
-    if let Ok(executable) = verify_bundle(&destination, pin) {
-        return Ok((destination, executable));
-    }
-    lock.unlock().map_err(|_| Error::Storage)?;
-    lock.try_lock().map_err(lock_error)?;
-    // Another process may have published a replacement while switching locks.
-    if let Ok(executable) = verify_bundle(&destination, pin) {
-        return Ok((destination, executable));
+    if verify_bundle(&destination, pin).is_ok() {
+        return Ok(destination);
     }
     let temporary = tempfile::Builder::new()
         .prefix("prepare-")
@@ -512,8 +503,7 @@ fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<(PathBuf
         .map_err(|_| Error::Storage)?;
     }
     fs::rename(temporary.path(), &destination).map_err(|_| Error::Storage)?;
-    let executable = verify_bundle(&destination, pin)?;
-    Ok((destination, executable))
+    Ok(destination)
 }
 
 fn verify_bundle(root: &Path, pin: &str) -> Result<PathBuf, Error> {
