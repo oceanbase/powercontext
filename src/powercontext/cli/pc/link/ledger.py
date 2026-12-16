@@ -19,6 +19,11 @@ read or replaced through a symbolic link. ``pc unlink`` undoes only recorded ent
 the way ``pc`` left them: a file whose SHA-256 changed, or an MCP server that now points somewhere else, belongs to
 the user and stays.
 
+Only ``pc`` writes ``links.json``; Desktop may parse it read-only, and a reader that meets an unknown
+``schema_version`` must treat the file as read-only. An MCP record keeps the canonical configuration directory of the
+agent instance it was added to (``config_root``), and ``pc`` points the agent CLI at that directory, never at whatever
+the current shell selects. Filesystem identities are not stored; a reader that needs them stats ``config_root``.
+
 Agent CLIs are run with fixed arguments that never contain a secret, and their output is never echoed: some of them
 print the headers of other MCP servers.
 """
@@ -70,10 +75,12 @@ class LinkRecord:
     cli: str | None = None
     sha256: str | None = None
     url: str | None = None
+    # MCP records only: the resolved configuration directory of the agent instance. ``None`` in records that predate it.
+    config_root: str | None = None
 
     @property
-    def target(self) -> tuple[str, str, str | None, str | None, str | None]:
-        return (self.agent, self.kind, self.path, self.name, self.cli)
+    def target(self) -> tuple[str, str, str | None, str | None, str | None, str | None]:
+        return (self.agent, self.kind, self.path, self.name, self.cli, self.config_root)
 
     def as_dict(self) -> dict[str, str | None]:
         return asdict(self)
@@ -107,6 +114,8 @@ def load(path: Path) -> list[LinkRecord]:
 
 
 def _record(entry: object) -> LinkRecord:
+    """Read one entry; a field this pc does not know is ignored, and a missing optional field is ``None``."""
+
     if not isinstance(entry, dict):
         raise TypeError
     fields: dict[str, str | None] = {}
@@ -263,21 +272,61 @@ class McpCli:
     remove_arguments: Callable[[str], list[str]]
     # True when the CLI can only store a bearer token as a literal header, i.e. in plain text in its own settings.
     token_in_header: bool
+    # The configuration directory the agent uses when nothing moves it.
+    default_root: Callable[[], Path]
+    # The variable that moves that directory; ``None`` when pc cannot point the agent elsewhere.
+    root_env: str | None = None
 
     def resolve(self) -> str | None:
         return shutil.which(self.executable)
 
-    def lookup(self, executable: str, name: str) -> Registered | None:
-        return self.parse_lookup(name, run([executable, *self.lookup_arguments(name)]))
+    def config_root(self) -> str:
+        """The resolved configuration directory the agent uses when started from this shell."""
+
+        configured = os.environ.get(self.root_env) if self.root_env else None
+        return _canonical(Path(configured) if configured else self.default_root())
+
+    def environment(self, config_root: str | None) -> dict[str, str] | None:
+        """The environment that runs the agent CLI against ``config_root``; ``None`` keeps this shell's.
+
+        The default directory is selected by leaving the variable unset rather than naming it: Claude Code keeps its
+        user settings in another file when ``CLAUDE_CONFIG_DIR`` is set, even to ``~/.claude``.
+        """
+
+        if config_root is None:
+            return None
+        if self.root_env is None:
+            current = self.config_root()
+            if config_root != current:
+                raise LinkError(  # noqa: TRY003
+                    f"recorded for {config_root}, but {self.executable} here uses {current}; "
+                    "rerun from a shell where it uses the recorded directory"
+                )
+            return None
+        environment = dict(os.environ)
+        if config_root == _canonical(self.default_root()):
+            environment.pop(self.root_env, None)
+        else:
+            environment[self.root_env] = config_root
+        return environment
+
+    def lookup(self, executable: str, name: str, config_root: str | None) -> Registered | None:
+        completed = run([executable, *self.lookup_arguments(name)], env=self.environment(config_root))
+        return self.parse_lookup(name, completed)
 
     def display(self, arguments: list[str]) -> str:
         return " ".join([self.executable, *arguments])
 
 
-def run(command: list[str]) -> subprocess.CompletedProcess[str]:
+def _canonical(path: Path) -> str:
+    return str(path.expanduser().resolve())
+
+
+def run(command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(  # noqa: S603 - fixed arguments without credentials
             command,
+            env=env,
             check=False,
             capture_output=True,
             text=True,

@@ -172,6 +172,8 @@ MCP_CLI = McpCli(
     add_arguments=_add_arguments,
     remove_arguments=lambda name: ["mcp", "remove", name],
     token_in_header=False,
+    default_root=lambda: Path.home() / ".codex",
+    root_env="CODEX_HOME",
 )
 
 LINK = AgentLink(

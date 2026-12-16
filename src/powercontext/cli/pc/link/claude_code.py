@@ -107,6 +107,8 @@ MCP_CLI = McpCli(
     # Only the user-scope entry that pc added, never a project or local one with the same name.
     remove_arguments=lambda name: ["mcp", "remove", "--scope", "user", name],
     token_in_header=True,
+    default_root=lambda: Path.home() / ".claude",
+    root_env="CLAUDE_CONFIG_DIR",
 )
 
 LINK = AgentLink(

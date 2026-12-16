@@ -15,7 +15,8 @@
 """``pc link --write`` changes only what ``pc unlink`` can undo exactly, and ``pc unlink`` touches nothing else.
 
 Fake ``codex``, ``claude`` and ``agy`` executables on a temporary PATH keep an MCP registry the way the real CLIs
-do and record the arguments of every call.
+do and record the arguments of every call. Like the real ones, ``codex`` and ``claude`` keep a separate registry for
+each ``CODEX_HOME`` and ``CLAUDE_CONFIG_DIR``.
 """
 
 from __future__ import annotations
@@ -40,10 +41,12 @@ MCP_AGENTS = ("codex", "claude-code", "antigravity")
 CLI_NAMES = {"codex": "codex", "claude-code": "claude", "antigravity": "agy"}
 SECRETS = ("sk-upstream-secret-0001", "gw-api-key-secret-0002", "core-token-secret-0003", "header-secret-0004")
 
-# One script plays all three CLIs; it dispatches on its own file name. The registry lives in $FAKE_AGENT_STATE.
+# One script plays all three CLIs; it dispatches on its own file name. The registries live in $FAKE_AGENT_STATE.
 # A registry value of ``stdio:<command>`` stands for a stdio server, which has a command and no URL.
+# Codex treats CODEX_HOME=~/.codex like an unset CODEX_HOME and fails when CODEX_HOME is missing; Claude Code keeps
+# its user settings elsewhere whenever CLAUDE_CONFIG_DIR is set.
 FAKE_CLI = """\
-import json, os, sys
+import hashlib, json, os, sys
 from pathlib import Path
 
 cli = Path(sys.argv[0]).name
@@ -51,7 +54,17 @@ arguments = sys.argv[1:]
 state = Path(os.environ["FAKE_AGENT_STATE"])
 with (state / "calls.jsonl").open("a") as log:
     log.write(json.dumps([cli, *arguments]) + "\\n")
-registry_path = state / f"{cli}.json"
+root = None
+if cli == "codex" and os.environ.get("CODEX_HOME"):
+    root = Path(os.environ["CODEX_HOME"]).resolve()
+    if not root.is_dir():
+        print(f"CODEX_HOME points to {root}, but that path does not exist", file=sys.stderr)
+        sys.exit(1)
+    root = None if root == (Path.home() / ".codex").resolve() else root
+elif cli == "claude" and os.environ.get("CLAUDE_CONFIG_DIR"):
+    root = Path(os.environ["CLAUDE_CONFIG_DIR"]).resolve()
+suffix = "" if root is None else "-" + hashlib.sha256(str(root).encode()).hexdigest()[:12]
+registry_path = state / f"{cli}{suffix}.json"
 registry = json.loads(registry_path.read_text()) if registry_path.exists() else {}
 if os.environ.get("FAKE_AGENT_FAIL") == cli:
     print("something broke", file=sys.stderr)
@@ -129,12 +142,18 @@ class Machine:
             executable.write_text(f"#!{sys.executable}\n{FAKE_CLI}")
             executable.chmod(0o755)
 
-    def registry(self, agent: str) -> dict[str, str]:
-        path = self.state / f"{CLI_NAMES[agent]}.json"
+    def _registry_path(self, agent: str, root: Path | None) -> Path:
+        suffix = "" if root is None else "-" + hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:12]
+        return self.state / f"{CLI_NAMES[agent]}{suffix}.json"
+
+    def registry(self, agent: str, root: Path | None = None) -> dict[str, str]:
+        """The MCP servers of the default configuration, or of the one that ``CODEX_HOME`` etc. point to."""
+
+        path = self._registry_path(agent, root)
         return json.loads(path.read_text()) if path.exists() else {}
 
-    def register(self, agent: str, name: str, url: str) -> None:
-        (self.state / f"{CLI_NAMES[agent]}.json").write_text(json.dumps({**self.registry(agent), name: url}))
+    def register(self, agent: str, name: str, url: str, root: Path | None = None) -> None:
+        self._registry_path(agent, root).write_text(json.dumps({**self.registry(agent, root), name: url}))
 
     def calls(self, agent: str | None = None, command: str | None = None) -> list[list[str]]:
         path = self.state / "calls.jsonl"
@@ -226,6 +245,8 @@ def test_codex_write_creates_its_own_profile_adds_mcp_and_records_both(machine: 
         "path": None,
         "sha256": None,
         "created_at": None,
+        # The default directory is recorded by its actual path, too.
+        "config_root": str(machine.home / ".codex"),
     }
     # Nothing else in the Codex home: no config.toml edit, no hooks, no plugin copy.
     assert sorted(path.name for path in (machine.home / ".codex").iterdir()) == [machine.profile.name]
@@ -398,6 +419,107 @@ def test_unlink_leaves_a_server_that_was_replaced_by_a_stdio_server(machine: Mac
     assert all(record["kind"] != "mcp-cli" for record in machine.records())
 
 
+def _config_dirs(machine: Machine) -> tuple[Path, Path]:
+    first, second = machine.root / "agent-a", machine.root / "agent-b"
+    first.mkdir()
+    second.mkdir()
+    return first, second
+
+
+@pytest.mark.parametrize(("agent", "variable"), [("codex", "CODEX_HOME"), ("claude-code", "CLAUDE_CONFIG_DIR")])
+def test_unlink_undoes_the_configuration_it_wrote_to_not_the_one_this_shell_selects(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, agent: str, variable: str
+) -> None:
+    first, second = _config_dirs(machine)
+    machine.install(agent)
+    monkeypatch.setenv(variable, str(first))
+    assert _write(agent)[0] == 0
+    # The user added the same server by hand to another configuration of the same agent.
+    machine.register(agent, "powercontext", DEFAULT_MCP, root=second)
+    monkeypatch.setenv(variable, str(second))
+
+    code, output = _pc("unlink", agent)
+
+    assert code == 0, output
+    assert machine.registry(agent, root=second) == {"powercontext": DEFAULT_MCP}
+    assert machine.registry(agent, root=first) == {}
+    assert f"removed   MCP server `powercontext` ({CLI_NAMES[agent]} in {first})" in output
+    assert not (first / "powercontext-gateway.config.toml").exists()
+    assert machine.records() == []
+
+
+def test_writes_to_two_codex_homes_are_recorded_and_undone_separately(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _config_dirs(machine)
+    machine.install("codex")
+    monkeypatch.setenv("CODEX_HOME", str(first))
+    assert _write("codex")[0] == 0
+    monkeypatch.setenv("CODEX_HOME", str(second))
+    assert _write("codex")[0] == 0
+
+    mcp = [record for record in machine.records() if record["kind"] == "mcp-cli"]
+    assert len(mcp) == 2
+    assert sorted(record["config_root"] for record in mcp) == [str(first), str(second)]
+    assert (
+        machine.registry("codex", root=first) == machine.registry("codex", root=second) == {"powercontext": DEFAULT_MCP}
+    )
+    # Writing again in either home finds its own record instead of a server pc did not add.
+    code, output = _write("codex")
+    assert code == 0, output
+    assert "already added by pc" in output
+
+    monkeypatch.delenv("CODEX_HOME")
+    machine.register("codex", "powercontext", DEFAULT_MCP)
+    code, output = _pc("unlink", "codex")
+
+    assert code == 0, output
+    assert output.count("removed") == 4
+    assert machine.registry("codex", root=first) == machine.registry("codex", root=second) == {}
+    assert machine.registry("codex") == {"powercontext": DEFAULT_MCP}
+    assert not list(first.iterdir())
+    assert not list(second.iterdir())
+    assert machine.records() == []
+
+
+def test_ledger_without_config_root_or_with_unknown_fields_is_still_read(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, _ = _config_dirs(machine)
+    machine.install("codex")
+    machine.config.mkdir(mode=0o700)
+    legacy = {"agent": "codex", "kind": "mcp-cli", "created_at": "2026-01-01T00:00:00+00:00"}
+    links = [
+        {**legacy, "name": "powercontext", "cli": "codex", "url": DEFAULT_MCP, "path": None, "sha256": None},
+        {
+            **legacy,
+            "name": "powercontext",
+            "cli": "codex",
+            "url": DEFAULT_MCP,
+            "config_root": str(first),
+            "instance": {"added_by": "a later pc"},
+            "note": 7,
+        },
+    ]
+    machine.ledger.write_text(json.dumps({"schema_version": 1, "links": links}))
+    machine.ledger.chmod(0o600)
+    machine.register("codex", "powercontext", DEFAULT_MCP)
+    machine.register("codex", "powercontext", DEFAULT_MCP, root=first)
+
+    code, output = _pc("unlink")
+    assert code == 0, output
+    assert f"MCP server `powercontext` (codex in {first})" in output
+    code, output = _pc("unlink", "--json")
+    assert code == 0, output
+    assert [link["config_root"] for link in json.loads(output)["links"]] == [None, str(first)]
+
+    # A record without config_root is undone where this shell points Codex, as before.
+    code, output = _pc("unlink", "codex")
+    assert code == 0, output
+    assert machine.registry("codex") == machine.registry("codex", root=first) == {}
+    assert machine.records() == []
+
+
 def test_failed_remove_keeps_the_record_for_a_later_retry(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
     machine.install("antigravity")
     assert _write("antigravity")[0] == 0
@@ -431,6 +553,7 @@ def test_skill_output_is_written_recorded_and_undone(machine: Machine) -> None:
         "cli": None,
         "url": None,
         "created_at": None,
+        "config_root": None,
     }
     assert "pc unlink --skill" in output
     assert _pc("link", "--skill", "--output", str(target))[0] == 0
@@ -564,7 +687,7 @@ def test_unlink_without_agent_lists_what_pc_wrote(machine: Machine) -> None:
 
     assert code == 0
     assert str(machine.profile) in output
-    assert "MCP server `powercontext` (codex)" in output
+    assert f"MCP server `powercontext` (codex in {machine.home / '.codex'})" in output
     assert machine.profile.exists()
 
 

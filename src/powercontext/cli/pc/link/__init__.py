@@ -266,6 +266,10 @@ def link_report(addresses: Addresses, agent: Agent | None, model: str | None, no
     }
 
 
+def _mcp_label(name: str | None, cli: str | None, config_root: str | None) -> str:
+    return f"MCP server `{name}` ({cli}" + (f" in {config_root})" if config_root else ")")
+
+
 @dataclass(frozen=True)
 class Change:
     """One thing ``pc link --write`` or ``pc unlink`` did, or declined to do, and why."""
@@ -275,13 +279,21 @@ class Change:
     result: str
     detail: str = ""
     cli: str | None = None
+    config_root: str | None = None
 
     @property
     def label(self) -> str:
-        return self.target if self.kind == ledger.FILE else f"MCP server `{self.target}` ({self.cli})"
+        return self.target if self.kind == ledger.FILE else _mcp_label(self.target, self.cli, self.config_root)
 
     def as_dict(self) -> dict[str, str | None]:
-        return {"kind": self.kind, "target": self.target, "cli": self.cli, "result": self.result, "detail": self.detail}
+        return {
+            "kind": self.kind,
+            "target": self.target,
+            "cli": self.cli,
+            "config_root": self.config_root,
+            "result": self.result,
+            "detail": self.detail,
+        }
 
 
 # Results that leave the request unfinished and make the command exit with 1.
@@ -411,9 +423,10 @@ def _plan_mcp(
     """Return the ``mcp add`` arguments to run, or the reason nothing is added."""
 
     cli = MCP_CLIS[agent]
+    root = cli.config_root()
 
     def outcome(result: str, detail: str) -> tuple[None, Change]:
-        return None, Change(ledger.MCP_CLI, MCP_SERVER_NAME, result, detail, cli.executable)
+        return None, Change(ledger.MCP_CLI, MCP_SERVER_NAME, result, detail, cli.executable, root)
 
     legacy = LINKS[Agent(agent.value)].legacy_plugin()
     if legacy is not None:
@@ -430,10 +443,12 @@ def _plan_mcp(
             f"settings, so pc does not write it. To accept that, run yourself: {manual}",
         )
     try:
-        registered = cli.lookup(executable, MCP_SERVER_NAME)
+        registered = cli.lookup(executable, MCP_SERVER_NAME, root)
     except LinkError as error:
         return outcome("refused", f"cannot tell whether it is already registered: {error}")
-    record = ledger.find(records, agent=agent.value, kind=ledger.MCP_CLI, name=MCP_SERVER_NAME, cli=cli.executable)
+    record = ledger.find(
+        records, agent=agent.value, kind=ledger.MCP_CLI, name=MCP_SERVER_NAME, cli=cli.executable, config_root=root
+    )
     if registered is None:
         return cli.add_arguments(MCP_SERVER_NAME, url, token_env), None
     if record is not None and ledger.same_url(registered.url, record.url):
@@ -467,8 +482,9 @@ def _plan_profile(addresses: Addresses, model: str, records: list[LinkRecord], r
 
 def _add_mcp(agent: WritableAgent, executable: str, arguments: list[str], url: str, ledger_path: Path) -> Change:
     cli = MCP_CLIS[agent]
+    root = cli.config_root()
     command = _display(cli, arguments)
-    completed = ledger.run([executable, *arguments])
+    completed = ledger.run([executable, *arguments], env=cli.environment(root))
     if completed.returncode != 0:
         raise ledger.failure(command, completed)
     ledger.remember(
@@ -480,9 +496,10 @@ def _add_mcp(agent: WritableAgent, executable: str, arguments: list[str], url: s
             name=MCP_SERVER_NAME,
             cli=cli.executable,
             url=url,
+            config_root=root,
         ),
     )
-    return Change(ledger.MCP_CLI, MCP_SERVER_NAME, "added", f"ran `{command}`", cli.executable)
+    return Change(ledger.MCP_CLI, MCP_SERVER_NAME, "added", f"ran `{command}`", cli.executable, root)
 
 
 def write_link(agent: WritableAgent, addresses: Addresses, model: str | None, token_env: str | None) -> Outcome:
@@ -599,13 +616,14 @@ def _undo_mcp(record: LinkRecord, ledger_path: Path) -> Change:
         return Change(ledger.MCP_CLI, name, "failed", "recorded by a pc that knew another agent CLI", record.cli)
 
     def change(result: str, detail: str = "") -> Change:
-        return Change(ledger.MCP_CLI, name, result, detail, cli.executable)
+        return Change(ledger.MCP_CLI, name, result, detail, cli.executable, record.config_root)
 
     executable = cli.resolve()
     if executable is None:
         command = _display(cli, cli.remove_arguments(name))
         return change("failed", f"`{cli.executable}` was not found on PATH; rerun pc unlink, or run `{command}`")
-    registered = cli.lookup(executable, name)
+    # A record without config_root predates it, so the agent is run wherever this shell points it.
+    registered = cli.lookup(executable, name, record.config_root)
     if registered is None:
         ledger.forget(ledger_path, record)
         return change("gone", "already removed")
@@ -615,7 +633,7 @@ def _undo_mcp(record: LinkRecord, ledger_path: Path) -> Change:
         return change("kept", f"now points to {where}, not the address pc added; left as is")
     arguments = cli.remove_arguments(name)
     command = _display(cli, arguments)
-    completed = ledger.run([executable, *arguments])
+    completed = ledger.run([executable, *arguments], env=cli.environment(record.config_root))
     if completed.returncode != 0:
         raise ledger.failure(command, completed)
     ledger.forget(ledger_path, record)
@@ -645,7 +663,9 @@ def unlink_agent(agent: str) -> Outcome:
             change = _undo_file(record, ledger_path) if record.kind == ledger.FILE else _undo_mcp(record, ledger_path)
         except LinkError as error:
             target = (record.path if record.kind == ledger.FILE else record.name) or ""
-            change = Change(record.kind, target, "failed", f"{error}; kept in the ledger", record.cli)
+            change = Change(
+                record.kind, target, "failed", f"{error}; kept in the ledger", record.cli, record.config_root
+            )
         result.changes.append(change)
     return result
 
@@ -829,7 +849,7 @@ def render_ledger(records: list[LinkRecord]) -> str:
         return "# pc link has not written anything on this machine."
     lines = [f"# Written by pc link and recorded in {paths.links_ledger_path()}:"]
     for record in records:
-        target = record.path if record.kind == ledger.FILE else f"MCP server `{record.name}` ({record.cli})"
+        target = record.path if record.kind == ledger.FILE else _mcp_label(record.name, record.cli, record.config_root)
         lines.append(f"#   {record.agent:<12} {target}")
     lines.append("# Undo with `pc unlink AGENT`, or `pc unlink --skill` for SKILL.md files.")
     return "\n".join(lines)

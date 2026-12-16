@@ -94,6 +94,8 @@ MCP_CLI = McpCli(
     add_arguments=_add_arguments,
     remove_arguments=lambda name: ["mcp", "remove", name],
     token_in_header=True,
+    # Antigravity keeps its settings under ~/.gemini, and pc does not move it elsewhere.
+    default_root=lambda: Path.home() / ".gemini",
 )
 
 LINK = AgentLink(
