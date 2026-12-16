@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Attributing memory operations to verified Agent installations"
+title: "RFC 3331: Attributing memory operations to verified Agent installations"
 description: "How Core can verify one Codex installation, record a save or lookup, and let Desktop read the result without confusing installations."
 ---
 
 - Proposal Name: `verified_agent_installations`
 - Start Date: 2026-12-17
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3331](https://github.com/oceanbase/powercontext/pull/3331)
 - Tracking Issue: [oceanbase/powercontext#3330](https://github.com/oceanbase/powercontext/issues/3330)
 
 # Summary

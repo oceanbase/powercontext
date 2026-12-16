@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：将记忆操作归属到经验证的 Agent 接入"
+title: "RFC 3331：将记忆操作归属到经验证的 Agent 接入"
 description: "Core 如何验证一份 Codex 接入、记录保存或查找结果，并让 Desktop 准确区分不同接入。"
 ---
 
 - Proposal Name: `verified_agent_installations`
 - Start Date: 2026-12-17
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3331](https://github.com/oceanbase/powercontext/pull/3331)
 - Tracking Issue: [oceanbase/powercontext#3330](https://github.com/oceanbase/powercontext/issues/3330)
 
 # Summary
