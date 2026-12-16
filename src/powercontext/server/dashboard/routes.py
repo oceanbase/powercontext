@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -466,7 +466,7 @@ async def scope_options(
     query: str = Query(default="", max_length=256),
     cursor: str | None = Query(default=None, min_length=1, max_length=4096),
     current: str | None = Query(default=None, max_length=256),
-    group: ScopeGroup | None = None,
+    group: ScopeGroup | Literal["initial"] | None = None,
     branch: str | None = Query(default=None, min_length=1, max_length=256),
     locate: str | None = Query(default=None, min_length=1, max_length=256),
     recent: Annotated[
@@ -480,7 +480,8 @@ async def scope_options(
 
     if (
         (branch and (group != "independent" or query or shortcut))
-        or (recent and group != "project")
+        or (recent and group not in {"project", "initial"})
+        or (group == "initial" and (query or cursor or shortcut or current))
         or (locate and (branch or query or cursor or shortcut or group or current))
     ):
         return JSONResponse(
@@ -495,14 +496,22 @@ async def scope_options(
             roots=group == "independent" and not branch and not query,
             locate=locate,
             recent=tuple(dict.fromkeys(recent or ())),
-            limit=7 if query or group == "project" else 25,
+            limit=7 if query or group in {"project", "initial"} else 25,
             cursor=cursor,
             current=current,
-            group=group,
+            group="project" if group == "initial" else group,
             shortcuts=tuple(shortcut) if shortcut else None,
         )
-        if not (query or cursor or shortcut or group or locate) and api.builtin is not None:
+        if group == "initial":
+            result["roots"] = await browse_scopes(api, group="independent", roots=True)
+        if group == "initial" or (not (query or cursor or shortcut or group or locate) and api.builtin is not None):
             result["primary"] = (await browse_scopes(api, group="primary"))["items"]
+        if locate:
+            # Include siblings and cousins, with a constant bound regardless of path depth.
+            result["children"] = {
+                item["scope_id"]: await browse_scopes(api, group="independent", parent=item["scope_id"])
+                for item in result["items"][-3:-1]
+            }
         result["storage_key"] = scope_storage_key(request)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except ReadError as error:

@@ -86,8 +86,9 @@ def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(d
     branch = {"group": "independent", "branch": parent}
     (entry,) = dashboard.get(path, params=branch).json()["items"]
     assert entry["scope_id"] == child and entry["has_children"]
-    trail = dashboard.get(path, params={"locate": child}).json()["items"]
-    assert [item["scope_id"] for item in trail] == [parent, child]
+    trail = dashboard.get(path, params={"locate": child}).json()
+    assert [item["scope_id"] for item in trail["items"]] == [parent, child]
+    assert trail["children"][parent]["items"] == [entry]
 
     with monkeypatch.context() as patch:
         authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
@@ -102,6 +103,9 @@ def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(d
         assert dashboard.get(path, params={"query": "Confidential / Milestone"}).json()["items"] == []
         assert dashboard.get(path, params=branch).status_code == 403
         assert dashboard.get(path, params={"locate": hidden}).json()["items"] == []
+        initial = dashboard.get(path, params={"group": "initial"})
+        assert initial.json()["roots"]["items"] == [{**item, "has_children": False}]
+        assert parent not in initial.text and hidden not in initial.text
         for lookup in ({"group": "independent"}, {"locate": child}):
             available = dashboard.get(path, params=lookup)
             assert available.json()["items"] == [{**item, "has_children": False}]

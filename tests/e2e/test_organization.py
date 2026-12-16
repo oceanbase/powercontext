@@ -355,7 +355,11 @@ async def test_dashboard_switcher_groups_only_readable_managed_scopes(tmp_path: 
         path = "/dashboard/scope-options"
         for recent in ([], ["Zulu", "Echo"]):
             params = {"group": "project", "recent": [projects[title] for title in recent]}
-            first = (await client.get(path, params=params, headers=headers)).json()
+            initial = await client.get(path, params={**params, "group": "initial"}, headers=headers)
+            assert initial.headers["cache-control"] == "no-store"
+            first = initial.json()
+            assert {item["scope_id"] for item in first["primary"]} == {personal, team["scope_id"]}
+            assert first["roots"]["items"] == []
             assert len(first["items"]) == 7
             cursor = first["next_cursor"]
             assert cursor

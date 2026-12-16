@@ -14,46 +14,30 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-window.mountScopeTree = function (dialog, {current, t, options, choose, pin, report, star}) {
-  const panel = dialog.querySelector('[data-tree-panel]');
-  const tree = panel.querySelector('wa-tree');
-  const context = panel.querySelector('.scope-tree-path');
-  const fold = dialog.querySelector('[data-fold-tree]');
+import './vendor/wa-tree.js';
+
+export function mountScopeTree(tree, roots, {current, t, options, choose, pin, report, fillRow}) {
   const nodes = new Map();
 
   function treeItem(item) {
     const entry = document.createElement('wa-tree-item');
-    const id = item.scope_id;
-    entry.dataset.scopeId = id;
-    entry.lazy = !!item.has_children;
-    entry.selected = id === current;
-    entry.setAttribute('aria-keyshortcuts', 'P');
+    entry.dataset.scopeId = item.scope_id;
     entry.dataset.title = item.title;
-    const line = document.createElement('span');
-    line.className = 'scope-line';
-    const name = document.createElement('strong');
-    name.textContent = item.title;
-    line.title = (item.path || [item.title]).join(' / ');
-    line.append(name);
+    entry.lazy = !!item.has_children;
+    entry.selected = item.scope_id === current;
+    entry.setAttribute('aria-keyshortcuts', 'P');
+    const status = [entry.selected && t.scope_current, item.read_only && t.scope_read_only].filter(Boolean);
+    entry.setAttribute('aria-label', [item.title, ...status].join(' · '));
+    const line = fillRow(item, 'line');
+    line.title = item.display_title;
     if (item.path?.length > 1) {
       const parent = document.createElement('small');
-      parent.className = 'scope-parent';
+      parent.className = 'scope-parent text-secondary text-truncate';
       parent.textContent = t.parent_scope + ' · ' + item.path.at(-2);
-      name.append(parent);
+      line.querySelector('strong').append(parent);
     }
-    const status = [entry.selected && t.scope_current, item.read_only && t.scope_read_only].filter(Boolean);
-    if (item.read_only) {
-      const detail = document.createElement('small');
-      detail.className = 'scope-read';
-      detail.textContent = t.scope_read_only;
-      line.append(detail);
-    }
-    entry.setAttribute('aria-label', [item.title, ...status].join(' · '));
-    const toggle = star(item);
-    toggle.tabIndex = -1;
-    line.append(toggle);
     entry.append(line);
-    nodes.set(id, entry);
+    nodes.set(item.scope_id, entry);
     return entry;
   }
 
@@ -64,20 +48,14 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
     return entry;
   }
 
-  function syncFold() {
-    fold.hidden = !tree.querySelector('wa-tree-item[aria-expanded], wa-tree-item[lazy]');
-    fold.textContent = tree.querySelector('[expanded]') ? t.scope_collapse : t.scope_expand;
-  }
-
   function append(parent, page) {
     const rows = page.items.filter(item => !nodes.has(item.scope_id)).map(treeItem);
     if (page.next_cursor) rows.push(more(parent, page.next_cursor));
     parent.append(...rows);
-    requestAnimationFrame(syncFold);
     return rows[0];
   }
 
-  async function load(parent, button, focus = true) {
+  async function load(parent, button) {
     if (parent.hasAttribute('data-pending')) return;
     parent.dataset.pending = '';
     const params = {group: 'independent'};
@@ -85,70 +63,23 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
     if (button?.dataset.more) params.cursor = button.dataset.more;
     try {
       const page = await options(params);
-      if (!panel.contains(parent)) return;
       button?.remove();
       const first = append(parent, page);
+      if (parent !== tree && !parent.querySelector('wa-tree-item')) parent.expanded = false;
+      if (button) (first || parent).focus();
+    } catch {
+      if (!tree.isConnected) return;
+      const retry = button || more(parent, '');
+      retry.textContent = t.retry;
+      if (!button) parent.append(retry);
+      report(t.scope_list_unavailable);
+    } finally {
       if (parent !== tree) {
         parent.lazy = false;
         parent.loading = false;
-        if (!parent.expanded || !parent.querySelector('wa-tree-item')) parent.expanded = false;
       }
-      if (button && focus) (first || parent).focus();
-    } catch {
-      if (!panel.contains(parent)) return;
-      const retry = button || more(parent, '');
-      retry.textContent = t.retry;
-      if (!button) {
-        parent.append(retry);
-        parent.lazy = false;
-      }
-      report(t.scope_list_unavailable);
-    } finally {
       delete parent.dataset.pending;
     }
-  }
-
-  function path() {
-    const top = panel.getBoundingClientRect().top + 30;
-    const first = panel.scrollTop > 20 && [...tree.querySelectorAll('.scope-line')].find(line =>
-      line.getBoundingClientRect().bottom > top
-    );
-    const parent = first && first.parentElement.parentElement;
-    context.textContent = parent?.querySelector?.(':scope > .scope-line')?.title || '';
-    context.hidden = !context.textContent;
-  }
-
-  function position(entry, focus) {
-    requestAnimationFrame(() => {
-      if (!entry?.isConnected || panel.hidden || !dialog.open) return;
-      if (focus) entry.focus({preventScroll: true});
-      entry.firstElementChild?.scrollIntoView({block: 'nearest'});
-      path();
-    });
-  }
-
-  // Insert only the authorized path, even if the selected item is several pages away.
-  // Sibling pages still begin at their original cursor and skip already inserted IDs.
-  function reveal(items, focus = true) {
-    let parent = tree;
-    const nearby = [];
-    for (const item of items) {
-      const entry = nodes.get(item.scope_id) || treeItem(item);
-      if (!entry.isConnected) parent.prepend(entry);
-      if (parent !== tree) {
-        if (parent.lazy) {
-          parent.lazy = false;
-          const button = more(parent, '');
-          parent.append(button);
-          nearby.push([parent, button]);
-        }
-        parent.expanded = true;
-      }
-      parent = entry;
-    }
-    // Show siblings and cousins immediately without loading a page per ancestor.
-    for (const [branch, button] of nearby.slice(-2)) load(branch, button, false);
-    if (parent !== tree) position(parent, focus);
   }
 
   tree.addEventListener('wa-lazy-load', event => load(event.target));
@@ -167,31 +98,29 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
       pin(id);
     }
   });
-  tree.addEventListener('wa-expand', syncFold);
-  tree.addEventListener('wa-collapse', syncFold);
-  tree.addEventListener('wa-after-collapse', path);
-  tree.addEventListener('focusin', event => {
-    const line = event.target.querySelector(':scope > .scope-line');
-    if (line && line.getBoundingClientRect().top < panel.getBoundingClientRect().top + context.offsetHeight) {
-      line.scrollIntoView({block: 'start'});
+  append(tree, roots);
+
+  // A search hit can be beyond the first page. Insert its readable path without losing any sibling cursor.
+  return function reveal({items, children}, focus) {
+    let parent = tree;
+    for (const item of items) {
+      if (parent !== tree) {
+        if (parent.lazy && !parent.hasAttribute('data-pending')) {
+          parent.lazy = false;
+          const page = children[parent.dataset.scopeId];
+          if (page) append(parent, page);
+          else parent.append(more(parent, ''));
+        }
+        parent.expanded = true;
+      }
+      const entry = nodes.get(item.scope_id) || treeItem(item);
+      if (!entry.isConnected) parent.prepend(entry);
+      parent = entry;
     }
-  });
-  panel.onscroll = path;
-  fold.onclick = () => {
-    const collapse = tree.querySelector('[expanded]');
-    for (const entry of tree.querySelectorAll(collapse ? '[expanded]' : ':scope > wa-tree-item[aria-expanded]')) {
-      entry.expanded = !collapse;
-    }
-    panel.scrollTop = 0;
+    requestAnimationFrame(() => {
+      if (!parent.offsetWidth) return;
+      if (focus) parent.focus({preventScroll: true});
+      parent.firstElementChild?.scrollIntoView({block: 'nearest'});
+    });
   };
-  return {
-    reset(page) {
-      nodes.clear();
-      tree.replaceChildren();
-      context.hidden = true;
-      append(tree, page);
-    },
-    reveal,
-    focus() { tree.focus(); },
-  };
-};
+}

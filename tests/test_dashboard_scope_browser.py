@@ -207,8 +207,15 @@ def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: Test
     def row(scope_id):
         return page.locator(f'wa-tree-item[data-scope-id="{scope_id}"]')
 
+    requests = []
+    page.on("request", lambda request: requests.append(request.url))
     page.goto(f"http://testserver/dashboard/home?scope={chain[0]}&lang=en")
+    page.locator(".scope-form [data-pin]").wait_for()
+    assert not any(url.endswith("/wa-tree.js") for url in requests)
+    requests.clear()
     page.locator("[data-scope-trigger]").click()
+    row(chain[0]).wait_for()
+    assert sum("/dashboard/scope-options?" in url for url in requests) == 1
     for scope_id in chain[:-1]:
         row(scope_id).press("ArrowRight")
     row(chain[-1]).wait_for()
@@ -239,6 +246,15 @@ def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: Test
     toggle.press("ArrowRight")
     row(chain[-1]).wait_for()
     assert all(row(key).is_visible() for key in chain)
+
+    # Opening on a deep selection includes nearby branches without one request per level.
+    page.goto(f"http://testserver/dashboard/home?scope={chain[5]}&lang=en")
+    page.locator(".scope-form [data-pin]").wait_for()
+    requests.clear()
+    page.locator("[data-scope-trigger]").click()
+    row(chain[5]).wait_for()
+    row(sibling).wait_for()
+    assert sum("/dashboard/scope-options?" in url for url in requests) == 2
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])
