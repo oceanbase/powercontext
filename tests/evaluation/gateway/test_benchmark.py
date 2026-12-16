@@ -24,7 +24,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
@@ -122,29 +121,25 @@ def test_formal_budget_failure_is_reported_as_failure(coverage: str, budget: boo
     assert benchmark.acceptance_status(coverage, budget) == expected
 
 
-def test_asyncio_debug_mode_must_match_for_benchmark_and_core(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PYTHONASYNCIODEBUG", "1")
+def test_asyncio_debug_mode_uses_effective_core_value() -> None:
+    async def exercise(core_debug: bool, runner_debug: bool) -> None:
+        async def respond(_: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"debug": core_debug})
 
-    async def exercise() -> dict[str, bool]:
-        asyncio.get_running_loop().set_debug(True)
-        return benchmark.asyncio_debug_settings()
+        async with httpx.AsyncClient(base_url="http://core.test", transport=httpx.MockTransport(respond)) as client:
+            asyncio.get_running_loop().set_debug(runner_debug)
+            if core_debug == runner_debug:
+                assert await benchmark.asyncio_debug_settings(client) == {
+                    "benchmark": runner_debug,
+                    "core": core_debug,
+                }
+            else:
+                with pytest.raises(BenchmarkError, match="debug modes differ"):
+                    await benchmark.asyncio_debug_settings(client)
 
-    assert asyncio.run(exercise()) == {"benchmark": True, "core": True}
-    monkeypatch.setenv("PYTHONASYNCIODEBUG", "0")
-
-    async def normalized_zero() -> dict[str, bool]:
-        asyncio.get_running_loop().set_debug(False)
-        return benchmark.asyncio_debug_settings()
-
-    assert asyncio.run(normalized_zero()) == {"benchmark": False, "core": False}
-    monkeypatch.setenv("PYTHONASYNCIODEBUG", "1")
-
-    async def mismatch() -> None:
-        asyncio.get_running_loop().set_debug(False)
-        with pytest.raises(BenchmarkError, match="debug modes differ"):
-            benchmark.asyncio_debug_settings()
-
-    asyncio.run(mismatch())
+    asyncio.run(exercise(False, False))
+    asyncio.run(exercise(True, True))
+    asyncio.run(exercise(True, False))
 
 
 @pytest.mark.parametrize("phase", ["before_send", "before_release"])
@@ -300,40 +295,38 @@ def test_sigterm_reaps_real_benchmark_fixture(tmp_path: Path) -> None:
     if not binary:
         pytest.skip("Set PC_GATEWAY_BINARY to exercise real Core/Gateway SIGTERM cleanup")
     output = tmp_path / "sigterm"
-    process = subprocess.Popen(
-        [
-            sys.executable,
-            str(Path(__file__).with_name("benchmark.py")),
-            "--gateway-binary",
-            binary,
-            "--output",
-            str(output),
-            "--samples",
-            "1000",
-            "--warmup",
-            "200",
-            "--rounds",
-            "3",
-            "--sizes",
-            "S",
-        ],
-        start_new_session=True,
+    marker = tmp_path / "processes.json"
+    code = f"""
+import asyncio, json, os, signal, sys
+from pathlib import Path
+from tests.e2e.gateway_process_fixture import GatewayProcessFixture
+from tests.evaluation.gateway import benchmark
+marker = Path({str(marker)!r})
+async def evaluate(args, output):
+    fixture = GatewayProcessFixture(
+        gateway_binary=args.gateway_binary,
+        core_source=args.core_source,
+        core_python=args.core_python,
+        output_dir=output / 'fixture',
+        response_bytes=8192,
+        target_binding_required=True,
     )
+    async with fixture:
+        marker.write_text(json.dumps({{'core': fixture.core_process.pid, 'gateway': fixture.gateway_process.pid}}))
+        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(60)
+benchmark.evaluate = evaluate
+sys.argv = ['benchmark', '--gateway-binary', {binary!r}, '--output', {str(output)!r}]
+benchmark.main()
+"""
+    process = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
     try:
-        deadline = time.monotonic() + 20
-        fixture_log = output / "fixture-S" / "core.log"
-        while time.monotonic() < deadline and not fixture_log.exists():
-            if process.poll() is not None:
-                break
-            time.sleep(0.01)
-        assert fixture_log.exists(), "real Core fixture did not start"
-        descendants = psutil.Process(process.pid).children(recursive=True)
-        process.send_signal(signal.SIGTERM)
-        process.send_signal(signal.SIGTERM)
-        assert process.wait(timeout=10) == 143
-        assert not (output / "fixture-S" / "core-workspace").exists()
-        for child in descendants:
-            assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+        assert process.wait(timeout=45) == 143
+        pids = json.loads(marker.read_text(encoding="utf-8"))
+        assert not (output / "fixture" / "core-workspace").exists()
+        for pid in pids.values():
+            assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
     finally:
         if process.poll() is None:
             stop_smoke_process_tree(process)

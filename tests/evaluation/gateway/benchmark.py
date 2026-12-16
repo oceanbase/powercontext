@@ -566,10 +566,18 @@ def acceptance_status(coverage: str, budget_pass: bool | None) -> str:
     return "complete" if budget_pass else "failed"
 
 
-def asyncio_debug_settings() -> dict[str, bool]:
-    """Record and require matching debug mode for the runner and inherited Core process."""
+async def asyncio_debug_settings(core: httpx.AsyncClient) -> dict[str, bool]:
+    """Record the runner and Core processes' effective asyncio debug modes."""
     benchmark_debug = asyncio.get_running_loop().get_debug()
-    core_debug = os.environ.get("PYTHONASYNCIODEBUG") == "1"
+    try:
+        response = await core.get("/__benchmark/asyncio-debug")
+        response.raise_for_status()
+        payload = response.json()
+        core_debug = payload["debug"]
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        raise BenchmarkError("could not determine Core asyncio debug mode") from error
+    if type(core_debug) is not bool:
+        raise BenchmarkError("Core returned an invalid asyncio debug mode")
     if benchmark_debug != core_debug:
         raise BenchmarkError("benchmark and Core asyncio debug modes differ")
     return {"benchmark": benchmark_debug, "core": core_debug}
@@ -603,7 +611,7 @@ async def run_evaluation(args: argparse.Namespace, output: Path) -> dict[str, An
             pass
     # Normalize asyncio diagnostics for both this event loop and the fixture's
     # inherited Core environment so measurements always compare like with like.
-    os.environ["PYTHONASYNCIODEBUG"] = "0"
+    os.environ.pop("PYTHONASYNCIODEBUG", None)
     loop.set_debug(False)
     try:
         return await evaluate(args, output)
@@ -650,7 +658,6 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             "deployment": "loopback TCP",
             "fixture": "shared_2466_gateway_process_fixture",
             "target_binding": "required",
-            "asyncio_debug": asyncio_debug_settings(),
             "protection": "enforcing",
             "enhancement": "off",
             "usage": "unknown",
@@ -699,6 +706,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             core = fixture.core_client
             gateway = fixture.gateway_client
             provider_probe = fixture.provider_probe
+            results["environment"]["asyncio_debug"] = await asyncio_debug_settings(core)
             provider_probe.configure_response(response)
             upstream = httpx.AsyncClient(base_url=fixture.provider_base, timeout=args.timeout, trust_env=False)
             try:
