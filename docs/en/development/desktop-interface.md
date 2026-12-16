@@ -53,7 +53,7 @@ Memories cannot be read or written while disconnected. The Memories page uses th
 
 ### 3.3 Services and Agents
 
-While disconnected, this module owns installation and connection. The page says no service or Agent is available and offers “Install service” and “Connect service”. The flows themselves stay inside their dialogs. Do not add an intermediate page:
+While disconnected, this module owns installation and connection. The service strip offers “Install service” and “Connect service”. The Agent cards and prompts in Section 6.4 remain available. The flows themselves stay inside their dialogs. Do not add an intermediate page:
 
 - Local path: explain the install location and startup behavior. After completion, create the default space and return to Home.
 - Existing-service path: collect the service address and authentication details. After the check succeeds, activate the connection. If the default space lookup is unavailable to the current identity, use the space picker to choose an authorized space.
@@ -65,7 +65,7 @@ While disconnected, this module owns installation and connection. The page says 
 
 ### 4.1 Space with no Agent and no data
 
-The top of Home shows the current service and space. The content first explains that this space has no local Agent yet and offers the primary action. The memory overview on the right shows a real zero. The usage area explains that the period has no activity. Do not invent a trend.
+The top of Home shows the current service and space. Home offers the same setup guidance as Services & Agents. An unchecked connection tells us nothing about which Agents are installed. The memory overview on the right shows a real zero. The usage area explains that the period has no activity. Do not invent a trend.
 
 ![Connected Home with no Agent and no memories: empty overview, zero counts, and no activity](../../assets/desktop-interface/connected-home-empty.png)
 
@@ -112,12 +112,11 @@ When there are many sources or the content is long, the detail can expand. The e
 
 ### 6.1 Local service
 
-The local service region has four layers:
+The local service region has three parts. Agent cards appear separately (Section 6.4).
 
 1. **Service information**: type, running status, address, and more actions.
-2. **Local Agents**: only Agents associated with this service. The user can connect one, change its binding, change capture, or delete the connection.
-3. **Start automatically**: a local-service capability. It does not appear for a remote service.
-4. **Model configuration**: separate status for the generation model and the embedding model.
+2. **Start automatically**: a local-service capability. It does not appear for a remote service.
+3. **Model configuration**: separate status for the generation model and the embedding model.
 
 More actions include edit connection, check status, start, stop, restart, and uninstall. A dangerous action requires a second confirmation.
 
@@ -136,11 +135,20 @@ The API key stays in Desktop secure storage. It does not enter the prompt, chat 
 
 ### 6.3 Remote service
 
-The remote-service region keeps the address, connection status, more actions, and Agent association. It does not offer process control or start-on-login. When no Agent is associated, show an empty state and keep “Connect local Agent”.
+The remote service strip shows the address, connection status and available service actions. Process control and start-on-login belong to the local service. Agent setup remains available independently of the selected service.
 
 If this computer has no local service, the local region separately shows its empty state and install entry. Installation, process control, and start-on-login belong to the local service. They are not part of the remote service's own information.
 
 ![Remote service only: an empty local region, with the remote address, status, and no associated Agent](../../assets/desktop-interface/remote-service.png)
+
+### 6.4 Agent connections
+
+**Services & Agents** always shows [Codex](../docs/integrations/codex.md) and [MiniMax Code](../docs/integrations/minimax.md), even while detection is unavailable or the service is offline. Only a successful check can report a missing default configuration and show the official host installation link. Another profile may still exist. MCP configuration alone cannot confirm plugin enablement or memory use.
+
+1. Choose **Get setup prompt** on the host card, including when using another profile. For other clients, choose **Connect another Agent** and select the host. Choose **Other MCP-compatible Agent** explicitly for generic guidance.
+2. Review the prompt. **Include service address** adds the active service base URL when available. A loopback address refers to the machine running the target client. Changing hosts clears this choice and the copy status.
+3. **Copy prompt** copies exactly the preview. It leaves the configuration and connection status unchanged. Paste it into the intended session. Check the target and shared settings before approving changes. Authorize only through a trusted credential interface.
+4. Save a memory and try finding it in a new session. Copying a prompt provides no evidence of a successful connection.
 
 ## 7. Settings
 
