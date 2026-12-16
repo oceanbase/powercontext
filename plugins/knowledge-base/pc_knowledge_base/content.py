@@ -1630,12 +1630,12 @@ def reconcile_heading_removals(blocks, removed):
         start += len(section)
 
 
-def _continues_fence(blocks, start, edited_text):
-    """Recover the CommonMark context of a heading-like line in a split block."""
+def _split_block_prefix(blocks, start) -> str:
+    """Reconstruct the preceding text of a split block, deduplicating overlaps."""
     locator = blocks[start]["locator"]
     offset = locator.get("block_char_start")
     if not offset or "line_start" not in locator:
-        return False
+        return ""
     pieces = []
     for i in range(start - 1, -1, -1):
         previous = blocks[i]
@@ -1655,9 +1655,38 @@ def _continues_fence(blocks, start, edited_text):
         offset = loc["block_char_start"]
         if not offset:
             break
-    if not pieces:
+    return "".join(reversed(pieces))
+
+
+def _open_fence_prefix(blocks, start) -> str:
+    """Return a minimal fence opener if preceding slices leave a fenced code block open."""
+    prefix = _split_block_prefix(blocks, start)
+    if not prefix:
+        return ""
+    ends_line = prefix.endswith(("\n", "\r"))
+    probe = prefix + ("" if ends_line else "\n") + "_PC_FENCE_PROBE_"
+    line = probe.replace("\r\n", "\n").replace("\r", "\n").count("\n")
+    for token in _COMMONMARK_MD.parse(probe, {}):
+        if token.type == "fence" and token.map and token.map[0] <= line < token.map[1]:
+            return f"{token.markup}\n" if ends_line else f"{token.markup}\nx"
+    return ""
+
+
+def _slice_source_links(text, fence_prefix=""):
+    """Extract CommonMark links in ``text`` while honoring any open fence from earlier slices."""
+    if not fence_prefix:
+        return list(_source_links(text, {}))
+    base = len(fence_prefix)
+    return [
+        (start - base, end - base, link) for start, end, link in _source_links(fence_prefix + text, {}) if start >= base
+    ]
+
+
+def _continues_fence(blocks, start, edited_text):
+    """Recover the CommonMark context of a heading-like line in a split block."""
+    prefix = _split_block_prefix(blocks, start)
+    if not prefix:
         return False
-    prefix = "".join(reversed(pieces))
     line = prefix.replace("\r\n", "\n").replace("\r", "\n").count("\n")
     return any(
         token.type == "fence" and token.map and token.map[0] <= line < token.map[1]
@@ -2080,13 +2109,14 @@ def _complete_paragraph_links(block):
     return links[:-1] if block.get("source_link_fragment") else links
 
 
-def reconcile_paragraph_link_edit(block, edited_text):
+def reconcile_paragraph_link_edit(block, edited_text, blocks=None):
     """Keep overlapping copies out of the link index when editing one paragraph slice."""
     if "source_links" not in block or (block.get("manually_modified") and "source_edit_origins" not in block):
         return
-    previous = list(_source_links(block["text"], {}))
+    fence_prefix = _open_fence_prefix(blocks, blocks.index(block)) if blocks is not None else ""
+    previous = _slice_source_links(block["text"], fence_prefix)
     if "source_edit_origins" in block:
-        owned = set(block["source_edit_origins"])
+        owned = {i for i in block["source_edit_origins"] if 0 <= i < len(previous)}
     else:
         # During splitting, the previous slice consumes overlaps first. Where
         # a spelling repeats, the authored occurrences in this slice come last.
@@ -2100,7 +2130,7 @@ def reconcile_paragraph_link_edit(block, edited_text):
             if remaining[key] > 0:
                 owned.add(index)
                 remaining[key] -= 1
-    edited = list(_source_links(edited_text, {}))
+    edited = _slice_source_links(edited_text, fence_prefix)
     matches = _match_edited_links(_edit_link_keys(block["text"], previous), _edit_link_keys(edited_text, edited))
     indices = [i for i in range(len(edited)) if i not in matches or matches[i] in owned]
     block["source_edit_origins"] = indices
@@ -2256,7 +2286,30 @@ def _table_header_links(text):
             yield from _inline_links(token.children)
 
 
-def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
+def _parse_markdown_links(block, seen_headers) -> Iterator[MarkdownLink]:
+    # Normal table chunks preserve thead/tbody, including chunks written by
+    # previous versions. A genuine body link may be identical to a header link.
+    header = None
+    table_id = block.get("table_id")
+    indices = block.get("table_header_indices")
+    seen_headers.update(
+        (table_id, index, link["anchor"], link["href"]) for index, link in block.get("retired_header_links", ())
+    )
+    for token in _TABLE_MD.parse(block["text"], {}):
+        if table_id and token.type == "thead_open":
+            header = []
+        elif token.type == "thead_close" and header is not None:
+            yield from _header_occurrences(table_id, header, seen_headers, indices)
+            indices = None
+            header = None
+        elif token.children:
+            if header is None:
+                yield from _inline_links(token.children)
+            else:
+                header.extend(_inline_links(token.children))
+
+
+def _block_links(block, seen_headers, blocks=None, idx=0) -> Iterator[MarkdownLink]:
     text = block["text"]
     if "source_links" in block and (not block.get("manually_modified") or "source_edit_origins" in block):
         yield from block["source_links"]
@@ -2275,25 +2328,12 @@ def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
         return
     if "](" not in text and "][" not in text and "]:" not in text:
         return
-    # Normal table chunks preserve thead/tbody, including chunks written by
-    # previous versions. A genuine body link may be identical to a header link.
-    header = None
-    indices = block.get("table_header_indices")
-    seen_headers.update(
-        (table_id, index, link["anchor"], link["href"]) for index, link in block.get("retired_header_links", ())
-    )
-    for token in _TABLE_MD.parse(text, {}):
-        if table_id and token.type == "thead_open":
-            header = []
-        elif token.type == "thead_close" and header is not None:
-            yield from _header_occurrences(table_id, header, seen_headers, indices)
-            indices = None
-            header = None
-        elif token.children:
-            if header is None:
-                yield from _inline_links(token.children)
-            else:
-                header.extend(_inline_links(token.children))
+    if blocks is not None and not table_id:
+        fence_prefix = _open_fence_prefix(blocks, idx)
+        if fence_prefix:
+            yield from (link for _, _, link in _slice_source_links(text, fence_prefix))
+            return
+    yield from _parse_markdown_links(block, seen_headers)
 
 
 def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) -> list[dict[str, str]]:
@@ -2301,8 +2341,8 @@ def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) ->
     base_dir = posixpath.dirname(source_path)
     results: list[dict[str, str]] = []
     seen_headers = set()
-    for block in blocks:
-        for link in _block_links(block, seen_headers):
+    for idx, block in enumerate(blocks):
+        for link in _block_links(block, seen_headers, blocks, idx):
             norm = _normalize_relative_href(link["href"], base_dir)
             if norm is None:
                 continue

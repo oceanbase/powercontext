@@ -321,3 +321,71 @@ def test_split_table_reference_edits_preserve_link_ownership(tmp_path, mode, edi
                 assert not blocks[1]["table_header_copies"]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+@pytest.mark.parametrize("existing_code_link", [False, True])
+def test_edit_fenced_code_continuation_does_not_index_code_links(tmp_path, fence, existing_code_link):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            filler = "\n".join(f"line_{i:02d}_" + "x" * 35 for i in range(12))
+            body_line = "[fake](ghost.md)" if existing_code_link else "example_line"
+            source = f"# Real\n\n{fence}\n{filler}\n{body_line}\n{fence}\n\nafter_body [ok](ok.md)\n"
+            await ingest("src", "c", "guide.md", source)
+            result = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            blocks = await store.blocks("s1", "src", result)
+            target_idx = next(i for i, b in enumerate(blocks) if body_line in b["text"])
+            assert target_idx > 0
+            assert [e["target_path"] for e in await store.links_out("s1", "src", result)] == ["ok.md"]
+
+            result = await edit_chunk(
+                kb,
+                store,
+                index=target_idx,
+                new=lambda s: s.replace(body_line, "[fake](other.md)"),
+            )
+            assert [e["target_path"] for e in await store.links_out("s1", "src", result)] == ["ok.md"]
+
+            # Preceding slice is manually edited; fence context must still hold on subsequent edits.
+            await edit_chunk(kb, store, index=target_idx - 1, new=lambda s: s.replace("line_00_", "edited_00_"))
+            result = await edit_chunk(
+                kb,
+                store,
+                index=target_idx,
+                new=lambda s: s.replace("other.md", "third.md"),
+            )
+            assert [e["target_path"] for e in await store.links_out("s1", "src", result)] == ["ok.md"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("existing_code_link", [False, True])
+def test_edit_fenced_code_closing_slice_preserves_link_after_fence(tmp_path, existing_code_link):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            filler = "\n".join(f"line_{i:02d}_" + "x" * 35 for i in range(12))
+            body_line = "[seed](seed.md)" if existing_code_link else "example_line"
+            source = f"# Real\n\n```\n{filler}\n{body_line}\n```\n\nafter_body [ok](ok.md)\n"
+            await ingest("src", "c", "guide.md", source)
+            result = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            blocks = await store.blocks("s1", "src", result)
+            target_idx = next(i for i, b in enumerate(blocks) if body_line in b["text"])
+            result = await edit_chunk(
+                kb,
+                store,
+                index=target_idx,
+                new=lambda s: s.replace(body_line, "[fake](ghost.md)").replace("```", "```\n\nSee [real](real.md)", 1),
+            )
+            assert sorted(e["target_path"] for e in await store.links_out("s1", "src", result)) == ["ok.md", "real.md"]
+
+            # Widening the opening fence invalidates the 3-backtick closer; re-editing must not raise IndexError.
+            await edit_chunk(kb, store, index=target_idx - 1, new=lambda s: s.replace("```", "````", 1))
+            result = await edit_chunk(
+                kb,
+                store,
+                index=target_idx,
+                new=lambda s: s.replace("real.md", "still-fenced.md"),
+            )
+            assert [e["target_path"] for e in await store.links_out("s1", "src", result)] == ["ok.md"]
+
+    asyncio.run(scenario())

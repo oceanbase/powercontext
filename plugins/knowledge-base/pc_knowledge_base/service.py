@@ -807,7 +807,7 @@ class KnowledgeBase:
                 match = next(block for block in blocks if block["chunk_id"] == edit.chunk_id)
                 if markdown:
                     reconcile_heading_edit(blocks, match, edit.text)
-                reconcile_paragraph_link_edit(match, edit.text)
+                reconcile_paragraph_link_edit(match, edit.text, blocks if markdown else None)
                 reconcile_table_link_edit(blocks, match, edit.text)
                 match.update(text=edit.text, length=len(edit.text), manually_modified=True)
             assign_section_keys(blocks)
