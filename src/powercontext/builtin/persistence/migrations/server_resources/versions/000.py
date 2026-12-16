@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add indexed pending markers to processing intents, derive them from the counters, and register the operation-filtered Dream history index."""
+"""Register the shared Dream history index for operation-filtered acceptance-time pages."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ from pathlib import Path
 from alembic import op
 
 revision = "000"
-down_revision = "v1_6_0"
+down_revision = "v1_6_3"
 
 
 def upgrade():

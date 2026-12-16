@@ -83,6 +83,13 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             description="Per-request timeout for PowerContext.",
         ),
         ProviderField(
+            key="generation_timeout",
+            label="Generation HTTP timeout in seconds",
+            kind=KIND_NUMBER,
+            default="120",
+            description="Per-request timeout for operations that run a Server-side model, such as Experience and Skill generation.",
+        ),
+        ProviderField(
             key="capture_pre_compress",
             label="Capture new turns before compression",
             kind=KIND_BOOL,

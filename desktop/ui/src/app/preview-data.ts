@@ -64,7 +64,6 @@ export function previewDisconnectedState(
     profiles: [],
     reports: [],
     active: null,
-    compatibilityProfiles: [],
     pendingCredentialCleanup: 0,
     lastWrite: null,
   };
@@ -81,7 +80,6 @@ export function previewProfiles(language: Language): ProfileView[] {
       endpoint: "http://127.0.0.1:8000",
       authentication: "unauthenticated_loopback",
       caPem: null,
-      compatibility: null,
       credentialState: "not_required",
     },
     {
@@ -91,7 +89,6 @@ export function previewProfiles(language: Language): ProfileView[] {
       endpoint: "https://powercontext.example.com",
       authentication: "bearer",
       caPem: null,
-      compatibility: null,
       credentialState: "stored",
     },
   ];
@@ -175,7 +172,6 @@ export function previewDesktopState(
       report,
       scope,
     },
-    compatibilityProfiles: [],
     pendingCredentialCleanup: 0,
     lastWrite: state?.lastWrite ?? null,
   };
