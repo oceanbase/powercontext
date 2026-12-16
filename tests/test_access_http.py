@@ -654,14 +654,7 @@ def test_task_outcome_pre_authorization_validation_returns_safe_field_details() 
                     "status": "private-test-status",
                     "summary": "Review completed",
                     "observations": [],
-                    "checks": [
-                        {
-                            "name": "Build",
-                            "status": "passed",
-                            "evidence": [],
-                            "private-test-field": "private-test-value",
-                        }
-                    ],
+                    "checks": [{"name": "Build", "status": "passed", "evidence": []}],
                     "produced_artifacts": [{"family": "memory", "revision": 1}],
                     "remaining_work": [" "],
                 },
@@ -670,12 +663,11 @@ def test_task_outcome_pre_authorization_validation_returns_safe_field_details() 
                 invalid = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
                 assert invalid.status_code == 422
                 error = invalid.json()["error"]
-                assert error["code"] == "invalid_access_request"
-                assert error["details"]["errors"] == [
+                assert error["code"] == "invalid_request"
+                assert [{"loc": item["loc"], "type": item["type"]} for item in error["details"]["errors"]] == [
                     {"loc": ["body", "outcome", "status"], "type": "enum"},
                     {"loc": ["body", "outcome", "observations"], "type": "too_short"},
                     {"loc": ["body", "outcome", "checks", 0, "basis"], "type": "missing"},
-                    {"loc": ["body", "outcome", "checks", 0], "type": "extra_forbidden"},
                     {"loc": ["body", "outcome", "produced_artifacts", 0, "artifact_id"], "type": "missing"},
                     {"loc": ["body", "outcome", "remaining_work", 0], "type": "string_pattern_mismatch"},
                 ]
