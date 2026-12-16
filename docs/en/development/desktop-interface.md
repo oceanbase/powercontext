@@ -143,7 +143,9 @@ If this computer has no local service, the local region separately shows its emp
 
 ### 6.4 Agent connections
 
-**Services & Agents** always shows [Codex](../docs/integrations/codex.md) and [MiniMax Code](../docs/integrations/minimax.md), even while detection is unavailable or the service is offline. Only a successful check can report a missing default configuration and show the official host installation link. Another profile may still exist. MCP configuration alone cannot confirm plugin enablement or memory use.
+**Home** and **Services & Agents** always show [Codex](../docs/integrations/codex.md) and [MiniMax Code](../docs/integrations/minimax.md), even while detection is unavailable or the service is offline. Only a successful check can report a missing default configuration and show the official host installation link. Another profile may still exist. MCP configuration alone cannot confirm plugin enablement or memory use.
+
+Desktop checks local defaults on entry and when focus returns, leaving at least ten seconds between focus refreshes. **Refresh** also requests host versions. If detection fails, the previous results stay visible with a stale indicator. A missing host in a partial response remains unconfirmed. A disabled plugin and a stopped local service have different labels. Desktop reports usage as unconfirmed until the service supports verified installation records.
 
 1. Choose **Get setup prompt** on the host card, including when using another profile. For other clients, choose **Connect another Agent** and select the host. Choose **Other MCP-compatible Agent** explicitly for generic guidance.
 2. Review the prompt. **Include service address** adds the active service base URL when available. A loopback address refers to the machine running the target client. Changing hosts clears this choice and the copy status.

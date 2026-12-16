@@ -86,7 +86,9 @@ test("Home and Services & Agents keep the same local results when Server state a
     await screen.findByText(/Detection failed · Showing previous results/),
   ).toBeTruthy();
   expect(screen.getByText(/Enabled · Usage unconfirmed/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Retry Agent detection" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Retry Agent detection" }),
+  );
   expect(
     await screen.findByText(
       /Agent management unavailable · Showing previous results/,
