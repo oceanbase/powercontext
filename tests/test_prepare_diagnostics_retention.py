@@ -39,6 +39,7 @@ from powercontext.server.context_diagnostics import (
     DiagnosticsSweep,
     PrepareDiagnosticsRetention,
     _payload_bytes,
+    retention_monitor,
 )
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import DiagnosticsConfig, ServerSettings
@@ -272,6 +273,23 @@ def test_one_startup_chunk_deletes_at_most_chunk_size(tmp_path: Path) -> None:
         )
         assert report.deleted_rows == 1
         assert report.remaining_rows == 4
+
+
+def test_sweep_failure_logs_do_not_include_paths(monkeypatch, caplog) -> None:
+    async def fail(*args, **kwargs):
+        raise PermissionError("/private/tenant/lock")
+
+    async def run() -> None:
+        async with retention_monitor(object(), DiagnosticsConfig(max_records=1, sweep_seconds=3600)):
+            await asyncio.sleep(0.1)
+
+    monkeypatch.setattr(PrepareDiagnosticsRetention, "sweep", fail)
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    messages = [record.getMessage() for record in caplog.records]
+    assert "prepare diagnostics startup sweep failed" in messages
+    assert "/private/tenant/lock" not in caplog.text
+    assert any(getattr(record, "error_category", None) == "configuration" for record in caplog.records)
 
 
 def test_sweep_counters_pass_the_logging_allowlist() -> None:
