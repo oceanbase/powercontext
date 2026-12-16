@@ -77,6 +77,21 @@ def test_native_pdf_restores_reading_order_paragraphs_and_source_pages():
     assert all(0 <= v <= 1 for b in document.blocks for p in page_geometry(b).canonical_polygon for v in p)
 
 
+def test_spanning_heading_stays_separate_above_widely_spaced_body_paragraphs():
+    heading = "A document heading across both columns"
+    document = parse_pdf(
+        pdf_bytes([
+            text(heading, 30, 450, 16)
+            + text("L1", 30, 420)
+            + text("L2", 30, 350)
+            + text("R1", 230, 420)
+            + text("R2", 230, 350)
+        ])
+    )
+    assert [block.text for block in document.blocks] == [heading, "L1", "L2", "R1", "R2"]
+    assert document.coverage.covered == 1
+
+
 @pytest.mark.parametrize("columns", [1, 2])
 def test_centered_heading_stays_above_body_columns(columns):
     body = text("Left column", 30, 350)
@@ -335,6 +350,25 @@ def test_static_annotation_and_existing_form_appearance_are_visible_content(subt
     assert result.coverage.covered == 1
     assert result.pages[0].raster_size is not None
     assert result.pages[0].raster_size.width <= 2000
+
+
+def test_visible_stamp_does_not_expose_noview_text_to_ocr():
+    builder = PdfBuilder()
+
+    def stamp(label, bottom, flags):
+        appearance = builder.stream(
+            text(label, 10, 40, 24).encode(),
+            b"/Type /XObject /Subtype /Form /BBox [0 0 340 100] /Resources << /Font << /F1 %d 0 R >> >>" % builder.font,
+        )
+        return builder.add(
+            b"<< /Type /Annot /Subtype /Stamp /Rect [30 %d 370 %d] /F %d /AP << /N %d 0 R >> >>"
+            % (bottom, bottom + 100, flags, appearance)
+        )
+
+    builder.page(annots=(stamp("Visible text", 300, 0), stamp("Hidden text", 100, pdfium.raw.FPDF_ANNOT_FLAG_NOVIEW)))
+    result = parse_pdf(builder.build())
+    assert [block.text for block in result.blocks] == ["Visible text"]
+    assert result.coverage.covered == 1
 
 
 @pytest.mark.parametrize(

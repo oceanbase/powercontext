@@ -151,6 +151,7 @@ class TextRegion:
     text: str
     box: tuple[float, float, float, float]  # canonical top-left coordinates
     polygon: tuple[tuple[float, float], ...]  # unrotated canvas coordinates
+    spans_columns: bool = False
 
 
 class NativeOcrRequired(ValueError):
@@ -323,6 +324,14 @@ def _reading_order(regions):
             edge = max(edge, region.box[3])
         if not gaps:
             raise ValueError("Overlapping reading regions")  # noqa: TRY003
+        # A spanning heading can hide the gutter even when the largest
+        # horizontal gap lies between paragraphs in the body.
+        if gaps[0][1] == 1 and len(ordered) > 2:
+            body_columns = _reading_columns(ordered[1:])
+            if len(body_columns) > 1:
+                result.append(replace(ordered[0], spans_columns=True))
+                pending.extend(reversed(body_columns))
+                continue
         _, split = max(gaps)
         pending.extend((ordered[split:], ordered[:split]))
     return result
@@ -504,6 +513,7 @@ def paragraph_blocks(regions, geometry, page):
         previous = groups[-1][-1] if groups else None
         if (
             previous is not None
+            and not previous.spans_columns
             and region.box[1] >= previous.box[3]
             and region.box[1] - previous.box[3] < (previous.box[3] - previous.box[1]) * 1.5
             and abs(region.box[0] - previous.box[0]) < (previous.box[3] - previous.box[1])
@@ -799,7 +809,12 @@ class PdfSession:
                 raise self.fail("pdf_render_failed", "render", page=index)
             try:
                 flags = raw.FPDFAnnot_GetFlags(annotation)
-                if flags & (1 | 2 | 32):
+                if flags & (raw.FPDF_ANNOT_FLAG_INVISIBLE | raw.FPDF_ANNOT_FLAG_HIDDEN):
+                    continue
+                if flags & raw.FPDF_ANNOT_FLAG_NOVIEW:
+                    # PDFium's page-wide flatten honors Hidden but ignores NoView.
+                    if not raw.FPDFAnnot_SetFlags(annotation, flags | raw.FPDF_ANNOT_FLAG_HIDDEN):
+                        raise self.fail("pdf_render_failed", "render", page=index)
                     continue
                 visible = True
                 # Static widgets need a normal appearance, never synthesized field

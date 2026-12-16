@@ -12,9 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from pc_knowledge_base.parser_contract import ParsedDocument
-
-from evaluation.knowledge_base.__main__ import parse_document, score_parse
+from evaluation.knowledge_base.__main__ import ParsedDocument, parse_document, score_parse
 from evaluation.knowledge_base.fixtures import generate
 
 
