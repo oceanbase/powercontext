@@ -1273,6 +1273,10 @@ def test_code_keeps_the_longest_whole_line_prefix_within_the_remaining_bytes() -
             request=request, current_scope_id="scope", code_candidates=(first, candidate)
         )
 
+    full = build(4, 4096)
+    assert build(4, full.context.content_bytes).context == full.context
+    assert build(4, full.context.content_bytes - 1).context == build(3, 4096).context
+
     expected = build(2, 4096)
     budget = expected.context.content_bytes
     assert build(4, budget).context == expected.context
