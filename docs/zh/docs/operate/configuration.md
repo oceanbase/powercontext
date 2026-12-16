@@ -14,6 +14,14 @@ PowerContext 启动时从环境变量读取配置。`server run` 自动加载当
 > [!NOTE]
 > Windows 支持当前为 `experimental`。环境文件包含敏感凭据，完整生成与校验流程见[配置 Server 环境](../get-started/configure-server-environment.md)。`service install` 要求环境文件归当前用户所有、非符号链接且无 group/other 权限；文件内容、权限或属主变化后须重新执行 `service install`。
 
+## 部署方系统提示词
+
+| 变量 | 默认值 | 含义 |
+| --- | --- | --- |
+| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON 对象，键为绑定标识符，每个条目包含正整数 `version` 和 `keys`。后者按支持的 Prompt key 提供替换用的默认指导 |
+
+JSON 示例与 Scope 绑定步骤见[部署方系统提示词](../workflows/manage-prompts.md#部署方系统提示词)。
+
 ## Atomic Memory
 
 创建、搜索、四态与恢复示例见[使用 Atomic Memory](../workflows/atomic-memory.md)；已有库升级步骤见[停服迁移](atomic-memory-migration.md)。
@@ -150,6 +158,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | 进程角色：`all`、`api` 或 `background` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` 共用一条 Lease；`dedicated` 每 Family 独立 Lease |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | 根据模型推导 | JSON Family 列表；API 端可无模型凭据声明能力 |
+| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | 仅在 Linux 上生效。启用后，符合条件的内置 Worker 进程在绑定、制品类型和领导权栅栏相同的情况下最多处理 8 个任务。其他平台仍为每个任务启动新进程。Worker 并发上限不变。开启 Server 链路追踪后仍可复用进程，每个任务单独采集追踪上下文。 |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS` | `1` | Memory 独立 Worker 额度 |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_MAX_WORKERS` | `1` | Experience 独立 Worker 额度 |
 | `POWERCONTEXT_SERVER_RUNTIME_SKILL_MAX_WORKERS` | `1` | Skill Worker 并发额度（用于 Dream 派生） |
@@ -275,6 +284,7 @@ powercontext --server-url http://powercontext.internal.example:8765 \
   - `configuration`：本地已装配模型/管道/Worker 时为 `configured`，否则 `unconfigured`（外部执行为 `unknown`）。
   - `background.location`：`local`、`external` 或 `none`；本地 Supervisor 的 `role`（`leader`/`standby`）与 `state`（`running`/`degraded`/`stopped`）独立。
   - `observation.since`：本次 Runtime 观察起点；`status` 为 `unverified` 或 `observed`，按 Scope 独立记录 `last_success_at` 与 `last_failure`（重启清空）。
+  - `last_failure.stage`：`inference`、`flush`、`worker` 等观测边界；Worker 授权失败与未持久确认的 Worker 结果也报告为 `worker`，具体类别见 `code`（如 `access_denied`、`missing_durable_acknowledgement`）。
 
 指定文件 SQLite 并启用定时提取示例：
 

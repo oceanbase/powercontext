@@ -41,7 +41,6 @@ import type {
   StatsPeriod,
   StorageChoice,
 } from "../generated/ipc";
-import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
 import {
@@ -50,7 +49,7 @@ import {
   connectionCheckReport,
   connectionEndpointKey,
   isActiveReportVerified,
-  operationSupported,
+  canAttemptOperation,
   refreshConnectionState,
 } from "./context";
 import {
@@ -1049,7 +1048,7 @@ export function ConnectionFailureEmptyState({
 export function Overview(props: Props) {
   if (!props.state) return null;
   const { active, retryGeneration } = props.state;
-  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
+  if (!active?.scope && canAttemptOperation(active?.report, "list_scopes")) {
     return (
       <PageFeedback kind="empty" title={messages[props.language].chooseSpace}>
         <p>{messages[props.language].chooseSpaceHint}</p>
@@ -1155,9 +1154,6 @@ export function QuickConnectDialog({
   const [authentication, setAuthentication] = useState<Authentication>(
     initialProfile?.authentication ?? "bearer",
   );
-  const [compatibility, setCompatibility] = useState(
-    initialProfile?.compatibility ?? "",
-  );
   const [credential, setCredential] = useState("");
   const [storage, setStorage] = useState<StorageChoice>(
     initialProfile?.credentialState === "session_only"
@@ -1206,24 +1202,10 @@ export function QuickConnectDialog({
     (retryProfile.credentialState === "stored" ||
       retryProfile.credentialState === "session_only");
   const needsCredential = usesCredential && !canKeepCredential;
-  const profiles =
-    state?.compatibilityProfiles.filter(
-      (profile) =>
-        profile.contractSha256 === contractSha256 ||
-        (usesCredential
-          ? profile.authenticatedClients
-          : profile.loopbackClients
-        )?.includes(contractSha256),
-    ) ?? [];
-  const selectedQualification =
-    profiles.length === 1
-      ? profiles[0]?.id
-      : profiles.find((profile) => profile.id === compatibility)?.id;
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
     credential: submitted && needsCredential && !credential.trim(),
-    compatibility: submitted && !preview && !selectedQualification,
   };
 
   useEffect(() => {
@@ -1237,8 +1219,7 @@ export function QuickConnectDialog({
     if (
       !name.trim() ||
       !endpoint.trim() ||
-      (needsCredential && !credential.trim()) ||
-      (!preview && !selectedQualification)
+      (needsCredential && !credential.trim())
     ) {
       setSubmitted(true);
       setError(null);
@@ -1277,7 +1258,6 @@ export function QuickConnectDialog({
         endpoint: endpoint.trim(),
         authentication,
         caPem: certificate,
-        compatibility: selectedQualification ?? null,
         keepCredential: canKeepCredential && !credential.trim(),
         credential:
           usesCredential && credential.trim()
@@ -1316,49 +1296,45 @@ export function QuickConnectDialog({
         );
       }
       const { generation, report } = checked.active;
-      const canChooseById = operationSupported(report, "get_scope");
-      let defaultScope: ScopeDescriptor | null = null;
+      const canChooseById = canAttemptOperation(report, "get_scope");
       let activeState = checked;
-      if (operationSupported(report, "get_default_scope") || !canChooseById) {
-        defaultScope = await desktopApi
-          .defaultScope(generation)
-          .catch(async (cause: unknown) => {
-            const code = connectionErrorCode(cause);
-            if (
-              canChooseById &&
-              (code === "forbidden" || code === "not_found")
-            ) {
-              const refreshed = await desktopApi.state().catch(() => null);
-              if (
-                refreshed?.active?.connectionId === profile.id &&
-                refreshed.active.generation === generation &&
-                isActiveReportVerified(refreshed.active.report)
-              ) {
-                activeState = refreshed;
-                return null;
-              }
-              failureState = refreshed;
-            }
+      if (canAttemptOperation(report, "get_default_scope") || !canChooseById) {
+        try {
+          const scope = await desktopApi.defaultScope(generation);
+          const selected = await desktopApi.selectScope(
+            generation,
+            scope.scope_id,
+          );
+          if (
+            selected.active?.connectionId !== profile.id ||
+            selected.active.scope?.scope_id !== scope.scope_id ||
+            !isActiveReportVerified(selected.active.report)
+          )
+            throw { code: "stale_context" };
+          activeState = selected;
+        } catch (cause) {
+          const code = connectionErrorCode(cause);
+          if (code !== "forbidden" && code !== "not_found") throw cause;
+
+          // Native identity revalidation can also return these errors and clear
+          // the activation. Offer a picker only for the still-verified service.
+          const refreshed = await desktopApi.state().catch(() => null);
+          if (
+            refreshed?.active?.connectionId !== profile.id ||
+            refreshed.active.generation !== generation ||
+            !isActiveReportVerified(refreshed.active.report)
+          ) {
+            failureState = refreshed;
             throw cause;
-          });
+          }
+          activeState = refreshed;
+        }
       }
-      if (defaultScope) {
-        const selected = await desktopApi.selectScope(
-          generation,
-          defaultScope.scope_id,
-        );
-        if (
-          selected.active?.connectionId !== profile.id ||
-          selected.active.scope?.scope_id !== defaultScope.scope_id ||
-          !isActiveReportVerified(selected.active.report) ||
-          !onState(selected)
-        )
-          throw { code: "stale_context" };
-      } else if (!onState(activeState)) throw { code: "stale_context" };
+      if (!onState(activeState)) throw { code: "stale_context" };
       onResult({
         kind: "success",
         name: profile.name,
-        needsSpace: !defaultScope,
+        needsSpace: !activeState.active?.scope,
       });
     } catch (cause) {
       if (connectionErrorCode(cause) === "invalid_certificate") {
@@ -1483,7 +1459,6 @@ export function QuickConnectDialog({
                   value={authentication}
                   onValueChange={(value) => {
                     setAuthentication(value as Authentication);
-                    setCompatibility("");
                     setError(null);
                   }}
                 >
@@ -1498,50 +1473,6 @@ export function QuickConnectDialog({
                   </SelectContent>
                 </Select>
               </Field>
-              {!preview && profiles.length > 1 && (
-                <Field>
-                  <FieldLabel htmlFor="quick-connection-compatibility">
-                    {t.compatibility}
-                  </FieldLabel>
-                  <Select
-                    value={compatibility}
-                    onValueChange={setCompatibility}
-                  >
-                    <SelectTrigger
-                      id="quick-connection-compatibility"
-                      aria-invalid={fieldErrors.compatibility || undefined}
-                      aria-describedby="quick-connection-compatibility-help"
-                    >
-                      <SelectValue placeholder={t.compatibility} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {profiles.map((profile) => (
-                        <SelectItem key={profile.id} value={profile.id}>
-                          {profile.id}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <FieldDescription id="quick-connection-compatibility-help">
-                    {t.compatibilityHint}
-                  </FieldDescription>
-                  {fieldErrors.compatibility && (
-                    <FieldError>
-                      {zh
-                        ? "请选择已验证兼容配置"
-                        : "Select a verified compatibility profile"}
-                    </FieldError>
-                  )}
-                </Field>
-              )}
-              {fieldErrors.compatibility && profiles.length === 0 && (
-                <FieldError>
-                  {connectionError(
-                    { code: "compatibility_unverified" },
-                    language,
-                  )}
-                </FieldError>
-              )}
               {usesCredential && (
                 <Field>
                   <FieldLabel>
@@ -1746,14 +1677,12 @@ export function demoConnectedState(
         endpoint,
         authentication,
         caPem: null,
-        compatibility: null,
         credentialState:
           authentication === "bearer" ? "stored" : "not_required",
       },
     ],
     reports: [report],
     active: { connectionId, generation, report, scope },
-    compatibilityProfiles: [],
     pendingCredentialCleanup: 0,
     lastWrite: null,
   };
@@ -1773,7 +1702,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   const enabled =
     !contextPending &&
     !!active?.scope &&
-    (preview || !!report?.supportedOperations.includes("get_stats"));
+    (preview || canAttemptOperation(report, "get_stats"));
   const [reload, setReload] = useState(0);
   const [period, setPeriod] = useState<HomeStatsPeriod>("30d");
   const [data, setData] = useState<ExactScopeStatistics | null>(null);

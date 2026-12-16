@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -137,6 +138,19 @@ class ArtifactProcessingWorkerLauncher(Protocol):
 WorkerEntrypoint = Callable[[ArtifactProcessingWorkAssignment], ArtifactProcessingWorkerCompletion | None]
 
 
+class ReusableWorkerWrapper(ABC):
+    """Opt in to a child lifetime with replaceable per-assignment context.
+
+    Only the first wrapper is spawned. Its stable configuration must be shared
+    across the binding. Subsequent jobs replace the entire context, even if empty.
+    """
+
+    worker_context: dict[str, str]
+
+    @abstractmethod
+    def reuse_session(self) -> AbstractContextManager[None]: ...
+
+
 @runtime_checkable
 class WorkerInitializerPreparation(Protocol):
     """Own per-launch resources through spawn or cancellation cleanup.
@@ -157,6 +171,7 @@ __all__ = [
     "ArtifactProcessingWorkerHandle",
     "ArtifactProcessingWorkerLauncher",
     "ArtifactProcessingWorkerOutcome",
+    "ReusableWorkerWrapper",
     "WorkerEntrypoint",
     "WorkerInitializerPreparation",
     "processing_error_code",
