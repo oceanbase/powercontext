@@ -352,6 +352,11 @@ class ManagedInstaller:
             }),
         )
 
+    def require_completed_installation(self, ops: Ops) -> None:
+        # A standalone mutation would supersede the only resumable first install.
+        if self._installation(ops) is None and self._pending(ops) is not None:
+            raise OpsError("installation_missing")
+
     def has_installation(self, ops: Ops, snapshot: dict[str, Any]) -> bool:
         installation = self._installation(ops)
         if installation is None:
@@ -831,6 +836,7 @@ class ManagedInstaller:
                 if evidence and not runtime_entrypoints_present(self.spec, self.directory)
                 else {}
             ),
+            **({"installation_stage": evidence["stage"]} if evidence and installation is None else {}),
             "installation_id": evidence["installation_id"] if evidence else None,
             "resource_id": self.spec.resource_id,
             "resource_digest": self.spec.digest,

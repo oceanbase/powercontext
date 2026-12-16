@@ -142,6 +142,8 @@ def digest(v): return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(','
 components=dict(support='supported',registration='not_installed',definition='unknown',manager_ownership='not_loaded',manager='inactive',liveness='unreachable',readiness='not_probed',endpoint=None,maintenance=None,resources='missing_executable',configuration='missing_or_invalid')
 action=request['action']
 behavior=(root/'behavior').read_text() if (root/'behavior').exists() else ''
+if behavior in ('owned','replaced'):
+ components.update(registration='installed',definition='current',manager_ownership='owned' if behavior=='owned' else 'foreign',manager='active',liveness='live',resources='present',configuration='valid',endpoint='http://127.0.0.1:8000',installation_id='personal-a',resource_id='resource-a',resource_digest='1a41e4f4b604815d6b6ed2a76679786a1f5795aed2549542aeeb643094f12c7e')
 if action=='inspect':
  emit(outcome='succeeded',components=components)
 elif action=='config_validate':
@@ -1325,7 +1327,7 @@ fn local_handoff_requires_independent_positive_ownership_and_service_facts() {
 }
 
 #[test]
-fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
+fn local_handoff_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
     let f = Fixture::new();
     // This valid catalog omits ResourceFile.executable=false. Python's ResourceCatalog accepts it.
     let catalog = include_bytes!("../../tests/fixtures/local-setup-catalog.json").to_vec();
@@ -1341,74 +1343,23 @@ fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_dige
         serde_json::from_value(json!({"resourceId":"resource-a", "resourceDigest":digest}))
             .unwrap();
     let host = f.host();
-    let mut qualifications = vec![crate::connections::session::CompatibilityProfile {
-        authenticated_clients: None,
-        loopback_clients: None,
-        id: "qualified-profile-a".into(),
-        server_commit: "d".repeat(40),
-        artifact_sha256: "e".repeat(64),
-        contract_sha256: "synthetic-fixture".into(),
-        operations: vec![],
-    }];
     assert_eq!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications)
-            .unwrap(),
-        ("qualified-profile-a".into(), "1.4.2".into())
+        host.0.trust.connection_server_version(&components).unwrap(),
+        "1.4.2"
     );
-    let operation_id = Uuid::new_v4().to_string();
-    let endpoint = "http://127.0.0.1:8000";
-    let installed: OpsComponents = serde_json::from_value(json!({
-        "resourceId": "resource-a", "resourceDigest": digest,
-        "managerOwnership": "owned", "manager": "active", "registration": "installed",
-        "definition": "current", "configuration": "valid", "liveness": "live",
-        "readiness": "verified_during_operation", "resources": "present",
-        "installationId": "personal-a", "endpoint": endpoint
-    }))
-    .unwrap();
-    *host.0.startup_handoff.lock().unwrap() = Some(StartupHandoff {
-        approval_id: Uuid::new_v4().to_string(),
-        verified: Some(VerifiedStartup {
-            operation_id: operation_id.clone(),
-            confirmed_at: Instant::now(),
-            components: installed,
-        }),
-    });
+    f.behavior("owned");
     assert_eq!(
-        host.connection_target(&qualifications, Some(&operation_id))
-            .unwrap(),
-        (
-            endpoint.into(),
-            "qualified-profile-a".into(),
-            "1.4.2".into()
-        )
+        host.connection_target().unwrap(),
+        ("http://127.0.0.1:8000".into(), "1.4.2".into())
     );
-    assert!(
-        host.connection_target(&qualifications, Some(&operation_id))
-            .is_err()
-    );
-    qualifications[0].artifact_sha256 = "f".repeat(64);
+    f.behavior("replaced");
     assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
-        Err(OpsBridgeError::IntegrityFailure)
+        host.connection_target(),
+        Err(OpsBridgeError::Unavailable)
     ));
-    qualifications[0].artifact_sha256 = "e".repeat(64);
-    qualifications[0].server_commit = "f".repeat(40);
-    assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
-        Err(OpsBridgeError::IntegrityFailure)
-    ));
-    qualifications[0].server_commit = "d".repeat(40);
     components.resource_digest = Some("a".repeat(64));
     assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
+        host.0.trust.connection_server_version(&components),
         Err(OpsBridgeError::IntegrityFailure)
     ));
 }

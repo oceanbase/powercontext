@@ -46,7 +46,6 @@ pub use types::*;
 pub use trust::install_windows_ops;
 
 const APPROVAL_TTL: Duration = Duration::from_secs(600);
-const STARTUP_HANDOFF_TTL: Duration = Duration::from_secs(30);
 const MAX_APPROVALS: usize = 32;
 pub const PROGRESS_EVENT: &str = "ops-progress";
 
@@ -84,20 +83,10 @@ pub struct OpsHost(Arc<Host>, Option<SessionObservations>);
 struct Host {
     trust: trust::Trust,
     approvals: Mutex<HashMap<String, Approval>>,
-    startup_handoff: Mutex<Option<StartupHandoff>>,
     references: Mutex<trust::References>,
     active: Arc<Active>,
     #[cfg(test)]
     deadline: Option<Duration>,
-}
-struct StartupHandoff {
-    approval_id: String,
-    verified: Option<VerifiedStartup>,
-}
-struct VerifiedStartup {
-    operation_id: String,
-    confirmed_at: Instant,
-    components: OpsComponents,
 }
 struct Approval {
     plan: Value,
@@ -138,7 +127,6 @@ impl OpsHost {
                 references: Mutex::new(trust::References::new(trust.support.clone())),
                 trust,
                 approvals: Mutex::new(HashMap::new()),
-                startup_handoff: Mutex::new(None),
                 active: Arc::new(Active::default()),
                 #[cfg(test)]
                 deadline: None,
@@ -236,51 +224,19 @@ impl OpsHost {
             },
         }
     }
-    pub fn connection_target(
-        &self,
-        qualifications: &[crate::connections::session::CompatibilityProfile],
-        startup_operation_id: Option<&str>,
-    ) -> Result<(String, String, String), OpsBridgeError> {
-        let components = match self.take_verified_startup(startup_operation_id)? {
-            Some(components) => components,
-            None => {
-                let reply = self.inspect();
-                if reply.outcome != OpsOutcome::Succeeded {
-                    return Err(reply.bridge_error.unwrap_or(OpsBridgeError::ProcessFailure));
-                }
-                reply.components.ok_or(OpsBridgeError::InvalidResponse)?
-            }
-        };
-        let endpoint = Self::owned_endpoint(&components)?;
-        let (qualification, version) = self
-            .0
-            .trust
-            .connection_qualification(&components, qualifications)?;
-        Ok((endpoint, qualification, version))
-    }
-    fn take_verified_startup(
-        &self,
-        operation_id: Option<&str>,
-    ) -> Result<Option<OpsComponents>, OpsBridgeError> {
-        let Some(operation_id) = operation_id else {
-            return Ok(None);
-        };
-        Uuid::parse_str(operation_id).map_err(|_| OpsBridgeError::InvalidInput)?;
-        let mut slot = self
-            .0
-            .startup_handoff
-            .lock()
-            .map_err(|_| OpsBridgeError::Storage)?;
-        let Some(handoff) = slot.as_mut() else {
-            return Ok(None);
-        };
-        if handoff.verified.as_ref().is_some_and(|verified| {
-            verified.operation_id == operation_id
-                && verified.confirmed_at.elapsed() < STARTUP_HANDOFF_TTL
-        }) {
-            return Ok(handoff.verified.take().map(|verified| verified.components));
+    pub fn connection_target(&self) -> Result<(String, String), OpsBridgeError> {
+        // A different process can take the port between startup and discovery.
+        let reply = self.inspect();
+        if reply.outcome != OpsOutcome::Succeeded {
+            return Err(reply.bridge_error.unwrap_or(OpsBridgeError::ProcessFailure));
         }
-        Ok(None)
+        let components = reply
+            .components
+            .as_ref()
+            .ok_or(OpsBridgeError::InvalidResponse)?;
+        let endpoint = Self::owned_endpoint(components)?;
+        let version = self.0.trust.connection_server_version(components)?;
+        Ok((endpoint, version))
     }
     fn owned_endpoint(components: &OpsComponents) -> Result<String, OpsBridgeError> {
         if components.manager_ownership != Some(OpsManagerOwnership::Owned)
@@ -541,19 +497,6 @@ impl OpsHost {
                 approval.operation,
                 approval.options,
             )?;
-        let startup = matches!(
-            approval.operation,
-            OpsOperation::Install | OpsOperation::Start
-        );
-        // Any subsequent approved mutation supersedes an unconsumed startup handoff.
-        *self
-            .0
-            .startup_handoff
-            .lock()
-            .map_err(|_| OpsBridgeError::Storage)? = startup.then(|| StartupHandoff {
-            approval_id: approval_id.clone(),
-            verified: None,
-        });
         let mut fields = json!({"operation_id":id, "plan":approval.plan, "authorization":{"plan_id":input.plan_id,"approved":true}});
         if let Some(reference) = approval.resume {
             fields["expected_attempt"] = reference.expected_attempt.into();
@@ -561,37 +504,10 @@ impl OpsHost {
         if let Some(secrets) = secrets {
             fields["secrets"] = secrets;
         }
-        let progress_approval_id = approval_id.clone();
-        let reply = self.operation(&binding, action, id, fields, guard, move |mut progress| {
-            progress.approval_id = Some(progress_approval_id.clone());
+        self.operation(&binding, action, id, fields, guard, move |mut progress| {
+            progress.approval_id = Some(approval_id.clone());
             emit(progress);
-        })?;
-        if startup && reply.outcome == OpsOutcome::Succeeded {
-            let components = reply
-                .status
-                .as_ref()
-                .and_then(|status| status.result.as_ref())
-                .and_then(|result| result.components.as_ref());
-            if let Some(components) = components.filter(|components| {
-                components.readiness == Some(OpsReadinessState::VerifiedDuringOperation)
-                    && Self::owned_endpoint(components).is_ok()
-            }) {
-                let mut slot = self
-                    .0
-                    .startup_handoff
-                    .lock()
-                    .map_err(|_| OpsBridgeError::Storage)?;
-                if let Some(handoff) = slot.as_mut().filter(|slot| slot.approval_id == approval_id)
-                {
-                    handoff.verified = Some(VerifiedStartup {
-                        operation_id: reply.operation_id.clone(),
-                        confirmed_at: Instant::now(),
-                        components: components.clone(),
-                    });
-                }
-            }
-        }
-        Ok(reply)
+        })
     }
     pub fn operation_status(
         &self,

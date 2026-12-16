@@ -24,6 +24,7 @@ from pathlib import Path
 import prepare_desktop_product as product
 import pytest
 from desktop_candidate import digest, json_bytes
+from desktop_publication_manifest import Asset, PublicationError, validate_provision
 from prepare_managed_resources import inventory
 
 from tests.test_ops_resources import _archive, _spec
@@ -79,22 +80,9 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, platform: str = 
         candidate["binding"]["ops_archive_sha256"] = digest(ops_archive)
     (root / "candidate.json").write_bytes(json_bytes(candidate))
     repo = tmp_path / "repository"
-    for folder in ("connections", "transport"):
-        (repo / "desktop/src-tauri/src" / folder).mkdir(parents=True)
+    (repo / "desktop/src-tauri/src/transport").mkdir(parents=True)
     (repo / "desktop/src-tauri/src/transport/operations.json").write_bytes(
         json_bytes({"contractSha256": "c" * 64, "operations": {"search_memory": {}}})
-    )
-    (repo / "desktop/src-tauri/src/connections/compatibility.json").write_bytes(
-        json_bytes([
-            {
-                "id": "qualified",
-                "serverCommit": "a" * 40,
-                "artifactSha256": "b" * 64,
-                "contractSha256": "c" * 64,
-                "operations": ["search_memory"],
-                "evidence": "synthetic",
-            }
-        ])
     )
     monkeypatch.setattr(product, "ROOT", repo)
     return root, digest(root / "candidate.json"), tmp_path / "product"
@@ -201,6 +189,19 @@ def test_product_staging_preserves_ops_and_pins_the_download(
     root, _, output = inputs
     provision = json.loads((output / "ops-provision.json").read_bytes())
     assert provision["catalog_sha256"] == digest(output / "server/catalog.json")
+    assets = {
+        "ops_provision": Asset.from_file(output / "ops-provision.json"),
+        "ops_bundle_manifest": Asset.from_file(root / "ops/bundle.json"),
+        "server_catalog": Asset.from_file(output / "server/catalog.json"),
+    }
+    if platform == "windows":
+        assets["ops_archive"] = Asset.from_file(output / "ops.tar.gz")
+    validate_provision(output, f"{platform}-x86_64", assets)
+    if platform == "windows":
+        replacement = tmp_path / "ops.tar.gz"
+        replacement.write_bytes(b"replacement archive")
+        with pytest.raises(PublicationError, match="Ops provision"):
+            validate_provision(output, "windows-x86_64", {**assets, "ops_archive": Asset.from_file(replacement)})
     catalog = json.loads((output / "server/catalog.json").read_bytes())
     assert catalog["resources"][0]["platform"] == platform
     assert catalog["resources"][0]["architecture"] == "x86_64"
@@ -257,18 +258,18 @@ def test_product_staging_rejects_invalid_inputs_without_publishing(
     assert not output.exists()
 
 
-@pytest.mark.parametrize("field", ["serverCommit", "artifactSha256", "contractSha256", "operations"])
-def test_product_requires_exact_bundled_qualification(
+@pytest.mark.parametrize("field", ["contractSha256", "operations"])
+def test_product_requires_valid_desktop_contract_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     field: str,
 ) -> None:
     inputs = fixture(tmp_path, monkeypatch)
-    path = product.ROOT / "desktop/src-tauri/src/connections/compatibility.json"
-    profiles = json.loads(path.read_bytes())
-    profiles[0][field] = [] if field == "operations" else "mismatch"
-    path.write_bytes(json_bytes(profiles))
-    with pytest.raises(ValueError, match="no exact bundled product qualification"):
+    path = product.ROOT / "desktop/src-tauri/src/transport/operations.json"
+    manifest = json.loads(path.read_bytes())
+    manifest[field] = {} if field == "operations" else "mismatch"
+    path.write_bytes(json_bytes(manifest))
+    with pytest.raises(ValueError, match="missing or invalid Desktop HTTP contract manifest"):
         run(inputs)
     assert not inputs[2].exists()
 

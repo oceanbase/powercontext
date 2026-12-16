@@ -623,6 +623,9 @@ def test_resuming_first_install_starts_the_previously_registered_server(managed)
     assert failed["outcome"] == "partial_failure", failed
     assert adapter.manager == ManagerState.INACTIVE
 
+    assert ops.inspect()["installation_stage"] == "registration_dispatching"
+    denied = ops.handle(_request("preflight", operation="start", options={}))
+    assert denied["error"]["code"] == "installation_missing"
     adapter.fail_start = False
     result = ops.handle({
         **_apply_request(_plan(ops, "install", http_port=port), "install"),
@@ -885,6 +888,7 @@ def test_explicit_registration_removal_does_not_reinstall(managed):
     components = ops.handle(_request("inspect"))["components"]
     assert components["registration"] == "not_installed"
     assert components["manager_ownership"] == "not_loaded"
+    assert components.get("installation_stage") is None
     registered = ops.handle(_apply_request(_plan(ops, "register"), "register-again"))
     assert registered["outcome"] == "succeeded", registered
     assert ops.handle(_request("inspect"))["components"]["registration"] == "installed"
@@ -902,6 +906,9 @@ def test_cancel_at_registration_progress_never_starts(managed):
     assert result["outcome"] == "cancelled", result
     assert adapter.definition is None
     assert not any(event.startswith("start:") for event in adapter.events)
+    assert ops.inspect()["installation_stage"] == "registering"
+    denied = ops.handle(_request("preflight", operation="register", options={}))
+    assert denied["error"]["code"] == "installation_missing"
     setup = ops.handle(
         _request(
             "preflight", operation="install", options={"http_port": _free_port()}, setup=True, operation_id="install"

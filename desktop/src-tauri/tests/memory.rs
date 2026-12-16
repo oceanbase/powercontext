@@ -166,10 +166,9 @@ async fn setup_response(response: serde_json::Value) -> Fixture {
     let manager = Arc::new(common::connection_manager(
         ProfileRepository::open(dir.path().join("profiles.json"), Arc::new(NativeVault)).unwrap(),
     ));
-    let compatibility = common::PROFILE_ID;
     let mut ids = vec![];
     for name in ["A", "B"] {
-        let state = manager.save_profile(serde_json::from_value(serde_json::json!({"id":null,"revision":null,"name":name,"endpoint":endpoint,"authentication":"unauthenticated_loopback","caPem":null,"compatibility":compatibility,"keepCredential":false,"credential":null})).unwrap()).unwrap();
+        let state = manager.save_profile(serde_json::from_value(serde_json::json!({"id":null,"revision":null,"name":name,"endpoint":endpoint,"authentication":"unauthenticated_loopback","caPem":null,"keepCredential":false,"credential":null})).unwrap()).unwrap();
         ids.push(
             state
                 .profiles

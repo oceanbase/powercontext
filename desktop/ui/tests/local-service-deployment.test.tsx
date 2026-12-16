@@ -18,7 +18,10 @@ import { useState } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { LocalServiceDeploymentDialog } from "../src/app/LocalServiceDeploymentDialog";
+import {
+  LocalServiceDeploymentDialog,
+  type LocalServiceAction,
+} from "../src/app/LocalServiceDeploymentDialog";
 import type {
   OpsOperationReply,
   OpsPlanApproval,
@@ -74,11 +77,12 @@ const reference = {
   options: { httpPort: 8000 },
 };
 
-function openSetup(connect = vi.fn(async (_generation: number) => true)) {
+function openDialog(action: LocalServiceAction = { kind: "setup" }) {
+  const connect = vi.fn(async (_generation: number) => true);
   render(
     <LocalServiceDeploymentDialog
       language="en"
-      action={{ kind: "setup" }}
+      action={action}
       open
       preview={false}
       connectionPending={false}
@@ -127,7 +131,7 @@ test("shows approved installation progress and retries only the default space ha
         finishInstall = resolve;
       }),
   );
-  const connect = openSetup();
+  const connect = openDialog();
   connect.mockRejectedValueOnce({ code: "runtime_not_ready" });
 
   await user.click(screen.getByRole("button", { name: "Review plan" }));
@@ -160,10 +164,7 @@ test("shows approved installation progress and retries only the default space ha
     await screen.findByText("Could not open the default memory space"),
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Retry connection" }));
-  expect(connect.mock.calls).toEqual([
-    [7, reference.operationId],
-    [7, undefined],
-  ]);
+  expect(connect.mock.calls).toEqual([[7], [7]]);
   expect(mocks.apply).toHaveBeenCalledExactlyOnceWith({
     approvalId: plan.approvalId,
     planId: plan.planId,
@@ -192,7 +193,7 @@ test("reopening with an interrupted installation reviews and resumes the retaine
     operationId: reference.operationId,
     outcome: "succeeded",
   });
-  const connect = openSetup();
+  const connect = openDialog();
 
   await user.click(screen.getByRole("button", { name: "Review plan" }));
   await user.click(
@@ -213,8 +214,185 @@ test("reopening with an interrupted installation reviews and resumes the retaine
     approvalId: plan.approvalId,
     planId: plan.planId,
   });
-  expect(connect).toHaveBeenCalledExactlyOnceWith(7, reference.operationId);
+  expect(connect).toHaveBeenCalledExactlyOnceWith(7);
 });
+
+test.each([
+  ["stop", "start", "Stop service", "Start service"],
+  [
+    "remove_registration",
+    "register",
+    "Remove service registration",
+    "Register local service",
+  ],
+  ["start", "restart", "Start service", "Restart service"],
+  ["register", "restart", "Register local service", "Restart service"],
+] as const)(
+  "reconciles interrupted %s before offering a separate %s plan",
+  async (previous, requested, previousLabel, requestedLabel) => {
+    const user = userEvent.setup();
+    mocks.references.mockResolvedValue({
+      bindingAvailable: true,
+      operations: [{ ...reference, operation: previous, options: {} }],
+    });
+    mocks.operationStatus.mockResolvedValue({
+      outcome: "pending",
+      operationId: reference.operationId,
+      status: {
+        attempt: 2,
+        executionState: "interrupted",
+        recoveryActions: ["preflight"],
+      },
+    });
+    mocks.preflight.mockImplementation(async ({ operation }) => ({
+      outcome: "succeeded",
+      approval: { ...plan, operation, options: {} },
+    }));
+    mocks.resume.mockResolvedValue({
+      outcome: "succeeded",
+      operationId: reference.operationId,
+    });
+    openDialog({ kind: "operation", operation: requested });
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Review recovery plan" }),
+    );
+    expect(mocks.preflight).toHaveBeenCalledWith({
+      operation: previous,
+      options: {},
+      resume: { operationId: reference.operationId, expectedAttempt: 2 },
+    });
+    await user.click(
+      await screen.findByRole("button", { name: previousLabel }),
+    );
+    expect(
+      await screen.findByRole("button", { name: requestedLabel }),
+    ).toBeTruthy();
+    expect(mocks.resume).toHaveBeenCalledOnce();
+    expect(mocks.apply).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["interrupted", "finished"])(
+  "shows the interrupted model change before separately approving login startup (%s)",
+  async (executionState) => {
+    const user = userEvent.setup();
+    const operation = "config_apply";
+    const options = {
+      generationModel: "pending-model",
+      generationBaseUrl: "https://pending.example/v1",
+      generationProtocol: "openai_chat",
+      restart: true,
+    };
+    mocks.references.mockResolvedValue({
+      bindingAvailable: true,
+      operations: [{ ...reference, operation, options }],
+    });
+    mocks.inspect.mockResolvedValue({
+      outcome: "succeeded",
+      components: { maintenance: "configuration_switching" },
+    });
+    mocks.operationStatus.mockResolvedValue({
+      operationId: reference.operationId,
+      outcome: executionState === "finished" ? "partial_failure" : "pending",
+      status: { attempt: 1, executionState, recoveryActions: ["preflight"] },
+    });
+    mocks.preflight.mockImplementation(async (input) => ({
+      outcome: "succeeded",
+      approval: {
+        ...plan,
+        operation,
+        options: input.options,
+        target: { ...plan.target, startOnLogin: !!input.options.startOnLogin },
+        effects: { mayStart: false, preservesData: true },
+      },
+    }));
+    mocks.resume.mockResolvedValue({
+      operationId: reference.operationId,
+      outcome: "succeeded",
+    });
+    const requested = { startOnLogin: true, restart: true };
+    openDialog({ kind: "operation", operation, options: requested });
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    expect(await screen.findByText("pending-model")).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Review recovery plan" }),
+    );
+    expect(await screen.findByText(options.generationBaseUrl)).toBeTruthy();
+    expect(screen.getByText(/remain stopped/)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Change login startup" }),
+    ).toBeNull();
+    expect(mocks.preflight).toHaveBeenCalledWith({
+      operation,
+      options,
+      resume: { operationId: reference.operationId, expectedAttempt: 1 },
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Apply model settings" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Change login startup" }),
+    ).toBeTruthy();
+    expect(mocks.preflight).toHaveBeenLastCalledWith({
+      operation,
+      options: requested,
+    });
+    expect(mocks.apply).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["interrupted", "finished"])(
+  "distinguishes an earlier enable request from disabling login startup (%s)",
+  async (executionState) => {
+    const user = userEvent.setup();
+    const operation = "config_apply";
+    const options = { startOnLogin: false, restart: true };
+    mocks.references.mockResolvedValue({
+      bindingAvailable: true,
+      operations: [
+        {
+          ...reference,
+          operation,
+          options: { ...options, startOnLogin: true },
+        },
+      ],
+    });
+    mocks.operationStatus.mockResolvedValue({
+      outcome: executionState === "finished" ? "failed" : "pending",
+      operationId: reference.operationId,
+      status: { attempt: 1, executionState, recoveryActions: ["preflight"] },
+    });
+    mocks.preflight.mockImplementation(async (input) => ({
+      outcome: "succeeded",
+      approval: {
+        ...plan,
+        operation,
+        options: input.options,
+        target: { ...plan.target, ...input.options },
+      },
+    }));
+    openDialog({ kind: "operation", operation, options });
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    if (executionState === "interrupted") {
+      expect(await screen.findByText("On")).toBeTruthy();
+      expect(mocks.preflight).not.toHaveBeenCalled();
+      mocks.operationStatus.mockResolvedValue({
+        outcome: "succeeded",
+        operationId: reference.operationId,
+      });
+      await user.click(
+        screen.getByRole("button", { name: "Check operation status" }),
+      );
+    }
+    expect(await screen.findByText("Off")).toBeTruthy();
+    expect(mocks.preflight).toHaveBeenCalledExactlyOnceWith({
+      operation,
+      options,
+    });
+    expect(mocks.resume).not.toHaveBeenCalled();
+  },
+);
 
 test("resuming an interrupted restart still reopens the original space", async () => {
   const user = userEvent.setup();
@@ -300,7 +478,7 @@ test.each(["cancelled", "succeeded"] as const)(
           finishCancel = resolve;
         }),
     );
-    const connect = openSetup();
+    const connect = openDialog();
 
     await user.click(screen.getByRole("button", { name: "Review plan" }));
     await user.click(
@@ -374,14 +552,14 @@ test.each(["cancelled", "succeeded"] as const)(
     } else {
       await act(async () => finishCancel(acknowledgement));
       expect(screen.queryByText("Installation cancelled")).toBeNull();
-      expect(connect).toHaveBeenCalledExactlyOnceWith(7, reference.operationId);
+      expect(connect).toHaveBeenCalledExactlyOnceWith(7);
     }
   },
 );
 
 test("keeps the installed service available when the connection handoff is declined", async () => {
   const user = userEvent.setup();
-  const connect = openSetup();
+  const connect = openDialog();
   connect.mockResolvedValueOnce(false);
   mocks.apply.mockResolvedValue({
     operationId: reference.operationId,
@@ -453,7 +631,7 @@ test.each(["already finished", "resume", "check status"])(
       operationId: "approved-start",
       outcome: "succeeded",
     });
-    const connect = openSetup();
+    const connect = openDialog();
 
     await user.click(screen.getByRole("button", { name: "Review plan" }));
     if (path === "check status") {
@@ -472,7 +650,7 @@ test.each(["already finished", "resume", "check status"])(
     expect(connect).not.toHaveBeenCalled();
     expect(mocks.apply).not.toHaveBeenCalled();
     await user.click(start);
-    expect(connect).toHaveBeenCalledExactlyOnceWith(7, "approved-start");
+    expect(connect).toHaveBeenCalledExactlyOnceWith(7);
   },
 );
 
@@ -528,6 +706,6 @@ test("closing while installation runs keeps the result available without switchi
   await user.click(
     screen.getByRole("button", { name: "Verify and open default space" }),
   );
-  expect(connect).toHaveBeenCalledExactlyOnceWith(7, undefined);
+  expect(connect).toHaveBeenCalledExactlyOnceWith(7);
   expect(mocks.apply).toHaveBeenCalledOnce();
 });

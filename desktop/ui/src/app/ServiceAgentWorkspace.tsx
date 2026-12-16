@@ -647,7 +647,13 @@ export function ServiceAgentWorkspace({
     matchingServices.find(
       ({ profile }) => profile.id === state?.active?.connectionId,
     ) ?? matchingServices[0];
-  const managedProfile = managedService && matchedLocalService?.profile;
+  const managedProfile =
+    managedService &&
+    (needsInstallRecovery(managedService) ||
+      (managedService.registration === "not_installed" &&
+        needsServiceRepair(managedService)))
+      ? undefined
+      : managedService && matchedLocalService?.profile;
   const savedServices = model.services.filter((service) => {
     if (model.simulated) return service.kind === "remote";
     if (
@@ -870,7 +876,6 @@ export function ServiceAgentWorkspace({
           revision: 1,
           authentication: "unauthenticated_loopback" as const,
           caPem: null,
-          compatibility: null,
           credentialState: "not_required" as const,
         }),
         name: localConnectionName,
@@ -882,7 +887,6 @@ export function ServiceAgentWorkspace({
           revision: 1,
           authentication: "unauthenticated_loopback" as const,
           caPem: null,
-          compatibility: null,
           credentialState: "not_required" as const,
         }),
         name: matchedLocalService?.profile.name ?? t.local,
@@ -1403,6 +1407,7 @@ export function ServiceAgentWorkspace({
   const managedPanels =
     managedService?.registration === "installed" &&
     managedServiceCurrent &&
+    !needsInstallRecovery(managedService) &&
     !needsServiceRepair(managedService)
       ? localPanels
       : null;
@@ -1886,9 +1891,17 @@ type ManagedActionsProps = {
   onOperation: (action: LocalServiceAction) => void;
 };
 
+function needsInstallRecovery(service: OpsComponents) {
+  return (
+    service.installationStage != null &&
+    service.installationStage !== "complete"
+  );
+}
+
 function canManageService(service: OpsComponents, current: boolean) {
   return (
     current &&
+    !needsInstallRecovery(service) &&
     service.support === "supported" &&
     service.registration === "installed" &&
     (service.managerOwnership === "owned" ||
@@ -1899,6 +1912,7 @@ function canManageService(service: OpsComponents, current: boolean) {
 function canRegisterService(service: OpsComponents, current: boolean) {
   return (
     current &&
+    !needsInstallRecovery(service) &&
     service.support === "supported" &&
     service.registration === "not_installed" &&
     service.managerOwnership === "not_loaded" &&
@@ -2107,16 +2121,19 @@ function ManagedLocalService({
       {panels}
       {(!service ||
         (current &&
-          !needsServiceRepair(service) &&
-          (service.registration === "not_installed" ||
-            service.liveness === "live"))) && (
+          (needsInstallRecovery(service) ||
+            service.registration === "not_installed" ||
+            (!needsServiceRepair(service) &&
+              service.liveness === "live")))) && (
         <section className="service-accordion-panel local-empty-panel">
           <div className="service-agent-empty">
             {!service && <p>{managed.setupDescription}</p>}
             <Button size="sm" onClick={register ?? onSetup}>
               {register
                 ? managed.register
-                : !service || service.registration === "not_installed"
+                : !service ||
+                    needsInstallRecovery(service) ||
+                    service.registration === "not_installed"
                   ? managed.setup
                   : managed.connect}
             </Button>
@@ -4153,7 +4170,6 @@ function EditConnectionDialog({
           endpoint: savedEndpoint,
           authentication: profile.authentication,
           caPem: profile.caPem,
-          compatibility: profile.compatibility,
           keepCredential:
             !credential &&
             !addressChanged &&

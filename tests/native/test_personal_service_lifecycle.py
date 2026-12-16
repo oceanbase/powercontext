@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import plistlib
@@ -570,6 +571,51 @@ def test_native_stopped_service_registration_updates_without_starting(tmp_path: 
         assert adapter.manager_state() is ManagerState.ACTIVE
     finally:
         _capture_native_failure(adapter, tmp_path)
+        with suppress(Exception):
+            controller.uninstall()
+        _cleanup(adapter)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Task Scheduler priority compatibility")
+def test_native_windows_recovers_legacy_priority_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = _native_adapter(suffix="legacy-switch")
+    controller = ServiceController(adapter)
+    environment = _environment_file(tmp_path)
+    render = adapter.render
+
+    def legacy_task(definition: ServiceDefinition) -> bytes:
+        xml = render(definition).decode("utf-16")
+        return xml.replace("<Priority>6</Priority>", "<Priority>7</Priority>").encode("utf-16")
+
+    def interrupt(_content: bytes) -> None:
+        raise OSError("interrupted task replacement")  # noqa: TRY003
+
+    try:
+        with monkeypatch.context() as old:
+            old.setattr(adapter, "render", legacy_task)
+            assert controller.install(env_file=environment).ok
+            controller.stop()
+            old.setattr(adapter, "write", interrupt)
+            with pytest.raises(OSError, match="interrupted task replacement"):
+                controller.install(env_file=environment, start_on_login=False)
+
+        pending = controller.maintenance_path.read_bytes()
+        record = json.loads(pending)
+        assert record["phase"] == "manual_switching"
+        target = legacy_task(ServiceDefinition.from_dict(record["summary"]["target_definition"]))
+        changed = target.decode("utf-16").replace("<Hidden>true</Hidden>", "<Hidden>false</Hidden>")
+        record["target_checksum"] = hashlib.sha256(changed.encode("utf-16")).hexdigest()
+        controller.maintenance_path.write_text(json.dumps(record))
+        with pytest.raises(ServiceError, match="switch evidence is invalid"):
+            controller.start()
+        assert adapter.manager_state() is ManagerState.INACTIVE
+
+        controller.maintenance_path.write_bytes(pending)
+        assert controller.start().ok
+        assert adapter.artifact_path.read_bytes() == target
+        assert adapter.loaded_registration().definition == adapter.inspect().definition
+        assert not controller.maintenance_path.exists()
+    finally:
         with suppress(Exception):
             controller.uninstall()
         _cleanup(adapter)
