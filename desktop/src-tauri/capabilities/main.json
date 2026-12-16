@@ -139,6 +139,7 @@
     "allow-preview-session-diagnostics",
     "allow-ops-references",
     "allow-ops-inspect",
+    "allow-ops-agent-discover",
     "allow-ops-config-validate",
     "allow-ops-preflight",
     "allow-ops-apply",

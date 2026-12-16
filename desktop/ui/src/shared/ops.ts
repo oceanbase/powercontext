@@ -17,6 +17,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type {
+  AgentDiscoverInput,
+  AgentDiscoveryReply,
   DesktopState,
   OpsAgentModelCheckInput,
   OpsAgentModelCheckReply,
@@ -43,11 +45,13 @@ export const subscribeOpsProgress = (receive: (event: OpsProgress) => void) =>
     receive(event.payload),
   );
 
-/** Fixed Ops v1 operations and explicit setup handoff; executable, binding and complete plans remain native. */
+/** Fixed Ops operations and explicit setup handoff; executable, binding and complete plans remain native. */
 export const opsApi = {
   connect: (generation: number) =>
     invoke<DesktopState>("connect_local_server", { generation }),
   references: () => invoke<OpsReferences>("ops_references"),
+  agentDiscover: (input: AgentDiscoverInput) =>
+    invoke<AgentDiscoveryReply>("ops_agent_discover", { input }),
   inspect: () => invoke<OpsInspectionReply>("ops_inspect"),
   configValidate: () => invoke<OpsValidationReply>("ops_config_validate"),
   preflight: (input: OpsPreflightInput) =>

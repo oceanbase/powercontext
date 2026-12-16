@@ -213,20 +213,9 @@ impl Trust {
         if self.binding()?.fingerprint != binding.fingerprint {
             return Err(Error::StaleApproval);
         }
+        let mut launch = self.verified_launch()?;
+        let support = &launch.cwd;
         let p = self.provision.as_ref().map_err(|e| *e)?;
-        let support = self.support.as_ref().ok_or(Error::Unavailable)?;
-        private_directory(support, true)?;
-        let packaged = self
-            .resources
-            .as_ref()
-            .ok_or(Error::Unavailable)?
-            .join("ops");
-        let root = match fs::symlink_metadata(&packaged) {
-            Ok(_) => provision_bundle(&packaged, support, &p.bundle_manifest_sha256)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => support.join("bundle"),
-            Err(_) => return Err(Error::Unavailable),
-        };
-        let executable = verify_bundle(&root, &p.bundle_manifest_sha256)?;
         // Digest-named copies remain immutable across concurrent operations and catalog updates.
         let mode = if p.binding_mode == Mode::TargetFile {
             "target"
@@ -241,26 +230,54 @@ impl Trust {
         } else {
             atomic(support, &file, &binding.bytes)?;
         }
-        let mut args = vec![
-            "-I".into(),
-            "-S".into(),
-            "-B".into(),
-            path_string(&root.join("entry.py"))?,
-        ];
         match p.binding_mode {
-            Mode::TargetFile => args.extend([
+            Mode::TargetFile => launch.args.extend([
                 "--target-file".into(),
                 path_string(&file)?,
                 "--state-dir".into(),
                 path_string(&support.join("state"))?,
             ]),
-            Mode::ManagedCatalog => args.extend([
+            Mode::ManagedCatalog => launch.args.extend([
                 "--catalog-file".into(),
                 path_string(&file)?,
                 "--catalog-sha256".into(),
                 binding.digest.clone(),
             ]),
         }
+        Ok(launch)
+    }
+
+    // Agent discovery requires the pinned bundle, but no Server catalog or target.
+    pub fn host_launch(&self) -> Result<Launch, Error> {
+        let mut launch = self.verified_launch()?;
+        launch.args.push("--host-only".into());
+        Ok(launch)
+    }
+
+    fn verified_launch(&self) -> Result<Launch, Error> {
+        if !cfg!(any(windows, target_os = "macos", target_os = "linux")) {
+            return Err(Error::UnsupportedPlatform);
+        }
+        let p = self.provision.as_ref().map_err(|e| *e)?;
+        let support = self.support.as_ref().ok_or(Error::Unavailable)?;
+        private_directory(support, true)?;
+        let packaged = self
+            .resources
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .join("ops");
+        let root = match fs::symlink_metadata(&packaged) {
+            Ok(_) => provision_bundle(&packaged, support, &p.bundle_manifest_sha256)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => support.join("bundle"),
+            Err(_) => return Err(Error::Unavailable),
+        };
+        let executable = verify_bundle(&root, &p.bundle_manifest_sha256)?;
+        let args = vec![
+            "-I".into(),
+            "-S".into(),
+            "-B".into(),
+            path_string(&root.join("entry.py"))?,
+        ];
         let home = self
             .home
             .as_ref()
