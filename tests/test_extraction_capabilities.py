@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -27,6 +29,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryReconciliationInput,
     AtomicMemoryReconciliationOutput,
 )
+from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.inference import GenerationResult, character_token_estimator
 from powercontext.builtin.inference.errors import (
     InferenceConfigurationError,
@@ -34,7 +37,9 @@ from powercontext.builtin.inference.errors import (
     InferenceUnavailableError,
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.runtime import RuntimeConfig
+from powercontext.builtin.runtime import InferenceConfig, RuntimeConfig
+from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
+from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkerCompletion
 from powercontext.client import PowerContextClient
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
@@ -190,6 +195,61 @@ def test_capabilities_keeps_independent_scope_outcomes_until_restart(tmp_path, f
         assert restarted["since"] > recovered["since"]
         assert restarted["last_failure"] is None
         assert restarted["last_success_at"] is None
+
+
+class _FailedWorker:
+    def __init__(self, failure: Exception | None) -> None:
+        self.failure = failure
+
+    async def wait(self) -> ArtifactProcessingWorkerCompletion:
+        if self.failure is not None:
+            raise self.failure
+        # Report success without acknowledging the durable processing intent.
+        return ArtifactProcessingWorkerCompletion()
+
+    async def terminate(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("failure", "category"),
+    [(None, "missing_durable_acknowledgement"), (AccessDeniedError(), "access_denied")],
+)
+def test_capabilities_reports_background_worker_failures_within_the_public_stages(
+    tmp_path, monkeypatch, failure, category
+) -> None:
+    async def start(_launcher, _assignment):
+        return _FailedWorker(failure)
+
+    monkeypatch.setattr(SpawnArtifactProcessingWorkerLauncher, "start", start)
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker-failure.db'}"),
+            runtime=RuntimeConfig(artifact_processing_families=("memory",), memory_schedule_seconds=0.05),
+            inference=InferenceConfig(generation_model="test"),
+            mcp=McpConfig(enabled=False),
+        )
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        scope_id = client.get("/v1/scopes/default").json()["scope_id"]
+        captured = client.post(
+            "/v1/sources/content",
+            json={"scope_id": scope_id, "source_id": "one", "content": "Keep this decision.", "metadata": {}},
+        )
+        assert captured.status_code == 202
+        deadline = time.monotonic() + 30
+        while True:
+            response = client.get("/v1/capabilities")
+            assert response.status_code == 200, response.text
+            extraction = response.json()["extraction"]
+            if extraction["observation"]["last_failure"] is not None or time.monotonic() > deadline:
+                break
+            time.sleep(0.02)
+        assert extraction["background"]["location"] == "local"
+        assert extraction["observation"]["status"] == "observed"
+        assert extraction["observation"]["last_failure"]["code"] == category
+        assert extraction["observation"]["last_failure"]["stage"] == "worker"
+        assert extraction["observation"]["last_success_at"] is None
 
 
 def test_blank_content_source_is_rejected_before_it_can_wedge_a_flush(tmp_path) -> None:
