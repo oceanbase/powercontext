@@ -206,6 +206,10 @@ def discover(hosts: list[str] | None = None, *, refresh_host_versions: bool = Fa
 
 
 def handle(request: dict[str, Any]) -> dict[str, Any]:
+    if request["action"] == "agent_verify":
+        from powercontext.ops.agent_verify import verify
+
+        return verify(request)
     return {
         "protocol_version": protocol.AGENT_PROTOCOL_VERSION,
         "request_id": request["request_id"],

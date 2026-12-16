@@ -474,9 +474,12 @@ class MiniMaxInstaller:
                 budget = _snapshot_file(source, Path(str(snapshot) + suffix), budget, deadline)
         if before[""] is None or any(_state_stamp(path) != before[suffix] for suffix, path in files.items()):
             raise SetupError("MiniMax native state changed during verification")
-        with closing(sqlite3.connect(snapshot)) as database_copy:
+        with closing(sqlite3.connect(snapshot, timeout=0)) as database_copy:
+            database_copy.execute("PRAGMA trusted_schema=OFF")
+            database_copy.execute("PRAGMA query_only=ON")
+            database_copy.set_progress_handler(lambda: int(monotonic() >= deadline), 10000)
             table = database_copy.execute(
-                "SELECT name FROM sqlite_master WHERE name = 'local_runtime_plugin_local_disabled'"
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='local_runtime_plugin_local_disabled'"
             ).fetchone()
             if table is None:
                 raise SetupError("Unsupported MiniMax native state; use a qualified CLI build")
@@ -494,7 +497,7 @@ class MiniMaxInstaller:
             home = Path(temporary)
             data = home / "data"
             plugin = data / "plugins/powercontext"
-            if self.plugin.parent.is_symlink() or self.plugin.is_symlink():
+            if self.data_dir.is_symlink() or self.plugin.parent.is_symlink() or self.plugin.is_symlink():
                 raise SetupError("MiniMax snapshot requires a local plugin")
             # Do not traverse links or special files while
             # collecting the package. Validate resources only on the copy.

@@ -111,6 +111,21 @@ def object_fields(value: object, fields: set[str]) -> dict[str, Any]:
 
 
 def _agent_request(value: dict[str, Any]) -> dict[str, Any]:
+    if value.get("action") == "agent_verify":
+        identifier(value.get("request_id"))
+        options = value.get("options")
+        ref = value.get("instance_ref")
+        if (
+            value.keys() != {"protocol_version", "request_id", "action", "host_id", "instance_ref", "options"}
+            or value.get("host_id") not in AGENT_HOSTS
+            or not isinstance(ref, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", ref)
+            or not isinstance(options, dict)
+            or options.keys() != {"probe_native_mcp", "probe_server"}
+            or any(flag is not True for flag in options.values())
+        ):
+            raise OpsError("invalid_request")
+        return value
     if value.get("action") != "agent_discover":
         raise OpsError("unsupported_action")
     allowed = {"protocol_version", "request_id", "action", "hosts", "refresh_host_versions"}
