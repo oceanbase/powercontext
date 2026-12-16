@@ -442,10 +442,13 @@ first_pc_on_caller_path() {
 
 pc_belongs_to_powercontext() {
     # uv links tool executables into the tool environment; any other file belongs to another program.
-    local target
+    local own target
     [[ -L "$1" ]] || return 1
+    own="$("$UV_BIN" tool dir)/powercontext/bin/pc" || return 1
+    [[ "$1" -ef "$own" ]] && return 0
+    # A link left behind after the tool environment was removed still names uv's own path.
     target=$(readlink "$1") || return 1
-    [[ "$target" == */powercontext/bin/pc ]]
+    [[ "$target" == "$own" ]]
 }
 
 check_pc_before_install() {

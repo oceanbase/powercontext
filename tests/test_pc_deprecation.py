@@ -273,9 +273,21 @@ class Installer:
             check=False,
         )
 
+    def place_foreign_pc_link(self) -> Path:
+        # Another program's tree can end in the same path suffix that uv uses for PowerContext.
+        target = self.root / "other-package" / "powercontext" / "bin" / "pc"
+        target.parent.mkdir(parents=True)
+        target.write_text(FOREIGN_PC)
+        target.chmod(0o755)
+        self.tool_bin.mkdir(exist_ok=True)
+        (self.tool_bin / "pc").symlink_to(target)
+        return target
+
     def pc_is_powercontext(self) -> bool:
-        pc = self.tool_bin / "pc"
-        return pc.is_symlink() and os.readlink(pc).endswith("/powercontext/bin/pc")
+        try:
+            return os.path.samefile(self.tool_bin / "pc", self.root / "tool" / "powercontext" / "bin" / "pc")
+        except OSError:
+            return False
 
 
 @posix_only
@@ -329,6 +341,43 @@ def test_replace_pc_installs_over_other_program(tmp_path: Path, version_argument
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Replacing {foreign} from another program" in result.stdout
     assert installer.pc_is_powercontext()
+    assert (installer.tool_bin / "powercontext").exists()
+
+
+@posix_only
+@pytest.mark.parametrize("version_arguments", [(), ("--version", "1.2.0")], ids=["latest", "exact"])
+def test_other_pc_link_with_same_suffix_stops_before_installing(
+    tmp_path: Path, version_arguments: tuple[str, ...]
+) -> None:
+    installer = Installer(tmp_path)
+    installer.publish("1.2.0", provides_pc=True)
+    target = installer.place_foreign_pc_link()
+    link = installer.tool_bin / "pc"
+
+    result = installer.run(*version_arguments)
+
+    assert result.returncode != 0
+    assert os.readlink(link) == str(target)
+    assert target.read_text() == FOREIGN_PC
+    assert not (installer.tool_bin / "powercontext").exists()
+    assert f"{link} already belongs to another program" in result.stderr
+
+
+@posix_only
+@pytest.mark.parametrize("version_arguments", [(), ("--version", "1.2.0")], ids=["latest", "exact"])
+def test_replace_pc_installs_over_other_pc_link_with_same_suffix(
+    tmp_path: Path, version_arguments: tuple[str, ...]
+) -> None:
+    installer = Installer(tmp_path)
+    installer.publish("1.2.0", provides_pc=True)
+    target = installer.place_foreign_pc_link()
+
+    result = installer.run(*version_arguments, "--replace-pc")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Replacing {installer.tool_bin / 'pc'} from another program" in result.stdout
+    assert installer.pc_is_powercontext()
+    assert target.read_text() == FOREIGN_PC
     assert (installer.tool_bin / "powercontext").exists()
 
 
