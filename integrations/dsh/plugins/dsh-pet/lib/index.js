@@ -1711,6 +1711,28 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	get_deployment_prompt_assignment: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/prompt-assignment",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	set_deployment_prompt_assignment: {
+		method: "PUT",
+		path: "/v1/scopes/{scope_id}/prompt-assignment",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	get_prompt_configuration: {
 		method: "GET",
 		path: "/v1/scopes/{scope_id}/prompts/{prompt_key}",

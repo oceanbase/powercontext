@@ -28,11 +28,11 @@ use pc_gateway_core::{
 };
 use pc_gateway_protocol::{
     first_model_content_offset, CanonicalMessage, CanonicalRequest, OutputLimits, OutputProtocol,
-    Role,
+    Role, WireRenderer,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::hash::{BuildHasher, RandomState};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::{Arc, LazyLock};
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +137,7 @@ pub async fn responses(
     ingress_common(state, headers, req, Format::Responses).await
 }
 
+#[derive(Clone, Copy)]
 enum Format {
     Chat,
     Responses,
@@ -147,7 +148,7 @@ enum Format {
 pub(crate) struct ModelContent;
 
 /// 网关密钥认证（替代服务商 key；上游凭据由受控配置持有）。
-fn unauthorized(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+pub(crate) fn unauthorized(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let expected = state.api_key.as_ref()?;
     (!crate::authentication::authenticate(expected, headers)).then(|| {
         (
@@ -220,7 +221,13 @@ pub async fn extract(
     let error = |status: StatusCode, code: &str| {
         (status, Json(serde_json::json!({ "error": code }))).into_response()
     };
-    if !state.prefix_extraction {
+    let Some(routes) = state.models.get() else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "input_capacity_unconfirmed",
+        );
+    };
+    if !routes.prefix_extraction {
         return error(StatusCode::NOT_FOUND, "prefix_extraction_disabled");
     }
     if let Some(rejected) = unauthorized(&state, &headers) {
@@ -245,7 +252,7 @@ pub async fn extract(
     if !valid_continuation(&request.continuation) {
         return error(StatusCode::BAD_REQUEST, "invalid_continuation");
     }
-    let Some(prefix) = state.executor.prefix(&request.handle, scope_id) else {
+    let Some(prefix) = routes.executor.prefix(&request.handle, scope_id) else {
         return error(StatusCode::NOT_FOUND, "prefix_unavailable");
     };
     let (format, profile, target_protocol) = match &prefix.response_output {
@@ -260,6 +267,13 @@ pub async fn extract(
     if prefix.target_profile != *profile {
         return error(StatusCode::CONFLICT, "target_mismatch");
     }
+    let _reservation = match routes.budget.as_ref() {
+        Some(budget) => match budget.reserve_prefix(prefix.request_body.len()) {
+            Ok(permit) => permit,
+            Err(error) => return error.response(),
+        },
+        None => None,
+    };
     let canonical = match &prefix.response_output {
         PrefixOutput::Chat(text) => prefixed_chat_request(&prefix, text, &request),
         PrefixOutput::Responses(_) => prefixed_request(&prefix, &request)
@@ -273,6 +287,7 @@ pub async fn extract(
         return subscription_auth_failed();
     };
     let call = ManagedCall {
+        live: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: scope_id.to_owned(),
         target_profile: profile.clone(),
@@ -304,9 +319,14 @@ pub async fn extract(
             None,
         ),
     };
-    match state
+    match routes
         .executor
-        .run(control, call, &channel.renderer, state.evidence.as_ref())
+        .run(
+            control,
+            call,
+            &channel.renderer,
+            &crate::telemetry::Extraction(&state),
+        )
         .await
     {
         ManagedOutcome::Released { status, body, .. } if (200..300).contains(&status) => {
@@ -369,6 +389,7 @@ fn prefixed_request(
     }
     body["tool_choice"] = "none".into();
     body["stream"] = false.into();
+    body.as_object_mut()?.remove("stream_options");
     if let Some(limit) = request.max_output_tokens {
         body["max_output_tokens"] = limit.into();
     }
@@ -469,7 +490,11 @@ async fn ingress_common(
     req: Request,
     format: Format,
 ) -> Response {
-    let control = match req.extensions().get::<crate::connection::ModelConnection>() {
+    let owner = req
+        .extensions()
+        .get::<crate::connection::ModelConnection>()
+        .cloned();
+    let control = match &owner {
         Some(owner) => owner.take_control(),
         None => RequestControl::new(
             tokio::time::Instant::now() + std::time::Duration::from_secs(180),
@@ -483,8 +508,30 @@ async fn ingress_common(
     let lifecycle = control.lifecycle();
     let observation = control.observation();
     let cancellation = control.cancellation();
+    let telemetry = state.telemetry.call(
+        state.evidence.clone(),
+        &headers,
+        match format {
+            Format::Chat => pc_gateway_evidence::ClientRoute::Chat,
+            Format::Responses => pc_gateway_evidence::ClientRoute::Responses,
+        },
+        observation.call_id(),
+    );
+    if let Some(owner) = &owner {
+        // Retain until Hyper has flushed its last write. Body EOF alone is not a delivery.
+        telemetry.observe_connection(observation.clone());
+        owner.observe_delivery(telemetry.clone());
+    }
     let mut response = match lifecycle
-        .run(ingress_model(state.clone(), headers, req, format, control))
+        .run(ingress_model(
+            state.clone(),
+            headers,
+            req,
+            format,
+            control,
+            owner,
+            &telemetry,
+        ))
         .await
     {
         Ok(response) => response,
@@ -497,17 +544,23 @@ async fn ingress_common(
         ),
     };
     if response.extensions().get::<ModelContent>().is_some() {
-        let first_content = response
-            .extensions()
-            .get::<FirstContentOffset>()
-            .and_then(|offset| offset.0);
+        let first_content = if response.extensions().get::<LiveContent>().is_some() {
+            crate::evidence_body::FirstContent::Arriving(protocol)
+        } else {
+            crate::evidence_body::FirstContent::At(
+                response
+                    .extensions()
+                    .get::<FirstContentOffset>()
+                    .and_then(|offset| offset.0),
+            )
+        };
         let (parts, body) = response.into_parts();
         response = Response::from_parts(
             parts,
             crate::evidence_body::EvidenceBody::wrap(
                 body,
                 observation.clone(),
-                state.evidence.clone(),
+                telemetry,
                 first_content,
             ),
         );
@@ -528,7 +581,10 @@ async fn ingress_model(
     req: Request,
     format: Format,
     control: RequestControl,
+    owner: Option<crate::connection::ModelConnection>,
+    shared_telemetry: &Arc<crate::telemetry::ModelCall>,
 ) -> Response {
+    let telemetry: &crate::telemetry::ModelCall = shared_telemetry;
     if let Some(rejected) = unauthorized(&state, &headers) {
         return rejected;
     }
@@ -551,7 +607,7 @@ async fn ingress_model(
         }
     };
 
-    if state.max_body_bytes == 0 {
+    let Some(routes) = state.models.get().filter(|r| r.max_body_bytes != 0) else {
         return respond(
             ManagedOutcome::GatePaused("input_capacity_unconfirmed".into()),
             match format {
@@ -559,29 +615,44 @@ async fn ingress_model(
                 Format::Responses => OutputProtocol::OpenAiResponses,
             },
         );
-    }
-
-    // Applies the configured limit to the consumed body as well: chunked requests have no Content-Length,
-    // so the middleware precheck cannot limit them. Here we use the same configured value to prevent bypassing via framing.
-    let body = match axum::body::to_bytes(req.into_body(), state.max_body_bytes).await {
-        Ok(b) => b,
-        Err(e) => {
-            // 区分超限（413，与中间件预检语义一致）与其他读取错误（400）。
-            let over_limit = std::error::Error::source(&e)
-                .and_then(|s| s.downcast_ref::<http_body_util::LengthLimitError>())
-                .is_some();
-            let (status, code) = if over_limit {
-                (StatusCode::PAYLOAD_TOO_LARGE, "request_body_too_large")
-            } else {
-                (StatusCode::BAD_REQUEST, "invalid_body")
-            };
-            return (
-                status,
-                Json(serde_json::json!({ "error": code, "detail": e.to_string() })),
+    };
+    let independent = routes.executor.independent();
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse().ok());
+    let (body, mut reservation) = if let Some(budget) = &routes.budget {
+        match budget
+            .read(
+                req.into_body(),
+                declared,
+                routes.max_body_bytes,
+                headers.contains_key(header::EXPECT),
             )
-                .into_response();
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => return error.response(),
+        }
+    } else {
+        match axum::body::to_bytes(req.into_body(), routes.max_body_bytes).await {
+            Ok(body) => (body, None),
+            Err(error) => {
+                let over_limit = std::error::Error::source(&error)
+                    .and_then(|s| s.downcast_ref::<http_body_util::LengthLimitError>())
+                    .is_some();
+                return if over_limit {
+                    crate::capacity::CapacityError::TooLarge.response()
+                } else {
+                    crate::capacity::CapacityError::Body.response()
+                };
+            }
         }
     };
+    if let Some(owner) = &owner {
+        if let Some(permit) = reservation.take() {
+            owner.hold_input(permit);
+        }
+    }
     let lifecycle = control.lifecycle();
     if let Err(reason) = lifecycle.checkpoint() {
         return respond(
@@ -595,80 +666,21 @@ async fn ingress_model(
             },
         );
     }
-    let mut client_stream = false;
-    let canonical = match format {
-        Format::Chat => {
-            let mut chat: OpenAiChatRequest = match serde_json::from_slice(&body) {
-                Ok(c) => c,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": "invalid_openai_body", "detail": e.to_string() })),
-                    )
-                        .into_response()
-                }
-            };
-            let mut omitted = false;
-            for message in &mut chat.messages {
-                if message.role == "tool" && message.tool_call_id.is_some() {
-                    omitted |= omit_prepared_tool_output(&mut message.content, "text");
-                }
-            }
-            if omitted {
-                tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
-            }
-            match to_canonical_chat(chat) {
-                Ok(mut canonical) => {
-                    if !internal {
-                        if let Some(text) = &state.steering {
-                            crate::steering::insert_chat(&mut canonical.messages, text);
-                        }
-                    }
-                    canonical
-                }
-                Err(msg) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": "unsupported_field", "detail": msg })),
-                    )
-                        .into_response()
-                }
-            }
-        }
-        Format::Responses => {
-            let mut r: OpenAiResponsesRequest = match serde_json::from_slice(&body) {
-                Ok(c) => c,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": "invalid_responses_body", "detail": e.to_string() })),
-                    )
-                        .into_response()
-                }
-            };
-            client_stream = r.stream.unwrap_or(false);
-            // Clean the client history before steering selects a developer message, and
-            // before the executor renders and binds its own prepared context.
-            if omit_responses_plugin_context(&mut r.input) {
-                tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
-            }
-            if !internal {
-                if let Some(text) = &state.steering {
-                    crate::steering::insert(&mut r.input, text);
-                }
-            }
-            match to_canonical_responses(r) {
-                Ok(c) => c,
-                Err(msg) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": "unsupported_field", "detail": msg })),
-                    )
-                        .into_response()
-                }
-            }
-        }
+    use pc_gateway_evidence::{CallStage, StageTimer};
+    let classify = StageTimer::new(telemetry, CallStage::Classify);
+    let subscription_kind = state.subscription.as_ref().map(|auth| auth.kind());
+    let native_stream = subscription_kind.is_none()
+        || (matches!(format, Format::Responses)
+            && subscription_kind == Some(pc_gateway_auth::Subscription::Codex));
+    let steering = state.steering.as_deref().filter(|_| !internal);
+    let (mut canonical, client_stream, metadata) = match parse_request(&body, format, steering) {
+        Ok(result) => result,
+        Err(error) => return error.into_response(),
     };
+    if independent && native_stream {
+        canonical.stream = client_stream;
+    }
+    drop(classify);
     // P1 review：未配置的上游禁用路由（不默认到任何第三方）。
     let target_profile = match format {
         Format::Chat => state.chat_profile_name.clone(),
@@ -699,7 +711,6 @@ async fn ingress_model(
         )
             .into_response();
     }
-    let subscription_kind = state.subscription.as_ref().map(|auth| auth.kind());
     if subscription_kind == Some(pc_gateway_auth::Subscription::Codex)
         && matches!(format, Format::Chat)
     {
@@ -724,7 +735,7 @@ async fn ingress_model(
         )
             .into_response();
     }
-    let Ok(channel) = upstream_channel(
+    let Ok(mut channel) = upstream_channel(
         &state,
         &format,
         // 只有 Codex 订阅端点用到它；其他上游不为它解析请求体。
@@ -738,6 +749,12 @@ async fn ingress_model(
         return subscription_auth_failed();
     };
 
+    if independent && !internal && subscription_kind == Some(pc_gateway_auth::Subscription::Codex) {
+        channel
+            .headers
+            .extend(codex_task_headers(&headers, metadata.as_ref()));
+    }
+    drop(metadata);
     let conversation = if internal {
         None
     } else {
@@ -750,24 +767,91 @@ async fn ingress_model(
         state.injection
     };
     let injection_enabled = !internal && injects(&format, injection, state.inject_responses, true);
-    let history_id = if injection_enabled && conversation.is_none() {
+    // Only pre-render near the limit. The wire format can add fields for
+    // every message, so a fixed allowance for guidance alone is insufficient.
+    let exceeds_limit = independent
+        && steering.is_some_and(|text| {
+            let per_message = match format {
+                // Chat restores missing content on assistant tool calls.
+                Format::Chat => r#","content":null"#.len(),
+                // Responses can also wrap bare input in a message.
+                Format::Responses => r#"{"role":"user","content":[]}"#.len(),
+            };
+            let with_guidance = body
+                .len()
+                .saturating_add(canonical.messages.len().saturating_mul(per_message))
+                .saturating_add(text.len().saturating_mul(6))
+                .saturating_add(2048);
+            with_guidance >= routes.max_body_bytes
+                || numeric_expansion_may_exhaust(
+                    &canonical,
+                    body.len(),
+                    routes.max_body_bytes - with_guidance,
+                )
+        })
+        && channel
+            .renderer
+            .render(&canonical, None)
+            .is_ok_and(|payload| payload.bytes.len() > routes.max_body_bytes);
+    let track_guidance = independent && steering.is_some();
+    // Independent capture also orders headerless turns by their opening history.
+    let sediment = state.sediment && !internal;
+    let history_id = if conversation.is_none()
+        && (injection_enabled || track_guidance || (independent && sediment))
+    {
         history_conversation_id(&canonical, &format)
     } else {
         None
     };
+    let identity = conversation.as_deref().or(history_id.as_deref());
+    // Identify the original guided history before any omission. A later tool
+    // result can exceed the limit even when memory injection is off.
+    let guidance_anchor = identity
+        .filter(|_| track_guidance)
+        .and_then(|_| pc_gateway_core::message_anchor(&canonical));
+    let omitted = match identity.zip(guidance_anchor) {
+        Some((id, anchor)) => routes.executor.omit_turn_guidance(
+            scope_id,
+            id,
+            anchor,
+            &canonical.model,
+            exceeds_limit,
+        ),
+        None => exceeds_limit,
+    };
+    if omitted {
+        if exceeds_limit {
+            tracing::warn!("optional guidance and memory omitted at the model input limit");
+        }
+        drop(canonical);
+        canonical = match parse_request(&body, format, None) {
+            Ok((request, _, _)) => request,
+            Err(error) => return error.into_response(),
+        };
+        if native_stream {
+            canonical.stream = client_stream;
+        }
+    }
+    drop(body);
+
     let inject_context = !internal
+        && !omitted
         && injects(
             &format,
             injection,
             state.inject_responses,
             conversation.is_some() || history_id.is_some(),
         );
-    if injection_enabled && !inject_context {
+    if injection_enabled && !inject_context && !omitted {
         tracing::warn!("context injection skipped: no conversation identity");
     }
-    let call = ManagedCall {
+    if let Some(conversation_id) = &conversation {
+        telemetry.bind_session(scope_id, conversation_id);
+    }
+    let mut call = ManagedCall {
+        live: None,
         degrade_policy: if state.target_posture == TargetPosture::Compatible
-            && state.degradation_allowed
+            && routes.degradation_allowed
             && subscription_kind != Some(pc_gateway_auth::Subscription::Claude)
         {
             state.degrade
@@ -796,10 +880,10 @@ async fn ingress_model(
         headers: channel.headers,
         inject_context,
         include_code: state.inject_code,
-        capture_prefix: state.prefix_extraction && !internal,
+        capture_prefix: routes.prefix_extraction && !internal,
         conversation_id: conversation,
         // An internal request is not a turn: it never prepares, replays or captures context.
-        sediment: state.sediment && !internal,
+        sediment,
         internal,
         prepared_contexts: Vec::new(),
     };
@@ -816,26 +900,365 @@ async fn ingress_model(
             },
         );
     }
-    let outcome = state
+    // The connection owns a live execution until the last frame or cancellation.
+    // A managed route may only forward a native Chat stream on Core's approval.
+    if let Some(owner) = owner.filter(|_| {
+        call.request.stream && native_stream && (independent || matches!(format, Format::Chat))
+    }) {
+        let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        call.live = Some(output);
+        let (finished, outcome) = tokio::sync::oneshot::channel();
+        let execution = state.clone();
+        // The execution outlives this request future, so it holds the call's telemetry itself.
+        let telemetry = shared_telemetry.clone();
+        owner.own(async move {
+            let Some(routes) = execution.models.get() else {
+                return;
+            };
+            let outcome = routes
+                .executor
+                .run_with_turn_replay(
+                    control,
+                    call,
+                    &channel.renderer,
+                    telemetry.as_ref(),
+                    history_id.as_deref(),
+                    guidance_anchor,
+                )
+                .await;
+            let _ = finished.send(outcome);
+        });
+        return match reply.next().await {
+            Some(first) => live_response(owner, reply, first, format),
+            // Nothing was forwarded: the complete outcome decides the response, as on every other call.
+            None => {
+                let result = outcome.await.unwrap_or_else(|_| ManagedOutcome::Stopped {
+                    reason: lifecycle
+                        .checkpoint()
+                        .err()
+                        .unwrap_or(LifecycleStopReason::RequestCancelled),
+                    model_send: lifecycle.observation().snapshot().model_send,
+                });
+                model_response(result, format, client_stream, independent, shared_telemetry)
+            }
+        };
+    }
+    let outcome = routes
         .executor
-        .run_with_replay_identity(
+        .run_with_turn_replay(
             control,
             call,
             &channel.renderer,
-            state.evidence.as_ref(),
+            telemetry,
             history_id.as_deref(),
+            guidance_anchor,
         )
         .await;
-    if client_stream {
-        return respond_responses_sse(outcome);
+    model_response(outcome, format, client_stream, independent, telemetry)
+}
+
+/// Compact numbers such as `1e15` can become much longer on the wire.
+/// Only the renderer decides whether to actually omit guidance.
+fn numeric_expansion_may_exhaust(
+    request: &CanonicalRequest,
+    input_bytes: usize,
+    mut remaining: usize,
+) -> bool {
+    // serde_json writes a finite f64 in at most 24 bytes. Floating-point
+    // literals take at least three input bytes except -0, which becomes -0.0.
+    // When even 8x the input fits, avoid walking any of the parsed JSON.
+    const MAX_FLOAT_BYTES: usize = "-1.7976931348623157e+308".len();
+    if input_bytes.saturating_mul(MAX_FLOAT_BYTES / 3 - 1) <= remaining {
+        return false;
     }
-    respond(
-        outcome,
-        match format {
-            Format::Chat => OutputProtocol::OpenAiChat,
-            Format::Responses => OutputProtocol::OpenAiResponses,
-        },
+    // Charge only floats, stopping early and skipping entire strings (including images).
+    fn charge(value: &Value, remaining: &mut usize) -> bool {
+        match value {
+            Value::Number(n) if n.is_f64() => {
+                *remaining = remaining.saturating_sub(MAX_FLOAT_BYTES);
+                *remaining == 0
+            }
+            Value::Array(items) => items.iter().any(|v| charge(v, remaining)),
+            Value::Object(fields) => fields.values().any(|v| charge(v, remaining)),
+            _ => false,
+        }
+    }
+    let messages = request.messages.iter().flat_map(|m| {
+        m.content
+            .iter()
+            .chain(m.tool_calls.iter().flatten())
+            .chain(m.extra_fields.values())
+    });
+    messages
+        .chain(&request.tools)
+        .chain(&request.response_format)
+        .chain(&request.tool_choice)
+        .chain(&request.native_cache_fields)
+        .chain(request.passthrough_fields.iter().flat_map(|m| m.values()))
+        .any(|v| charge(v, &mut remaining))
+}
+
+type InvalidRequest = (StatusCode, Json<Value>);
+
+fn parse_request(
+    body: &[u8],
+    format: Format,
+    steering: Option<&str>,
+) -> Result<(CanonicalRequest, bool, Option<Value>), InvalidRequest> {
+    let invalid = |code: &str, detail: String| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": code, "detail": detail})),
+        )
+    };
+    match format {
+        Format::Chat => {
+            let mut chat: OpenAiChatRequest = serde_json::from_slice(body)
+                .map_err(|e| invalid("invalid_openai_body", e.to_string()))?;
+            let mut omitted = false;
+            for message in &mut chat.messages {
+                if message.role == "tool" && message.tool_call_id.is_some() {
+                    omitted |= omit_prepared_tool_output(&mut message.content, "text");
+                }
+            }
+            if omitted {
+                tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
+            }
+            let mut canonical =
+                to_canonical_chat(chat).map_err(|e| invalid("unsupported_field", e))?;
+            if let Some(text) = steering {
+                crate::steering::insert_chat(&mut canonical.messages, text);
+            }
+            let stream = canonical.stream;
+            Ok((canonical, stream, None))
+        }
+        Format::Responses => {
+            let mut request: OpenAiResponsesRequest = serde_json::from_slice(body)
+                .map_err(|e| invalid("invalid_responses_body", e.to_string()))?;
+            let stream = request.stream.unwrap_or(false);
+            if omit_responses_plugin_context(&mut request.input) {
+                tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
+            }
+            if let Some(text) = steering {
+                crate::steering::insert(&mut request.input, text);
+            }
+            let metadata = request.extra.remove("client_metadata");
+            to_canonical_responses(request)
+                .map(|canonical| (canonical, stream, metadata))
+                .map_err(|e| invalid("unsupported_field", e))
+        }
+    }
+}
+
+fn model_response(
+    outcome: ManagedOutcome,
+    format: Format,
+    stream: bool,
+    independent: bool,
+    telemetry: &crate::telemetry::ModelCall,
+) -> Response {
+    if let ManagedOutcome::NotSent { attempts } = &outcome {
+        if let Some(reason) = telemetry.connection_failure() {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"decision": "not_sent", "attempts": attempts, "reason": reason})),
+            )
+                .into_response();
+        }
+    }
+    if independent
+        && matches!(&outcome, ManagedOutcome::Blocked { reason_codes } if reason_codes.iter().any(|reason| reason == "request_payload_too_large"))
+    {
+        return crate::capacity::CapacityError::TooLarge.response();
+    }
+    match format {
+        Format::Responses if stream => respond_responses_sse(outcome),
+        Format::Responses => respond(outcome, OutputProtocol::OpenAiResponses),
+        Format::Chat if stream && independent => respond_chat_sse(outcome),
+        Format::Chat => respond(outcome, OutputProtocol::OpenAiChat),
+    }
+}
+
+/// 边到达边交付的 SSE 响应。正文在上游正文结束时结束；上游中途停止时以错误结束，连接随之中断，
+/// 客户端不会把残缺的流当成完整回复。
+fn live_response(
+    owner: crate::connection::ModelConnection,
+    reply: pc_gateway_transport::LiveResponse,
+    first: bytes::Bytes,
+    format: Format,
+) -> Response {
+    let content_type = header::HeaderValue::from_str(reply.content_type().unwrap_or_default())
+        .unwrap_or(header::HeaderValue::from_static("text/event-stream"));
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, content_type)],
+        axum::body::Body::new(LiveBody {
+            first: Some(first),
+            reply,
+            end: matches!(format, Format::Chat).then(ChatStreamEnd::default),
+            owner,
+            ended: false,
+        }),
     )
+        .into_response();
+    response.extensions_mut().insert(ModelContent);
+    response.extensions_mut().insert(LiveContent);
+    response
+}
+
+/// Marks a response whose body is forwarded while it arrives, so its first model content is located
+/// in the frames as they pass.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveContent;
+
+struct LiveBody {
+    first: Option<bytes::Bytes>,
+    reply: pc_gateway_transport::LiveResponse,
+    end: Option<ChatStreamEnd>,
+    owner: crate::connection::ModelConnection,
+    ended: bool,
+}
+
+/// Finds the `[DONE]` event of a Chat Completions stream in the bytes as they pass. It keeps the
+/// start of the current line only, so an event of any size costs it nothing.
+#[derive(Default)]
+struct ChatStreamEnd {
+    line: Vec<u8>,
+    long_line: bool,
+    skip_lf: bool,
+    done: bool,
+    other_data: bool,
+}
+
+impl ChatStreamEnd {
+    /// Longer than `data: [DONE]`; a longer line is not the marker.
+    const LINE: usize = 16;
+
+    /// True once a complete event whose data is exactly `[DONE]` has passed.
+    fn passed(&mut self, chunk: &[u8]) -> bool {
+        let mut passed = false;
+        for &byte in chunk {
+            // CR ends a line immediately. A following LF belongs to that same
+            // delimiter even when it arrives in the next downstream frame.
+            if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
+                continue;
+            }
+            if !matches!(byte, b'\r' | b'\n') {
+                if self.line.len() < Self::LINE {
+                    self.line.push(byte);
+                } else {
+                    self.long_line = true;
+                }
+                continue;
+            }
+            self.skip_lf = byte == b'\r';
+            let line = self.line.as_slice();
+            if line.is_empty() && !self.long_line {
+                passed |= self.done && !self.other_data;
+                self.done = false;
+                self.other_data = false;
+            } else if let Some(data) = line.strip_prefix(b"data:") {
+                // A second data line joins the first, so the event's data is no longer the marker alone.
+                let marker = data.strip_prefix(b" ").unwrap_or(data) == b"[DONE]";
+                if marker && !self.long_line && !self.done {
+                    self.done = true;
+                } else {
+                    self.other_data = true;
+                }
+            } else if line == b"data" {
+                self.other_data = true;
+            }
+            // Comments and other fields, of any length, are not data.
+            self.line.clear();
+            self.long_line = false;
+        }
+        passed
+    }
+}
+
+impl http_body::Body for LiveBody {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, Self::Error>>> {
+        use std::task::Poll;
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        let chunk = match self.first.take() {
+            Some(first) => Some(first),
+            None => match self.reply.poll_next(cx) {
+                Poll::Ready(chunk) => chunk,
+                Poll::Pending => return Poll::Pending,
+            },
+        };
+        let Some(chunk) = chunk else {
+            self.ended = true;
+            if !self.reply.complete() {
+                return Poll::Ready(Some(Err(std::io::Error::other(
+                    "upstream response ended before completion",
+                ))));
+            }
+            self.owner.reply_complete();
+            return Poll::Ready(None);
+        };
+        // A client may close as soon as it reads the protocol end; from here on that is not a cancellation.
+        let passed = match &mut self.end {
+            Some(chat) => chat.passed(&chunk),
+            None => self.reply.protocol_end(),
+        };
+        if passed {
+            self.owner.reply_complete();
+        }
+        Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
+    }
+}
+
+/// Some compatible providers accept a streamed request but return a complete
+/// Chat JSON body. Frame it once without sending a second model request.
+fn respond_chat_sse(outcome: ManagedOutcome) -> Response {
+    let ManagedOutcome::Released {
+        status: 200,
+        ref body,
+        ..
+    } = outcome
+    else {
+        return respond(outcome, OutputProtocol::OpenAiChat);
+    };
+    let Some(data) = chat_sse(body) else {
+        return respond(outcome, OutputProtocol::OpenAiChat);
+    };
+    let offset = first_model_content_offset(data.as_bytes(), OutputProtocol::OpenAiChat, true);
+    let mut response = ([(header::CONTENT_TYPE, "text/event-stream")], data).into_response();
+    response.extensions_mut().insert(ModelContent);
+    response.extensions_mut().insert(FirstContentOffset(offset));
+    response
+}
+
+fn chat_sse(body: &[u8]) -> Option<String> {
+    let mut response: Value = serde_json::from_slice(body).ok()?;
+    let choices = response.get_mut("choices")?.as_array_mut()?;
+    if choices.is_empty() {
+        return None;
+    }
+    for choice in choices {
+        let fields = choice.as_object_mut()?;
+        let mut delta = fields.remove("message")?;
+        if !delta.is_object() || !fields.get("finish_reason")?.is_string() {
+            return None;
+        }
+        if let Some(tools) = delta.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for (index, tool) in tools.iter_mut().enumerate() {
+                tool.as_object_mut()?.entry("index").or_insert(json!(index));
+            }
+        }
+        fields.insert("delta".into(), delta);
+    }
+    response["object"] = json!("chat.completion.chunk");
+    Some(format!("data: {response}\n\ndata: [DONE]\n\n"))
 }
 
 /// 流式 Responses 客户端：把放行（或允许降级直通）后的完整响应重放为 Responses SSE 事件。
@@ -854,6 +1277,9 @@ fn respond_responses_sse(outcome: ManagedOutcome) -> Response {
     let Ok(resp) = serde_json::from_slice::<serde_json::Value>(body) else {
         return respond(outcome, OutputProtocol::OpenAiResponses);
     };
+    if !resp.is_object() {
+        return respond(outcome, OutputProtocol::OpenAiResponses);
+    }
     let body = responses_sse(&resp);
     let first_content =
         first_model_content_offset(body.as_bytes(), OutputProtocol::OpenAiResponses, true);
@@ -893,13 +1319,25 @@ fn responses_sse(resp: &serde_json::Value) -> String {
         out.push_str(&data.to_string());
         out.push_str("\n\n");
     };
+    // Even a foreground provider can return a pending snapshot. Its items are still in flight.
+    let pending_event = match resp.get("status").and_then(Value::as_str) {
+        Some("queued") => Some("response.queued"),
+        Some("in_progress") => Some("response.in_progress"),
+        _ => None,
+    };
     let mut created = resp.clone();
-    created["status"] = json!("in_progress");
+    if pending_event.is_none() {
+        created["status"] = json!("in_progress");
+    }
     created["output"] = json!([]);
     if created.get("error").is_some() {
         created["error"] = Value::Null;
     }
     push("response.created", json!({"response": created}));
+    if let Some(event) = pending_event {
+        push(event, json!({"response": resp}));
+        return out;
+    }
     let items = resp.get("output").and_then(Value::as_array);
     for (output_index, item) in items.into_iter().flatten().enumerate() {
         if item.get("type").and_then(Value::as_str) == Some("reasoning") {
@@ -1192,14 +1630,60 @@ fn history_conversation_id(request: &CanonicalRequest, format: &Format) -> Optio
             "responses"
         }
     };
-    let prefix = serde_json::to_vec(&(
-        &request.model,
-        &request.instructions,
-        &request.messages[..=first_user],
-    ))
-    .ok()?;
+    // The opening user message can contain a multi-megabyte data URI.
+    // Hash in place without materializing a second copy of the prefix.
+    struct Digest(std::collections::hash_map::DefaultHasher);
+    impl std::io::Write for Digest {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
     static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    Some(format!("history:{route}:{:016x}", HASHER.hash_one(prefix)))
+    let mut digest = Digest(HASHER.build_hasher());
+    serde_json::to_writer(
+        &mut digest,
+        &(
+            &request.model,
+            &request.instructions,
+            &request.messages[..=first_user],
+        ),
+    )
+    .ok()?;
+    Some(format!("history:{route}:{:016x}", digest.0.finish()))
+}
+
+/// Codex supplies these IDs as flat fields, a JSON string, or a compatibility
+/// header. Never copy workspace metadata or client-provided routing tokens.
+fn codex_task_headers(headers: &HeaderMap, metadata: Option<&Value>) -> Vec<(String, String)> {
+    const META: &str = "x-codex-turn-metadata";
+    let nested = metadata
+        .and_then(|m| m.get(META))
+        .and_then(Value::as_str)
+        .or_else(|| headers.get(META)?.to_str().ok())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let id = |key: &str| {
+        [metadata, nested.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|m| m.get(key)?.as_str().filter(|s| valid_id(s)))
+    };
+    let thread = header_id(headers, "thread-id").or_else(|| id("thread_id"));
+    let mut out = Vec::new();
+    if let Some(thread) = thread {
+        out.push(("thread-id".to_owned(), thread.to_owned()));
+    }
+    if let Some(turn) = id("turn_id") {
+        let mut task = json!({"turn_id": turn});
+        if let Some(thread) = thread {
+            task["thread_id"] = json!(thread);
+        }
+        out.push((META.to_owned(), task.to_string()));
+    }
+    out
 }
 
 fn header_id<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -1547,6 +2031,15 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
 /// developer/system 消息保留原 role 与 type，function_call 等专有 item、以及
 /// Codex 放工具定义的 `additional_tools` 这类不在白名单里的 item 也不被改写。
 fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest, String> {
+    // Responses streaming replays one provider snapshot. It cannot follow a background job.
+    if r.stream == Some(true)
+        && r.extra
+            .get("background")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    {
+        return Err("background Responses require stream to be false or omitted".into());
+    }
     let mut messages = Vec::with_capacity(r.input.len());
     for item in r.input {
         let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("");
@@ -1565,9 +2058,12 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
             });
             continue;
         }
-        let content = match item.get("content") {
-            Some(serde_json::Value::String(s)) => vec![serde_json::Value::String(s.clone())],
-            Some(serde_json::Value::Array(a)) => a.clone(),
+        let content = match item {
+            Value::Object(mut fields) => match fields.remove("content") {
+                Some(text @ Value::String(_)) => vec![text],
+                Some(Value::Array(parts)) => parts,
+                _ => vec![],
+            },
             _ => vec![],
         };
         messages.push(CanonicalMessage {
@@ -1591,9 +2087,8 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
         output_limits: OutputLimits {
             max_output_tokens: r.max_output_tokens,
         },
-        // 上游一律非流式：发送检查目前只支持 openai-chat 的流式，Responses 流式请求会被 withhold。
-        // 客户端要求流式时，由 `respond_responses_sse` 在 before_release 放行后重放为 SSE，
-        // 保持“检查通过前不释放任何内容”的语义。
+        // Only the independent native streaming path opts back into SSE.
+        // Managed responses remain buffered for the release check.
         stream: false,
         // Responses 的结构化输出在 text.format，不在 response_format（Chat 字段）。
         response_format: r.text,
@@ -1644,12 +2139,8 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
         } => {
             // 上游状态码与 Content-Type 原样透传（错误不伪装 200）。
             let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut response = (
-                code,
-                [(header::CONTENT_TYPE, content_type.as_str())],
-                body.to_vec(),
-            )
-                .into_response();
+            let mut response =
+                (code, [(header::CONTENT_TYPE, content_type.as_str())], body).into_response();
             response.extensions_mut().insert(ModelContent);
             response
         }
@@ -1661,7 +2152,7 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
             .header(header::CONTENT_TYPE, content_type.as_str())
             .header("x-pc-degraded", "passthrough_without_memory")
-            .body(axum::body::Body::from(body.to_vec()))
+            .body(axum::body::Body::from(body))
         {
             Ok(mut response) => {
                 response.extensions_mut().insert(ModelContent);
@@ -1726,6 +2217,16 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             Json(serde_json::json!({ "decision": "gate_paused", "detail": msg })),
         )
             .into_response(),
+        ManagedOutcome::GateRejected {
+            code, reason_codes, ..
+        } => {
+            let mut payload =
+                serde_json::json!({ "decision": "gate_rejected", "reason_codes": reason_codes });
+            if let Some(code) = code {
+                payload["code"] = serde_json::Value::String(code);
+            }
+            (StatusCode::BAD_REQUEST, Json(payload)).into_response()
+        }
     };
     response
         .extensions_mut()
@@ -1738,6 +2239,10 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
 fn _unused(_: Option<Bytes>) {}
 
 #[cfg(test)]
+#[path = "codex_websocket_tests.rs"]
+mod codex_websocket_tests;
+
+#[cfg(test)]
 #[path = "grok_tests.rs"]
 mod grok_tests;
 
@@ -1745,6 +2250,34 @@ mod grok_tests;
 pub(crate) mod tests {
     //! PR #2307 review P2：chat 工具元数据经入口 canonical 化的保真测试。
     use super::*;
+
+    #[test]
+    fn codex_routes_only_by_validated_task_identity() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-codex-turn-state", "untrusted".parse().unwrap());
+        let metadata = serde_json::json!({
+            "x-codex-turn-metadata":r#"{"thread_id":"child","turn_id":"current","cwd":"private"}"#,
+            "x-codex-turn-state":"untrusted"
+        });
+        let routed = codex_task_headers(&headers, Some(&metadata));
+        assert_eq!(routed.len(), 2);
+        assert_eq!(routed[0], ("thread-id".into(), "child".into()));
+        assert_eq!(routed[1].0, "x-codex-turn-metadata");
+        assert_eq!(
+            serde_json::from_str::<Value>(&routed[1].1).unwrap(),
+            serde_json::json!({"thread_id":"child","turn_id":"current"})
+        );
+        headers.insert("thread-id", "a".parse().unwrap());
+        headers.insert(
+            "x-codex-turn-metadata",
+            r#"{"turn_id":"t2"}"#.parse().unwrap(),
+        );
+        let from_header = codex_task_headers(&headers, None);
+        assert_eq!(from_header[0].1, "a");
+        assert!(from_header[1].1.contains("t2"));
+        let invalid = serde_json::json!({"turn_id":"bad\nid"});
+        assert!(codex_task_headers(&HeaderMap::new(), Some(&invalid)).is_empty());
+    }
 
     #[derive(Default)]
     pub(crate) struct Receivers {
@@ -1757,6 +2290,45 @@ pub(crate) mod tests {
         pub blocked_phase: std::sync::atomic::AtomicUsize,
         pub entered: tokio::sync::Notify,
         pub release: tokio::sync::Notify,
+    }
+
+    #[test]
+    fn the_end_of_a_chat_stream_is_its_done_event_however_the_bytes_are_split() {
+        let passes = |chunks: &[&[u8]]| {
+            let mut end = ChatStreamEnd::default();
+            chunks.iter().filter(|chunk| end.passed(chunk)).count() > 0
+        };
+        assert!(passes(&[b"data: {\"a\":1}\n\ndata: [DONE]\n\n"]));
+        assert!(passes(&[b"data: {\"a\":1}\r\rdata: [DONE]\r", b"\r"]));
+        assert!(passes(&[b"data: {\"a\":1}\r", b"\n\rdata:[DONE]\n\r"]));
+        assert!(passes(&[
+            b"data: {\"a\":1}\r\n\r\nda",
+            b"ta:[DO",
+            b"NE]\r\n",
+            b"\r\n"
+        ]));
+        let long = [b"data: ".as_slice(), &vec![b'x'; 4096], b"\n\n"].concat();
+        assert!(passes(&[&long, b"data: [DONE]\n\n"]));
+        // The event is not over until its blank line, and `[DONE]` inside other data is content.
+        assert!(!passes(&[b"data: [DONE]\n"]));
+        assert!(!passes(&[b"data: [DONE]\r"]));
+        assert!(!passes(&[b"data: [DONE]\r", b"\n"]));
+        assert!(!passes(&[b"data: [DONE]\r", b"\ndata: more\r\r"]));
+        assert!(!passes(&[
+            b"data: {\"content\":\"\\n\\ndata: [DONE]\\n\\n\"}\n\n"
+        ]));
+        assert!(!passes(&[b"data: [DONE]\ndata: more\n\n"]));
+        assert!(!passes(&[b"data: [DONE]\ndata: [DONE]\n\n"]));
+        assert!(!passes(&[b"data: [DONE]\ndata\n\n"]));
+        assert!(!passes(&[b"data: [DONE] and a long remainder\n\n"]));
+        // Comments and other fields of any length do not change the event's data.
+        assert!(passes(&[
+            b": a sufficiently long heartbeat comment\ndata: [DONE]\n\n"
+        ]));
+        assert!(passes(&[
+            b"event: done\nid: 0123456789abcdef0123\ndata: [DONE]\nretry: 1\n\n"
+        ]));
+        assert!(!passes(&[&long[..long.len() - 2], b"\ndata: [DONE]\n\n"]));
     }
 
     #[tokio::test]
@@ -1814,11 +2386,27 @@ pub(crate) mod tests {
     async fn lifecycle_router_with_evidence(
         evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
     ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
-        lifecycle_router_with_steering(evidence, None).await
+        lifecycle_router_with_options(evidence, None, None, None).await
+    }
+
+    async fn lifecycle_router_with_telemetry(
+        evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
+        exporter: Option<crate::otlp::Exporter>,
+    ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
+        lifecycle_router_with_options(evidence, exporter, None, None).await
     }
 
     async fn lifecycle_router_with_steering(
         evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
+        steering: Option<String>,
+    ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
+        lifecycle_router_with_options(evidence, None, None, steering).await
+    }
+
+    async fn lifecycle_router_with_options(
+        evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
+        exporter: Option<crate::otlp::Exporter>,
+        logs: Option<crate::otlp::LogExporter>,
         steering: Option<String>,
     ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
         use axum::routing::post;
@@ -1922,14 +2510,25 @@ pub(crate) mod tests {
         let mock = mock.with_state(received.clone());
         let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let state = Arc::new(AppState {
-            executor: Arc::new(Executor::new(
-                crate::link::CoreLink::Http(HttpGateClient::with_token(&base, None)),
-                pc_gateway_transport::GatewayTransport::new(
-                    pc_gateway_transport::ReqwestTransport::new(std::time::Duration::from_secs(
-                        120,
-                    )),
+            models: std::sync::OnceLock::from(crate::ModelRoutes {
+                executor: Executor::new(
+                    crate::link::CoreLink::Http(HttpGateClient::with_token(&base, None)),
+                    pc_gateway_transport::GatewayTransport::new(
+                        pc_gateway_transport::ReqwestTransport::new(
+                            std::time::Duration::from_secs(120),
+                        ),
+                    ),
+                    std::num::NonZeroU32::new(2).unwrap(),
                 ),
-                std::num::NonZeroU32::new(2).unwrap(),
+                max_body_bytes: 1024 * 1024,
+                prefix_extraction: false,
+                budget: None,
+                degradation_allowed: false,
+            }),
+            telemetry: Arc::new(crate::telemetry::Telemetry::new(
+                evidence.clone(),
+                exporter,
+                logs,
             )),
             evidence,
             chat_profile_name: "test".into(),
@@ -1940,22 +2539,20 @@ pub(crate) mod tests {
             upstream_responses_api_key: String::new(),
             subscription: None,
             api_key: Some("gateway-key".into()),
+            models_upstream: None,
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
             sediment: false,
             steering,
-            prefix_extraction: false,
             default_scope: "test".into(),
-            max_body_bytes: 1024 * 1024,
             target_posture: TargetPosture::Bound,
             degrade: pc_gateway_core::DegradePolicy::Pause,
-            degradation_allowed: false,
         });
         let router = crate::middleware::apply_chain(
-            crate::router(state, crate::proxy::ProxyState::from_env()),
+            crate::router(state.clone(), crate::proxy::ProxyState::from_env()),
             vec![
-                crate::middleware::ResourceLimits::new(1024 * 1024, 1024 * 1024, 1),
+                crate::middleware::ResourceLimits::new(state, 1024 * 1024, 1),
                 Arc::new(crate::middleware::RequestId),
             ],
         );
@@ -2525,15 +3122,32 @@ pub(crate) mod tests {
     /// 只用于取上游通道的网关状态，不连接 Core 或上游。
     fn channel_state(subscription: Option<pc_gateway_auth::SubscriptionAuth>) -> Arc<AppState> {
         use pc_gateway_core::{Executor, HttpGateClient};
+        let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
         Arc::new(AppState {
-            executor: Arc::new(Executor::new(
-                crate::link::CoreLink::Http(HttpGateClient::with_token("http://127.0.0.1:9", None)),
-                pc_gateway_transport::GatewayTransport::new(
-                    pc_gateway_transport::ReqwestTransport::new(std::time::Duration::from_secs(1)),
+            models: std::sync::OnceLock::from(crate::ModelRoutes {
+                executor: Executor::new(
+                    crate::link::CoreLink::Http(HttpGateClient::with_token(
+                        "http://127.0.0.1:9",
+                        None,
+                    )),
+                    pc_gateway_transport::GatewayTransport::new(
+                        pc_gateway_transport::ReqwestTransport::new(
+                            std::time::Duration::from_secs(1),
+                        ),
+                    ),
+                    std::num::NonZeroU32::new(1).unwrap(),
                 ),
-                std::num::NonZeroU32::new(1).unwrap(),
+                max_body_bytes: 1024 * 1024,
+                prefix_extraction: true,
+                budget: None,
+                degradation_allowed: false,
+            }),
+            telemetry: Arc::new(crate::telemetry::Telemetry::new(
+                evidence.clone(),
+                None,
+                None,
             )),
-            evidence: Arc::new(pc_gateway_evidence::NoopEvidenceSink),
+            evidence,
             chat_profile_name: "test".into(),
             responses_profile_name: Some("test-responses".into()),
             upstream_chat: String::new(),
@@ -2542,17 +3156,15 @@ pub(crate) mod tests {
             upstream_responses_api_key: "SYNTHETIC_STATIC_KEY".into(),
             subscription,
             api_key: Some("gateway-key".into()),
+            models_upstream: None,
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
             sediment: false,
             steering: None,
-            prefix_extraction: true,
             default_scope: "test".into(),
-            max_body_bytes: 1024 * 1024,
             target_posture: TargetPosture::Bound,
             degrade: pc_gateway_core::DegradePolicy::Pause,
-            degradation_allowed: false,
         })
     }
 
@@ -2892,6 +3504,18 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_terminal_event_follows_response_status() {
+        for (status, event) in [
+            ("queued", "response.queued"),
+            ("in_progress", "response.in_progress"),
+        ] {
+            let pending = serde_json::json!({
+                "id": "resp_pending", "status": status,
+                "output": [{"type": "message", "status": "in_progress", "content": []}]
+            });
+            let events = sse_events(&responses_sse(&pending));
+            assert_eq!(event_types(&events), ["response.created", event]);
+            assert_eq!(events[1]["response"], pending);
+        }
         let failed = serde_json::json!({
             "id": "resp_1", "object": "response", "status": "failed", "output": [],
             "error": {"code": "server_error", "message": "upstream failed"}
@@ -3356,6 +3980,421 @@ pub(crate) mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn gateway_scrape_reports_model_traffic() {
+        use tower::ServiceExt;
+        let (router, server, _) = lifecycle_router().await;
+        let idle_response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/gateway/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(idle_response.status(), StatusCode::OK);
+        let idle_bytes = axum::body::to_bytes(idle_response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let idle_scrape = std::str::from_utf8(&idle_bytes).unwrap();
+        for sample in [
+            r#"powercontext_gateway_tokens_total{direction="input",completeness="known"} 0"#,
+            r#"powercontext_gateway_tokens_missing_total{direction="cache_write"} 0"#,
+            r#"powercontext_gateway_prepare_total{result="prepared"} 0"#,
+            r#"powercontext_gateway_blocked_total{reason_class="core_send"} 0"#,
+            r#"powercontext_gateway_withheld_total{retryable="true"} 0"#,
+            r#"powercontext_gateway_attempts_total{route="responses",attempt_outcome="delivered"} 0"#,
+            r#"powercontext_gateway_calls_total{route="chat_completions",turn_kind="user_turn",terminal="blocked",outcome="no_send"} 0"#,
+            r#"powercontext_gateway_calls_total{route="responses",turn_kind="user_turn",terminal="withheld",outcome="no_send"} 0"#,
+            r#"powercontext_gateway_calls_total{route="responses",turn_kind="empty",terminal="stopped",outcome="possibly_sent"} 0"#,
+            r#"powercontext_gateway_otlp_enabled{signal="logs"} 0"#,
+            "powercontext_gateway_call_duration_ms_bucket{le=\"180000.0\"} 0",
+        ] {
+            assert!(
+                idle_scrape.lines().any(|line| line == sample),
+                "missing {sample}"
+            );
+        }
+        for (route, body) in [
+            (
+                "chat/completions",
+                r#"{"model":"private-model","messages":[{"role":"user","content":"private-prompt"}]}"#,
+            ),
+            (
+                "responses",
+                r#"{"model":"private-model","input":"private-prompt","store":false}"#,
+            ),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/gateway/v1/{route}"))
+                .header(header::AUTHORIZATION, "Bearer gateway-key")
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert!(response.status().is_success());
+            axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+        }
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "Gateway must own its scrape endpoint"
+        );
+        assert!(response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("application/openmetrics-text"));
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let scrape = std::str::from_utf8(&bytes).unwrap();
+        for line in [
+            r#"powercontext_gateway_tokens_total{direction="input",completeness="known"} 180"#,
+            r#"powercontext_gateway_tokens_total{direction="cache_read",completeness="known"} 100"#,
+            r#"powercontext_gateway_tokens_missing_total{direction="cache_write"} 2"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="input"} 180"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="input",observation="known"} 2"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="missing"} 2"#,
+            r#"powercontext_gateway_upstream_http_responses_total{route="chat_completions",status_class="2xx"} 1"#,
+            "powercontext_gateway_response_first_byte_ms_count 2",
+            "powercontext_gateway_request_body_bytes_count 2",
+            "powercontext_gateway_response_complete_ms_count 2",
+            r#"powercontext_gateway_upstream_events_total{event="http_response"} 2"#,
+            r#"powercontext_gateway_upstream_events_total{event="retry"} 0"#,
+            r#"powercontext_gateway_cache_responses_total{population="complete"} 2"#,
+            r#"powercontext_gateway_cache_responses_total{population="paired"} 2"#,
+            r#"powercontext_gateway_cache_responses_total{population="hit"} 2"#,
+            r#"powercontext_gateway_cache_reuse_tokens_total{direction="input"} 180"#,
+            r#"powercontext_gateway_cache_reuse_tokens_total{direction="cache_read"} 100"#,
+            r#"powercontext_gateway_delivery_events_total{boundary="body_completed"} 2"#,
+            "powercontext_gateway_in_flight 0",
+        ] {
+            assert!(
+                scrape.lines().any(|sample| sample == line),
+                "missing {line} in {scrape}"
+            );
+        }
+        for excluded in [
+            "private-model",
+            "private-prompt",
+            "gateway-key",
+            "call_id=",
+            "session_fingerprint",
+            "127.0.0.1",
+        ] {
+            assert!(!scrape.contains(excluded), "{excluded} leaked in scrape");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_scrape_reports_attempt_usage_while_release_is_pending() {
+        use std::sync::atomic::Ordering;
+        use tower::ServiceExt;
+
+        let (router, server, upstream) = lifecycle_router().await;
+        upstream.blocked_phase.store(2, Ordering::SeqCst);
+        let call = tokio::spawn(
+            router.clone().oneshot(
+                Request::post("/gateway/v1/responses")
+                    .header(header::AUTHORIZATION, "Bearer gateway-key")
+                    .body(axum::body::Body::from(
+                        r#"{"model":"fixture","input":"fixture","store":false}"#,
+                    ))
+                    .unwrap(),
+            ),
+        );
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            upstream.entered.notified(),
+        )
+        .await
+        .unwrap();
+
+        let scrape = router
+            .oneshot(
+                Request::get("/gateway/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(scrape.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        for sample in [
+            r#"powercontext_gateway_attempt_tokens_total{direction="input"} 80"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="cache_write"} 0"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="input",observation="known"} 1"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="known"} 0"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="missing"} 1"#,
+            "powercontext_gateway_call_duration_ms_count 0",
+        ] {
+            assert!(text.lines().any(|line| line == sample), "missing {sample}");
+        }
+        call.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_exports_a_parented_trace_with_delivery_and_no_model_content() {
+        use tower::ServiceExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (capture, mut exports) = tokio::sync::mpsc::channel(1);
+        let (capture_logs, mut log_exports) = tokio::sync::mpsc::unbounded_channel();
+        let receiver = tokio::spawn(async move {
+            let app = axum::Router::new()
+                .route(
+                    "/v1/traces",
+                    axum::routing::post(
+                        move |headers: HeaderMap, Json(payload): Json<serde_json::Value>| {
+                            let capture = capture.clone();
+                            async move {
+                                assert_eq!(headers[header::AUTHORIZATION], "Basic dGVzdA==");
+                                capture.send(payload).await.unwrap();
+                                StatusCode::SERVICE_UNAVAILABLE
+                            }
+                        },
+                    ),
+                )
+                .route(
+                    "/v1/logs",
+                    axum::routing::post(
+                        move |headers: HeaderMap, Json(payload): Json<serde_json::Value>| {
+                            let capture = capture_logs.clone();
+                            async move {
+                                assert_eq!(headers[header::AUTHORIZATION], "Basic dGVzdA==");
+                                capture.send(payload).unwrap();
+                                StatusCode::SERVICE_UNAVAILABLE
+                            }
+                        },
+                    ),
+                );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let exporter = crate::otlp::Exporter::new(
+            &format!("{base}/v1/traces"),
+            [("Authorization".into(), "Basic%20dGVzdA%3D%3D".into())].into(),
+        )
+        .await
+        .unwrap();
+        let logs = crate::otlp::LogExporter::new(
+            &format!("{base}/v1/logs"),
+            [("Authorization".into(), "Basic%20dGVzdA%3D%3D".into())].into(),
+        )
+        .await
+        .unwrap();
+        let (router, server, _) = lifecycle_router_with_options(
+            Arc::new(pc_gateway_evidence::NoopEvidenceSink),
+            Some(exporter.clone()),
+            Some(logs.clone()),
+            None,
+        )
+        .await;
+        let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let parent_id = "00f067aa0ba902b7";
+        let request = Request::builder()
+            .method("POST").uri("/gateway/v1/responses")
+            .header(header::AUTHORIZATION, "Bearer gateway-key")
+            .header("traceparent", format!("00-{trace_id}-{parent_id}-01"))
+            .header("tracestate", "vendor=private-tracestate")
+            .header("baggage", "vendor=private-baggage")
+            .body(axum::body::Body::from(
+                r#"{"model":"private-model","input":[{"role":"user","content":"private-prompt"},{"type":"function_call_output","call_id":"private-tool-id","output":"private-output"},{"role":"developer","content":"private-developer"}],"store":false}"#,
+            )).unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        tokio::join!(exporter.shutdown(), logs.shutdown());
+        let mut evidence = Vec::<serde_json::Value>::new();
+        while let Ok(payload) = log_exports.try_recv() {
+            let resource = &payload["resourceLogs"][0];
+            assert!(resource["resource"]["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|attribute| {
+                    attribute["key"] == "service.name"
+                        && attribute["value"]["stringValue"] == "powercontext-gateway"
+                }));
+            let scope = &resource["scopeLogs"][0];
+            assert_eq!(scope["scope"]["name"], "pc-gateway-evidence");
+            for record in scope["logRecords"].as_array().unwrap() {
+                let body = record["body"]["stringValue"].as_str().unwrap();
+                assert!(!body.contains("private-"));
+                assert!(!body.contains("gateway-key"));
+                assert!(!body.contains("SYNTHETIC_SENSITIVE"));
+                let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert_eq!(body["trace_id"], trace_id);
+                assert_eq!(body["schema"], "powercontext.gateway-evidence.v1");
+                assert!(body["loss"].is_object());
+                if matches!(body["unit"].as_str(), Some("attempt" | "call")) {
+                    assert_eq!(body["evidence"]["route"], "responses");
+                }
+                evidence.push(body);
+            }
+        }
+        for unit in ["call", "attempt", "delivery"] {
+            assert!(evidence.iter().any(|body| body["unit"] == unit));
+        }
+        assert!(evidence
+            .iter()
+            .all(|body| body["evidence"]["call_id"] == evidence[0]["evidence"]["call_id"]));
+        let payload = tokio::time::timeout(std::time::Duration::from_secs(3), exports.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let resource_spans = payload["resourceSpans"].as_array().unwrap();
+        assert_eq!(resource_spans.len(), 1);
+        let attributes = resource_spans[0]["resource"]["attributes"]
+            .as_array()
+            .unwrap();
+        assert!(attributes.iter().any(|attribute| {
+            attribute["key"] == "service.name"
+                && attribute["value"]["stringValue"] == "powercontext-gateway"
+        }));
+        let spans = resource_spans[0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .unwrap();
+        let names: Vec<_> = spans
+            .iter()
+            .map(|span| span["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "gateway.model_call",
+                "classify",
+                "recall.prepare_result",
+                "enrich",
+                "check.before_send",
+                "check.before_send.result",
+                "upstream.handoff",
+                "upstream.send",
+                "upstream.result",
+                "check.before_release",
+                "delivery"
+            ]
+        );
+        assert!(spans[0]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|attribute| {
+                attribute["key"] == "call_id"
+                    && attribute["value"]["stringValue"] == evidence[0]["evidence"]["call_id"]
+            }));
+        let attributes = spans[0]["attributes"].as_array().unwrap();
+        for (key, value) in [
+            ("session_fingerprint", "unbound"),
+            ("before_send_result", "allow"),
+            ("context_handoff", "without_context"),
+            ("model_send_outcome", "response_received"),
+        ] {
+            assert!(
+                attributes.iter().any(|attribute| {
+                    attribute["key"] == key && attribute["value"]["stringValue"] == value
+                }),
+                "missing {key} = {value}"
+            );
+        }
+        assert_eq!(spans[0]["parentSpanId"], parent_id);
+        assert!(spans.iter().all(|span| span["traceId"] == trace_id));
+        assert!(spans[1..]
+            .iter()
+            .all(|span| span["parentSpanId"] == spans[0]["spanId"]));
+        let text = payload.to_string();
+        assert!(!text.contains("private-"));
+        assert!(!text.contains("gateway-key"));
+        assert!(!text.contains("SYNTHETIC_SENSITIVE"));
+        assert!(text.contains("tool_continuation"));
+        assert!(text.contains("body_completed"));
+        let scrape = router
+            .oneshot(
+                Request::builder()
+                    .uri("/gateway/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(scrape.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let scrape = std::str::from_utf8(&body).unwrap();
+        assert!(scrape.contains(&format!(" # {{trace_id=\"{trace_id}\"}}")));
+        for sample in [
+            r#"powercontext_gateway_otlp_enabled{signal="logs"} 1"#,
+            r#"powercontext_gateway_otlp_queued_events{signal="logs"} 0"#,
+            &format!(
+                r#"powercontext_gateway_otlp_exported_events_total{{signal="traces",result="failed"}} {}"#,
+                spans.len()
+            ),
+            r#"powercontext_gateway_main_call_duration_ms_count{route="responses"} 1"#,
+            &format!(
+                r#"powercontext_gateway_otlp_exported_events_total{{signal="logs",result="failed"}} {}"#,
+                evidence.len()
+            ),
+        ] {
+            assert!(
+                scrape.lines().any(|line| line == sample),
+                "missing {sample}"
+            );
+        }
+        receiver.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_model_call_succeeds_when_otlp_collector_is_unreachable() {
+        use tower::ServiceExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1/traces", listener.local_addr().unwrap());
+        drop(listener);
+        let exporter = crate::otlp::Exporter::new(&endpoint, Default::default())
+            .await
+            .unwrap();
+        let (router, server, _) = lifecycle_router_with_telemetry(
+            Arc::new(pc_gateway_evidence::NoopEvidenceSink),
+            Some(exporter.clone()),
+        )
+        .await;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/gateway/v1/responses")
+            .header(header::AUTHORIZATION, "Bearer gateway-key")
+            .body(axum::body::Body::from(
+                r#"{"model":"private-model","input":"private-prompt","store":false}"#,
+            ))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("SYNTHETIC_SENSITIVE_RESPONSE"));
+        exporter.shutdown().await;
+        server.abort();
     }
 
     #[tokio::test]

@@ -19,7 +19,13 @@ You choose what to keep. Memory stores decisions and constraints that should las
 
 Search results include references so you can check the source. Preparing a handoff creates a temporary record; ask to commit it when you want a durable checkpoint that a later session can retrieve as the latest handoff.
 
-## Get started
+## Get started from the Desktop marketplace
+
+Install and enable **PowerContext** in MiniMax Desktop's plugin marketplace. Start PowerContext Server, then add a personal MCP connection if the Server requires authentication or uses a different address. The illustrated guide shows the URL, **Advanced options → Headers**, and **Test connection** controls: [English](https://powercontext.oceanbase.io/en/docs/integrations/minimax/#use-the-plugin-marketplace) · [中文](https://powercontext.oceanbase.io/zh/docs/integrations/minimax/#使用插件市场).
+
+Keep the marketplace plugin enabled for its Skill. Configure your Server's Bearer token in the personal connection; do not edit the marketplace package cache. The CLI instructions below manage a separate local plugin installation and are not required for the Desktop marketplace route.
+
+## Get started with a local plugin
 
 You need MiniMax Code, Python 3.11+, and `uv`. Use the server and plugin from the same repository revision.
 
@@ -52,7 +58,7 @@ uv run powercontext doctor minimax --json
 
 For custom/profile installations, pass `--minimax-data-dir /path/to/data`; for a launcher outside PATH, pass `--minimax-command /path/to/mcode`. The data root is selected from that flag, `MINIMAX_DATA_DIR`, `MAVIS_DATA_DIR`, the saved target, or the selected CLI’s native marketplace directory. With no CLI or selected profile, the fallback is `~/.minimax`. Existing private MCP configuration and user files are preserved; conflicting manual or modified installations require migration before replacement.
 
-Files copied, native discovery, and CLI Server access are separate checks. Missing `mcode` leaves native verification incomplete and the overall command nonzero. The supported CLI qualification is recorded in the [MiniMax guide](https://powercontext.oceanbase.io/en/docs/integrations/minimax/); desktop discovery requires separate qualification.
+Files copied, native discovery, and CLI Server access are separate checks. Missing `mcode` leaves native verification incomplete and the overall command nonzero. The [MiniMax guide](https://powercontext.oceanbase.io/en/docs/integrations/minimax/) records CLI qualification separately from the Desktop marketplace checks; these local-install checks do not determine whether a Desktop marketplace connection works.
 
 Refresh Local plugins with `Ctrl+R` in `/plugins`, or restart MiniMax using the selected data directory. Setup preserves existing disablement. To check that MiniMax Code has discovered the enabled package, run:
 
@@ -64,7 +70,7 @@ The listing should show `powercontext` enabled with one Skill and one MCP server
 
 MiniMax Code uses its own account or model provider. Saving and reading explicit memories and handing off current work do not require a separate PowerContext generation model. Vector search and model-generated content use the model services configured on PowerContext Server.
 
-## Connect to a protected server
+## Connect a local plugin to a protected server
 
 The distributed package defaults to a local server without authentication. For a protected deployment, supply `POWERCONTEXT_MINIMAX_AUTHORIZATION` through the process environment or a private environment file. Keep the file outside version control and restrict access to it. For example, `/path/to/private.env` can contain:
 

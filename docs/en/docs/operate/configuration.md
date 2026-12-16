@@ -21,6 +21,15 @@ secret-bearing deployment artifact.
 group or other permissions. The service records its identity and refuses to launch if the file is replaced or its
 ownership, permissions, or contents change; run `service install` again after an intentional update.
 
+## Deployment system prompts
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON object mapping binding IDs to a positive integer `version` and a `keys` object containing replacement default guidance keyed by supported Prompt operations |
+
+See [Configure deployment-owned system prompts](../workflows/manage-prompts.md#deployment-system-prompts) for
+a JSON example and the Scope binding workflow.
+
 ## Atomic Memory
 
 See [Use Atomic Memory](../workflows/atomic-memory.md) for creation, search, lifecycle and restoration examples,
@@ -215,6 +224,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` owns one Lease; `dedicated` owns one Lease per registered Family |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | inferred from models | JSON Family list; API-only instances can declare capabilities without model credentials |
+| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | Linux only. When enabled, an eligible built-in Worker process handles up to 8 assignments for the same binding, family and leadership fence. Other platforms still start a fresh process per assignment. Worker concurrency limits are unchanged. Server tracing supports reuse and captures fresh trace context for each assignment. |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS` | `1` | Independent Memory Worker quota |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_MAX_WORKERS` | `1` | Independent Experience Worker quota |
 | `POWERCONTEXT_SERVER_RUNTIME_SKILL_MAX_WORKERS` | `1` | Skill Worker quota for Dream derivation |
@@ -242,6 +252,12 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAMING` | `disabled` | When `auto`, only generation models whose provider prefix is `anthropic`, `openai`, `openai-chat`, or `openai-responses` use a streamed request aggregated locally into one complete response. Other prefixes stay on non-streaming requests. `disabled` keeps every model on non-streaming requests |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAM_IDLE_TIMEOUT_SECONDS` | `60` | Maximum idle seconds while aggregating a streamed request: while the stream opens and waits for its first model event, and between model events (text, thinking, or tool-call parts). Provider heartbeat frames do not reset this timer; a longer gap fails as a timeout |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_CONTEXT_WINDOW_TOKENS` | `125000` | Total generation-model context window used to budget Topic processing |
+| `POWERCONTEXT_SERVER_INFERENCE_GENERATION_REQUEST_BUDGET` | `{}` | JSON object for the deployment generation budget: `context_semantics` (`joint_window` or `separate_limits`), `input_tokens_limit`, `output_tokens_limit`, `output_reserve_tokens`, `safety_margin_ratio`, `safety_margin_tokens`, `estimator_id`, and `estimator_version`. Unset derives a 125000-token window, a 4096-token output reserve, and a 5% safety margin; the context window is declared by `GENERATION_MODEL_CONTEXT_WINDOW_TOKENS` |
+| `POWERCONTEXT_SERVER_INFERENCE_GENERATION_OPERATION_BUDGETS` | `{}` | JSON object of per-operation generation allowances; keys must be registered operations (`atomic_memory.extract`, `atomic_memory.reconcile`, `experience.incubate`, `experience.generate`, `handoff.generate`, `memory.rerank`, `memory.write-gate`, `profile.generate`, `prompt_demonstrations`, `skill.generate`, `topic_memory.<stage>`). Each entry accepts `input_tokens_limit`, `output_tokens_limit`, `max_requests`, and `timeout_seconds`; values can only narrow the deployment ceiling, and widening fails at startup |
+| `POWERCONTEXT_SERVER_INFERENCE_DECISION_CONTEXT_WINDOW_TOKENS` | unset | Context window (positive integer) of a separate decision endpoint. Must be declared together with `DECISION_REQUEST_BUDGET` and requires `DECISION_MODEL` |
+| `POWERCONTEXT_SERVER_INFERENCE_DECISION_REQUEST_BUDGET` | unset | Capacity JSON object for a separate decision endpoint, same fields as `GENERATION_REQUEST_BUDGET`; when set, `memory.write-gate` admits against that capacity |
+| `POWERCONTEXT_SERVER_INFERENCE_RERANK_CONTEXT_WINDOW_TOKENS` | unset | Context window (positive integer) of a separate rerank endpoint. Must be declared together with `RERANK_REQUEST_BUDGET` and requires `RERANK_MODEL` |
+| `POWERCONTEXT_SERVER_INFERENCE_RERANK_REQUEST_BUDGET` | unset | Capacity JSON object for a separate rerank endpoint; when set, `memory.rerank`'s demonstration generation admits against that capacity |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` | unset | Base URL of a gateway on the same host; extracts Atomic Memory for a single gateway turn over its cached prefix and falls back to normal extraction. Requires `GENERATION_MODEL`. See [Memory extraction over the cached prefix](deploy-server.md#memory-extraction-over-the-cached-prefix) |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` | `0.1` | Price of a cached input token relative to an uncached one for the agent's target, greater than 0 and at most 1; the prefix is reused only when it is estimated to cost less than normal extraction |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` | `{}` | JSON object of static headers for the gateway, such as its `Authorization` key; values are secrets |
@@ -255,6 +271,9 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` | `unit` | Vector normalization: `unit` or `none` |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | Timeout in seconds for one embedding request |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | Maximum texts sent in one embedding request |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | unset | Estimated token ceiling for one text; exceeding it rejects before any request is sent |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | unset | Estimated token ceiling for one embedding request batch; adapters slice contiguous inputs to fit and reject any single text that exceeds it before sending |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | Estimator identity used for embedding budgets; unknown identities fail at startup |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL` | generation model | Optional dedicated Pydantic AI model for LLM reranking |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_BASE_URL` | inherited/provider default | Custom LLM reranker provider base URL |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_HEADERS` | `{}` | JSON object of static LLM reranker client headers; values are secrets |
@@ -434,6 +453,8 @@ current health verdict. `--json` returns the Server payload unchanged.
   `last_success_at` records a successful nonempty flush or acknowledged worker invocation. `last_failure` records a safe
   `code`, `stage`, and `occurred_at`, such as `model_timeout` at `inference` or `worker_crash` at `worker`.
   Generic failures retain the observing boundary (`flush` or `worker`) without assuming a model failure.
+  Worker authorization failures and Worker results without a durable acknowledgement also report `worker`;
+  `code` names the category, such as `access_denied` or `missing_durable_acknowledgement`.
 
 Success and failure records are independent: Scope B succeeding does not clear Scope A's failure or prove its recovery.
 A historical failure also does not mean an incident is still unresolved. Observations reset on Runtime restart and do

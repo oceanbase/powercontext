@@ -121,9 +121,10 @@ def test_blocked_outward_response_holds_server_capacity_until_sent() -> None:
         first = asyncio.create_task(_invoke(app, response_send=blocked_send, path="/health/live", method="GET"))
         try:
             await asyncio.wait_for(sending.wait(), timeout=2)
-            for _ in range(4):
-                overloaded, reads = await _invoke(app, [b"must not be read"], path="/health/live", method="GET")
+            for path in ("/health/live", "/health/ready"):
+                overloaded, reads = await _invoke(app, [b"must not be read"], path=path, method="GET")
                 assert overloaded[0]["status"] == 503
+                assert (b"retry-after", b"1") in overloaded[0]["headers"]
                 assert json.loads(overloaded[1]["body"])["error"]["code"] == "server_overloaded"
                 assert reads == 0
         finally:
@@ -353,8 +354,14 @@ def test_authenticated_oversized_body_is_rejected_before_downstream() -> None:
 
 
 @pytest.mark.parametrize("access", ["enforced", "disabled"])
+@pytest.mark.parametrize(
+    "path", ["/sentinel/", "/v1/context/check", "/v1/context/prepare", "/v1/sources/content/batch"]
+)
+@pytest.mark.parametrize("declared_length", [True, False])
 def test_partial_upload_disconnect_ends_the_request_without_a_response(
     access: Literal["enforced", "disabled"],
+    path: str,
+    declared_length: bool,
 ) -> None:
     settings = ServerSettings(
         http=HttpConfig(max_concurrent_requests=1),
@@ -365,7 +372,9 @@ def test_partial_upload_disconnect_ends_the_request_without_a_response(
         settings = settings.model_copy(update={"auth": BearerAuthConfig(token=SecretStr("server-secret"))})
     app = create_server_app(settings=settings)
     app.mount("/sentinel", Response(status_code=204))
-    headers = [(b"authorization", b"Bearer server-secret"), (b"content-length", b"8")]
+    headers = [(b"authorization", b"Bearer server-secret")]
+    if declared_length:
+        headers.append((b"content-length", b"8"))
     messages = deque[Message]([
         {"type": "http.request", "body": b"123", "more_body": True},
         {"type": "http.disconnect"},
@@ -386,8 +395,8 @@ def test_partial_upload_disconnect_ends_the_request_without_a_response(
                 "http_version": "1.1",
                 "method": "POST",
                 "scheme": "http",
-                "path": "/sentinel/",
-                "raw_path": b"/sentinel/",
+                "path": path,
+                "raw_path": path.encode(),
                 "query_string": b"",
                 "headers": headers,
                 "server": ("localhost", 8000),

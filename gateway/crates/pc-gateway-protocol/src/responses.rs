@@ -21,28 +21,44 @@ pub fn buffered_subscription_response(bytes: &[u8]) -> Option<Vec<u8>> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut framer = crate::SseFramer::default();
     framer.push(bytes);
-    let mut events = framer.take_events();
-    events.extend(framer.finish());
-    let mut terminal = None;
-    let mut items = std::collections::BTreeMap::new();
-    let mut text =
-        std::collections::BTreeMap::<usize, std::collections::BTreeMap<usize, String>>::new();
-    let mut tool_delta_indices = std::collections::BTreeSet::new();
-    for event in events {
-        if event.data == "[DONE]" {
-            continue;
+    let mut projection = ResponsesProjection::default();
+    for event in framer.take_events() {
+        if event.data != "[DONE]" {
+            projection.accept(crate::json::unambiguous_value(&event.data)?)?;
         }
-        let value = crate::json::unambiguous_value(&event.data)?;
+    }
+    serde_json::to_vec(&projection.terminal?).ok()
+}
+
+/// Accumulate the replayable output, never the event history. A complete terminal
+/// output wins over item and text events, which are fallbacks for sparse providers.
+#[derive(Default)]
+pub(crate) struct ResponsesProjection {
+    pub terminal: Option<Value>,
+    items: std::collections::BTreeMap<usize, Value>,
+    text: std::collections::BTreeMap<usize, std::collections::BTreeMap<usize, String>>,
+    tool_delta_indices: std::collections::BTreeSet<usize>,
+}
+
+impl ResponsesProjection {
+    pub fn accept(&mut self, mut value: Value) -> Option<()> {
+        let Self {
+            terminal,
+            items,
+            text,
+            tool_delta_indices,
+        } = self;
         if terminal.is_some() {
             return None;
         }
         match value["type"].as_str() {
             Some("response.output_item.done") => {
-                let item = value.get("item").filter(|v| v.is_object())?.clone();
+                let item = value.get_mut("item").filter(|v| v.is_object())?.take();
                 let index = match value.get("output_index") {
                     Some(index) => usize::try_from(index.as_u64()?).ok()?,
                     None => items.len(),
                 };
+                text.remove(&index);
                 if index > 4096 || items.insert(index, item).is_some() {
                     return None;
                 }
@@ -69,21 +85,33 @@ pub fn buffered_subscription_response(bytes: &[u8]) -> Option<Vec<u8>> {
                 "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta",
             ) => {
                 let index = usize::try_from(value.get("output_index")?.as_u64()?).ok()?;
+                if index > 4096 {
+                    return None;
+                }
                 tool_delta_indices.insert(index);
             }
             Some("response.completed" | "response.incomplete" | "response.failed") => {
-                let mut response = value.get("response")?.clone();
-                if terminal.is_some() || !response.is_object() || !response["output"].is_array() {
-                    return None;
-                }
+                let mut response = value.get_mut("response")?.take();
                 if response["output"].as_array()?.is_empty() {
-                    for (index, parts) in &text {
-                        if !items.contains_key(index) {
-                            let content: Vec<Value> = parts.iter().enumerate().map(|(expected, (part,text))| {
-                                (expected == *part).then(|| json!({"type":"output_text","text":text,"annotations":[]}))
-                            }).collect::<Option<_>>()?;
-                            items.insert(*index,json!({"id":format!("msg_{index}"),"type":"message","role":"assistant",
-                                "status":"completed","content":content}));
+                    for (index, parts) in std::mem::take(text) {
+                        if let std::collections::btree_map::Entry::Vacant(slot) = items.entry(index)
+                        {
+                            let mut content = Vec::with_capacity(parts.len());
+                            for (part, text) in parts {
+                                if content.len() != part {
+                                    return None;
+                                }
+                                let mut entry = json!({"type":"output_text","annotations":[]});
+                                entry["text"] = Value::String(text);
+                                content.push(entry);
+                            }
+                            let message = slot.insert(json!({
+                                "id":format!("msg_{index}"),
+                                "type":"message",
+                                "role":"assistant",
+                                "status":"completed"
+                            }));
+                            message["content"] = Value::Array(content);
                         }
                     }
                     // Argument deltas require their final item, not merely an empty terminal.
@@ -97,18 +125,20 @@ pub fn buffered_subscription_response(bytes: &[u8]) -> Option<Vec<u8>> {
                     }) {
                         return None;
                     }
-                    let output: Vec<Value> = std::mem::take(&mut items)
+                    let output: Vec<Value> = std::mem::take(items)
                         .into_iter()
                         .enumerate()
                         .map(|(expected, (index, item))| (expected == index).then_some(item))
                         .collect::<Option<_>>()?;
-                    response["output"] = json!(output);
+                    response["output"] = Value::Array(output);
                 }
-                terminal = Some(serde_json::to_vec(&response).ok()?);
+                text.clear();
+                items.clear();
+                *terminal = Some(response);
             }
             Some("error") => return None,
             _ => {}
         }
+        Some(())
     }
-    terminal
 }
