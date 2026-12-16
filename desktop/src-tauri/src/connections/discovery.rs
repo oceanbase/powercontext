@@ -95,7 +95,11 @@ fn capability_restriction(
     capabilities: Result<&Capabilities, SafeError>,
 ) -> Option<(CompatibilityStatus, CompatibilityReason)> {
     let available = match operation {
-        "get_artifact_revision" | "list_atomic_memories" => capabilities.map(|value| {
+        "get_artifact_revision"
+        | "list_atomic_memories"
+        | "replace_artifact"
+        | "get_atomic_memory_state"
+        | "change_atomic_memory_lifecycle" => capabilities.map(|value| {
             value
                 .artifact_families
                 .iter()

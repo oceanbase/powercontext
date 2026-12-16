@@ -21,6 +21,14 @@ export const operations = {
     "method": "POST",
     "path": "/v1/atomic-memory/list"
   },
+  "change_atomic_memory_lifecycle": {
+    "method": "POST",
+    "path": "/v1/atomic-memory/lifecycle"
+  },
+  "get_atomic_memory_state": {
+    "method": "GET",
+    "path": "/v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/state"
+  },
   "get_liveness": {
     "method": "GET",
     "path": "/health/live"
@@ -60,6 +68,10 @@ export const operations = {
   "get_stats": {
     "method": "POST",
     "path": "/v1/stats"
+  },
+  "replace_artifact": {
+    "method": "PUT",
+    "path": "/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}"
   },
   "get_artifact_revision": {
     "method": "GET",
