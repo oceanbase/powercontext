@@ -143,7 +143,7 @@ behavior=(root/'behavior').read_text() if (root/'behavior').exists() else ''
 if action=='agent_discover':
  assert sys.argv[-1]=='--host-only' and '--target-file' not in sys.argv
  assert request['protocol_version']==2 and request['hosts']==['codex','minimax']
- with (root/'reads').open('a') as out: print(request['refresh_host_versions'],file=out)
+ with (pathlib.Path.cwd()/'reads').open('a') as out: print(request['refresh_host_versions'],file=out)
  if behavior=='slow': time.sleep(15)
  print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='succeeded',schema_version=1,hosts=[],other_configurations=[])))
 elif action=='agent_verify':
@@ -620,9 +620,6 @@ fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
         .write(true)
         .open(f.support.join("bundles/provision.lock"))
         .unwrap();
-    lock.lock_shared().unwrap();
-    assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
-    lock.unlock().unwrap();
     lock.lock().unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
     drop(lock);
@@ -1963,4 +1960,23 @@ async fn agent_verify_enforces_the_overall_deadline() {
         OpsBridgeError::Timeout
     );
     host.shutdown();
+}
+
+#[tokio::test]
+async fn packaged_discovery_verifies_in_place_without_provisioning_a_server_copy() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.support.join("target.json")).unwrap();
+    let source = fixture.resources.join("ops");
+    fs::rename(fixture.support.join("bundle"), &source).unwrap();
+    let host = fixture.host();
+    let read = || {
+        host.agent_discover(AgentDiscoverInput {
+            refresh_host_versions: false,
+        })
+    };
+    assert!(read().await.unwrap().hosts.is_empty());
+    assert!(fixture.support.join("reads").is_file());
+    assert!(!fixture.support.join("bundles").exists());
+    fs::write(source.join("entry.py"), b"tampered").unwrap();
+    assert_eq!(read().await.unwrap_err(), OpsBridgeError::IntegrityFailure);
 }

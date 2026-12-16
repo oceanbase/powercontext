@@ -20,7 +20,7 @@ import minimax from "../../../../docs/assets/minimax-code.png";
 import claude from "../../../../docs/assets/claude-code.png";
 import openclaw from "../../../../docs/assets/openclaw.png";
 import opencode from "../../../../docs/assets/opencode.png";
-import kimi from "../../../../docs/assets/kimi.png";
+import kimi from "../../../../website/public/icons/platforms/kimi.svg";
 import deepseek from "../../../../docs/assets/deepseek.png";
 import hermes from "../../../../docs/assets/hermes.png";
 import pi from "../../../../docs/assets/pi.png";
@@ -127,7 +127,7 @@ export function promptEndpoint(raw?: string | null) {
     !raw ||
     raw.length > 2048 ||
     !/^https?:\/\/[^/]+/i.test(raw) ||
-    /[\s\\@?#%]|(?:^|\/)\.{1,2}(?:\/|$)/.test(raw)
+    /[^!-~]|[\\@?#%]|(?:^|\/)\.{1,2}(?:\/|$)/.test(raw)
   )
     return;
   try {
@@ -156,9 +156,12 @@ export function setupPrompt(
       : host.name;
   return [
     zh
-      ? `请帮我将${target}接入 PowerContext。先只读检查，不要写入。`
+      ? `请帮我将 ${target} 接入 PowerContext。先只读检查，不要写入。`
       : `Help me connect ${target} to PowerContext. Inspect read-only first. Make no changes yet.`,
     host[language],
+    zh
+      ? "区分仅使用 MCP 的记忆接入和插件接入，先确认需要哪一种。不要重复注册或更改模型路由。"
+      : "Distinguish MCP-only memory access from plugin setup. Confirm which is needed. Avoid duplicate registrations and keep model routing unchanged.",
     endpoint &&
       (zh
         ? `请核对目标服务地址 ${endpoint}`

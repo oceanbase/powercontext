@@ -45,6 +45,7 @@ export interface AgentCardState {
   serviceName?: string;
   serviceStopped?: boolean;
   detail?: ReactNode;
+  usage?: string;
 }
 
 export interface AgentConnectionsProps {
@@ -248,7 +249,12 @@ export function AgentConnections({
                   <Icon size={18} className="shrink-0" aria-hidden="true" />
                   <span>
                     <span className="sr-only">{host.name} </span>
-                    {t[state]}
+                    {card?.usage &&
+                    (state === "enabled" ||
+                      state === "mcp" ||
+                      state === "configured")
+                      ? card.usage
+                      : t[state]}
                   </span>
                 </div>
                 <p>{cardHint(state, host.name, language)}</p>

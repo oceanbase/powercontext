@@ -15,6 +15,12 @@
  */
 
 import { AgentHealthDialog } from "./AgentHealthDialog";
+import { Button } from "@/components/ui/button";
+import {
+  useAgentUsage,
+  type AgentUsageRecord,
+  type VerifiedUsageSource,
+} from "./useAgentUsage";
 import type { AgentHostStatus, DesktopState } from "../generated/ipc";
 import { AgentConnections, type AgentCardState } from "./AgentConnections";
 import { agentCatalog } from "./agent-catalog";
@@ -26,6 +32,8 @@ type Props = {
   state: DesktopState | null;
   discovery?: AgentDiscovery;
   stoppedEndpoint?: string;
+  // Omitted until a reviewed authenticated capability can supply this source.
+  usageSource?: VerifiedUsageSource;
 };
 
 const sources = {
@@ -91,8 +99,30 @@ export function DiscoveredAgents(props: Props) {
   const { language, state, discovery } = props;
   const zh = language === "zh";
   const reply = discovery?.reply;
+  const usage = useAgentUsage(state, props.usageSource);
+  function describe(record: AgentUsageRecord) {
+    if (!record.latest) return zh ? "尚未确认使用" : "Usage unconfirmed";
+    const action =
+      record.latest.operation === "saved"
+        ? zh
+          ? "已保存记忆"
+          : "Saved a memory"
+        : zh
+          ? "已找到记忆"
+          : "Found a memory";
+    return `${action} · ${new Date(record.latest.occurredAt).toLocaleString(language)}`;
+  }
+  const unmatched = new Set(usage.records);
   const cards = Object.fromEntries(
-    (reply?.hosts ?? []).map((host) => [host.hostId, cardFor(host, props)]),
+    (reply?.hosts ?? []).map((host) => {
+      const card = cardFor(host, props);
+      const record = usage.match(host);
+      if (record) {
+        unmatched.delete(record);
+        if (record.latest) card.usage = describe(record);
+      }
+      return [host.hostId, card];
+    }),
   );
   const unsupported =
     reply?.hosts.length === 2 &&
@@ -117,8 +147,50 @@ export function DiscoveredAgents(props: Props) {
             ? "unsupported"
             : discovery?.status
         }
-        onRefresh={discovery?.refresh}
+        onRefresh={
+          discovery
+            ? () => {
+                discovery.refresh();
+                usage.refresh();
+              }
+            : undefined
+        }
       />
+      {usage.status === "loading" && (
+        <p role="status">{zh ? "正在读取使用记录" : "Loading usage records"}</p>
+      )}
+      {usage.status === "failed" && (
+        <p role="status">
+          {zh
+            ? "无法更新使用记录，已有记录可能过期。"
+            : "Could not refresh usage. Previous records may be stale."}
+        </p>
+      )}
+      {unmatched.size > 0 && (
+        <section className="mt-4">
+          <h3>
+            {zh ? "此服务上的其他连接" : "Other connections on this service"}
+          </h3>
+          <ul>
+            {Array.from(unmatched, (record) => (
+              <li key={record.installationId}>
+                {record.label} ·{" "}
+                {
+                  state?.profiles.find(
+                    (p) => p.id === state.active?.connectionId,
+                  )?.name
+                }{" "}
+                · {describe(record)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {usage.more && (
+        <Button variant="outline" onClick={usage.more}>
+          {zh ? "更多使用记录" : "More usage records"}
+        </Button>
+      )}
       {!!reply?.otherConfigurations.length && (
         <section className="mt-4">
           <h3>{zh ? "其他配置" : "Other configurations"}</h3>
