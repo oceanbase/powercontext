@@ -199,9 +199,9 @@ class SourceSharingService:
     def __init__(self, database: AsyncDatabase, sources: SourceRepository) -> None:
         self._database = database
         self._sources = sources
-        # Queue subscription changes separately from captures. Both can
-        # otherwise tie up connections waiting for the same group's head.
-        self._revision_slots = _source_writer_slots(database.engine)
+        # Revisions and deliveries compete for the same journal heads. Queue
+        # them together so new deliveries do not bypass waiting revisions.
+        self._subscription_slots = _source_writer_slots(database.engine)
         self._after: tuple[str, str] | None = None
 
     async def _original(
@@ -420,7 +420,7 @@ class SourceSharingService:
     ) -> tuple[dict[str, Any], bool]:
         if source == target:
             raise SourceSharingError(422, "self_delivery")
-        async with self._revision_slots, self._database.transaction() as connection:
+        async with self._subscription_slots, self._database.transaction() as connection:
             high = (await _heads(connection, source, target))[source]
             current = (
                 (
@@ -578,7 +578,7 @@ class SourceSharingService:
                 )
 
     async def _drain_pair(self, source: str, target: str, audiences: _AudienceCache, *, probe: bool) -> int:
-        async with self._database.transaction() as connection:
+        async with self._subscription_slots, self._database.transaction() as connection:
             heads = await _heads(connection, source, target)
             sub = await _first_pending(connection, source, target, heads[source])
             if sub is None:
