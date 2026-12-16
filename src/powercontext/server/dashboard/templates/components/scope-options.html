@@ -18,10 +18,13 @@ limitations under the License.
 <input type="hidden" id="scope" name="scope" value="{{ scope_descriptor.scope_id if scope_descriptor else '' }}">
 <button type="button" data-scope-trigger hidden aria-haspopup="dialog" aria-controls="scope-switcher"
         aria-describedby="scope-switch-hint" aria-keyshortcuts="Control+k Meta+k" title="{{ t.scope_switcher }}">
+  <span class="visually-hidden">{{ t.scope_switcher }}</span>
   <span class="scope-kind" hidden></span>
   <strong>{{ scope_descriptor.title if scope_descriptor else t.scope_enter if global_page else t.scope_none }}</strong>
+  <small class="scope-read" hidden>{{ t.scope_read_only }}</small>
   <kbd>Ctrl K</kbd>
 </button>
+{% if scope_descriptor %}<button type="button" class="scope-star" hidden data-pin="{{ scope_descriptor.scope_id }}" aria-label="{{ t.scope_pin }}"></button>{% endif %}
 <p class="small mt-2" data-scope-switch-error role="status" hidden></p>
 <span id="scope-switch-hint" class="visually-hidden">{{ t.scope_switch_hint }}</span>
 <script>

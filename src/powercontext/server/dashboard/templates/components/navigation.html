@@ -55,10 +55,10 @@ limitations under the License.
     {% if not record_only %}
     <section class="scope-hub" hidden aria-label="{{ t.scope_pinned }}">
       <div class="hub-title">
-        <button type="button" data-fold-pins>{{ t.scope_pinned }} <span></span></button>
+        <button type="button" data-fold-pins aria-controls="pinned-scopes">{{ t.scope_pinned }} <span></span></button>
+        <button type="button" data-all-pins hidden aria-label="{{ t.scope_all_pins }}" title="{{ t.scope_all_pins }}">•••</button>
       </div>
-      <div data-scope-pins></div>
-      <button type="button" data-all-pins hidden>{{ t.scope_all_pins }} <span aria-hidden="true">›</span></button>
+      <div id="pinned-scopes" data-scope-pins></div>
     </section>
     {% endif %}
     </div>

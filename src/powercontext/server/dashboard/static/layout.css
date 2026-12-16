@@ -25,7 +25,6 @@ limitations under the License.
 .page-body { margin-top: 2rem; margin-bottom: 3rem; }
 .page-title-lg, .reading-heading h1 { font-size: 1.75rem; line-height: 1.35; letter-spacing: -.025em; }
 .page-header p { max-width: 48rem; }
-.navbar-vertical .navbar-nav .nav-item-root > .nav-link { padding-left: 1rem; font-size: .9375rem; font-weight: 600; }
 .reading-sheet, .document-view { max-width: 58rem; margin-inline: auto; }
 .document-heading { margin-bottom: 2rem; }
 .document-heading h1 { font-size: 1.75rem; line-height: 1.4; }

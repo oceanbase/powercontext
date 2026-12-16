@@ -176,6 +176,26 @@ def test_pins_and_inline_branches_preserve_the_selected_scope_and_feature(dashbo
     page.wait_for_url(re.compile(r"/dashboard/handoff\?.*scope=" + start))
 
 
+def test_search_appends_results_without_replacing_earlier_choices(dashboard: TestClient, scope_page):
+    page = scope_page
+    ids = {create_scope(dashboard, f"Appendable {index}")["scope_id"] for index in range(10)}
+    page.goto("http://testserver/dashboard/home?scope=&lang=en")
+    page.locator("[data-scope-trigger]").click()
+    page.locator("#scope-find").fill("Appendable")
+    hits = page.locator("[data-scope-hits]")
+    choices = hits.locator("[data-choose]")
+    choices.first.wait_for()
+    first = choices.first.get_attribute("data-choose")
+    hits.evaluate("element => element.scrollTop = element.scrollHeight")
+    choices.nth(len(ids) - 1).wait_for()
+    loaded = choices.evaluate_all("nodes => nodes.map(node => node.dataset.choose)")
+    assert loaded[0] == first
+    assert len(loaded) == len(ids)
+    assert set(loaded) == ids
+    choices.last.click()
+    page.wait_for_url(f"**scope={loaded[-1]}**")
+
+
 def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: TestClient, scope_page):
     page = scope_page
     chain = []
@@ -191,6 +211,9 @@ def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: Test
     page.locator("[data-scope-trigger]").click()
     for scope_id in chain[:-1]:
         row(scope_id).press("ArrowRight")
+    row(chain[-1]).wait_for()
+    page.keyboard.press("Escape")
+    page.locator("[data-scope-trigger]").click()
     row(chain[-1]).wait_for()
 
     for width in (1100, 390):

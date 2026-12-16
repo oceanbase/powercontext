@@ -28,6 +28,7 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
     entry.lazy = !!item.has_children;
     entry.selected = id === current;
     entry.setAttribute('aria-keyshortcuts', 'P');
+    entry.dataset.title = item.title;
     const line = document.createElement('span');
     line.className = 'scope-line';
     const name = document.createElement('strong');
@@ -41,9 +42,10 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
       name.append(parent);
     }
     const status = [entry.selected && t.scope_current, item.read_only && t.scope_read_only].filter(Boolean);
-    if (status.length) {
+    if (item.read_only) {
       const detail = document.createElement('small');
-      detail.textContent = status.join(' · ');
+      detail.className = 'scope-read';
+      detail.textContent = t.scope_read_only;
       line.append(detail);
     }
     entry.setAttribute('aria-label', [item.title, ...status].join(' · '));
@@ -55,10 +57,10 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
     return entry;
   }
 
-  function more(cursor) {
+  function more(parent, cursor) {
     const entry = document.createElement('wa-tree-item');
     entry.dataset.more = cursor;
-    entry.textContent = t.scope_more;
+    entry.textContent = t.scope_more + ' · ' + (parent.dataset.title || t.scope_independent);
     return entry;
   }
 
@@ -69,7 +71,7 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
 
   function append(parent, page) {
     const rows = page.items.filter(item => !nodes.has(item.scope_id)).map(treeItem);
-    if (page.next_cursor) rows.push(more(page.next_cursor));
+    if (page.next_cursor) rows.push(more(parent, page.next_cursor));
     parent.append(...rows);
     requestAnimationFrame(syncFold);
     return rows[0];
@@ -94,7 +96,7 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
       if (button && focus) (first || parent).focus();
     } catch {
       if (!panel.contains(parent)) return;
-      const retry = button || more('');
+      const retry = button || more(parent, '');
       retry.textContent = t.retry;
       if (!button) {
         parent.append(retry);
@@ -136,7 +138,7 @@ window.mountScopeTree = function (dialog, {current, t, options, choose, pin, rep
       if (parent !== tree) {
         if (parent.lazy) {
           parent.lazy = false;
-          const button = more('');
+          const button = more(parent, '');
           parent.append(button);
           nearby.push([parent, button]);
         }

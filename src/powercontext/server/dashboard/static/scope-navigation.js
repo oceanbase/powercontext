@@ -72,12 +72,13 @@ limitations under the License.
     const hits = find('[data-scope-hits]');
     const panel = find('[data-tree-panel]');
     const order = find('[data-project-order]');
-    const pager = find('[data-scope-pages]');
     const sections = [...dialog.querySelectorAll('[data-section]')];
     const tree = window.mountScopeTree(dialog, {current, t, options, choose, pin, report, star});
     let navigation, timer, section, projects, active, ready;
     let version = 0;
-    let history = [];
+    let advanceFrom;
+    let projectScroll = 0;
+    let projectOrder = order.value;
 
     function report(message) {
       const target = dialog.open ? status : error;
@@ -123,7 +124,7 @@ limitations under the License.
       return node;
     }
 
-    function choice(item, mode) {
+    function choice(item, mode, duplicate = false) {
       const row = document.createElement('div');
       const id = item.scope_id;
       const shortcut = mode === 'sidebar';
@@ -142,7 +143,7 @@ limitations under the License.
       name.textContent = item.title;
       const parent = item.path?.slice(0, -1);
       const detail = parent?.length ? (shortcut ? parent.slice(-2) : parent).join(' / ') : t['scope_' + item.kind];
-      if (detail && mode !== 'project') {
+      if (detail && mode !== 'project' && (!shortcut || duplicate)) {
         const label = document.createElement('small');
         label.textContent = detail;
         if (primary) name.prepend(label);
@@ -175,10 +176,12 @@ limitations under the License.
       hub.hidden = !items.length;
       fold.setAttribute('aria-expanded', String(!pins.hidden));
       fold.querySelector('span').textContent = items.length;
-      more.hidden = pins.hidden || items.length <= 3;
-      pins.replaceChildren(...items.slice(0, 3).map(item => choice(item, 'sidebar')));
+      more.hidden = items.length <= 3;
+      pins.replaceChildren(...items.slice(0, 3).map(item =>
+        choice(item, 'sidebar', items.some(other => other !== item && other.title === item.title))
+      ));
       root.querySelectorAll('[data-pin]').forEach(paintStar);
-      count('pins', items.length);
+      find('[data-section=pins]').hidden = !items.length;
     }
 
     function pin(id) {
@@ -192,7 +195,11 @@ limitations under the License.
       paint();
       if (dialog.open && section === 'pins' && !input.value.trim()) {
         if (!pinned().length) setSection();
-        else showPins(Math.min(history.length, Math.floor((pinned().length - 1) / 7)));
+        else {
+          const offset = hits.scrollTop;
+          showList({items: pinned()}, 'pins');
+          hits.scrollTop = offset;
+        }
       }
     }
 
@@ -208,25 +215,22 @@ limitations under the License.
         const item = catalog.get(current);
         trigger.querySelector('strong').textContent = title(item);
         trigger.title = item.display_title;
+        find('.scope-id [data-current-path]').textContent = item.display_title;
         const kind = trigger.querySelector('.scope-kind');
         kind.hidden = false;
         kind.dataset.kind = item.kind;
-        kind.textContent = t['scope_' + item.kind] + (item.read_only ? ' · ' + t.scope_read_only : '');
+        kind.textContent = t['scope_' + item.kind];
+        trigger.querySelector('.scope-read').hidden = !item.read_only;
         state.recent = [current, ...state.recent.filter(id => id !== current)].slice(0, 6);
       }
       storage.save(false);
       paint();
     }
 
-    function count(key, length, additional = false) {
-      const tab = find('[data-section="' + key + '"]');
-      tab.hidden = !length;
-      tab.querySelector('span').textContent = length + (additional ? '+' : '');
-    }
-
     function highlight(target) {
       active?.parentElement.classList.remove('highlight');
       active = target;
+      advanceFrom = null;
       find('[data-scope-announce]').textContent = active?.title || '';
       active?.parentElement.classList.add('highlight');
       active?.scrollIntoView({block: 'nearest'});
@@ -246,37 +250,63 @@ limitations under the License.
       panel.hidden = !hierarchy;
       hits.hidden = hierarchy;
       hits.replaceChildren();
-      pager.hidden = true;
+      hits.onscroll = null;
       status.hidden = true;
       for (const tab of sections) tab.setAttribute('aria-pressed', String(tab.dataset.section === mode));
     }
 
-    function showPage(page, mode, stack) {
+    function showList(page, mode) {
       display(mode);
-      history = stack;
       const rows = page.items.map(item => choice(item, mode));
       hits.replaceChildren(...rows);
       hits.scrollTop = 0;
       if (!rows.length && direct.hidden) report(t.scope_no_match);
       if (mode === 'search') highlight(rows[0]?.querySelector('[data-choose]'));
-      pager.hidden = !history.length && !page.next_cursor;
-      const start = history.length * 7;
-      pager.querySelector('span').textContent = (start + 1) + '–' + (start + rows.length);
-      const prev = find('[data-scope-prev]');
-      const next = find('[data-scope-next]');
-      prev.disabled = !history.length;
-      next.disabled = !page.next_cursor;
-      prev.onclick = () => loadPage(mode, history.slice(0, -1));
-      next.onclick = () => loadPage(mode, [...history, page.next_cursor]);
+      if (mode === 'pins') return;
+
+      const next = button(t.scope_more, 'scope-load');
+      next.hidden = !page.next_cursor;
+      hits.append(next);
+      if (mode === 'project') {
+        order.value = projectOrder;
+        hits.scrollTop = projectScroll;
+      }
+
+      async function appendPage() {
+        if (!page.next_cursor || next.disabled) return;
+        const request = version;
+        const focused = document.activeElement === next;
+        next.disabled = true;
+        next.textContent = t.loading;
+        const params = listParams(mode);
+        params.set('cursor', page.next_cursor);
+        try {
+          const result = await options(params);
+          if (request !== version || !next.isConnected) return;
+          const extra = result.items.map(item => choice(item, mode));
+          page.items.push(...result.items);
+          page.next_cursor = result.next_cursor;
+          next.before(...extra);
+          next.hidden = !page.next_cursor;
+          next.textContent = t.scope_more;
+          const first = extra[0]?.querySelector('[data-choose]');
+          if (focused && document.activeElement === document.body) first?.focus();
+          if (advanceFrom && active === advanceFrom && document.activeElement === input) highlight(first);
+        } catch {
+          if (request === version) next.textContent = t.retry;
+        } finally {
+          next.disabled = false;
+        }
+      }
+      next.onclick = appendPage;
+      hits.onscroll = () => {
+        if (mode === 'project') projectScroll = hits.scrollTop;
+        if (hits.scrollTop > 0 && hits.scrollHeight - hits.scrollTop - hits.clientHeight < 48) appendPage();
+      };
     }
 
-    function showPins(index) {
-      const items = pinned();
-      const start = index * 7;
-      showPage({items: items.slice(start, start + 7), next_cursor: items.length > start + 7}, 'pins', Array(index));
-    }
-
-    function projectParams() {
+    function listParams(mode) {
+      if (mode === 'search') return new URLSearchParams({query: input.value.trim()});
       const params = new URLSearchParams({group: 'project'});
       if (order.value === 'recent') {
         for (const id of state.recent) params.append('recent', id);
@@ -284,16 +314,20 @@ limitations under the License.
       return params;
     }
 
-    async function loadPage(mode, stack = []) {
-      if (mode === 'pins') { showPins(stack.length); return; }
+    async function loadPage(mode) {
       const request = ++version;
-      const params = mode === 'project' ? projectParams() : new URLSearchParams({query: input.value.trim()});
-      if (stack.length) params.set('cursor', stack.at(-1));
+      const params = listParams(mode);
+      display(mode);
+      report(t.loading);
       try {
         const page = await options(params);
         if (version !== request) return;
-        if (mode === 'project' && !stack.length) projects = page;
-        showPage(page, mode, stack);
+        if (mode === 'project') {
+          projects = page;
+          projectScroll = 0;
+          projectOrder = order.value;
+        }
+        showList(page, mode);
       } catch {
         if (version === request) report(t.scope_list_unavailable);
       }
@@ -305,10 +339,12 @@ limitations under the License.
       input.value = '';
       const available = sections.filter(tab => !tab.hidden).map(tab => tab.dataset.section);
       section = available.includes(key) ? key : available[0];
-      display(section);
-      if (section === 'project') showPage(projects, section, []);
-      else if (section === 'pins') showPins(0);
-      else if (!section && direct.hidden) report(t.scope_no_match);
+      if (section === 'project') showList(projects, section);
+      else if (section === 'pins') showList({items: pinned()}, section);
+      else {
+        display(section);
+        if (!section && direct.hidden) report(t.scope_no_match);
+      }
       input.focus({preventScroll: true});
     }
 
@@ -332,7 +368,7 @@ limitations under the License.
     async function loadSections() {
       await restored;
       const [primary, first, roots] = await Promise.all([
-        options({group: 'primary'}), options(projectParams()), options({group: 'independent'}),
+        options({group: 'primary'}), options(listParams('project')), options({group: 'independent'}),
       ]);
       return {primary, first, roots};
     }
@@ -342,6 +378,10 @@ limitations under the License.
       dialog.showModal();
       input.value = '';
       input.focus();
+      if (projects) {
+        setSection(requested || section || catalog.get(current)?.kind);
+        return;
+      }
       direct.replaceChildren();
       display();
       report(t.loading);
@@ -356,8 +396,8 @@ limitations under the License.
         primary.items.sort((a, b) => a.kind.localeCompare(b.kind));
         direct.replaceChildren(...primary.items.map(item => choice(item, 'primary')));
         if (primary.items.some(item => item.kind === 'team')) input.placeholder = t.scope_find_all;
-        count('project', projects.items.length, projects.next_cursor);
-        count('independent', roots.items.length, roots.next_cursor);
+        find('[data-section=project]').hidden = !projects.items.length;
+        find('[data-section=independent]').hidden = !roots.items.length;
         tree.reset(roots);
         find('[data-tree-tools] [data-locate]').hidden = initial?.kind !== 'independent';
         if (request !== version) return;
@@ -400,10 +440,11 @@ limitations under the License.
     };
     dialog.onclose = () => {
       if (dialog.open) return;
-      ready = null;
       ++version;
       clearTimeout(timer);
-      tree.reset({items: []});
+      if (!projects) ready = null;
+      const details = find('.scope-id');
+      if (details) details.open = false;
     };
     order.onchange = () => loadPage('project');
     async function clearSearch() {
@@ -436,6 +477,14 @@ limitations under the License.
         const buttons = [...dialog.querySelectorAll('.scope-choice [data-choose]')].filter(node => node.offsetWidth);
         const down = event.key === 'ArrowDown';
         const index = buttons.indexOf(active);
+        if (down && index >= 0 && index === buttons.length - 1) {
+          const next = hits.querySelector('.scope-load:not([hidden])');
+          if (next) {
+            advanceFrom = active;
+            next.click();
+            return;
+          }
+        }
         if (buttons.length) highlight(buttons[index < 0 ? (down ? 0 : buttons.length - 1) :
           (index + (down ? 1 : -1) + buttons.length) % buttons.length]);
       } else if (event.key === 'Enter' && active) {
