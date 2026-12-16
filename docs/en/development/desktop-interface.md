@@ -152,6 +152,12 @@ Desktop checks local defaults on entry and when focus returns, leaving at least 
 3. **Copy prompt** copies exactly the preview. It leaves the configuration and connection status unchanged. Paste it into the intended session. Check the target and shared settings before approving changes. Authorize only through a trusted credential interface.
 4. Save a memory and try finding it in a new session. Copying a prompt provides no evidence of a successful connection.
 
+### 6.5 Check one Agent
+
+When **Health check** appears on an Agent card, select it to check that host’s default configuration and the configured service. Only one check runs at a time. Closing the dialog cancels a pending check. Each probe has a 10-second limit and the entire request has a 20-second limit. Opening Desktop, switching windows and refreshing the cards do not start verification.
+
+Codex runs with an isolated PowerContext MCP entry, excluding unrelated servers. MiniMax Code loads a disposable plugin snapshot and reads enablement from a copy of the local database and its write-ahead log. If the default configuration changes, refresh the cards before trying again. The check leaves host settings unchanged. A successful check shows neither a memory match nor use of a result by the model. To test recall, save a memory and look for it in a new session.
+
 ## 7. Settings
 
 Settings holds Desktop preferences only. It does not mix in service or space configuration:
