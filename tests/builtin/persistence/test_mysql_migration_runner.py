@@ -1580,4 +1580,6 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
         )
     assert _apply(runner, policy="manual").changed
     assert runner.verify().state == "ready"
-    assert not _apply(runner, policy="manual").changed
+    # A recovery acknowledgement belongs to the interrupted operation only.
+    # A later invocation must not resend its already-consumed token.
+    assert not _apply(_full_server_runner(backend), policy="manual").changed
