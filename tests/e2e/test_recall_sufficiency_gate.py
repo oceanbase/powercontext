@@ -863,6 +863,49 @@ def test_prepare_overlaps_experience_with_one_shared_query_embedding(tmp_path) -
     asyncio.run(scenario())
 
 
+def test_prepare_drains_referenced_scope_reads_during_close_while_rejecting_new_requests(tmp_path) -> None:
+    async def scenario() -> None:
+        primary_started = asyncio.Event()
+        release_primary = asyncio.Event()
+
+        class PausingEmbedding:
+            profile = EmbeddingProfile(profile_id="shared", model="shared", dimension=2)
+
+            async def embed(self, texts):
+                if texts == (_QUERY,):
+                    primary_started.set()
+                    await release_primary.wait()
+                return EmbeddingResult(vectors=tuple((1.0, 0.0) for _ in texts))
+
+        async with _runtime(tmp_path / "shutdown-drain.db", embedding_model=PausingEmbedding()) as runtime:
+            shared = await _create_scope(runtime, "shared")
+            root = await _create_scope(runtime, "root", references=(shared,))
+            await _seed(runtime, root, ["alpha beta gamma primary"])
+            await _seed(runtime, shared, ["alpha beta gamma secondary"])
+            request = PrepareContextRequest(query=_QUERY, max_bytes=8000)
+
+            preparing = asyncio.create_task(runtime.context.for_scope(root).prepare(request))
+            await asyncio.wait_for(primary_started.wait(), timeout=5)
+
+            closing = asyncio.create_task(runtime.close())
+            await asyncio.sleep(0)
+            assert runtime._closing
+
+            with pytest.raises(RuntimeError, match="closed"):
+                await runtime.context.for_scope(root).prepare(request)
+
+            release_primary.set()
+            prepared = await asyncio.wait_for(preparing, timeout=5)
+            await asyncio.wait_for(closing, timeout=5)
+
+            assert isinstance(prepared, PreparedContext)
+            assert prepared.content and "primary" in prepared.content and "secondary" in prepared.content
+            with pytest.raises(RuntimeError, match="closed"):
+                await runtime.context.for_scope(root).prepare(request)
+
+    asyncio.run(scenario())
+
+
 def test_work_between_embedding_waits_does_not_spend_the_preparation_budget(tmp_path) -> None:
     """Only waiting for a query embedding is charged to ``recall_embedding_timeout_seconds``.
 
