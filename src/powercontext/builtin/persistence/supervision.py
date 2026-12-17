@@ -260,6 +260,21 @@ class ArtifactProcessingLeaseRepository:
         await self.require_fence(connection, fence)
         await lock_source_head(connection, scope_id)
 
+    async def observe_fence(self, connection: AsyncConnection, fence: ArtifactProcessingFence, /) -> None:
+        """Verify a fresh read-only observation. Never use this to authorize a write."""
+        if fence.lease_mode == "oceanbase" and connection.dialect.name == "mysql":
+            table = ARTIFACT_PROCESSING_LEASES_TABLE
+            statement = select(table).where(
+                table.c.supervisor_group == fence.supervisor_group,
+                table.c.lease_expires_at > func.utc_timestamp(6),
+            )
+            row = (await connection.execute(statement)).mappings().one_or_none()
+            if row is not None and _decode_lease(row).fence(fence.lease_mode) == fence:
+                return
+        # An apparently expired snapshot may precede the commit of a renewal.
+        # Recheck with the authoritative locking read before reporting loss.
+        await self.require_fence(connection, fence)
+
     async def require_fence(
         self,
         connection: AsyncConnection,

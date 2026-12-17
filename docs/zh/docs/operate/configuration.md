@@ -286,6 +286,10 @@ powercontext --server-url http://powercontext.internal.example:8765 \
   - `observation.since`：本次 Runtime 观察起点；`status` 为 `unverified` 或 `observed`，按 Scope 独立记录 `last_success_at` 与 `last_failure`（重启清空）。
   - `last_failure.stage`：`inference`、`flush`、`worker` 等观测边界；Worker 授权失败与未持久确认的 Worker 结果也报告为 `worker`，具体类别见 `code`（如 `access_denied`、`missing_durable_acknowledgement`）。
 
+没有新来源需要处理时，内置 Topic Memory 和 Memory Worker 可以在不初始化生成或嵌入客户端的情况下确认请求。要确认是否使用了模型服务，请检查有实际输入的任务所产生的模型调用记录。
+
+启动时，Supervisor 分页读取来源游标和处理计数器。游标落后且缺少待处理标记时，Supervisor 会补齐标记，不会重新打开已确认的请求。使用 OceanBase 时，在发布事务持有租约锁期间，只读的请求发现和确认检查可以读取已提交的租约。调度变更和 Worker 发布仍在写事务内锁定并校验租约。关闭自动调度后，显式请求仍然有效。
+
 指定文件 SQLite 并启用定时提取示例：
 
 ```bash

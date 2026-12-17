@@ -456,6 +456,15 @@ current health verdict. `--json` returns the Server payload unchanged.
   Worker authorization failures and Worker results without a durable acknowledgement also report `worker`;
   `code` names the category, such as `access_denied` or `missing_durable_acknowledgement`.
 
+When no new sources need processing, built-in Topic Memory and Memory workers can acknowledge a request without
+opening generation or embedding clients. To confirm provider usage, check the model calls for a nonempty invocation.
+
+At startup the Supervisor reads source cursors and processing counters in bounded pages. It restores missing dirty
+signals for lagging cursors without reopening handled requests. On OceanBase, read-only request discovery and
+acknowledgement checks can observe the committed lease while a publisher holds it. Scheduling changes and worker
+publications still lock and validate the lease in the write transaction. Disabling automatic scheduling preserves
+explicit requests.
+
 Success and failure records are independent: Scope B succeeding does not clear Scope A's failure or prove its recovery.
 A historical failure also does not mean an incident is still unresolved. Observations reset on Runtime restart and do
 not prove model connectivity or remote worker health. Use structured logs for Scope-specific failures and retries, and

@@ -305,6 +305,87 @@ def test_legacy_attempt_ids_are_scoped_and_blocks_cannot_cross_scopes():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(("attempts", "retry_during_exit"), [(1, False), (2, False), (2, True)])
+def test_only_exhausted_frontier_can_recover_during_failure_backoff(tmp_path, attempts, retry_during_exit):
+    async def scenario():
+        manager, profile, sources, topics = await _repositories(
+            SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'retry.db'}")
+        )
+        try:
+            await _capture(profile, sources, 1)
+            await _seed(profile.database, attempts=attempts)
+
+            async def fail_once(count):
+                if count == 1:
+                    raise TopicMemoryGenerationError("probe_unavailable")
+
+            processor = _processor(profile, sources, topics, _Probe(fail_once))
+            service = TopicMemoryRecoveryService(profile.database)
+            accepted_during_exit = []
+
+            async def process(assignment):
+                try:
+                    return await processor.process(assignment)
+                except TopicMemoryGenerationError:
+                    if retry_during_exit:
+                        # A status reader can see the finished attempt while the
+                        # dispatcher is still waiting for the Worker to exit.
+                        block = (await service.status("scope-a")).block
+                        assert block is not None
+                        accepted_during_exit.append(await service.retry("scope-a", block.block_id))
+                    raise
+
+            launcher = _Launcher(profile.database, on_work=process)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        BINDING,
+                        "topic-memory",
+                        launcher,
+                        work_block=topic_memory_processing_block,
+                        work_failure=record_topic_memory_work_failure,
+                    ),
+                ),
+                lease_mode="single-process",
+                retry_base_seconds=120,
+                retry_jitter=lambda: 1,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["topic-memory"]["failed"] == 1)
+                status = await service.status("scope-a")
+                if retry_during_exit:
+                    (accepted,) = accepted_during_exit
+                    await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                    assert (await service.status("scope-a")).source_cursor == 1
+                    assert await service.retry("scope-a", accepted.block.block_id) == accepted
+                    assert supervisor.family_status["topic-memory"]["failed"] == 1
+                elif attempts == 1:
+                    assert status.source_cursor == 0
+                    assert status.state == "pending" and status.block is None
+                    await _capture(profile, sources, 2)
+                    supervisor.wake(BINDING)
+                    await _wait(lambda: supervisor.family_status["topic-memory"]["retry_wait"] == 1)
+                    (observation,) = supervisor.observe_scope("scope-a")
+                    assert observation.reason == "retry_backoff"
+                    assert observation.next_check_seconds is not None and observation.next_check_seconds > 60
+                    assert (await _budget(profile.database))["attempts"] == 2
+                else:
+                    assert status.source_cursor == 0
+                    assert status.state == "blocked" and status.block is not None
+                    (observation,) = supervisor.observe_scope("scope-a")
+                    assert observation.state == "blocked" and observation.retry_failures == 1
+                    accepted = await service.retry("scope-a", status.block.block_id)
+                    supervisor.wake(BINDING)
+                    await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                    assert (await service.status("scope-a")).source_cursor == 1
+                    assert await service.retry("scope-a", status.block.block_id) == accepted
+                    assert supervisor.family_status["topic-memory"]["failed"] == 1
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("custom_error_code", [None, "private provider payload " * 10])
 def test_generic_failed_workers_retain_last_error_and_stop_after_three_attempts(tmp_path, caplog, custom_error_code):
     caplog.set_level(logging.WARNING, logger="powercontext.builtin.runtime.artifact_processing")
