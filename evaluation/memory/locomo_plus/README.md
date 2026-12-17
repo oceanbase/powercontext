@@ -136,7 +136,8 @@ per-candidate decisions. Read `decision_count` for logical decisions and `usage.
 attempts; a request count is not proof of provider receipt or billing. Unknown token counts remain unknown.
 
 Keep `.env_jev` local and untracked; `.env.example` contains only optional placeholder settings. No historical logs,
-database snapshots, or credentials are required to import these modules. Tests under `tests/test_locomo_plus_*` cover
+database snapshots, or credentials are required to import these modules. Tests under
+`evaluation/memory/locomo_plus/tests/` cover
 the benchmark-only consumer, provider mapping, transport failures, cancellation, and Runtime injection with SQLite;
 offline tests do not establish current availability or scores of a real Jev service.
 
@@ -435,7 +436,7 @@ protocols must be labelled separately; use the same protocol and judge model in 
 Deterministic loader, prompt, scoring, and CLI tests use synthetic fixtures and do not require paid services:
 
 ```bash
-uv run pytest tests/test_locomo_plus*.py
+uv run pytest evaluation/memory/locomo_plus/tests
 ```
 
 Use the bounded smoke command above for a real-service acceptance check. Full-run support is separate from executing

@@ -103,8 +103,17 @@ evaluation-unit-test: ## Run the evaluation unit tests, the work-continuity and 
 		evaluation/coding/work_continuity/tests/unit \
 		evaluation/memory/longmemeval_v2/tests \
 		evaluation/memory/capture_ownership/tests -m "not live" -q
-	@# Agent tool recovery and prepared-context budgets use the runtime in the root project environment.
-	@uv run --frozen pytest evaluation/agent_tool_recovery/tests evaluation/memory/prepared_context_budget/tests -q
+	@# Agent tool recovery, prepared-context budgets, and offline evaluation harness checks use the root project environment.
+	@uv run --frozen pytest \
+		evaluation/agent_tool_recovery/tests \
+		evaluation/knowledge_base/tests \
+		evaluation/memory/atomic_extraction/tests \
+		evaluation/memory/locomo/tests \
+		evaluation/memory/locomo_plus/tests \
+		evaluation/memory/prepared_context_budget/tests \
+		evaluation/memory/write_gate/tests \
+		evaluation/performance/chaos/tests \
+		evaluation/performance/input_encoding/tests -q
 
 .PHONY: code-seekdb-test
 code-seekdb-test: ## Exercise native code indexing against a real embedded seekdb instance.

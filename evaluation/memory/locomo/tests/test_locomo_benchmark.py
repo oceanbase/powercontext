@@ -58,7 +58,7 @@ from powercontext.builtin.runtime import (
 from powercontext.builtin.scope import ScopeNotFoundError
 from powercontext.server.settings import ServerSettings
 
-DATASET = Path(__file__).parents[2] / "evaluation" / "memory" / "locomo" / "dataset" / "locomo10.json"
+DATASET = Path(__file__).parents[4] / "evaluation" / "memory" / "locomo" / "dataset" / "locomo10.json"
 
 
 def test_canonical_locomo_dataset_has_expected_shape_and_scored_selection() -> None:

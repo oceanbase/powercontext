@@ -110,9 +110,10 @@ The `powercontext-eval` distribution contains five packages: `powercontext_eval_
 `powercontext_eval_capture_ownership`. Editable installs and wheels expose the independent `artifact-evolution`,
 `swebench-pro`, `work-continuity`, `longmemeval-v2`, and `capture-ownership` commands and their suite modules.
 Capture ownership requires the `capture-ownership` extra shown above.
-LoCoMo behavior tests remain under [`tests/`](../tests/), including [`tests/evaluation/`](../tests/evaluation/).
-Skill-up, ZCode guidance, and agent tool recovery keep their own validation tests. The [Bub replay harness](../e2e/bub/README.md) and
-[product E2E tests](../tests/e2e/) cover cross-component acceptance.
+Offline benchmark and evaluation harness tests live beside their owning suites under `evaluation/*/tests/` and run
+through `make evaluation-unit-test`, not the main test suite. Skill-up, ZCode guidance, and agent tool recovery keep
+their own validation tests. The [Bub replay harness](../e2e/bub/README.md) and [product E2E tests](../tests/e2e/) cover
+cross-component acceptance.
 
 Keep fixed datasets, locks, configuration examples, and scoring rules with their owning suite. Store local outputs in
 a suite's ignored results directory or an explicit directory such as `.artifacts/`; keep credentials and unredacted
