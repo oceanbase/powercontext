@@ -19,19 +19,22 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
-from pydantic import ValidationError
+from pydantic import StringConstraints, ValidationError
 
+from powercontext.builtin.scope.models import ScopeGroup
+from powercontext.server.context import current_principal
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
+    GLOBAL_PAGES,
     collection_return,
     directory_context,
     positive_revision,
@@ -54,7 +57,7 @@ from powercontext.server.dashboard.prompts_editor import (
     submit,
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
-from powercontext.server.dashboard.scopes import browse_scopes
+from powercontext.server.dashboard.scopes import browse_scopes, scope_storage_key
 from powercontext.server.dashboard.session import login_response, same_origin
 
 ROOT = Path(__file__).parent
@@ -82,7 +85,6 @@ PAGES = {
     "observability",
     "context-diagnostics",
     "context-diagnostic-detail",
-    "entry",
     *RECORDS,
 }
 ENV = Environment(
@@ -347,11 +349,9 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
             "prompts": [],
             "profile": None,
         },
-        "scopes": [],
-        "scopes_cursor": None,
         "scope_descriptor": None,
         "record_only": False,
-        "parent_scope": None,
+        "scope_storage_key": scope_storage_key(request),
         "errors": {},
         "page_error": None,
         "status": 200,
@@ -467,12 +467,53 @@ async def scope_options(
     query: str = Query(default="", max_length=256),
     cursor: str | None = Query(default=None, min_length=1, max_length=4096),
     current: str | None = Query(default=None, max_length=256),
+    group: ScopeGroup | Literal["initial"] | None = None,
+    branch: str | None = Query(default=None, min_length=1, max_length=256),
+    locate: str | None = Query(default=None, min_length=1, max_length=256),
+    recent: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] | None, Query(max_length=6)
+    ] = None,
+    shortcut: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] | None, Query(max_length=50)
+    ] = None,
 ) -> JSONResponse:
     """Page the public Scope discovery surface using the browser's dashboard credentials."""
 
+    if (
+        (branch and (group != "independent" or query or shortcut))
+        or (recent and group not in {"project", "initial"})
+        or (group == "initial" and (query or cursor or shortcut or current))
+        or (locate and (branch or query or cursor or shortcut or group or current))
+    ):
+        return JSONResponse(
+            {"error": {"code": "invalid_request"}}, status_code=422, headers={"Cache-Control": "no-store"}
+        )
     api = DashboardAPI(request)
     try:
-        result = await browse_scopes(api, query=query, cursor=cursor, current=current)
+        result = await browse_scopes(
+            api,
+            query=query,
+            parent=branch,
+            roots=group == "independent" and not branch and not query,
+            locate=locate,
+            recent=tuple(dict.fromkeys(recent or ())),
+            limit=7 if query or group in {"project", "initial"} else 25,
+            cursor=cursor,
+            current=current,
+            group="project" if group == "initial" else group,
+            shortcuts=tuple(shortcut) if shortcut else None,
+        )
+        if group == "initial":
+            result["roots"] = await browse_scopes(api, group="independent", roots=True)
+        if group == "initial" or (not (query or cursor or shortcut or group or locate) and api.builtin is not None):
+            result["primary"] = (await browse_scopes(api, group="primary"))["items"]
+        if locate:
+            # Include siblings and cousins, with a constant bound regardless of path depth.
+            result["children"] = {
+                item["scope_id"]: await browse_scopes(api, group="independent", parent=item["scope_id"])
+                for item in result["items"][-3:-1]
+            }
+        result["storage_key"] = scope_storage_key(request)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except ReadError as error:
         return JSONResponse(
@@ -661,27 +702,6 @@ def _rollback_return(
         page = "handoff-detail" if family == "handoff" else family
         params.update(artifact=artifact_id, revision=revision)
     return f"/dashboard/{page}?{urlencode({key: value for key, value in params.items() if value is not None})}"
-
-
-@router.get("/entry/scopes")
-async def entry_scopes(request: Request) -> HTMLResponse:
-    ctx = initial_context(request, "entry")
-    api = DashboardAPI(request)
-    try:
-        await load_entry_scopes(api, request, ctx)
-    except ReadError as error:
-        ctx.update(page_error=error, status=error.status)
-    finally:
-        await api.client.aclose()
-    return render(request, ctx, "components/entry-scopes.html", "components/entry-scopes.html")
-
-
-async def load_entry_scopes(api, request, ctx):
-    params = {"limit": "25"}
-    if request.query_params.get("cursor"):
-        params["cursor"] = request.query_params["cursor"]
-    result = await api.read("/v1/scopes?" + urlencode(params))
-    ctx.update(scopes=result["items"], scopes_cursor=result["next_cursor"])
 
 
 @router.get("/review/inspect")
@@ -954,15 +974,29 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+async def _member_scope(api: DashboardAPI) -> str | None:
+    # Resolve a browsing location without selecting or changing the deployment default.
+    actor = current_principal()
+    if actor is None or actor.type != "user":
+        return None
+    try:
+        session = await api.read("/v1/my/org-session")
+    except ReadError as error:
+        if error.status == 404:
+            return None
+        raise
+    return session["personal_scope_id"]
+
+
 @router.get("/{page}")
 async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
     api = DashboardAPI(request)
     try:
         validate_selection(page, ctx)
-        if page == "entry":
-            await load_entry_scopes(api, request, ctx)
-        elif page == "runtime":
+        if ctx["scope"] is None and f"/dashboard/{page}" not in GLOBAL_PAGES:
+            ctx["scope"] = await _member_scope(api)
+        if page == "runtime":
             from powercontext.server.dashboard.runtime import load_runtime
 
             await load_runtime(api, ctx)
@@ -972,7 +1006,7 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await scope_context(api, ctx, descriptor)
             if ctx["scope"] and page == "review":
                 await load_review(api, request, ctx)
-            elif ctx["scope"] and page != "entry":
+            elif ctx["scope"]:
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
@@ -995,8 +1029,6 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
             from powercontext.server.dashboard.generation import load_generation
 
             await load_generation(api, request, ctx)
-        if page not in {"entry", "runtime", "observability"} and not ctx["scope_descriptor"] and not ctx["record_only"]:
-            await load_entry_scopes(api, request, ctx)
     except ReadError as error:
         if error.status == 401:
             return login_response(request=request)

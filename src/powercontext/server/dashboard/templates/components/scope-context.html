@@ -1,0 +1,80 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% set global_page = page in ['runtime', 'observability'] %}
+{% set destination = 'home' if global_page or page_error else parent_page or page %}
+{% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ destination %}
+<form hx-get="{{ form_path }}" hx-trigger="change[target.id === 'scope']" hx-push-url="true" class="scope-form">
+  <input type="hidden" name="period" value="{{ period }}">
+  {% if destination == 'processing' %}<input type="hidden" name="record_type" value="{{ processing_kind }}">{% endif %}
+  {% if destination == 'prompts' and prompt_key %}<input type="hidden" name="prompt_key" value="{{ prompt_key }}">{% endif %}
+  {% if destination == 'methods' %}<input type="hidden" name="kind" value="{{ page if parent_page else method_kind }}">{% endif %}
+  {% include 'components/scope-options.html' %}
+  <p class="small" data-scope-error hidden>{{ t.scope_list_unavailable }}</p>
+</form>
+<dialog id="scope-switcher" aria-label="{{ t.scope_switcher }}">
+  <div class="scope-lookup d-flex align-items-center gap-2 border-bottom">
+    <svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" class="text-primary" aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="7.25"/><path d="M16 16l5 5" stroke-linecap="round"/>
+    </svg>
+    <input id="scope-find" type="search" class="form-control border-0 shadow-none px-0 fs-3" maxlength="256" autocomplete="off" autofocus
+           aria-label="{{ t.scope_search }}" placeholder="{{ t.scope_find_name }}">
+    <button type="button" class="btn btn-ghost-secondary btn-sm" data-scope-close aria-label="{{ t.scope_close }}"><kbd>Esc</kbd><span aria-hidden="true">×</span></button>
+  </div>
+  <div data-scope-direct hidden></div>
+  <div class="nav nav-underline align-items-center border-bottom" data-scope-browse role="group" aria-label="{{ t.scope_switcher }}" hidden>
+    {% for key, name in [('project', t.scope_project), ('independent', t.scope_independent), ('pins', t.scope_pinned)] %}
+    <button type="button" class="nav-link" data-section="{{ key }}" hidden>{{ name }}</button>
+    {% endfor %}
+    <button type="button" class="btn btn-ghost-primary btn-sm ms-auto" data-locate="{{ scope or '' }}" hidden>{{ t.scope_locate_current }}</button>
+  </div>
+  <div class="border-bottom py-2 text-secondary" data-scope-results hidden>
+    {{ t.scope_results }}
+    <button type="button" class="btn btn-ghost-primary btn-sm" data-clear-query>{{ t.scope_clear }}</button>
+  </div>
+  <div data-scope-hits></div>
+  <div data-tree-panel hidden>
+    <wa-tree aria-label="{{ t.scope_independent }}" selection="single"></wa-tree>
+  </div>
+  <div data-switch-status class="text-center text-secondary p-4" role="status" hidden></div>
+  <template data-scope-row>
+    <div class="scope-choice">
+      <button type="button" class="scope-target">
+        <span><strong></strong><small class="text-secondary text-truncate"></small></span>
+      </button>
+      <button type="button" class="scope-locate btn btn-sm btn-ghost-primary">{{ t.scope_locate }}</button>
+      <button type="button" class="scope-star"></button>
+    </div>
+  </template>
+  <template data-scope-line>
+    <span class="scope-line">
+      <strong class="text-truncate"></strong>
+      <button type="button" class="scope-star" tabindex="-1"></button>
+    </span>
+  </template>
+  <div class="scope-controls d-flex flex-wrap align-items-center gap-2 position-relative border-top bg-surface-secondary text-secondary">
+    <span data-list-keys><kbd>↑</kbd><kbd>↓</kbd> {{ t.scope_choose_key }}　<kbd>↵</kbd> {{ t.scope_switch }}</span>
+    <span data-tree-keys hidden><kbd>←</kbd><kbd>→</kbd> {{ t.scope_toggle_key }}　<kbd>↵</kbd> {{ t.scope_switch }}　<kbd>P</kbd> {{ t.scope_pin_key }}</span>
+    {% if plugin_page and scope_descriptor %}<button type="button" class="btn btn-ghost-primary btn-sm" data-choose="">{{ t.scope_clear_selection }}</button>{% endif %}
+    {% if scope_descriptor %}
+    <details class="scope-id ms-auto">
+      <summary>{{ t.scope_details }}</summary>
+      <div class="card d-block p-3 shadow"><strong>{{ t.scope_current }}</strong> · <span data-current-path>{{ scope_descriptor.title }}</span><br><code>{{ scope }}</code></div>
+    </details>
+    {% endif %}
+  </div>
+  <div class="visually-hidden" role="status" data-scope-announce></div>
+</dialog>

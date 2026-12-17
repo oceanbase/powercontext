@@ -20,9 +20,11 @@ import asyncio
 import hashlib
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import nullcontext
 
 import rfc8785
 from pydantic import JsonValue
+from sqlalchemy import Select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -40,6 +42,7 @@ from powercontext.builtin.scope.errors import (
     ScopeVersionConflictError,
 )
 from powercontext.builtin.scope.models import (
+    ProjectDiscovery,
     ScopeBinding,
     ScopeBindingKey,
     ScopeDescriptor,
@@ -166,13 +169,18 @@ class ScopeApplication:
                 connection, exclude_external_reference_kind=exclude_external_reference_kind
             )
 
-    async def navigation(self, scope_ids, *, readable=None):
+    async def navigation(self, scope_ids, *, readable=None, connection=None, exclude_external_reference_kind=None):
         """Resolve ancestor names without discovering unrelated Scopes or their contents."""
         items = {}
         pending = set(scope_ids)
-        async with self._database.transaction(consistent_snapshot=True) as connection:
+        snapshot = (
+            self._database.transaction(consistent_snapshot=True) if connection is None else nullcontext(connection)
+        )
+        async with snapshot as connection:
             while pending:
-                rows = await self._repository.navigation(connection, tuple(pending))
+                rows = await self._repository.navigation(
+                    connection, tuple(pending), exclude_external_reference_kind=exclude_external_reference_kind
+                )
                 if readable is not None:
                     allowed = await readable(connection, tuple(row["scope_id"] for row in rows))
                     rows = tuple(row for row in rows if row["scope_id"] in allowed)
@@ -202,6 +210,7 @@ class ScopeApplication:
         /,
         *,
         caller: str,
+        candidate_ids: Callable[[AsyncConnection], Awaitable[Select[tuple[str]] | None]] | None = None,
         visible: Callable[[AsyncConnection, Sequence[ScopeDescriptor]], Awaitable[Sequence[ScopeDescriptor]]]
         | None = None,
     ) -> ScopeDescriptorPage:
@@ -219,15 +228,23 @@ class ScopeApplication:
             "limit": discovery.limit,
             "order": "scope_id:asc",
         }
+        if discovery.owner_group is not None:
+            expected["owner_group"] = discovery.owner_group
+        if isinstance(discovery, ProjectDiscovery):
+            expected["order"] = "recent:asc,title:asc,scope_id:asc"
+            expected["recent"] = list(discovery.recent)
         # Bind the original query and filters without growing the opaque cursor.
         expected = {"version": 3, "context_digest": hashlib.sha256(rfc8785.dumps(expected)).hexdigest()}
         after = self._cursor_codec.after_text(discovery.cursor, expected)
         async with self._database.transaction(consistent_snapshot=visible is not None) as connection:
-            items, has_more = await self._repository.discover(connection, discovery, after=after)
+            candidates = await candidate_ids(connection) if candidate_ids is not None else None
+            items, has_more = await self._repository.discover(connection, discovery, after=after, candidates=candidates)
             if visible is not None:
                 matching = list(await visible(connection, items))
                 while has_more and len(matching) <= discovery.limit:
-                    items, has_more = await self._repository.discover(connection, discovery, after=items[-1].scope_id)
+                    items, has_more = await self._repository.discover(
+                        connection, discovery, after=items[-1].scope_id, candidates=candidates
+                    )
                     matching.extend(await visible(connection, items))
                 items = tuple(matching[: discovery.limit])
                 has_more = len(matching) > discovery.limit

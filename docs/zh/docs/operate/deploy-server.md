@@ -380,8 +380,8 @@ docker run --rm \
 
 ### Dashboard 与多主体权限隔离
 
-- 设置 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 可在同一端口启用 `/dashboard/home`（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 时要求配置静态 Bearer Token，浏览器登录输入 Server Token 后写入限 `/dashboard` 的 `HttpOnly; SameSite=Strict` Cookie，有效期 8 小时，HTTPS 下加 `Secure`，反向代理须透传正确 `scheme` 与 `Host`；`disabled` 模式下免登录）。
-- 静态 Token 所有持有者共享同一管理员身份，不支持多成员 RBAC、SSO 或邀请管理；自定义注入了 `AuthenticationProvider` 或 `AccessControlService` 的部署必须关闭 Dashboard（同时启用会在启动时拒绝）。
+- 设置 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 可在同一端口启用 `/dashboard/home`（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 时要求配置静态 Bearer Token，浏览器登录后写入限 `/dashboard` 的 `HttpOnly; SameSite=Strict` Cookie，有效期 8 小时，HTTPS 下加 `Secure`，反向代理须透传正确 `scheme` 与 `Host`；`disabled` 模式下免登录）。
+- 静态令牌代表共享管理员身份。组织成员应使用各自的账号令牌登录，页面按当前成员权限显示内容。Dashboard 不提供 SSO、邀请或授权管理。自定义注入了 `AuthenticationProvider` 或 `AccessControlService` 的部署必须关闭 Dashboard（同时启用会在启动时拒绝）。
 - 共享静态 Token 无法防止 Agent 批准自己提交的 Candidate。如需分离提交与审批职责，请配置独立认证 Principal 并仅向审核者授予审核权限（参见[分离 Agent 提交与审核](../workflows/review-candidates.md#分离-agent-提交与审核)）。
 
 ### 迁移认证开启前写入的数据

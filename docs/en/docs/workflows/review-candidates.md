@@ -60,7 +60,7 @@ For a workflow where an Agent submits new Experience or Skill Candidates and a p
 2. Have an administrator grant the Agent `scope.contributor` and the reviewer `scope.reviewer` on the exact Scope.
    Do not give the Agent review or role-management authority, including through groups or additional credentials.
 3. Keep the reviewer's credentials outside the Agent's tools and process environment. Use an authenticated Client or
-   integration for review. The Dashboard supports personal and demonstration deployments, not team RBAC.
+   integration for review. Disable Dashboard when injecting custom authentication or authorization providers.
 4. Submit a Candidate as the Agent, then read it as each identity. The Agent must receive a denial when attempting
    approval through HTTP or MCP; the reviewer can approve the exact pending version.
 5. If changes are needed, reject with a reason and submit a corrected new Candidate. Rejection is terminal. Revising
@@ -141,7 +141,7 @@ citations to one root do not count as independent observations; unknown independ
 evidence against the current Candidate version and reviewer permissions; an unavailable reference blocks approval.
 Approved Experience revisions preserve the Candidate's references in their lineage.
 
-Dashboard is an opt-in personal content viewer sharing the Server access mode; enforced access uses a static Bearer token.
+Dashboard is disabled by default and follows the Server access mode.
 It displays approved Experiences and
 Skills, with exact references linking to the cited Atomic Memory revisions. Dream creation, Run inspection, and Candidate review
 use the CLI, Client, or HTTP API. See [Install and run](../get-started/install-and-run.md) to enable personal access.

@@ -228,12 +228,12 @@ powercontext server run --env-file /path/to/powercontext.env
 
 启动后访问 `http://127.0.0.1:8000/dashboard/home`（更改端口时替换为实际端口）：
 
-- **访问与认证**：未启用认证可直接进入；启用后使用 Server Token 登录，已连接的 Agent 亦需配置同一 token。CLI 不自动读取目录中的 `.env` 文件。
-- **查看内容**：首次进入选中默认 Scope，无数据时显示空状态。通过 Agent 或 API 写入记忆后刷新即可查看（Dashboard 与 Agent 须连接同一 Server 和 Scope）。页面只负责查看与导出，不采集会话、不运行生成，也不批准候选。
+- **访问与认证**：未启用认证可直接进入；启用后，组织成员使用各自的账号令牌登录。个人部署可使用 Server 令牌。CLI 不自动读取目录中的 `.env` 文件。
+- **查看内容**：组织成员首次进入个人 Scope，其他身份使用部署默认 Scope，无数据时显示空状态。通过 Agent 或 API 写入记忆后刷新即可查看（Dashboard 与 Agent 须连接同一 Server 和 Scope）。页面只负责查看与导出，不采集会话、不运行生成，也不批准候选。
 - **画像与交接导出**：在**画像**页通过**版本历史**核对修订来源（只读，不改变当前画像）；在**交接**页点击**导出 Markdown** 下载精确版本正文、遗漏和引用。
 
 > [!NOTE]
-> 启用认证时，所有 token 持有者共享同一身份。多成员 RBAC 部署应保持 Dashboard 关闭，改由 API、MCP 或宿主集成访问。详见[部署 Server](../operate/deploy-server.md)。
+> 静态 Server 令牌代表共享管理员身份，请勿分发给成员。注入自定义认证或授权提供方时必须关闭 Dashboard。详见[部署 Server](../operate/deploy-server.md)。
 
 如需启用模型抽取或向量搜索，请继续阅读[启用提取与向量搜索](configure-models.md)。
 

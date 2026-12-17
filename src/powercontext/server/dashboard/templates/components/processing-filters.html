@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 <div class="processing-filter-toolbar">
-  <span class="processing-filter-context">{{ data.title }} · UTC</span>
+  <span class="processing-filter-context">UTC</span>
   <form class="processing-filter-form" method="get" action="/dashboard/processing" aria-label="{{ t.processing_filter_action }}">
     <input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="lang" value="{{ language }}"><input type="hidden" name="period" value="{{ period }}"><input type="hidden" name="record_type" value="{{ processing_kind }}">
     <div class="processing-filter-field"><label for="run-status">{{ t.processing_filter_status }}</label><select class="form-select" id="run-status" name="run_status"><option value="">{{ t.processing_status_all }}</option>{% for status in ['queued','running','succeeded','failed'] %}<option value="{{ status }}" {% if processing_status == status %}selected{% endif %}>{{ t.get('processing_status_' ~ status,status) }}</option>{% endfor %}</select></div>

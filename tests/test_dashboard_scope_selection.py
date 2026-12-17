@@ -55,6 +55,12 @@ def _bindings(client: TestClient, resource):
     return result.json()["items"]
 
 
+def revoke_scope(client: TestClient, scope_id: str):
+    for binding in _bindings(client, {"type": "scope", "scope_id": scope_id}):
+        if binding["resource"]["type"] == "scope":
+            _revoke(client, binding)
+
+
 def _revoke_observer(client: TestClient):
     access = cast(FastAPI, client.app).state.access_control
     bindings = _bindings(client, {"type": "server", "deployment_id": access.deployment_id})
@@ -69,6 +75,57 @@ def _grant(client: TestClient, subject, resource, role):
     )
     assert result.status_code == 201, result.text
     return result.json()
+
+
+def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(dashboard: TestClient, monkeypatch):
+    parent = create_scope(dashboard, "Confidential")["scope_id"]
+    child = create_scope(dashboard, "Milestone", parent=parent)["scope_id"]
+    hidden = create_scope(dashboard, "Internal only", parent=child)["scope_id"]
+    reader = {"type": "user", "id": "shortcut-reader"}
+    grant = _grant(dashboard, reader, {"type": "scope", "scope_id": child}, "scope.viewer")
+    path = "/dashboard/scope-options"
+    params = {"shortcut": [parent, child, child]}
+    owner = dashboard.get(path, params=params).json()
+    assert owner["items"][1]["path"] == ["Confidential", "Milestone"]
+    assert dashboard.get(path, params={"query": "Confidential / Milestone"}).json()["items"] == owner["items"][1:]
+
+    branch = {"group": "independent", "branch": parent}
+    (entry,) = dashboard.get(path, params=branch).json()["items"]
+    assert entry["scope_id"] == child and entry["has_children"]
+    trail = dashboard.get(path, params={"locate": child}).json()
+    assert [item["scope_id"] for item in trail["items"]] == [parent, child]
+    assert trail["children"][parent]["items"] == [entry]
+
+    with monkeypatch.context() as patch:
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
+        response = dashboard.get(path, params=params)
+        assert response.status_code == 200, response.text
+        assert parent not in response.text and "Confidential" not in response.text
+        assert response.json()["storage_key"] != owner["storage_key"]
+        (item,) = response.json()["items"]
+        assert item["scope_id"] == child
+        assert item["path"] == ["Milestone"] and item["parent_scope_id"] is None
+        assert item["kind"] == "independent"
+        assert "read_only" not in item
+        assert dashboard.get(path, params={"query": "Confidential / Milestone"}).json()["items"] == []
+        assert dashboard.get(path, params=branch).status_code == 403
+        assert dashboard.get(path, params={"locate": hidden}).json()["items"] == []
+        initial = dashboard.get(path, params={"group": "initial"})
+        assert initial.json()["roots"]["items"] == [{**item, "has_children": False}]
+        assert parent not in initial.text and hidden not in initial.text
+        for lookup in ({"group": "independent"}, {"locate": child}):
+            available = dashboard.get(path, params=lookup)
+            assert available.json()["items"] == [{**item, "has_children": False}]
+            assert parent not in available.text and hidden not in available.text
+        empty = dashboard.get("/dashboard/notes?scope=")
+        assert empty.status_code == 200
+        assert "Milestone" not in empty.text and "Confidential" not in empty.text
+        assert 'id="scope-switcher"' in empty.text
+
+    _revoke(dashboard, grant)
+    with monkeypatch.context() as patch:
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
+        assert dashboard.get(path, params=params).json()["items"] == []
 
 
 def test_default_selection_requires_observer_even_with_scope_access(dashboard: TestClient) -> None:
@@ -146,13 +203,29 @@ def test_default_exact_share_is_independent_of_observer_and_scope_grants(
 @pytest.mark.parametrize("path", ["/dashboard/methods", "/dashboard/notes?q=evidence&mode=text"])
 def test_default_page_requires_scope_access(dashboard: TestClient, path: str) -> None:
     scope = _select_default(dashboard, "Fallback private scope")
-    for binding in _bindings(dashboard, {"type": "scope", "scope_id": scope["scope_id"]}):
-        if binding["resource"]["type"] == "scope":
-            _revoke(dashboard, binding)
+    revoke_scope(dashboard, scope["scope_id"])
     response = dashboard.get(path)
     assert response.status_code == 403, response.text
     assert scope["title"] not in response.text
     assert scope["summary"] not in response.text
+
+
+def test_tree_finds_readable_siblings_and_promotes_them_after_parent_revocation(dashboard: TestClient) -> None:
+    parent = create_scope(dashboard, "Directory")["scope_id"]
+    first, *others = sorted(create_scope(dashboard, f"Sibling {index}", parent)["scope_id"] for index in range(3))
+
+    def entries(**params):
+        response = dashboard.get("/dashboard/scope-options", params={"group": "independent", **params})
+        assert response.status_code == 200
+        return {item["scope_id"]: item for item in response.json()["items"]}
+
+    revoke_scope(dashboard, first)
+    assert entries()[parent]["has_children"]
+    assert list(entries(branch=parent)) == others
+    revoke_scope(dashboard, parent)
+    roots = entries()
+    assert first not in roots and parent not in roots
+    assert all(roots[child]["parent_scope_id"] is None for child in others)
 
 
 def test_dashboard_discovers_cold_static_scopes_but_respects_revocation(dashboard: TestClient) -> None:
@@ -169,9 +242,7 @@ def test_dashboard_discovers_cold_static_scopes_but_respects_revocation(dashboar
 
     assert listed() == [scope.scope_id]
     assert dashboard.get(f"/v1/scopes/{scope.scope_id}").status_code == 200
-    for binding in _bindings(dashboard, {"type": "scope", "scope_id": scope.scope_id}):
-        if binding["resource"]["type"] == "scope":
-            _revoke(dashboard, binding)
+    revoke_scope(dashboard, scope.scope_id)
     assert listed() == []
 
 

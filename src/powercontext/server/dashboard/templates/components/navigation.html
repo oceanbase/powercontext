@@ -15,7 +15,7 @@ limitations under the License.
 -->
 
 {% from "macros.html" import icon with context %}
-<aside class="navbar navbar-vertical navbar-expand-lg" aria-label="{{ t.scope_label }}">
+<aside class="navbar navbar-vertical navbar-expand-lg" aria-label="{{ t.navigation }}">
   <style>
     [data-bs-theme="dark"] me .nav-symbol img { filter: invert(1); }
   </style>
@@ -23,22 +23,15 @@ limitations under the License.
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#dashboard-navigation" aria-controls="dashboard-navigation" aria-expanded="false" aria-label="{{ t.navigation }}"><span class="navbar-toggler-icon"></span></button>
     <a class="navbar-brand" href="{{ link('home') }}">{% include 'components/brand.html' %}</a>
     <div class="collapse d-lg-flex flex-column flex-fill w-100" id="dashboard-navigation">
-    <div class="navbar-collapse">
-    {% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ (parent_page or page) %}
-    <form action="{{ form_path }}" method="get" class="scope-form my-3 px-3 w-100"
-          hx-get="{{ form_path }}" hx-trigger="change[target.id === 'scope'], submit" hx-push-url="true">
-      <label for="scope" class="visually-hidden">{{ t.scope_label }}</label>
-      <input type="hidden" name="period" value="{{ period }}">
-      {% if page == 'processing' %}<input type="hidden" name="record_type" value="{{ processing_kind }}">{% endif %}
-      {% if page == 'methods' or parent_page == 'methods' %}<input type="hidden" name="kind" value="{{ page if parent_page else method_kind }}">{% endif %}
-      {% if page == 'prompts' and prompt_key %}<input type="hidden" name="prompt_key" value="{{ prompt_key }}">{% endif %}
-      {% include 'components/scope-options.html' %}
-      <noscript><button class="btn mt-2" type="submit">{{ t.apply }}</button></noscript>
-      <p class="small mt-2" data-scope-error {% if not errors.get('scopes') %}hidden{% endif %}>{{ t.scope_list_unavailable }}</p>
-    </form>
+    <div class="nav-scroll">
     <ul class="navbar-nav w-100" aria-label="{{ t.navigation }}">
-      {% for group, items in [('', ['home']), ('nav_runtime', ['source_records', 'dream_records']), ('nav_content', ['notes', 'topics', 'methods', 'profile']), ('nav_work', ['review', 'handoff']), ('nav_observation', ['usage_resources', 'context-diagnostics', 'runtime', 'observability']), ('nav_configuration', ['prompts'])] %}
-      {% if group %}<li class="nav-section" role="presentation">{{ t[group] }}</li>{% endif %}
+      {% for group, items in [('', ['home']), ('nav_content', ['notes', 'topics', 'methods', 'profile']), ('nav_work', ['review', 'handoff']), ('nav_runtime', ['source_records', 'dream_records']), ('nav_observation', ['usage_resources', 'context-diagnostics', 'runtime', 'observability']), ('nav_configuration', ['prompts'])] %}
+      {% if group %}
+      <li class="nav-group">
+        <details {% if group in ['nav_content','nav_work'] or page in items or parent_page in items or (group == 'nav_runtime' and page == 'processing') or (group == 'nav_observation' and page == 'usage') %}open{% endif %}>
+          <summary>{{ t[group] }}</summary>
+          <ul class="list-unstyled m-0">
+      {% endif %}
       {% for item in items %}
       {% set processing_entry = {'source_records':'sources','dream_records':'dreams'}.get(item) %}
       {% set active = (page == 'processing' and processing_kind == processing_entry) if processing_entry else page == ('usage' if item == 'usage_resources' else item) or parent_page == item %}
@@ -47,18 +40,26 @@ limitations under the License.
         {{ icon(item) }}<span class="nav-link-title">{{ t.processing_dream_tab if item == 'dream_records' else t.processing_sources_title if item == 'source_records' else t[item] }}</span>
       </a></li>
       {% endfor %}
+      {% if group %}</ul></details></li>{% endif %}
       {% endfor %}
-      {% if plugin_pages %}<li class="nav-section" role="presentation">{{ t.nav_plugins }}</li>{% endif %}
+      {% if plugin_pages %}<li class="nav-group"><details {% if plugin_page %}open{% endif %}><summary>{{ t.nav_plugins }}</summary><ul class="list-unstyled m-0">{% endif %}
       {% for item in plugin_pages %}
       {% set active = plugin_page and plugin_page.name == item.name %}
-      <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {'scope': scope or '', 'lang': language}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
+      <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {'scope': scope or '', 'lang': language, 'period': period}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
         {{ icon('plugin') }}<span class="nav-link-title">{{ item.title }}</span>
       </a></li>
       {% endfor %}
+      {% if plugin_pages %}</ul></details></li>{% endif %}
     </ul>
     </div>
-    <div class="mt-auto p-3 w-100">{% with preferences_placement='top-start' %}{% include 'components/preferences.html' %}{% endwith %}</div>
+    {% if not record_only %}
+    <details class="scope-hub nav-group" hidden open>
+      <summary>{{ t.scope_pinned }} <span class="ms-1 small"></span>
+        <button type="button" class="btn btn-sm btn-ghost-secondary" data-all-pins hidden aria-label="{{ t.scope_all_pins }}" title="{{ t.scope_all_pins }}">•••</button>
+      </summary>
+      <div data-scope-pins></div>
+    </details>
+    {% endif %}
     </div>
-
   </div>
 </aside>

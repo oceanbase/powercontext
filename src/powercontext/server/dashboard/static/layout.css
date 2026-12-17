@@ -25,9 +25,6 @@ limitations under the License.
 .page-body { margin-top: 2rem; margin-bottom: 3rem; }
 .page-title-lg, .reading-heading h1 { font-size: 1.75rem; line-height: 1.35; letter-spacing: -.025em; }
 .page-header p { max-width: 48rem; }
-.nav-section { margin-top: 1.25rem; padding: .875rem 1rem .5rem; border-top: 1px solid var(--tblr-border-color); font-size: .9375rem; font-weight: 700; color: var(--tblr-body-color); letter-spacing: .01em; }
-.navbar-vertical .navbar-nav .nav-link { min-height: 2.5rem; padding-left: 1.75rem; }
-.navbar-vertical .navbar-nav .nav-item-root > .nav-link { padding-left: 1rem; font-size: .9375rem; font-weight: 600; }
 .reading-sheet, .document-view { max-width: 58rem; margin-inline: auto; }
 .document-heading { margin-bottom: 2rem; }
 .document-heading h1 { font-size: 1.75rem; line-height: 1.4; }
@@ -60,7 +57,7 @@ limitations under the License.
 .result-lead { padding-left: 1.5rem; border-left: 3px solid var(--tblr-primary); margin-block: 1.5rem 2rem; }
 .result-lead > p { font-size: 1.25rem; line-height: 1.75; margin-bottom: .75rem; white-space: pre-wrap; }
 [data-comparison-chart] { max-width: 100%; overflow: hidden; }
-.detail-actions { position: sticky; top: 1.5rem; }
+.detail-actions { position: sticky; top: 5.5rem; }
 .quiet-empty { padding: 2rem 0; color: var(--tblr-secondary-color); }
 .quiet-empty h2, .quiet-empty h3 { font-size: 1rem; color: var(--tblr-body-color); }
 .page-body .memory-items { grid-template-rows: none; }
@@ -74,7 +71,6 @@ limitations under the License.
 @media (max-width: 991.98px) {
   .page-body { margin-top: 1.25rem; }
   .detail-actions { position: static; }
-  .nav-section { padding-top: .75rem; }
 }
 @media (max-width: 575.98px) {
   .page-title-lg, .document-heading h1 { font-size: 1.5rem; }

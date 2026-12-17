@@ -54,9 +54,23 @@ target's tags follows that target's write permission. Use [Tags](manage-artifact
 
 ## Team access
 
-Teams use the API, MCP, or host integrations with their own identities and permissions. The Dashboard is limited to
-personal and demonstration deployments, with optional static token authentication. It is not a team RBAC interface; leave
-`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` in team deployments.
+Members use their own identities through the API, MCP, or host integrations. Deployments with built-in authentication
+and the Dashboard enabled also accept each member's organization account token for sign-in. Never distribute the
+deployment administrator token to members. Keep `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` with custom authentication
+or access control providers.
+
+When a link omits the Scope, the home page and built-in content pages open the member's personal Scope. Click the current Scope in the top bar
+or press Ctrl+K (⌘K on macOS) to open the Scope switcher.
+Choose your personal or team Scope directly, page through projects, or expand independent Scopes.
+Search by name or visible path. For results with the same name, locate an independent Scope in the tree to check its
+parent before switching. Expanding or locating a Scope keeps the current page open. Choosing a Scope opens the same
+feature in that Scope. Runtime state and Cloud-native monitoring display deployment-wide data. Choosing a Scope
+from either page opens its overview.
+
+Click the star to pin a Scope. The sidebar shows the three most recent pins. Choose **All pinned scopes** to see the rest.
+Pins and recent visits store only Scope IDs in the current browser, separately for each deployment and account. The
+Server resolves names and paths using current permissions on each load. Pinning leaves the Server default and permissions
+unchanged.
 
 ## Onboard an organization
 

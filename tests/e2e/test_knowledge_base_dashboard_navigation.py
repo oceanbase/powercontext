@@ -42,8 +42,8 @@ def test_dashboard_keeps_plugin_navigation_separate_from_host_scope_picker(tmp_p
                 item["scope_id"] for item in (await options.json())["items"]
             }
             # Leaving the explicit Scope through the host closes the old draft before plugin navigation.
-            await page.locator(".scope-picker .ts-control").click()
-            await page.locator('.scope-picker .option[data-value=""]').click()
+            await page.locator("[data-scope-trigger]").click()
+            await page.locator('#scope-switcher button[data-choose=""]').click()
             # The editor can disappear while HTMX is still replacing the iframe. Wait for
             # the new host context before navigating inside the plugin's replacement frame.
             await expect(frame.get_by_role("button", name="切换知识库")).to_contain_text("选择知识库")

@@ -49,7 +49,7 @@ Review 是显式的状态转换：仅经批准的 `pending` 内容才会写入�
 
 1. **开启强制认证**：设置 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`，并配置可区分身份的 Authentication Provider（参见 [Scope 与访问控制](scopes-and-access.md#启用访问控制)，共享静态 token 无法满足隔离要求）。
 2. **分别授权**：由管理员在同一精确 Scope 上为 Agent 授予 `scope.contributor`，为审核者授予 `scope.reviewer`，不向 Agent 授予额外审核或角色管理权限。
-3. **隔离凭据**：不将审核者凭据放入 Agent 工具或进程环境。审核请使用已认证 Client 或集成（Dashboard 面向个人与演示部署，不提供团队 RBAC）。
+3. **隔离凭据**：不将审核者凭据放入 Agent 工具或进程环境。审核请使用已认证 Client 或集成。注入自定义认证或授权提供方时必须关闭 Dashboard。
 4. **验证拒绝与批准**：以 Agent 提交 Candidate 后，验证 Agent 通过 HTTP 或 MCP 尝试批准均被拒绝，审核者可批准确切的 `pending` 版本。
 5. **拒绝后重提**：需要修改时由审核者填写理由拒绝（终态），再由提案方提交修正后的新 Candidate。修订已有 Candidate 同时要求 `scope.review` 和原提案人身份，上述分离角色均不直接使用 `revise`，无需为此给 Agent 增加审核权限。
 
