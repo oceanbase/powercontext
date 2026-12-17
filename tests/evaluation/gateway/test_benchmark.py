@@ -24,6 +24,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
@@ -295,41 +296,56 @@ def test_sigterm_reaps_real_benchmark_fixture(tmp_path: Path) -> None:
     if not binary:
         pytest.skip("Set PC_GATEWAY_BINARY to exercise real Core/Gateway SIGTERM cleanup")
     output = tmp_path / "sigterm"
-    marker = tmp_path / "processes.json"
-    code = f"""
-import asyncio, json, os, signal, sys
-from pathlib import Path
-from tests.e2e.gateway_process_fixture import GatewayProcessFixture
-from tests.evaluation.gateway import benchmark
-marker = Path({str(marker)!r})
-async def evaluate(args, output):
-    fixture = GatewayProcessFixture(
-        gateway_binary=args.gateway_binary,
-        core_source=args.core_source,
-        core_python=args.core_python,
-        output_dir=output / 'fixture',
-        response_bytes=8192,
-        target_binding_required=True,
+    gateway_binary = Path(binary).resolve()
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("benchmark.py")),
+            "--gateway-binary",
+            str(gateway_binary),
+            "--output",
+            str(output),
+            "--sizes",
+            "S",
+            "--warmup",
+            "1",
+            "--samples",
+            "100",
+            "--rounds",
+            "2",
+        ],
+        start_new_session=True,
     )
-    async with fixture:
-        marker.write_text(json.dumps({{'core': fixture.core_process.pid, 'gateway': fixture.gateway_process.pid}}))
-        os.kill(os.getpid(), signal.SIGTERM)
-        os.kill(os.getpid(), signal.SIGTERM)
-        await asyncio.sleep(60)
-benchmark.evaluate = evaluate
-sys.argv = ['benchmark', '--gateway-binary', {binary!r}, '--output', {str(output)!r}]
-benchmark.main()
-"""
-    process = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    servers: dict[str, psutil.Process] = {}
     try:
-        assert process.wait(timeout=45) == 143
-        pids = json.loads(marker.read_text(encoding="utf-8"))
-        assert not (output / "fixture" / "core-workspace").exists()
-        for pid in pids.values():
-            assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+        # Samples are archived only after the real Gateway preflight has served a request.
+        deadline = time.monotonic() + 45
+        while not (output / "samples.jsonl").is_file():
+            assert process.poll() is None, "benchmark exited before writing samples"
+            assert time.monotonic() < deadline, "benchmark did not write samples"
+            time.sleep(0.05)
+        for child in psutil.Process(process.pid).children():
+            with suppress(psutil.NoSuchProcess):
+                command = child.cmdline()
+                if len(command) > 1 and Path(command[1]).name == "gateway_core_process.py":
+                    servers["Core"] = child
+                if command and Path(command[0]) == gateway_binary:
+                    servers["Gateway"] = child
+        assert servers.keys() == {"Core", "Gateway"}
+        assert all(child.is_running() and child.status() != psutil.STATUS_ZOMBIE for child in servers.values())
+        workspace = output / "fixture-S" / "core-workspace"
+        assert workspace.is_dir()
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=15) == 128 + signal.SIGTERM
+        assert not workspace.exists()
+        for name, child in servers.items():
+            assert not child.is_running(), f"{name} process {child.pid} was not reaped"
     finally:
         if process.poll() is None:
             stop_smoke_process_tree(process)
+        for child in servers.values():
+            with suppress(psutil.NoSuchProcess):
+                child.kill()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="SIGTERM process lifecycle regression requires POSIX")
@@ -354,8 +370,6 @@ benchmark.main()
 """
     process = subprocess.Popen([sys.executable, "-c", code, str(marker)])
     try:
-        import time
-
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and not started.exists():
             if process.poll() is not None:
