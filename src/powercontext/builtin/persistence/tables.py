@@ -1524,6 +1524,57 @@ RECURRENCE_OBSERVATION_TABLE = Table(
 
 RECURRENCE_TABLES = (RECURRENCE_MATCH_TABLE, RECURRENCE_OBSERVATION_TABLE)
 
+# Gateway replay state is keyed by a digest only to keep the physical primary
+# key within MySQL's index-size limit. The complete partition is stored in the
+# conversation row and verified by the repository on every lookup.
+GATEWAY_CONVERSATIONS_TABLE = Table(
+    "pc_gateway_conversations",
+    SHARED_METADATA,
+    Column("conversation_key", LargeBinary(32).with_variant(BINARY(32), "mysql"), primary_key=True),
+    Column("principal_type", identity_string(16), nullable=False),
+    Column("principal_id", identity_string(255), nullable=False),
+    Column("scope_id", identity_string(MAX_SCOPE_ID_LENGTH), nullable=False),
+    Column("conversation_id", identity_string(255), nullable=False),
+    Column("state_version", Integer, nullable=False, default=1),
+    Column("created_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
+    Column("updated_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
+    ForeignKeyConstraint(("scope_id",), ("pc_scopes.scope_id",), ondelete="CASCADE"),
+    CheckConstraint("state_version > 0", name="ck_pc_gateway_conversations_state_version"),
+)
+
+GATEWAY_REPLAY_BLOCKS_TABLE = Table(
+    "pc_gateway_replay_blocks",
+    SHARED_METADATA,
+    Column("conversation_key", LargeBinary(32).with_variant(BINARY(32), "mysql"), primary_key=True),
+    Column("message_anchor", identity_string(255), primary_key=True),
+    Column("ordinal", BigInteger, nullable=False),
+    Column("message_position", BigInteger, nullable=False),
+    Column("insertion_position", Integer, nullable=False),
+    Column("content", LargeBinary().with_variant(MEDIUMBLOB(), "mysql"), nullable=False),
+    Column("core_binding", LargeBinary().with_variant(MEDIUMBLOB(), "mysql")),
+    Column("metadata", LargeBinary().with_variant(MEDIUMBLOB(), "mysql")),
+    Column("format_version", Integer, nullable=False, default=1),
+    ForeignKeyConstraint(
+        ("conversation_key",),
+        ("pc_gateway_conversations.conversation_key",),
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("conversation_key", "ordinal", name="uq_pc_gateway_replay_blocks_ordinal"),
+    Index(
+        "ix_pc_gateway_replay_blocks_order",
+        "conversation_key",
+        "message_position",
+        "insertion_position",
+        "ordinal",
+    ),
+    CheckConstraint("ordinal >= 0", name="ck_pc_gateway_replay_blocks_ordinal"),
+    CheckConstraint("message_position >= 0", name="ck_pc_gateway_replay_blocks_message_position"),
+    CheckConstraint("insertion_position >= 0", name="ck_pc_gateway_replay_blocks_insertion_position"),
+    CheckConstraint("format_version > 0", name="ck_pc_gateway_replay_blocks_format_version"),
+)
+
+GATEWAY_PERSISTENCE_TABLES = (GATEWAY_CONVERSATIONS_TABLE, GATEWAY_REPLAY_BLOCKS_TABLE)
+
 LEXICAL_PROJECTION_VERSIONS_TABLE = Table(
     "pc_lexical_projection_versions",
     SHARED_METADATA,
