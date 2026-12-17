@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from functools import cache
 from math import floor
@@ -24,6 +23,7 @@ from typing import Generic, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, field_validator, model_validator
 
+from powercontext.builtin.artifacts.generation import generation_schemas_json
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
 from powercontext.builtin.inference import GenerationResult, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -149,11 +149,7 @@ def topic_memory_stage_fixed_prompt(
 ) -> str:
     """Return the canonical fixed instructions and schemas used for accounting."""
 
-    schemas = {
-        "input_schema": input_type.model_json_schema(),
-        "output_schema": output_type.model_json_schema(),
-    }
-    return f"{instructions}\n{json.dumps(schemas, sort_keys=True, separators=(',', ':'), ensure_ascii=False)}"
+    return f"{instructions}\n{generation_schemas_json(input_type, output_type)}"
 
 
 InputT = TypeVar("InputT", bound=BaseModel)

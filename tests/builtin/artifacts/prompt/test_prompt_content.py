@@ -17,14 +17,18 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import replace
+from hashlib import sha256
 
 import pytest
+import rfc8785
 from pydantic import BaseModel, ValidationError
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import atomic_memory_extraction_instructions
 from powercontext.builtin.artifacts.memory import MemoryExtractionProfile, memory_extraction_instructions
 from powercontext.builtin.artifacts.prompt import PROMPT_KEYS, Prompt, PromptContent, PromptError, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+from powercontext.builtin.artifacts.prompt.definitions import PROMPT_COMPILER_VERSION
+from powercontext.builtin.artifacts.topic_memory.generation import topic_memory_stage_fixed_prompt
 
 
 def _content(*, mode: str = "custom", instructions: str = "Keep testing preferences.") -> PromptContent:
@@ -260,6 +264,32 @@ def test_all_registered_auto_selections_preserve_existing_guidance() -> None:
         assert absent.compiled_instructions == definition.default_instructions
         assert explicit.compiled_instructions == definition.default_instructions
         assert absent.compiled_digest == explicit.compiled_digest
+
+
+def test_topic_digests_and_stage_budgets_use_the_current_scope_guidance_and_exact_schemas() -> None:
+    for definition in builtin_prompt_definitions():
+        if not definition.key.startswith("topic_memory."):
+            continue
+        schemas = {
+            "input_schema": definition.input_type.model_json_schema(),
+            "output_schema": definition.output_type.model_json_schema(),
+        }
+        guidance = _content(instructions="按时间顺序核对证据。")
+        custom = Prompt(artifact_id=definition.key, revision=1, content=guidance)
+        for scope, prompt in (("first", None), ("second", custom), ("third", None)):
+            selected = definition.resolve(scope, prompt)
+            text = selected.compiled_instructions
+            assert (guidance.instructions in text) == (prompt is not None)
+            canonical = rfc8785.dumps({
+                "compiler_version": PROMPT_COMPILER_VERSION,
+                "definition_version": definition.definition_version,
+                "builtin_version": definition.builtin_version,
+                "instructions": text,
+                **schemas,
+            })
+            assert selected.compiled_digest == sha256(canonical).hexdigest()
+            fixed = topic_memory_stage_fixed_prompt(text, definition.input_type, definition.output_type)
+            assert fixed == text + "\n" + json.dumps(schemas, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 @pytest.mark.parametrize(

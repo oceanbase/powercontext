@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -51,7 +52,7 @@ from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEn
 from powercontext.builtin.artifacts.skill import AgentSkillProvider, ExternalSkillProvider, SkillGenerator
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
-from powercontext.builtin.inference import EmbeddingModel, TokenEstimator, character_token_estimator
+from powercontext.builtin.inference import EmbeddingModel, EmbeddingResult, TokenEstimator, character_token_estimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
 from powercontext.builtin.inference.input_encoding import INPUT_ENCODING_SCHEMA_V2
 from powercontext.builtin.inference.observability import (
@@ -2753,6 +2754,44 @@ def _configured_embedding_profile(settings: InferenceConfig) -> EmbeddingProfile
         distance="l2",
         normalization=settings.embedding_normalization,
     )
+
+
+class _WorkerEmbeddingModel:
+    """Make the storage profile available before opening the job's provider."""
+
+    def __init__(
+        self,
+        settings: InferenceConfig,
+        resources: AsyncExitStack,
+        instrumentation: InstrumentationSettings | None,
+        *,
+        disable_provider_retries: bool = False,
+    ) -> None:
+        self.profile = _required(_configured_embedding_profile(settings))
+        self._load = partial(
+            _embedding_models, settings, resources, instrumentation, disable_provider_retries=disable_provider_retries
+        )
+        self._lock = asyncio.Lock()
+        self._model: UsageReportingEmbeddingModel | None = None
+
+    async def open(self) -> UsageReportingEmbeddingModel:
+        # Resolve before starting generation, so a setup failure cannot
+        # consume an inference attempt. Concurrent queries share one client.
+        if self._model is not None:
+            return self._model
+        async with self._lock:
+            if self._model is None:
+                model, _ = await self._load()
+                self._model = UsageReportingEmbeddingModel(_required(model))
+            return self._model
+
+    async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+        model = await self.open()
+        return await model.embed(texts)
+
+    async def embed_query(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+        model = await self.open()
+        return await model.embed_query(texts)
 
 
 async def _embedding_models(

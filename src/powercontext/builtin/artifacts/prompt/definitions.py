@@ -26,6 +26,7 @@ from typing import Literal
 import rfc8785
 from pydantic import BaseModel
 
+from powercontext.builtin.artifacts.generation import generation_schemas_json
 from powercontext.builtin.artifacts.prompt.errors import PromptError
 from powercontext.builtin.artifacts.prompt.models import (
     PROMPT_KEYS,
@@ -140,8 +141,7 @@ class PromptDefinition:
             "compiler_version": PROMPT_COMPILER_VERSION,
             "definition_version": self.definition_version,
             "builtin_version": self.builtin_version,
-            "input_schema": self.input_type.model_json_schema(),
-            "output_schema": self.output_type.model_json_schema(),
+            **json.loads(generation_schemas_json(self.input_type, self.output_type)),
             "instructions": compiled,
         }
         if system_prompt_id is not None:

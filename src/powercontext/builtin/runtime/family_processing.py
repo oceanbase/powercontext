@@ -102,13 +102,12 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
     from powercontext.builtin.runtime.composition import (
         _configured_embedding_profile,
         _configured_memory_write_gate,
-        _embedding_models,
         _fail_open_decision_model,
         _generation_pipelines,
         _prompt_dream_registry,
         _prompt_registry,
-        _usage_reporting_embedding_model,
         _validate_generation_endpoint,
+        _WorkerEmbeddingModel,
         open_builtin_contexts,
     )
     from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
@@ -144,6 +143,8 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
             return profile
 
         async def load_memory():
+            if embedding is not None:
+                await embedding.open()
             _, memory, *_ = await build_pipelines()
             return memory
 
@@ -157,6 +158,8 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
         memory_write_gate = None
         embedding = None
         if family == "memory":
+            if inference.embedding_model is not None:
+                embedding = _WorkerEmbeddingModel(inference, resources, instrumentation)
             if config.runtime.memory_write_gate_enabled:
                 # The gate validates the decision backend's privacy boundary at
                 # setup, even if this assignment never reaches extraction.
@@ -169,7 +172,8 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
                     or config.inference.generation_timeout_seconds,
                 )
                 memory_write_gate = _configured_memory_write_gate(None, decision_model, config.runtime)
-            embedding, _ = await _embedding_models(config.inference, resources, instrumentation)
+                if embedding is not None:
+                    await embedding.open()
         components = {
             "memory": (
                 ("memory.extract", None, None),
@@ -191,7 +195,7 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
                 config,
                 candidate_pipeline=memory,
                 experience_pipeline=experience,
-                embedding_model=_usage_reporting_embedding_model(embedding),
+                embedding_model=embedding,
                 decision_model=decision_model,
                 memory_write_gate=memory_write_gate,
                 prompt_registry=prompts,

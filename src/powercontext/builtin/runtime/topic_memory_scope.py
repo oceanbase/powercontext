@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
 from sqlalchemy import delete, insert, select
@@ -108,7 +109,7 @@ class TopicMemoryScopeProcessor:
     def __init__(
         self,
         database: AsyncDatabase,
-        processor: TopicMemoryProcessor,
+        processor: TopicMemoryProcessor | Callable[[], Awaitable[TopicMemoryProcessor]],
         selector: TopicMemoryWindowSelector,
         *,
         cursors: SourceCursorRepository | None = None,
@@ -272,6 +273,10 @@ class TopicMemoryScopeProcessor:
                 else:
                     await self._require_target(connection, assignment, target)
 
+            # Empty targets and replays have no inference work. Open the
+            # provider outside the transaction and before charging an attempt.
+            if not isinstance(self._processor, TopicMemoryProcessor):
+                self._processor = await self._processor()
             completion = await self._processor.process(window, commit_hook=commit)
             did_work = did_work or not completion.noop
             if completion.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED:
