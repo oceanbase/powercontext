@@ -45,14 +45,14 @@ limitations under the License.
       {% if plugin_pages %}<li class="nav-group"><details {% if plugin_page %}open{% endif %}><summary>{{ t.nav_plugins }}</summary><ul class="list-unstyled m-0">{% endif %}
       {% for item in plugin_pages %}
       {% set active = plugin_page and plugin_page.name == item.name %}
-      <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {('host_scope' if item.scope_mode == 'independent' else 'scope'): scope or '', 'lang': language, 'period': period}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
+      <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {'scope': scope or '', 'lang': language, 'period': period}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
         {{ icon('plugin') }}<span class="nav-link-title">{{ item.title }}</span>
       </a></li>
       {% endfor %}
       {% if plugin_pages %}</ul></details></li>{% endif %}
     </ul>
     </div>
-    {% if not record_only and not independent_plugin %}
+    {% if not record_only %}
     <details class="scope-hub nav-group" hidden open>
       <summary>{{ t.scope_pinned }} <span class="ms-1 small"></span>
         <button type="button" class="btn btn-sm btn-ghost-secondary" data-all-pins hidden aria-label="{{ t.scope_all_pins }}" title="{{ t.scope_all_pins }}">•••</button>

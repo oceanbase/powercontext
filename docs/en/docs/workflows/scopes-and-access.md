@@ -59,7 +59,7 @@ and the Dashboard enabled also accept each member's organization account token f
 deployment administrator token to members. Keep `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` with custom authentication
 or access control providers.
 
-When no Scope is specified, the home page opens the member's personal Scope. Click the current Scope in the top bar
+When a link omits the Scope, the home page and built-in content pages open the member's personal Scope. Click the current Scope in the top bar
 or press Ctrl+K (⌘K on macOS) to open the Scope switcher.
 Choose your personal or team Scope directly, page through projects, or expand independent Scopes.
 Search by name or visible path. For results with the same name, locate an independent Scope in the tree to check its

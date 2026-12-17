@@ -205,6 +205,29 @@ def test_default_page_requires_scope_access(dashboard: TestClient, path: str) ->
     assert scope["summary"] not in response.text
 
 
+def test_tree_finds_readable_siblings_and_promotes_them_after_parent_revocation(dashboard: TestClient) -> None:
+    parent = create_scope(dashboard, "Directory")["scope_id"]
+    first, *others = sorted(create_scope(dashboard, f"Sibling {index}", parent)["scope_id"] for index in range(3))
+
+    def revoke(scope_id):
+        for binding in _bindings(dashboard, {"type": "scope", "scope_id": scope_id}):
+            if binding["resource"]["type"] == "scope":
+                _revoke(dashboard, binding)
+
+    def entries(**params):
+        response = dashboard.get("/dashboard/scope-options", params={"group": "independent", **params})
+        assert response.status_code == 200
+        return {item["scope_id"]: item for item in response.json()["items"]}
+
+    revoke(first)
+    assert entries()[parent]["has_children"]
+    assert list(entries(branch=parent)) == others
+    revoke(parent)
+    roots = entries()
+    assert first not in roots and parent not in roots
+    assert all(roots[child]["parent_scope_id"] is None for child in others)
+
+
 def test_dashboard_discovers_cold_static_scopes_but_respects_revocation(dashboard: TestClient) -> None:
     runtime = cast(FastAPI, dashboard.app).state.application
     assert dashboard.portal is not None

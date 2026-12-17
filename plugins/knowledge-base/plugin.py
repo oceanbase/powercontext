@@ -80,5 +80,5 @@ plugin = ArtifactPlugin(
             route("POST", "/scopes/{scope_id}/retrieve", "retrieve_scope", Retrieve),
         )
     ),
-    pages=PluginPages(scope_mode="independent", title={"en": "Knowledge base", "zh": "知识库"}),
+    pages=PluginPages(title={"en": "Knowledge base", "zh": "知识库"}),
 )

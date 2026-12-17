@@ -34,6 +34,7 @@ from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
+    GLOBAL_PAGES,
     collection_return,
     directory_context,
     positive_revision,
@@ -973,9 +974,8 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
-async def _home_scope(api: DashboardAPI) -> str | None:
-    # A member's personal Scope is explicit for this page only. The shared
-    # Server default still requires observer access for non-member sessions.
+async def _member_scope(api: DashboardAPI) -> str | None:
+    # Resolve a browsing location without selecting or changing the deployment default.
     actor = current_principal()
     if actor is None or actor.type != "user":
         return None
@@ -994,8 +994,8 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
     api = DashboardAPI(request)
     try:
         validate_selection(page, ctx)
-        if page == "home" and ctx["scope"] is None:
-            ctx["scope"] = await _home_scope(api)
+        if ctx["scope"] is None and f"/dashboard/{page}" not in GLOBAL_PAGES:
+            ctx["scope"] = await _member_scope(api)
         if page == "runtime":
             from powercontext.server.dashboard.runtime import load_runtime
 

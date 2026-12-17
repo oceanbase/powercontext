@@ -18,7 +18,9 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
+import re
 import sqlite3
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from hashlib import sha256
@@ -330,6 +332,25 @@ async def test_dashboard_switcher_groups_only_readable_managed_scopes(tmp_path: 
             grant = await _grant(client, admin, scope["scope_id"], identity)
             assert grant.status_code == 201, grant.text
 
+        # Following an unscoped link must not require access to the deployment default.
+        assert (await client.get("/v1/scopes/default", headers=headers)).status_code == 403
+        for page in ("runtime", "observability"):
+            global_page = await client.get(f"/dashboard/{page}", headers=headers)
+            assert global_page.status_code == 200
+            link = re.search(r'href="(/dashboard/notes[^"]*)"', global_page.text)
+            assert link
+            notes = await client.get(html.unescape(link[1]), headers=headers)
+            assert notes.status_code == 200
+            assert f'id="scope" name="scope" value="{personal}"' in notes.text
+        for page in ("home", "methods", "processing", "usage"):
+            content = await client.get(f"/dashboard/{page}", headers=headers)
+            assert content.status_code == 200
+            assert f'id="scope" name="scope" value="{personal}"' in content.text
+        for selected in ("", project["scope_id"]):
+            explicit = await client.get("/dashboard/notes", params={"scope": selected}, headers=headers)
+            assert explicit.status_code == 200
+            assert f'id="scope" name="scope" value="{selected}"' in explicit.text
+
         async def options(group):
             response = await client.get("/dashboard/scope-options", params={"group": group}, headers=headers)
             assert response.status_code == 200, response.text
@@ -346,12 +367,12 @@ async def test_dashboard_switcher_groups_only_readable_managed_scopes(tmp_path: 
         # Keep recent projects ahead of the name-ordered set across the page boundary.
         titles = ["SDK", "Zulu", "Gold", "Delta", "Echo", "Bravo", "Alpha", "Foxtrot", "Charlie"]
         projects = {"SDK": project["scope_id"]}
-        for title in [*titles[1:], "Hidden"]:
+        hidden = (await client.post(f"{base}/projects", headers=admin, json={"name": "Hidden"})).json()["scope_id"]
+        for title in titles[1:]:
             added = await client.post(f"{base}/projects", headers=admin, json={"name": title})
             scope_id = added.json()["scope_id"]
-            if title != "Hidden":
-                assert (await _grant(client, admin, scope_id, identity)).status_code == 201
-                projects[title] = scope_id
+            assert (await _grant(client, admin, scope_id, identity)).status_code == 201
+            projects[title] = scope_id
         path = "/dashboard/scope-options"
         for recent in ([], ["Zulu", "Echo"]):
             params = {"group": "project", "recent": [projects[title] for title in recent]}
@@ -371,6 +392,14 @@ async def test_dashboard_switcher_groups_only_readable_managed_scopes(tmp_path: 
             ]
         mismatch = await client.get(path, params={"group": "project", "cursor": cursor}, headers=headers)
         assert mismatch.status_code == 400
+        # Browsing should not generate denied reads for every unrelated project in the deployment.
+        audit = await client.post(
+            "/v1/access/audit/list",
+            headers=admin,
+            json={"resource": {"type": "scope", "scope_id": hidden}, "action": "scope.read"},
+        )
+        assert audit.status_code == 200
+        assert not audit.json()["items"]
 
 
 @pytest.mark.anyio

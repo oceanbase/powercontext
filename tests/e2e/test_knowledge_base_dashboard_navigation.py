@@ -12,10 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The plugin owns its Scope navigation and exposes explicit processing retries."""
+"""The plugin follows host Scope navigation and exposes explicit processing retries."""
 
 import asyncio
-from urllib.parse import parse_qs, urlsplit
 
 from tests.e2e.plugin_server import wait_for
 from tests.e2e.test_knowledge_base_dashboard import dashboard, library, select_library, upload
@@ -30,13 +29,7 @@ def test_dashboard_keeps_plugin_navigation_separate_from_host_scope_picker(tmp_p
             b = await library(call, "Host B", other["space_scope_id"])
             await upload(call, tmp_path, a, "same.md", "# A\n\nOriginal A")
             await upload(call, tmp_path, b, "same.md", "# B\n\nOriginal B")
-            await page.goto(origin + "/dashboard/notes?period=30d&lang=zh")
-            host = await page.locator("#scope").input_value()
-            assert host and host != a["scope_id"]
-            entry = await page.locator('a.nav-link[href*="/plugins/knowledge-base"]').get_attribute("href")
-            assert parse_qs(urlsplit(entry).query)["host_scope"] == [host]
-            await page.goto(origin + entry + "&scope=" + a["scope_id"])
-            await expect(page.locator("[data-scope-trigger], .scope-hub")).to_have_count(0)
+            await page.goto(origin + "/dashboard/plugins/knowledge-base?scope=" + a["scope_id"])
             await expect(frame.get_by_role("button", name="切换知识库")).to_contain_text("Host A")
             await frame.get_by_role("button", name="浏览", exact=True).click()
             await frame.get_by_role("checkbox", name="选择分块 1", exact=True).check()
@@ -48,23 +41,16 @@ def test_dashboard_keeps_plugin_navigation_separate_from_host_scope_picker(tmp_p
             assert not {a["scope_id"], b["scope_id"], other["space_scope_id"]} & {
                 item["scope_id"] for item in (await options.json())["items"]
             }
-            # Leave with a draft open. The host resumes its own scope and a fresh visit has no library.
-            await page.locator('a.nav-link[href*="/dashboard/notes"]').click()
-            await expect(page.locator("#scope")).to_have_value(host)
-            assert parse_qs(urlsplit(page.url).query)["period"] == ["30d"]
-            await page.locator('.nav-group:has(a[href*="/plugins/knowledge-base"]) summary').click()
-            await page.locator('a.nav-link[href*="/plugins/knowledge-base"]').click()
+            # Leaving the explicit Scope through the host closes the old draft before plugin navigation.
+            await page.locator("[data-scope-trigger]").click()
+            await page.locator('#scope-switcher button[data-choose=""]').click()
+            # The editor can disappear while HTMX is still replacing the iframe. Wait for
+            # the new host context before navigating inside the plugin's replacement frame.
             await expect(frame.get_by_role("button", name="切换知识库")).to_contain_text("选择知识库")
-            await expect(frame.locator(".kb-app .ant-alert[role=status]")).to_have_count(0)
             await expect(frame.get_by_role("textbox", name="分块正文")).to_have_count(0)
-            await select_library(frame, "Host A")
-            await expect(frame.get_by_role("button", name="切换知识库")).to_contain_text("Host A")
-            await page.wait_for_url("**scope=" + a["scope_id"])
-            # Changing space clears the deep link.
             await frame.get_by_role("button", name="切换空间").click()
             await frame.get_by_role("menuitem", name="Host selection", exact=True).click()
             await expect(frame.get_by_role("button", name="切换空间")).to_contain_text("Host selection")
-            await page.wait_for_url(lambda url: "scope" not in parse_qs(urlsplit(url).query))
             await select_library(frame, "Host B")
             await expect(frame.get_by_role("button", name="切换知识库")).to_contain_text("Host B")
             await expect(frame.get_by_role("textbox", name="分块正文")).to_have_count(0)
@@ -72,12 +58,10 @@ def test_dashboard_keeps_plugin_navigation_separate_from_host_scope_picker(tmp_p
             await expect(frame.locator(".reader-content .markdown-body")).to_contain_text("Original B")
             await expect(frame.get_by_role("checkbox", name="选择分块 1", exact=True)).not_to_be_checked()
             assert await call("GET", "/me/default-space") == default
-            assert parse_qs(urlsplit(page.url).query)["scope"] == [b["scope_id"]]
-            await page.reload()
-            await expect(frame.locator(".context-label").filter(has_text="Host B")).to_be_visible()
-            await page.locator('a.nav-link[href*="/dashboard/notes"]').click()
-            await expect(page.locator("#scope")).to_have_value(host)
-            assert parse_qs(urlsplit(page.url).query)["period"] == ["30d"]
+            # An ordinary host Scope must not silently masquerade as a selected knowledge base.
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await expect(frame.get_by_text("当前内容范围未关联可访问的知识库。", exact=False)).to_be_visible()
+            await expect(frame.get_by_role("button", name="切换知识库")).to_contain_text("选择知识库")
 
     asyncio.run(scenario())
 

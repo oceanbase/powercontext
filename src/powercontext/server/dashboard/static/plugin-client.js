@@ -42,7 +42,7 @@ limitations under the License.
   }
 
   // `path` follows /v1/scopes/{scopeId}/artifacts/{family}: "" lists or creates, "/{artifactId}" reads or
-  // edits, "/{artifactId}/forget" forgets, and so on. `scopeId` defaults to the Dashboard Scope only in host mode.
+  // edits, "/{artifactId}/forget" forgets, and so on. `scopeId` defaults to the page's current Scope.
   function artifacts(method, path, options = {}) {
     return send({ target: "artifacts", method, path, scopeId: options.scopeId, ifMatch: options.ifMatch }, options);
   }
@@ -80,7 +80,6 @@ limitations under the License.
   }
 
   window.powercontextPluginClient = function () {
-    const setLocationScope = scopeId => window.parent.postMessage({ type: "powercontext.location", scopeId }, "*");
-    return { context: () => context, request, artifacts, setLocationScope };
+    return { context: () => context, request, artifacts };
   };
 })();

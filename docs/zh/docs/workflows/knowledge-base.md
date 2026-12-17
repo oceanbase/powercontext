@@ -116,9 +116,7 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 
 本地 Dashboard 演练使用单身份部署：`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`、`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`，无需登录或逐用户授权。开启强制认证后，所有静态 Server token 持有者共享同一管理员身份；Dashboard 不提供多用户 RBAC、账户或邀请。注入 Authentication Provider 或 AccessControlService 的部署必须关闭 Dashboard。共享 token 与多成员访问限制见[部署 Server](../operate/deploy-server.md#启用鉴权)。
 
-登录后访问 `/dashboard/plugins/knowledge-base`，通过插件顶部导航选择空间和知识库。返回 Dashboard 时会恢复进入插件前的内容范围。
-选择知识库会更新地址中的 `?scope=<知识库-scope-id>`，刷新或分享链接可打开该库所在的空间，不会改变默认空间。切换空间会清除已选知识库。
-如果链接不可用，可在默认空间选择知识库或切换空间。
+登录后访问 `/dashboard/plugins/knowledge-base`，通过插件顶部导航选择空间和知识库。宿主 Scope 选择器默认不列出插件 Scope；可通过 `?scope=<知识库-scope-id>` 直达指定知识库（不改变默认空间），遇到无权访问的 Scope 时可切回默认空间选择。
 
 | 操作 | 所需权限 | 说明 |
 | --- | --- | --- |

@@ -5,7 +5,7 @@ description: "Design decisions for reading saved content, showing Scope boundari
 
 # Dashboard design principles
 
-The Dashboard is a content viewer for personal use and demonstrations, disabled by default. It shares the Server access mode: local access can be anonymous, while enforced access requires a static token. This document helps developers and reviewers decide what a page should show, how to organize reading, and whether a change preserves the behavior users need. The API contract in `openapi/powercontext.yaml` and the service implementation define the available capabilities.
+The Dashboard is disabled by default and follows the Server access mode. With built-in authentication, members can sign in with their own organization account tokens. This document helps developers and reviewers decide what a page should show, how to organize reading, and whether a change preserves the behavior users need. The API contract in `openapi/powercontext.yaml` and the service implementation define the available capabilities.
 
 ## What the Dashboard helps users do
 
@@ -33,7 +33,7 @@ Home and collection pages may shorten previews; detail pages preserve the full t
 
 ### Scopes determine what the user is viewing
 
-A Scope determines which content the reader sees. An organization member opening the home page without a Scope starts in their personal Scope. The dashboard switcher changes the browsing location. It leaves the default save destination and tool bindings unchanged.
+A Scope determines which content the reader sees. An organization member opening the home page or a built-in content page without a Scope starts in their personal Scope. The dashboard switcher changes the browsing location. It leaves the default save destination and tool bindings unchanged.
 
 Personal, team and project Scopes are managed roots. Only independent Scopes can form a tree. The switcher shows each readable path up to the first inaccessible ancestor. If a parent is inaccessible, the readable child appears at the root of the visible tree. A child collection does not automatically include its parent's content. Explicit references for context preparation are separate from the hierarchy.
 
@@ -229,7 +229,7 @@ Source text can be long. Size its reading area to the viewport, keep the heading
 
 ## Scope, authority, and read results
 
-Without an explicit Scope selection, the page uses the default Scope. Changing the default binding affects subsequent requests once the current request has selected its Scope. Viewing another Scope does not change the default. Default selection requires `server.observe`; reading its content still requires content authority. Observer authority alone does not grant content access.
+Built-in content pages honor the Scope in the link. An explicit `?scope=` leaves the selection empty. When the parameter is absent, members use their personal Scope and other identities use the deployment default. Runtime state and Cloud-native monitoring do not select a Scope. Reading the deployment default requires `server.observe`. Reading content still requires content authority. Switching Scopes leaves the default binding unchanged.
 
 Scope read authority permits browsing that Scope's collections and usage. An Artifact-only grant permits the selected record's exact revision and references; the page does not expose the Scope title, neighboring records, or Scope usage. Valid grants remain effective when an owner relation is missing, while owner-derived authority requires the actual relation. Retrying a page does not restore revoked authority; see [Artifact ownership](../rfcs/1396_handoff_access_control.md#artifact-ownership).
 
@@ -301,7 +301,7 @@ With Playwright available to Node, run `node scripts/dashboard_processing_browse
 
 ## Enablement and access
 
-Enable Dashboard with `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`. Local `ACCESS_MODE=disabled` opens directly without a token. With `ACCESS_MODE=enforced`, it requires `AUTH_TOKEN` and uses the built-in static Bearer identity, with the same permissions for every token holder. Team deployments that inject authentication or authorization Providers must disable it. Pages follow the Server access mode and current authority, and provide no member or role management. See [Install and run](../docs/get-started/install-and-run.md) for personal setup.
+Enable Dashboard with `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`. Local `ACCESS_MODE=disabled` allows direct access. With `ACCESS_MODE=enforced`, the deployment must configure `AUTH_TOKEN`. Holders of that token share one administrator identity. Members should sign in with their own account tokens. Pages check the current identity’s permissions. Disable Dashboard when injecting custom authentication or authorization providers. Pages provide no member or role management. See [Install and run](../docs/get-started/install-and-run.md) and [Team access](../docs/workflows/scopes-and-access.md#team-access).
 
 ## Visible behavior acceptance
 
@@ -322,7 +322,7 @@ The HTTP API specification defines request fields and limits.
 
 | Page capability | API | Boundary to preserve |
 | --- | --- | --- |
-| Scope selection | `GET /v1/scopes`, `GET /v1/scopes/default`, `GET /v1/scopes/{scope_id}` | Treat defaults, explicit selection, hierarchy and readable scopes separately |
+| Scope selection | `GET /dashboard/scope-options`, `GET /v1/my/org-session`, `GET /v1/scopes`, `GET /v1/scopes/default`, `GET /v1/scopes/{scope_id}` | Treat defaults, explicit selection, hierarchy and readable scopes separately |
 | Memory collection and text | `POST /v1/atomic-memory/list`, `POST /v1/memory/search`, exact Atomic Memory revision and state reads | Preserve Atomic Memory identities, lifecycle filters, the selected search mode and hit evidence; return up to 50 matches |
 | Handoff collection and text | `GET /v1/scopes/{scope_id}/artifacts/handoff` and exact revision reads | Retain cursors; list order does not imply chronological order |
 | Experience collection and text | `GET /v1/scopes/{scope_id}/artifacts/experience`, `POST /v1/experience/get`, `POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard provides paged browsing and Family relevance search; search covers approved active revisions only, returns up to 200 matches, and suggests a narrower query at that limit |

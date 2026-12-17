@@ -24,6 +24,7 @@ from contextlib import nullcontext
 
 import rfc8785
 from pydantic import JsonValue
+from sqlalchemy import Select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -209,6 +210,7 @@ class ScopeApplication:
         /,
         *,
         caller: str,
+        candidate_ids: Callable[[AsyncConnection], Awaitable[Select[tuple[str]] | None]] | None = None,
         visible: Callable[[AsyncConnection, Sequence[ScopeDescriptor]], Awaitable[Sequence[ScopeDescriptor]]]
         | None = None,
     ) -> ScopeDescriptorPage:
@@ -235,11 +237,14 @@ class ScopeApplication:
         expected = {"version": 3, "context_digest": hashlib.sha256(rfc8785.dumps(expected)).hexdigest()}
         after = self._cursor_codec.after_text(discovery.cursor, expected)
         async with self._database.transaction(consistent_snapshot=visible is not None) as connection:
-            items, has_more = await self._repository.discover(connection, discovery, after=after)
+            candidates = await candidate_ids(connection) if candidate_ids is not None else None
+            items, has_more = await self._repository.discover(connection, discovery, after=after, candidates=candidates)
             if visible is not None:
                 matching = list(await visible(connection, items))
                 while has_more and len(matching) <= discovery.limit:
-                    items, has_more = await self._repository.discover(connection, discovery, after=items[-1].scope_id)
+                    items, has_more = await self._repository.discover(
+                        connection, discovery, after=items[-1].scope_id, candidates=candidates
+                    )
                     matching.extend(await visible(connection, items))
                 items = tuple(matching[: discovery.limit])
                 has_more = len(matching) > discovery.limit

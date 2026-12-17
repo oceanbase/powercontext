@@ -17,6 +17,9 @@ limitations under the License.
 (() => {
   'use strict';
 
+  // Keep only the last initial page and location in this tab across HTMX swaps.
+  const reads = new Map();
+
   function mount(component, key, t) {
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', () => mount(component, key, t), {once: true});
@@ -54,11 +57,22 @@ limitations under the License.
     }
 
     async function options(params) {
-      const response = await fetch('/dashboard/scope-options?' + new URLSearchParams(params), {signal});
-      if (!response.ok) throw new Error('Scope discovery failed');
-      const page = await response.json();
-      if (page.storage_key !== key) throw new Error('Dashboard identity changed');
-      signal.throwIfAborted();
+      const query = new URLSearchParams(params);
+      const slot = query.has('locate') ? 'locate' : query.get('group') === 'initial' ? 'initial' : null;
+      const url = '/dashboard/scope-options?' + query;
+      const cached = reads.get(slot);
+      let page;
+      if (cached && cached.url === url && cached.page.storage_key === key && cached.expires > Date.now()) {
+        page = structuredClone(cached.page);
+      } else {
+        const response = await fetch(url, {signal});
+        if (!response.ok) throw new Error('Scope discovery failed');
+        page = await response.json();
+        signal.throwIfAborted();
+        if (page.storage_key !== key) throw new Error('Dashboard identity changed');
+        // Pagination mutates the displayed items and cursor.
+        if (slot) reads.set(slot, {url, page: structuredClone(page), expires: Date.now() + 30_000});
+      }
       for (const item of page.items) catalog.set(item.scope_id, item);
       return page;
     }
@@ -258,7 +272,9 @@ limitations under the License.
     }
 
     const restored = restore().catch(() => {
-      if (!signal.aborted) form.querySelector('[data-scope-error]').hidden = false;
+      if (signal.aborted) return;
+      reads.clear();
+      form.querySelector('[data-scope-error]').hidden = false;
     });
 
     async function loadSections() {

@@ -196,6 +196,33 @@ def test_search_appends_results_without_replacing_earlier_choices(dashboard: Tes
     page.wait_for_url(f"**scope={loaded[-1]}**")
 
 
+def test_switcher_reads_on_demand_and_reuses_results_across_pages(dashboard: TestClient, scope_page):
+    page = scope_page
+    page.clock.install()
+    root = create_scope(dashboard, "Root")["scope_id"]
+    child = create_scope(dashboard, "Child", parent=root)["scope_id"]
+    requests = []
+    page.on("request", lambda request: requests.append(request.url))
+
+    def reads():
+        return [url for url in requests if "group=initial" in url or "locate=" in url]
+
+    page.goto(f"http://testserver/dashboard/home?scope={child}")
+    page.locator("[data-scope-trigger]").hover()
+    page.clock.fast_forward(1_000)
+    assert not reads()
+    for feature, expected in (("home", 2), ("notes", 2), ("handoff", 4)):
+        if feature != "home":
+            page.locator(f'a.nav-link[href*="/dashboard/{feature}?"]').click()
+            page.wait_for_url(f"**/dashboard/{feature}?**")
+        page.keyboard.press("Control+k")
+        page.locator(f'wa-tree-item[data-scope-id="{child}"]').wait_for()
+        page.keyboard.press("Escape")
+        assert len(reads()) == expected
+        if feature == "notes":
+            page.clock.fast_forward(31_000)
+
+
 def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: TestClient, scope_page):
     page = scope_page
     chain = []

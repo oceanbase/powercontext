@@ -217,8 +217,6 @@ class PluginPages(BaseModel):
 
     directory: str = Field(default="ui", pattern=r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
     entry: str = Field(default="index.html", pattern=r"^[A-Za-z0-9._-]+\.html$")
-    # Omit the default to keep existing plugin declaration digests stable.
-    scope_mode: Literal["host", "independent"] = Field(default="host", exclude_if=lambda mode: mode == "host")
     # Navigation title by language; English is required as the fallback.
     title: dict[str, Annotated[str, Field(min_length=1, max_length=64)]]
 

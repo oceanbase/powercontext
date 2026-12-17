@@ -15,6 +15,7 @@
 """Discover readable dashboard Scopes without exposing inaccessible ancestors."""
 
 from contextlib import nullcontext
+from functools import partial
 from hashlib import sha256
 from urllib.parse import urlencode
 
@@ -22,7 +23,7 @@ from powercontext.builtin.authz import AccessAction, ResourceRef
 from powercontext.builtin.authz.service import access_control_for_mode
 from powercontext.builtin.persistence.scope_ownership import read_scope_owners
 from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND, ProjectDiscovery, ScopeDiscovery, ScopeGroup
-from powercontext.builtin.scope.repository import expandable_scopes
+from powercontext.builtin.scope.repository import expandable_scopes, root_candidates
 from powercontext.server.context import current_principal
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
@@ -66,6 +67,13 @@ def _branch_path(navigation, branch):
     return tuple(reversed(path))
 
 
+def _read_candidates(access, actor, audit, group, connection):
+    # The static preset can bootstrap independent Scopes only. Point checks still enforce membership.
+    if access is None or actor is None or (access.uses_static_preset(actor) and group not in {"project", "primary"}):
+        return None
+    return access.direct_scope_read_selection(connection, actor, context=audit)
+
+
 async def _allowed_scope_ids(snapshot, actor, ids, audit, action):
     checks = tuple((action, ResourceRef.scope(scope_id)) for scope_id in ids)
     decisions = await snapshot.check_batch(actor, checks, context=audit)
@@ -106,9 +114,19 @@ async def _describe_scopes(connection, navigation, ids, access, actor, audit):
         item["path"] = [part["title"] for part in _branch_path(navigation, item)]
 
 
-async def _discover(api, actor, readable, navigation_for, *, query, roots, parent, group, cursor, limit, recent):
+async def _discover(
+    api, actor, readable, navigation_for, candidate_ids, *, query, roots, parent, group, cursor, limit, recent
+):
     words = query.replace("/", " ").split()
     search = words[-1] if words else query
+
+    async def candidates(connection):
+        ids = candidate_ids(connection)
+        if not roots:
+            return ids
+        return await root_candidates(
+            connection, ids, readable, exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND
+        )
 
     async def visible(connection, scopes):
         allowed = await readable(connection, tuple(scope.scope_id for scope in scopes))
@@ -148,11 +166,12 @@ async def _discover(api, actor, readable, navigation_for, *, query, roots, paren
     return await api.builtin.scopes.discover(
         discovery,
         caller=f"dashboard:{'roots' if roots else 'all'}:{caller}:{query}",
+        candidate_ids=candidates,
         visible=visible,
     )
 
 
-async def _tree_items(connection, navigation, item_ids, readable, parent, locate):
+async def _tree_items(connection, navigation, item_ids, readable, parent, locate, candidates):
     if parent and navigation.get(parent, {}).get("kind") != "independent":
         raise ReadError(404, "not_found")
     if locate:
@@ -163,7 +182,11 @@ async def _tree_items(connection, navigation, item_ids, readable, parent, locate
         ]
     item_ids = [key for key in item_ids if key in navigation]
     expandable = await expandable_scopes(
-        connection, item_ids, readable, exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND
+        connection,
+        item_ids,
+        readable,
+        exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND,
+        candidates=candidates,
     )
     for key in item_ids:
         navigation[key]["has_children"] = key in expandable
@@ -198,6 +221,8 @@ async def browse_scopes(
     access = access_control_for_mode(api.app.state.access_control, mode=api.app.state.access_mode)
     audit = _access_audit_context("dashboard_scope_browser")
 
+    candidate_ids = partial(_read_candidates, access, actor, audit, group)
+
     async def readable(connection, ids):
         if access is None or not ids:
             return set(ids)
@@ -218,6 +243,7 @@ async def browse_scopes(
                     actor,
                     readable,
                     navigation_for,
+                    candidate_ids,
                     query=query,
                     roots=roots,
                     parent=parent,
@@ -238,7 +264,9 @@ async def browse_scopes(
                     connection, navigation, tuple(navigation) if locate else ids, access, actor, audit
                 )
                 if group == "independent" or locate:
-                    item_ids = await _tree_items(connection, navigation, item_ids, readable, parent, locate)
+                    item_ids = await _tree_items(
+                        connection, navigation, item_ids, readable, parent, locate, candidate_ids(connection)
+                    )
     except Exception as error:
         raise ReadError.from_exception(error) from error
     selected = navigation.get(current)

@@ -22,14 +22,17 @@ from functools import lru_cache
 from hashlib import sha256
 
 from sqlalchemy import (
+    Select,
     bindparam,
     case,
     delete,
     false,
+    func,
     insert,
     inspect,
     literal,
     null,
+    or_,
     select,
     true,
     tuple_,
@@ -94,32 +97,72 @@ async def _owner_filter(connection, group):
     return ~managed if group == "independent" else managed
 
 
-async def expandable_scopes(connection, parent_ids, readable, *, exclude_external_reference_kind):
-    """Probe child IDs in batches, dropping each parent after its first readable child."""
-    pending = set(parent_ids)
-    if not pending:
+def _candidate_filter(candidates: Select[tuple[str]] | None):
+    return true() if candidates is None else SCOPES_TABLE.c.scope_id.in_(candidates)
+
+
+async def root_candidates(connection, candidates, readable, *, exclude_external_reference_kind):
+    """Prune wide branches only after verifying their parents in this snapshot."""
+    columns = SCOPES_TABLE.c
+    parent = columns.parent_scope_id
+    # Bound the preflight. The normal root check covers every remaining parent.
+    frequent = (
+        select(parent)
+        .where(parent.is_not(None), _candidate_filter(candidates))
+        .group_by(parent)
+        .having(func.count() > 1)
+        .order_by(func.count().desc(), parent)
+        .limit(100)
+        .subquery()
+    )
+    parents = (
+        select(columns.scope_id)
+        .join(frequent, columns.scope_id == frequent.c.parent_scope_id)
+        .where(
+            await _owner_filter(connection, "independent"),
+            _without_reference_kind(exclude_external_reference_kind),
+            _candidate_filter(candidates),
+        )
+    )
+    ids = tuple(await connection.scalars(parents))
+    visible = await readable(connection, ids)
+    if not visible:
+        return candidates
+    return select(columns.scope_id).where(_candidate_filter(candidates), or_(parent.is_(None), parent.not_in(visible)))
+
+
+async def expandable_scopes(connection, parent_ids, readable, *, exclude_external_reference_kind, candidates=None):
+    """Probe one child per parent first, then page through any unresolved branches."""
+    if not parent_ids:
         return set()
     columns = SCOPES_TABLE.c
-    children = select(columns.scope_id, columns.parent_scope_id).where(
+    parent = columns.parent_scope_id
+    children = select(columns.scope_id, parent).where(
+        parent.in_(parent_ids),
         await _owner_filter(connection, "independent"),
         _without_reference_kind(exclude_external_reference_kind),
+        _candidate_filter(candidates),
     )
+    first = children.with_only_columns(func.min(columns.scope_id).label("scope_id"), parent).group_by(parent)
+    batch = (await connection.execute(first)).all()
+    pending = {row.parent_scope_id for row in batch}
+    expandable = set()
+    children = children.where(columns.scope_id.not_in([row.scope_id for row in batch]))
     after = ""
-    while pending:
+    while batch:
+        visible = await readable(connection, tuple(row.scope_id for row in batch))
+        expandable.update(row.parent_scope_id for row in batch if row.scope_id in visible)
+        pending.difference_update(expandable)
+        if not pending:
+            break
         batch = (
             await connection.execute(
-                children
-                .where(columns.scope_id > after, columns.parent_scope_id.in_(pending))
-                .order_by(columns.scope_id)
-                .limit(100)
+                children.where(parent.in_(pending), columns.scope_id > after).order_by(columns.scope_id).limit(100)
             )
         ).all()
-        if not batch:
-            break
-        visible = await readable(connection, tuple(row.scope_id for row in batch))
-        pending.difference_update(row.parent_scope_id for row in batch if row.scope_id in visible)
-        after = batch[-1].scope_id
-    return set(parent_ids) - pending
+        if batch:
+            after = batch[-1].scope_id
+    return expandable
 
 
 def _discovery_window(discovery, after):
@@ -312,9 +355,12 @@ class ScopeRepository:
         /,
         *,
         after: str,
+        candidates: Select[tuple[str]] | None = None,
     ) -> tuple[tuple[ScopeDescriptor, ...], bool]:
         window, order = _discovery_window(discovery, after)
-        statement = select(SCOPES_TABLE).where(window, await _owner_filter(connection, discovery.owner_group))
+        statement = select(SCOPES_TABLE).where(
+            window, _candidate_filter(candidates), await _owner_filter(connection, discovery.owner_group)
+        )
         query = discovery.query
 
         if query is not None and discovery.query_field in {"scope_id", "title", "summary"}:

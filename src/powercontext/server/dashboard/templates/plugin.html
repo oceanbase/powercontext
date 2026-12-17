@@ -20,7 +20,7 @@ limitations under the License.
     me .plugin-frame { position: relative; }
     me [data-plugin-loading] { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
   </style>
-  {% if not independent_plugin %}<div class="page-header mb-3"><h2 class="page-title" id="plugin-title">{{ plugin_page.title }}</h2></div>{% endif %}
+  <div class="page-header mb-3"><h2 class="page-title" id="plugin-title">{{ plugin_page.title }}</h2></div>
   <div class="alert alert-warning" role="alert" data-plugin-stopped hidden>
     {{ t.plugin_page_stopped }} <a href="{{ plugin_page.path }}">{{ t.retry }}</a>
   </div>
@@ -38,7 +38,7 @@ limitations under the License.
       const loading = me('[data-plugin-loading]', section);
       const config = {{ plugin_page|tojson }};
       const pageContext = {
-        scopeId: config.initial_scope,
+        scopeId: {{ scope|tojson }},
         language: {{ language|tojson }},
         theme: document.documentElement.getAttribute('data-bs-theme') || 'light',
       };
@@ -73,20 +73,6 @@ limitations under the License.
         if (!forwarding || event.source !== frame.contentWindow) return;
         const data = event.data || {};
         if (data.type === 'powercontext.ready') { send({ type: 'powercontext.context', context: pageContext }); return; }
-        if (data.type === 'powercontext.location' && config.scope_mode === 'independent') {
-          const id = data.scopeId;
-          if (id !== null && (typeof id !== 'string' || !id || id.length > 256)) return;
-          // The frame can change only its deep link, never the host destination or the return scope.
-          if (location.pathname !== config.path) return;
-          const update = url => {
-            if (id === null) url.searchParams.delete('scope');
-            else url.searchParams.set('scope', id);
-            return url;
-          };
-          history.replaceState(history.state, '', update(new URL(location.href)));
-          for (const link of document.querySelectorAll('.display-preferences a')) link.href = update(new URL(link.href));
-          return;
-        }
         if (data.type !== 'powercontext.request') return;
         const reply = fields => send({ type: 'powercontext.response', id: data.id, ...fields });
         const method = String(data.method || 'GET').toUpperCase();
@@ -95,7 +81,7 @@ limitations under the License.
         const artifacts = data.target === 'artifacts';
         let url;
         if (artifacts) {
-          const scopeId = String(data.scopeId || (config.scope_mode === 'host' && pageContext.scopeId) || '');
+          const scopeId = String(data.scopeId || pageContext.scopeId || '');
           if (!config.artifacts || !scopeId || !['GET', 'POST', 'PUT'].includes(method) || (path && !safePath(path))) {
             reply({ status: 404, error: 'route_not_declared' });
             return;
