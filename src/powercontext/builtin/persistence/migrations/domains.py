@@ -25,6 +25,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Connection
 
+from powercontext.builtin.persistence.processing_intents import batch_intent_validation
+
 from .models import MigrationError, migration_storage_error
 
 Backend = Literal["sqlite", "seekdb", "oceanbase"]
@@ -185,7 +187,8 @@ class DomainRegistry:
         for step_id in self.readiness.get(revision, ()):
             step = self._by_id[step_id]
             self._require_backend(step, backend)
-            self._invoke(step, "validate", connection, configuration)
+            with batch_intent_validation(connection):
+                self._invoke(step, "validate", connection, configuration)
 
     @staticmethod
     def _require_backend(step: DomainStep, backend: Backend) -> None:

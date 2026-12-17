@@ -50,6 +50,7 @@ from powercontext.builtin.persistence.processing_migration import (
 from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
 from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingBindingStateRepository,
+    ArtifactProcessingFence,
     ArtifactProcessingLeaseRepository,
 )
 from powercontext.builtin.persistence.tables import (
@@ -72,6 +73,7 @@ from powercontext.builtin.persistence.tables import (
 from powercontext.builtin.persistence.tables import (
     SOURCE_JOURNAL_HEADS_TABLE as HEADS,
 )
+from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider
 from powercontext.builtin.sources import SourceCursor
 from powercontext.limits import MAX_BINDING_NAME_LENGTH
 
@@ -175,10 +177,19 @@ def test_live_intents_fencing_and_resumable_legacy_migration(backend: str, tmp_p
             mode = "oceanbase" if backend == "oceanbase" else "single-process"
             with pytest.raises(ArtifactProcessingLeadershipLostError):
                 async with profile.database.transaction() as connection:
+                    await leases.observe_fence(connection, old.fence(mode))
+            with pytest.raises(ArtifactProcessingLeadershipLostError):
+                async with profile.database.transaction() as connection:
                     await leases.require_fence(connection, old.fence("single-process"))
                     await intents.request(connection, "stale", BINDING)
             async with profile.database.transaction() as connection:
                 await leases.require_fence(connection, lease.fence(mode))
+                if backend == "oceanbase":
+                    # A publisher holds the unchanged term. Fresh observations
+                    # must complete while that publication is still open.
+                    provider = SourceProcessingPendingProvider(profile.database, BINDING, "topic-memory")
+                    async with asyncio.timeout(5):
+                        assert await provider.reconcile(None, 1, fence=lease.fence(mode)) == "untracked"
                 await intents.acknowledge(connection, "untracked", BINDING, recovered.requested_generation)
                 assert await intents.load(connection, "stale", BINDING) is None
             barrier = asyncio.Barrier(2)
@@ -209,8 +220,34 @@ def test_live_intents_fencing_and_resumable_legacy_migration(backend: str, tmp_p
                 await states.finish_scan(connection, BINDING)
                 finished = await states.load(connection, BINDING)
                 assert finished is not None and not finished.scan_in_progress
+            await _check_concurrent_first_registration(profile, lease.fence(mode))
 
     asyncio.run(scenario())
+
+
+async def _check_concurrent_first_registration(
+    profile: OceanBaseProfile | SeekDBProfile, fence: ArtifactProcessingFence
+) -> None:
+    leases, intents = ArtifactProcessingLeaseRepository(), ArtifactProcessingIntentRepository()
+    gate = asyncio.Barrier(2)
+
+    async def restore_signals():
+        async with profile.database.transaction() as connection:
+            await leases.require_fence(connection, fence)
+            await gate.wait()
+            await intents.reconcile_dirty(connection, BINDING, ("first", "racing", "last"))
+
+    async def accept_request():
+        async with profile.database.transaction() as connection:
+            await gate.wait()
+            return await intents.request(connection, "racing", BINDING)
+
+    accepted, _ = await asyncio.gather(accept_request(), restore_signals())
+    async with profile.database.transaction() as connection:
+        restored = await intents.load(connection, "racing", BINDING)
+        assert restored is not None and accepted.pending_sequence == restored.pending_sequence
+        assert (restored.dirty_generation, restored.requested_generation) == (1, 1)
+        assert (restored.clean_generation, restored.handled_generation) == (0, 0)
 
 
 class _InterruptAfter:

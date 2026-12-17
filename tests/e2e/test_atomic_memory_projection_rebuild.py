@@ -117,8 +117,11 @@ def test_projection_verification_checks_every_page_with_sqlite_variable_limit(tm
                 driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
                 previous_limit = await driver._execute(driver._conn.setlimit, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
                 try:
-                    report = await verify_atomic_memory_current(connection, SQLiteAtomicMemoryIndex(), batch_size=1000)
+                    report = await verify_atomic_memory_current(
+                        connection, SQLiteAtomicMemoryIndex(), batch_size=1000, require_evidence_projection=True
+                    )
                     assert report.ready and report.counts["active_rows"] == 501
+                    assert report.counts["historical_revisions"] == 501
                     await connection.execute(
                         text("DELETE FROM pc_atomic_memory_current WHERE scope_id = :scope AND artifact_id = :id"),
                         {"scope": SCOPE, "id": "memory-0500"},

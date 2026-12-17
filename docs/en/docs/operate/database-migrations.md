@@ -71,10 +71,17 @@ Native source and profile registrations must pass the installed-release gate on 
 Only successful schema, domain, projection, and task validation returns `state=ready`, `readiness_scope=server`, and `server_ready=true`. Publication also requires installed-artifact acceptance on all three backends. An implemented path is not evidence that a release passed acceptance; consult the installation guide and release gate for support status.
 
 On managed storage, the parent Server, the SDK and `db-migrate verify` perform full domain business-table validation.
+Validation uses bounded batches to read retained processing counters and Atomic Memory evidence within a single
+snapshot. It still checks completed requests and historical revisions. Allow for this work when sizing startup time.
 Built-in spawned background workers skip the domain and runtime projection scans on cold start. They still check the
 database layout, schema revision, portable restore receipts and Processing schema readiness. Workers reject a missing Topic
 retrieval-shape singleton or a mismatch with the configured shape or embedding profile. SQLite workers also check
 local maintenance history.
+
+On OceanBase, each worker assignment checks the live table definitions. A reused process can keep the expected
+layout compiled from the installed migration bundle. It reads the revision and embedding profile again and checks
+that the bundle has not changed. When the live definitions confirm binary collation for every required identity
+column, startup can skip a separate catalog query. Uncovered columns still require catalog inspection.
 
 Stop all writers and drain queued/running 1.3.0 Dream tasks before upgrading: the target cannot execute the old prompt contract. Terminal task payloads and pending Processing counters are preserved; old worker leases are fenced. Registered capability additions retain the old automatic-processing choices instead of replacing ownership with the current configuration.
 

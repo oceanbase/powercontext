@@ -1050,6 +1050,11 @@ class RelationalAtomicMemoryIndex:
     ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]:
         return await self._evidence.read_projections(connection, scope_id, references)
 
+    async def read_evidence_page(
+        self, connection: AsyncConnection, references: Sequence[tuple[str, ArtifactRef]], /
+    ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]:
+        return await self._evidence.read_projection_page(connection, references)
+
     async def read_evidence_projection(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /
     ) -> AtomicMemoryEvidenceAnnotation | None:

@@ -222,6 +222,44 @@ def test_resumed_scan_deduplicates_completed_front_pages_and_freezes_upper_bound
     asyncio.run(scenario())
 
 
+def test_reconciling_a_large_page_is_transactional_and_keeps_registration_order() -> None:
+    class Rollback(Exception):
+        pass
+
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        leases = ArtifactProcessingLeaseRepository()
+        scopes = [f"item-{i:04d}" for i in reversed(range(1024))]
+        async with SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile:
+            async with profile.database.transaction() as connection:
+                term = await leases.start_single_process_term(connection, "holder")
+                original = await intents.request(connection, "original", BINDING)
+                await intents.mark_dirty(connection, scopes[0], "other")
+            fence = term.fence("single-process")
+            page = [*scopes, "original", scopes[0]]
+            with pytest.raises(Rollback):
+                async with profile.database.transaction() as connection:
+                    await leases.require_fence(connection, fence)
+                    await intents.reconcile_dirty(connection, BINDING, page)
+                    raise Rollback
+            async with profile.database.transaction() as connection:
+                assert await intents.scan(connection, BINDING) == (original,)
+            for _ in range(2):
+                async with profile.database.transaction() as connection:
+                    await leases.require_fence(connection, fence)
+                    await intents.reconcile_dirty(connection, BINDING, page)
+                async with profile.database.transaction() as connection:
+                    dirty = await intents.scan(connection, BINDING, limit=len(page), dirty_only=True)
+                    assert [row.scope_id for row in dirty] == ["original", *scopes]
+                    assert all(row.dirty_generation == 1 for row in dirty)
+                    assert dirty[0].pending_sequence == original.pending_sequence
+                    assert await intents.scan(connection, BINDING, requested_only=True) == (dirty[0],)
+                    other = await intents.load(connection, scopes[0], "other")
+                    assert other is not None and other.dirty_generation == 1
+
+    asyncio.run(scenario())
+
+
 def test_concurrent_first_requests_keep_one_sequence_and_both_requests(tmp_path) -> None:
     async def scenario() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'intents.db'}", busy_timeout_ms=10_000)

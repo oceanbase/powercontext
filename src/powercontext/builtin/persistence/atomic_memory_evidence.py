@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE
 from powercontext.builtin.persistence.atomic_memory_index_schema import ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE
+from powercontext.builtin.persistence.evidence_queries import EVIDENCE_PAGE_SIZE, with_evidence_keys
 from powercontext.builtin.persistence.sources import SourceRepository, _require_identity
 from powercontext.errors import AtomicMemoryEvidenceError
 from powercontext.limits import MAX_SCOPE_ID_LENGTH
@@ -112,7 +113,7 @@ class AtomicMemoryEvidenceRepository:
         unique = {}
         for reference, refs in revisions:
             reference = self._reference(scope_id, reference)
-            unique.setdefault((reference.artifact_id, reference.revision), (reference, refs))
+            unique.setdefault((reference.artifact_id, reference.revision), (scope_id, reference, refs))
         for batch in self._revision_batches(unique.values()):
             await self._capture_batch(connection, scope_id, batch, sources)
 
@@ -121,19 +122,20 @@ class AtomicMemoryEvidenceRepository:
         """Bound both the revision page and the distinct material it references."""
         batch = []
         source_ids = set()
-        for reference, refs in revisions:
-            identifiers = {(ref.source_type, ref.source_id) for ref in refs}
+        for scope, reference, refs in revisions:
+            identifiers = {(scope, ref.source_type, ref.source_id) for ref in refs}
             if batch and (len(batch) == _EVIDENCE_BATCH_SIZE or len(source_ids | identifiers) > _EVIDENCE_BATCH_SIZE):
                 yield batch
                 batch = []
                 source_ids.clear()
-            batch.append((reference, refs))
+            batch.append((scope, reference, refs))
             source_ids.update(identifiers)
         if batch:
             yield batch
 
     @staticmethod
-    async def _payloads(connection, scope_id, references, *, current=False, table=ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE):
+    async def _payloads(connection, scope_id, references, *, current=False):
+        table = ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE
         statement = select(table.c.artifact_id, table.c.revision, table.c.sources).where(
             table.c.scope_id == scope_id,
             tuple_(table.c.artifact_id, table.c.revision).in_(
@@ -147,10 +149,10 @@ class AtomicMemoryEvidenceRepository:
 
     async def _capture_batch(self, connection, scope_id, revisions, sources) -> None:
         table = ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE
-        payloads = await self._payloads(connection, scope_id, tuple(ref for ref, _ in revisions))
+        payloads = await self._payloads(connection, scope_id, tuple(ref for _, ref, _ in revisions))
         pending = tuple(
             (ref, refs)
-            for ref, refs in revisions
+            for _, ref, refs in revisions
             if (payload := payloads.get((ref.artifact_id, ref.revision))) is None
             or self._decode(scope_id, ref, payload) is None
         )
@@ -213,14 +215,30 @@ class AtomicMemoryEvidenceRepository:
     async def read_projections(
         self, connection: AsyncConnection, scope_id: str, references: Sequence[ArtifactRef]
     ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]:
-        """Read a bounded page of projections, keeping missing revisions in position."""
-        refs = tuple(self._reference(scope_id, ref) for ref in references)
-        payloads = await self._payloads(connection, scope_id, refs, table=ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE)
+        return await self.read_projection_page(connection, tuple((scope_id, ref) for ref in references))
+
+    async def read_projection_page(
+        self, connection: AsyncConnection, references: Sequence[tuple[str, ArtifactRef]]
+    ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]:
+        """Read projections in request order, including missing revisions."""
+        return await self._annotations(connection, ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE, references)
+
+    async def _annotations(self, connection, table, references):
+        refs = [(scope, self._reference(scope, ref)) for scope, ref in references]
+        keys = tuple(dict.fromkeys((scope, ref.artifact_id, ref.revision) for scope, ref in refs))
+        columns = (table.c.scope_id, table.c.artifact_id, table.c.revision)
+        payloads = {}
+        for offset in range(0, len(keys), EVIDENCE_PAGE_SIZE):
+            query = with_evidence_keys(
+                select(table), connection.dialect.name, columns, keys[offset : offset + EVIDENCE_PAGE_SIZE]
+            )
+            for row in await connection.execute(query):
+                payloads[row.scope_id, row.artifact_id, row.revision] = row.sources
         return tuple(
-            self._decode(scope_id, ref, payload)
-            if (payload := payloads.get((ref.artifact_id, ref.revision))) is not None
+            self._decode(scope, ref, payload)
+            if (payload := payloads.get((scope, ref.artifact_id, ref.revision))) is not None
             else None
-            for ref in refs
+            for scope, ref in refs
         )
 
     async def replace_projection(self, connection: AsyncConnection, annotation: AtomicMemoryEvidenceAnnotation) -> None:
@@ -307,24 +325,38 @@ class AtomicMemoryEvidenceRepository:
         *,
         sources: SourceRepository | None = None,
     ) -> tuple[AtomicMemoryEvidenceAnnotation, ...]:
-        """Resolve shared Sources once per batch, preserving each revision's own citation order."""
+        return await self.verify_page(
+            connection, tuple((scope_id, ref, refs) for ref, refs in revisions), sources=sources
+        )
+
+    async def verify_page(
+        self,
+        connection: AsyncConnection,
+        revisions: Sequence[tuple[str, ArtifactRef, Sequence[SourceRef]]],
+        *,
+        sources: SourceRepository | None = None,
+    ) -> tuple[AtomicMemoryEvidenceAnnotation, ...]:
+        """Resolve shared Sources once per batch, preserving each revision's own Scope and citation order."""
         from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 
         repository = SourceRepository(BUILTIN_SOURCE_REGISTRY) if sources is None else sources
         result = []
         for batch in self._revision_batches(revisions):
-            references = tuple(self._reference(scope_id, ref) for ref, _ in batch)
-            materials = await repository.historical_evidence(
-                connection, scope_id, tuple(source for _, refs in batch for source in refs)
-            )
-            by_source = {(item.source_ref.source_type, item.source_ref.source_id): item for item in materials}
-            payloads = await self._payloads(connection, scope_id, references)
-            for reference, (_, refs) in zip(references, batch, strict=True):
-                identities = dict.fromkeys((source.source_type, source.source_id) for source in refs)
+            references = [(scope, ref) for scope, ref, _ in batch]
+            annotations = await self._annotations(connection, ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE, references)
+            by_scope: dict[str, list[SourceRef]] = {}
+            for scope, _, refs in batch:
+                by_scope.setdefault(scope, []).extend(refs)
+            materials = await repository.historical_evidence_by_scope(connection, by_scope)
+            by_source = {
+                (scope, item.source_ref.source_type, item.source_ref.source_id): item
+                for scope, items in materials.items()
+                for item in items
+            }
+            for (scope, reference, refs), annotation in zip(batch, annotations, strict=True):
+                identities = dict.fromkeys((scope, source.source_type, source.source_id) for source in refs)
                 retained = tuple(by_source[key] for key in identities if key in by_source)
-                payload = payloads.get((reference.artifact_id, reference.revision))
-                annotation = None if payload is None else self._decode(scope_id, reference, payload)
-                result.append(self._verify_material(scope_id, reference, retained, annotation))
+                result.append(self._verify_material(scope, reference, retained, annotation))
         return tuple(result)
 
     @classmethod
