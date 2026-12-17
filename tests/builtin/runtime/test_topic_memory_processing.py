@@ -3004,6 +3004,7 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bo
         server.server_close()
         thread.join()
 
+    definition = next(item for item in builtin_prompt_definitions() if item.key == "topic_memory.probe")
     contents: list[str] = []
     for request in server.requests:
         messages = request["messages"]
@@ -3011,11 +3012,11 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bo
         assert guidance in instructions
         if bound:
             assert (
-                instructions.index("Omit evidence_ids only if the entire input has a single ID.")
+                instructions.index(definition.invariant_instructions.strip())
                 < instructions.index(deployment_guidance)
                 < instructions.index(guidance)
             )
-            assert "Probes are retrieval queries" not in instructions
+            assert definition.default_instructions.strip() not in instructions
         user = next(message["content"] for message in messages if message["role"] == "user")
         evidence = json.loads(user)["evidence"]
         # Evidence identifiers restart in every Window: a split Window sends a second
