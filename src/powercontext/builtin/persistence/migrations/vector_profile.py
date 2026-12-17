@@ -62,6 +62,13 @@ class ServerVectorProfile:
         self.profile = profile.model_copy(deep=True)
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         self.source_revision = manifest.get("source_revision", "s1300")
+        # Keep additions in their owning revision, outside the released profile checksum.
+        self._sqlite_additions = {
+            revision: json.loads((directory / name).read_text(encoding="utf-8"))["vector_statements"]
+            for revision, resources in manifest["revision_resources"].items()
+            for name in resources
+            if name in manifest.get("sqlite_vector_upgrades", ())
+        }
         source = (directory / self.resource).read_text(encoding="utf-8")
         self.layout: dict[str, Any] = json.loads(
             source
@@ -118,6 +125,8 @@ class ServerVectorProfile:
         if revision in operations:
             for statement in self.layout["sqlite"][operations[revision]]:
                 connection.exec_driver_sql(statement)
+        for statement in self._sqlite_additions.get(revision, ()):
+            connection.exec_driver_sql(statement)
 
     def verify_declaration(self, connection: Connection, *, required: bool) -> None:
         stored = read_embedding_profile(connection)

@@ -1626,6 +1626,8 @@ def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarg
 
     async def seed():
         async with open_builtin_contexts(BuiltinConfig(database=backend.config)) as contexts:
+            async with contexts.database.transaction() as connection:
+                assert "pc_vector_backfill_state" not in (await connection.exec_driver_sql("SHOW TABLES")).scalars()
             scope = await contexts.scopes.create(
                 ScopeDraft(title="Native backfill", summary="Fixture", idempotency_key="native-backfill")
             )

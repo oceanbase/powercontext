@@ -70,6 +70,9 @@
       "schemas/mysql-000.json"
     ]
   },
+  "sqlite_vector_upgrades": [
+    "schemas/sqlite-000.json"
+  ],
   "sqlite_baselines": {
     "11e8770068a5fe32dfb25681564dbbe586ba0fd0238ed01adf1b09dde8a49f22": "s1300"
   },
@@ -120,7 +123,7 @@
       "d11cbfbb2eaabb9ea8509810cd75f1922ac9d2010811bffc270a82a4dffb0580"
     ],
     "000": [
-      "fbbb6a392c4e6f9512f5bbd3ad3bdf90d85292c621285872fed77bec99e60ac4"
+      "d11cbfbb2eaabb9ea8509810cd75f1922ac9d2010811bffc270a82a4dffb0580"
     ]
   },
   "affected_objects": [

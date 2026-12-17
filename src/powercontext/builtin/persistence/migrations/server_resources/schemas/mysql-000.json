@@ -2,6 +2,9 @@
   "format": "powercontext.mysql-state-layouts.v1",
   "revisions": {
     "000": {
+      "vector_tables": [
+        "pc_vector_backfill_state"
+      ],
       "statements": [
         "CREATE TABLE pc_vector_backfill_state (\n\tfamily VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tprofile_fingerprint VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tstatus VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcursor_json TEXT, \n\tprogress_json TEXT NOT NULL, \n\tlast_error_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tverified_at DATETIME(6), \n\tupdated_at DATETIME(6) NOT NULL, \n\tPRIMARY KEY (family), \n\tCONSTRAINT ck_pc_vector_backfill_family CHECK (family IN ('atomic-memory', 'topic-memory')), \n\tCONSTRAINT ck_pc_vector_backfill_status CHECK (status IN ('running', 'verifying', 'failed', 'completed')), \n\tCONSTRAINT ck_pc_vector_backfill_verified CHECK ((status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)), \n\tCONSTRAINT ck_pc_vector_backfill_error CHECK ((status = 'failed' AND last_error_code IS NOT NULL) OR (status <> 'failed' AND last_error_code IS NULL))\n)"
       ],

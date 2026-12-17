@@ -159,6 +159,8 @@ def test_first_enable_at_current_head_serves_fts_then_publishes_ready(tmp_path):
     seed_history(path)
     evidence_path = path.with_name(path.name + ".pc-migration-state") / "maintenance.json"
     original_history = json.loads(evidence_path.read_text())["release_checksums"]
+    with sqlite3.connect(path) as connection:
+        assert not connection.execute("SELECT 1 FROM sqlite_schema WHERE name='pc_vector_backfill_state'").fetchone()
     runner, plan = migrate(path, PROFILE)
     assert plan.revisions == ()
     assert plan.domain_steps == ("embedding_enablement",)

@@ -77,9 +77,8 @@ def prepare_sqlite_vectors(connection, target: MigrationBundle):
     if profile is None:
         raise MigrationError("embedding_profile_mismatch", "Embedding enablement requires a target profile.")
     load_sqlite_vector_extension(connection)
-    for operation in ("initialize", "upgrade"):
-        for statement in profile.layout["sqlite"][operation]:
-            connection.exec_driver_sql(statement)
+    for revision in target.revisions:
+        profile.sqlite_upgrade(connection, revision)
     publish_profile(connection, profile.profile)
 
 
@@ -157,7 +156,12 @@ class NativeVectorEnablement:
         self.statements.append(f"CREATE VECTOR INDEX {match[1]} ON {atomic} {match[2]} WITH {match[3]}")
         state["tables"][atomic]["indexes"] = copy.deepcopy(destination["tables"][atomic]["indexes"])
         self.prefixes.append(copy.deepcopy(state))
-        for name in ("pc_topic_memory_vector_topics", "pc_topic_memory_vector_chunks"):
+        definitions.update(self.target_schema.vector_tables)
+        for name in (
+            "pc_topic_memory_vector_topics",
+            "pc_topic_memory_vector_chunks",
+            *self.target_schema.vector_tables,
+        ):
             self.statements.append(definitions[name])
             state["tables"][name] = copy.deepcopy(destination["tables"][name])
             self.prefixes.append(copy.deepcopy(state))
