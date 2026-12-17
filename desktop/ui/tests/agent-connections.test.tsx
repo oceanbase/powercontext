@@ -203,7 +203,9 @@ test("configuration, MCP, enablement, downtime and stale evidence stay distinct"
   );
   expect(screen.getByText(/Showing previous results/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Verify/ })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await user.click(
+    screen.getByRole("button", { name: "Retry Agent detection" }),
+  );
   expect(onRefresh).toHaveBeenCalledOnce();
 });
 

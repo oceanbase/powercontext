@@ -374,6 +374,26 @@ pub async fn ops_references<R: tauri::Runtime>(
         .map_err(|_| crate::ops_bridge::OpsBridgeError::ProcessFailure)?
 }
 #[tauri::command]
+pub async fn ops_agent_discover<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, crate::ops_bridge::OpsHost>,
+    connections: tauri::State<'_, HostState>,
+    input: crate::ops_bridge::AgentDiscoverInput,
+) -> Result<crate::ops_bridge::AgentDiscoveryReply, crate::ops_bridge::OpsBridgeError> {
+    authorize_window(window.label()).map_err(|_| crate::ops_bridge::OpsBridgeError::Forbidden)?;
+    let mut reply = state.agent_discover(input).await?;
+    // Each subscriber projects against its current profiles, even for a shared read.
+    if let Ok(manager) = &connections.manager
+        && let Ok(snapshot) = manager.state()
+    {
+        reply.correlate(
+            &snapshot.profiles,
+            snapshot.active.as_ref().map(|a| a.connection_id.as_str()),
+        );
+    }
+    Ok(reply)
+}
+#[tauri::command]
 pub async fn ops_inspect<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, crate::ops_bridge::OpsHost>,

@@ -36,6 +36,7 @@ fn main() {
             "connect_local_server",
             "ops_references",
             "ops_inspect",
+            "ops_agent_discover",
             "ops_config_validate",
             "ops_preflight",
             "ops_apply",

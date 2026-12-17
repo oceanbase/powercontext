@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-//! Strict Ops v1 parsing and allowlisted renderer projections.
+//! Strict Ops parsing and allowlisted renderer projections.
 use super::{
     trust::{is_digest, sha256},
     *,
@@ -91,6 +91,165 @@ fn attempt(v: &Value) -> Result<u32> {
     let n = v.as_u64().filter(|v| (1..=64).contains(v)).ok_or(INVALID)?;
     Ok(n as u32)
 }
+fn agent_endpoint(v: &Value, allow_http: bool) -> Result<String> {
+    let raw = text(v, 2048)?;
+    // Use the profile parser's authority and path protections. An explicit
+    // insecure remote HTTP opt-in is display-only and never creates a client.
+    let base = match crate::transport::Endpoint::parse(&raw) {
+        Ok(endpoint) => endpoint.as_str().to_owned(),
+        Err(crate::error::SafeError::InsecureTransport) if allow_http => {
+            url::Url::parse(&raw).map_err(|_| INVALID)?.to_string()
+        }
+        _ => return Err(INVALID),
+    };
+    Ok(base.trim_end_matches('/').to_owned())
+}
+
+pub(super) fn agent_version(v: &Value) -> Result<String> {
+    let value = text(v, 64)?;
+    if !value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+    {
+        return Err(INVALID);
+    }
+    Ok(value)
+}
+
+fn agent_host(v: &Value) -> Result<AgentHostStatus> {
+    object(
+        v,
+        &[
+            "host_id",
+            "instance_ref",
+            "display_name",
+            "declared_availability",
+            "install_state",
+            "integration_status",
+            "plugin_enabled",
+            "configured_endpoint",
+            "allow_insecure_http",
+            "credential_status",
+            "binding_scope_kind",
+            "configured_scope_id",
+            "capture_prompts",
+            "host_version",
+            "plugin_version",
+            "bundled_plugin_version",
+            "update_available",
+            "host_guidance_code",
+            "diagnostic_code",
+            "supported_actions",
+        ],
+        &[],
+    )?;
+    let host_id = parse(&v["host_id"])?;
+    let name = match host_id {
+        AgentHostId::Codex => "Codex",
+        AgentHostId::Minimax => "MiniMax Code",
+    };
+    let instance_ref = optional(&v["instance_ref"], hash)?;
+    let supported_actions: Vec<AgentAction> = parse(&v["supported_actions"])?;
+    let integration_status = parse(&v["integration_status"])?;
+    let plugin_enabled = optional(&v["plugin_enabled"], boolean)?;
+    let allow_insecure_http = boolean(&v["allow_insecure_http"])?;
+    let configured_endpoint = optional(&v["configured_endpoint"], |v| {
+        agent_endpoint(v, allow_insecure_http)
+    })?;
+    if v["display_name"] != name
+        || !matches!(
+            v["declared_availability"].as_str(),
+            Some("master_only" | "experimental")
+        )
+        || !v["configured_scope_id"].is_null()
+        || supported_actions.len() > 1
+        || (!supported_actions.is_empty() && instance_ref.is_none())
+        || (integration_status == AgentIntegrationStatus::Configured
+            && configured_endpoint.is_none())
+    {
+        return Err(INVALID);
+    }
+    Ok(AgentHostStatus {
+        host_id,
+        instance_ref,
+        integration_status,
+        plugin_enabled,
+        allow_insecure_http,
+        supported_actions,
+        install_state: parse(&v["install_state"])?,
+        credential_status: parse(&v["credential_status"])?,
+        binding_scope_kind: parse(&v["binding_scope_kind"])?,
+        capture_prompts: boolean(&v["capture_prompts"])?,
+        host_version: optional(&v["host_version"], agent_version)?,
+        plugin_version: optional(&v["plugin_version"], agent_version)?,
+        bundled_plugin_version: optional(&v["bundled_plugin_version"], agent_version)?,
+        update_available: boolean(&v["update_available"])?,
+        host_guidance_code: optional(&v["host_guidance_code"], parse)?,
+        diagnostic_code: optional(&v["diagnostic_code"], parse)?,
+        service_relation: if configured_endpoint.is_some() {
+            AgentServiceRelation::OtherService
+        } else {
+            AgentServiceRelation::None
+        },
+        configured_endpoint,
+        matched_profile_ids: vec![],
+        endpoint_match_kind: None,
+    })
+}
+
+pub(super) fn agent_discovery(v: &Value, code: i32) -> Result<AgentDiscoveryReply> {
+    if code == 1 && v["outcome"] == "rejected" {
+        object(v, ENVELOPE, &["error"])?;
+        object(&v["error"], &["code"], &[])?;
+        return Err(match v["error"]["code"].as_str() {
+            Some("unsupported_action" | "unsupported_protocol") => OpsBridgeError::Unavailable,
+            Some(
+                "invalid_request"
+                | "request_too_large"
+                | "invalid_input_or_binding"
+                | "invalid_target_binding"
+                | "instance_changed",
+            ) => OpsBridgeError::ProcessFailure,
+            _ => INVALID,
+        });
+    }
+    object(
+        v,
+        ENVELOPE,
+        &["schema_version", "hosts", "other_configurations"],
+    )?;
+    let records = v["hosts"].as_array().ok_or(INVALID)?;
+    let notices = v["other_configurations"].as_array().ok_or(INVALID)?;
+    if code != 0
+        || v["outcome"] != "succeeded"
+        || v["schema_version"] != 1
+        || records.len() > 2
+        || notices.len() > 8
+    {
+        return Err(INVALID);
+    }
+    let hosts = records.iter().map(agent_host).collect::<Result<Vec<_>>>()?;
+    if hosts.len() == 2 && hosts[0].host_id == hosts[1].host_id {
+        return Err(INVALID);
+    }
+    let mut other_configurations = Vec::new();
+    for notice in notices {
+        object(notice, &["host_id", "source", "location_hint"], &[])?;
+        // This helper revision only emits source notices. Never forward raw paths.
+        if !notice["location_hint"].is_null() {
+            return Err(INVALID);
+        }
+        other_configurations.push(AgentConfigurationNotice {
+            host_id: parse(&notice["host_id"])?,
+            source: parse(&notice["source"])?,
+        });
+    }
+    Ok(AgentDiscoveryReply {
+        hosts,
+        other_configurations,
+    })
+}
+
 fn endpoint(v: &Value) -> Result<String> {
     let s = text(v, 2048)?;
     let u = url::Url::parse(&s).map_err(|_| INVALID)?;
@@ -571,7 +730,7 @@ impl Stream {
         }
         let v: Unique = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         let v = v.0;
-        if v["protocol_version"].as_u64() != Some(1)
+        if v["protocol_version"] != self.request["protocol_version"]
             || v["request_id"] != self.request["request_id"]
         {
             return Err(INVALID);
@@ -646,6 +805,9 @@ impl Stream {
             }
             Some("result") => {
                 match self.request["action"].as_str() {
+                    // Discovery is one terminal frame, projected with the actual exit
+                    // code by agent_discovery after the child has exited.
+                    Some("agent_discover") => {}
                     Some("inspect") => {
                         inspection(&v, 0)?;
                     }

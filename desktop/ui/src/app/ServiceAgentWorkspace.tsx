@@ -199,7 +199,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Language } from "./messages";
-import { AgentConnections } from "./AgentConnections";
+import { DiscoveredAgents } from "./DiscoveredAgents";
+import type { AgentDiscovery } from "./useAgentDiscovery";
 import { ConnectAgentDialog } from "./Overview";
 import { useConfirmation } from "./useConfirmation";
 import { LocalServiceDeploymentDialog } from "./LocalServiceDeploymentDialog";
@@ -543,6 +544,8 @@ const copy = {
 } as const;
 
 type Props = {
+  discovery?: AgentDiscovery;
+  onStoppedEndpointChange?: (endpoint?: string) => void;
   state: DesktopState | null;
   language: Language;
   onState: (state: DesktopState) => boolean | void;
@@ -567,6 +570,8 @@ type Props = {
 };
 
 export function ServiceAgentWorkspace({
+  discovery,
+  onStoppedEndpointChange,
   state,
   language,
   onState,
@@ -593,6 +598,14 @@ export function ServiceAgentWorkspace({
   const [opsComponents, setOpsComponents] = useState<OpsComponents | null>(
     null,
   );
+  // A missing report or an unreachable endpoint alone cannot establish a stop.
+  const stoppedEndpoint =
+    opsComponents?.manager === "inactive" && opsComponents.liveness !== "live"
+      ? opsComponents.endpoint
+      : undefined;
+  useEffect(() => {
+    onStoppedEndpointChange?.(stoppedEndpoint);
+  }, [stoppedEndpoint, onStoppedEndpointChange]);
   const [opsReferences, setOpsReferences] = useState<OpsReferences | null>(
     null,
   );
@@ -1679,13 +1692,11 @@ export function ServiceAgentWorkspace({
           </div>
         </>
       )}
-      <AgentConnections
+      <DiscoveredAgents
         language={language}
-        endpoint={
-          state?.profiles.find(
-            (profile) => profile.id === state.active?.connectionId,
-          )?.endpoint
-        }
+        state={state}
+        discovery={discovery}
+        stoppedEndpoint={stoppedEndpoint}
       />
       {deployOpen && (
         <LocalServiceDeploymentDialog

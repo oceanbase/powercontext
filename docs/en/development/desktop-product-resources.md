@@ -45,7 +45,9 @@ Tauri automatically applies the checked-in macOS platform configuration. Windows
 
 ## Runtime deployment and recovery
 
-On first Ops use, native code verifies the application's `ops/` against its packaged manifest pin, then copies it into `PowerContext/Ops/bundles/<manifest-sha256>` under the OS current-user local data directory. It uses a private temporary directory and a cross-process lock, verifies the completed copy, and renames it into place. Concurrent provisioning returns `busy` for retry. The interpreter comes from that verified directory; no globally installed Python or `uv` is needed. Server installation and service changes still require the existing plan/approval flow and installation UI.
+Read-only Agent discovery on supported macOS and Linux builds verifies the full packaged `ops/` tree against the pin on every launch and runs it in place with `-I -S -B` and a private working directory. It needs neither a Server binding nor a deployed copy. Verification and execution share a five-second deadline. Missing or untrusted Ops disables Agent management. An execution failure never selects another interpreter.
+
+On first Server Ops use, native code verifies the application's `ops/` against its packaged manifest pin, then copies it into `PowerContext/Ops/bundles/<manifest-sha256>` under the OS current-user local data directory. It uses a private temporary directory and a cross-process lock, verifies the completed copy, and renames it into place. Concurrent provisioning returns `busy` for retry. The interpreter comes from that verified directory; no globally installed Python or `uv` is needed. Server installation and service changes still require the existing plan/approval flow and installation UI.
 
 A valid matching cache is reused. A damaged cache is moved to `damaged-<uuid>` only after a replacement has passed verification. A damaged packaged resource fails closed, even if an older helper exists: reinstall a trusted Desktop package to repair the source. A package with no `ops/` retains the legacy `PowerContext/Ops/bundle` behavior. An empty or invalid `ops/` never selects that fallback.
 

@@ -28,6 +28,7 @@ describe("constrained Ops client", () => {
   it("uses only fixed commands and typed references", async () => {
     mocks.invoke.mockResolvedValue({ outcome: "unknown" });
     await opsApi.references();
+    await opsApi.agentDiscover({ refreshHostVersions: true });
     await opsApi.inspect();
     await opsApi.configValidate();
     await opsApi.preflight({ operation: "stop", options: {} });
@@ -60,6 +61,7 @@ describe("constrained Ops client", () => {
     await opsApi.checkAgentModelConfig(agentCheckInput);
     expect(mocks.invoke.mock.calls).toEqual([
       ["ops_references"],
+      ["ops_agent_discover", { input: { refreshHostVersions: true } }],
       ["ops_inspect"],
       ["ops_config_validate"],
       ["ops_preflight", { input: { operation: "stop", options: {} } }],
