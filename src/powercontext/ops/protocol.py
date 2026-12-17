@@ -148,18 +148,21 @@ def _agent_request(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def request(value: object) -> dict[str, Any]:
+    if isinstance(value, dict):
+        version = value.get("protocol_version")
+        if type(version) is int and version == AGENT_PROTOCOL_VERSION:
+            return _agent_request(cast(dict[str, Any], value))
+    return server_request(value)
+
+
+def server_request(value: object) -> dict[str, Any]:
+    """The bound Server runtime accepts only v1, including for direct callers."""
     if not isinstance(value, dict):
         raise OpsError("invalid_request")
     value = cast(dict[str, Any], value)
     version = value.get("protocol_version")
-    if type(version) is int and version == AGENT_PROTOCOL_VERSION:
-        return _agent_request(value)
     if type(version) is not int or version != PROTOCOL_VERSION:
         raise OpsError("unsupported_protocol")
-    return _server_request(value)
-
-
-def _server_request(value: dict[str, Any]) -> dict[str, Any]:
     action = value.get("action")
     if not isinstance(action, str) or action not in _REQUEST_FIELDS:
         raise OpsError("unsupported_action")

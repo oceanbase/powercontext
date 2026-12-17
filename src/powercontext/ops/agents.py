@@ -21,6 +21,7 @@ import os
 import re
 import sqlite3
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -57,49 +58,86 @@ def _reference(host: str, root: Directory) -> str:
     return digest.hexdigest()
 
 
+class _FutureRecord(ValueError):
+    """An existing record is newer than the format discovery understands."""
+
+
+def _check_version(record: dict[str, Any]) -> None:
+    version = record.get("version")
+    if type(version) is not int or version < 1:
+        raise ValueError
+    if version > 1:
+        raise _FutureRecord
+
+
 def _connection(home: Directory, host: str, root: Path, notices: list[dict[str, Any]]) -> dict[str, Any]:
     def notice(source: str) -> None:
         notices.append({"host_id": host, "source": source, "location_hint": None})
 
+    defaults = (str(root), str(Path.home() / root.name))
     keys = ("CODEX_HOME",) if host == "codex" else ("MINIMAX_DATA_DIR", "MAVIS_DATA_DIR")
     for key in keys:
         value = os.environ.get(key, "").strip()
-        if value and value not in {str(root), f"~/{root.name}"}:
+        if value and value not in (*defaults, f"~/{root.name}"):
             notice("known_override")
     if host == "minimax" and os.environ.get("MAVIS_PROFILE", "").strip():
         notice("known_override")
     data = home.json(".config/powercontext/clients.json")
     if not data:
         return {}
-    if type(data.get("version")) is not int or data["version"] != 1:
-        raise ValueError
+    _check_version(data)
     saved = mapping(mapping(data.get("hosts")).get(host, {}))
     key = "minimax_data_dir" if host == "minimax" else "codex_home"
-    if key in saved and saved[key] != str(root):
+    if key in saved and saved[key] not in defaults:
         notice("connection_record")
         return {}
     return saved
 
 
-def _installation(home: Directory, root: Path, notices: list[dict[str, Any]]) -> dict[str, Any]:
-    # Only the bounded PowerContext record directory, never a path named by a record.
-    directory = powercontext_data_dir().relative_to(home.path) / "installations/minimax"
-    expected = installation_filename(root)
-    default = {}
+def _installation(
+    home: Directory, root: Path, notices: list[dict[str, Any]], *, notices_only: bool = False
+) -> dict[str, Any]:
+    # Platform defaults can retain HOME's lexical spelling. Anchor both
+    # spellings to the verified fd and never open records outside HOME.
+    data = powercontext_data_dir()
+    base = home.path if data.is_relative_to(home.path) else Path.home()
+    if not data.is_relative_to(base):
+        return {}
+    directory = data.relative_to(base) / "installations/minimax"
+    if ".." in directory.parts:
+        return {}
+    defaults = {installation_filename(path): str(path) for path in (root, Path.home() / root.name)}
+    matches = []
     for name in home.names(directory, limit=64):
-        if not re.fullmatch(r"[a-f0-9]{64}\.json", name):
-            continue
-        if name != expected:
-            if len(notices) < 7:
-                notices.append({"host_id": "minimax", "source": "installation_record", "location_hint": None})
-            continue
-        default = home.json(directory / name)
-        if type(default.get("version")) is not int or default["version"] != 1 or default.get("data_dir") != str(root):
-            raise ValueError
-    return default
+        if name in defaults:
+            matches.append(name)
+        elif len(notices) < 7 and re.fullmatch(r"[a-f0-9]{64}\.json", name):
+            notices.append({"host_id": "minimax", "source": "installation_record", "location_hint": None})
+    if notices_only or not matches:
+        return {}
+    if len(matches) != 1:
+        raise ValueError
+    name = matches[0]
+    record = home.json(directory / name)
+    _check_version(record)
+    if record.get("data_dir") != defaults[name]:
+        raise ValueError
+    return record
 
 
-def _apply_connection(status: dict[str, Any], saved: dict[str, Any]) -> None:
+def _alternate_notices(home: Directory, host: str, path: Path, notices: list[dict[str, Any]]) -> None:
+    # Each source may still identify other locations. Neither is evidence
+    # of a broken installation when there is no default root.
+    errors = (OSError, ValueError, TypeError, RecursionError, OverflowError)
+    with suppress(*errors):
+        _connection(home, host, path, notices)
+    if host == "minimax":
+        with suppress(*errors):
+            _installation(home, path, notices, notices_only=True)
+
+
+def _apply_connection(status: dict[str, Any], saved: dict[str, Any]) -> bool:
+    """Apply endpoint-bound consent and withhold targets with unsafe transport."""
     endpoint = status["configured_endpoint"]
     if endpoint and "server_url" in saved:
         if normalize_client_url(saved["server_url"]) == endpoint:
@@ -107,10 +145,11 @@ def _apply_connection(status: dict[str, Any], saved: dict[str, Any]) -> None:
         elif status["plugin_version"]:
             status.update(integration_status="needs_repair", diagnostic_code="endpoint_mismatch")
     if endpoint and is_plaintext_non_loopback(endpoint) and not status["allow_insecure_http"]:
-        status["configured_endpoint"] = None
-        raise ValueError
+        status.update(configured_endpoint=None, integration_status="needs_repair", diagnostic_code="insecure_endpoint")
+        return False
     if status["credential_status"] in {"url_mismatch", "invalid", "unsafe_permissions"}:
         status.update(integration_status="needs_repair", diagnostic_code=status["credential_status"])
+    return True
 
 
 def _status(host: str) -> dict[str, Any]:
@@ -139,6 +178,23 @@ def _status(host: str) -> dict[str, Any]:
     }
 
 
+def _inspect_default(home: Directory, root: Directory, status: dict[str, Any], notices: list[dict[str, Any]]) -> bool:
+    """Return whether these local facts identify a manageable default target."""
+    host = status["host_id"]
+    saved = _connection(home, host, root.path, notices)
+    if host == "codex":
+        owned = agent_hosts.codex(root, status)
+    else:
+        record = _installation(home, root.path, notices)
+        owned = agent_hosts.minimax(root, status, record)
+    if not _apply_connection(status, saved):
+        return False
+    if any(n["host_id"] == host and n["source"] == "connection_record" for n in notices):
+        status["diagnostic_code"] = "target_conflict"
+        return False
+    return owned
+
+
 def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
     status = _status(host)
     if not _supported():
@@ -157,27 +213,25 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
             executable = agent_hosts.executable(home, host, status)
             if executable:
                 status["install_state"] = "installed"
-            saved = _connection(home, host, path, notices)
-            record = _installation(home, path, notices) if host == "minimax" else {}
             try:
                 path.lstat()
             except FileNotFoundError:
-                # A binary or saved endpoint cannot prove a first-install target.
+                _alternate_notices(home, host, path, notices)
                 return Instance(path, executable, status)
             if status["install_state"] != "installed":
                 status["install_state"] = "config_only_cli_not_found"
             status["integration_status"] = "installed_not_configured"
             with home.child(path.name) as root:
-                owned = (
-                    agent_hosts.codex(root, status) if host == "codex" else agent_hosts.minimax(root, status, record)
-                )
-                _apply_connection(status, saved)
-                if any(n["host_id"] == host and n["source"] == "connection_record" for n in notices):
-                    status["diagnostic_code"] = "target_conflict"
-                elif owned:
+                if _inspect_default(home, root, status, notices):
                     status["instance_ref"] = _reference(host, root)
                     if executable:
                         status["supported_actions"] = ["verify"]
+    except _FutureRecord:
+        status.update(
+            integration_status="needs_repair",
+            diagnostic_code="unsupported_record_version",
+            binding_scope_kind="unknown",
+        )
     except (OSError, ValueError, TypeError, RecursionError, OverflowError, SetupError, sqlite3.Error):
         status.update(
             integration_status="unreadable_config",

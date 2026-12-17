@@ -33,9 +33,16 @@ from pydantic_core import SchemaValidator, ValidationError, core_schema
 _HTTP_URL = SchemaValidator(core_schema.url_schema(max_length=2083, allowed_schemes=["http", "https"]))
 
 
-def normalize_client_url(value: str) -> str:
+def normalize_client_url(value: object) -> str:
     """Validate an HTTP(S) endpoint without deciding whether plaintext is allowed."""
 
+    # Settings such as Bub's base_url can already be parsed. Keep Pydantic's
+    # model layer off the ordinary string-only discovery path.
+    if not isinstance(value, str):
+        from pydantic import AnyUrl
+
+        if isinstance(value, AnyUrl):
+            value = str(value)
     try:
         normalized = str(_HTTP_URL.validate_python(value)).rstrip("/")
     except ValidationError as error:
