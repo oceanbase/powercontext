@@ -156,7 +156,7 @@ Desktop checks local defaults on entry and when focus returns, leaving at least 
 
 When **Health check** appears on an Agent card, select it to check that host’s default configuration and the configured service. Only one check runs at a time. Closing the dialog cancels a pending check. Each probe has a 10-second limit and the entire request has a 20-second limit. Opening Desktop, switching windows and refreshing the cards do not start verification.
 
-Codex runs with an isolated PowerContext MCP entry, excluding unrelated servers. MiniMax Code loads a disposable plugin snapshot and reads enablement from a copy of the local database and its write-ahead log. If the default configuration changes, refresh the cards before trying again. The check leaves host settings unchanged. A successful check shows neither a memory match nor use of a result by the model. To test recall, save a memory and look for it in a new session.
+Codex runs with an isolated PowerContext MCP entry, excluding unrelated servers. MiniMax Code loads a disposable plugin snapshot and reads enablement from a copy of the local database and its write-ahead log. If the default directory or service address (including the path prefix) changes after discovery, Desktop stops the check. Refresh the Agent list before trying again. The check leaves host settings unchanged. A successful check shows neither a memory match nor use of a result by the model. To test recall, save a memory and look for it in a new session.
 
 ## 7. Settings
 

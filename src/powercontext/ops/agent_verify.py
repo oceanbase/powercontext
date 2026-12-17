@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from http.client import HTTPException
@@ -111,6 +112,10 @@ def verify(request: dict[str, Any]) -> dict[str, Any]:
     target = revalidate_instance(host, ref)
     status = target.status
     endpoint = status["configured_endpoint"]
+    # The directory can survive a service switch. Compare the discovery binding
+    # before either probe and use only the locally rediscovered service base.
+    if hashlib.sha256((endpoint or "").encode()).hexdigest() != request["endpoint_digest"]:
+        raise OpsError("instance_changed")
     checks: list[dict[str, Any]] = []
 
     def check(name: str, code: str, *, ok: bool = True, count: int | None = None) -> None:

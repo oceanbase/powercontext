@@ -83,6 +83,7 @@ function view(
     installState: "installed",
     integrationStatus: status,
     pluginEnabled: status !== "disabled",
+    endpointDigest: "c".repeat(64),
     configuredEndpoint: state.profiles[0].endpoint,
     allowInsecureHttp: false,
     credentialStatus: "configured",

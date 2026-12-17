@@ -34,6 +34,7 @@ afterEach(() => {
 const host = {
   hostId: "codex" as const,
   instanceRef: "a".repeat(64),
+  endpointDigest: "c".repeat(64),
   configuredEndpoint: "http://localhost:8000/team-a",
   supportedActions: ["verify" as const],
 };
@@ -71,6 +72,7 @@ test("only a user request checks the selected default and never reports a memory
       {
         hostId: "codex",
         instanceRef: host.instanceRef,
+        endpointDigest: host.endpointDigest,
         probeNativeMcp: true,
         probeServer: true,
       },
@@ -80,43 +82,73 @@ test("only a user request checks the selected default and never reports a memory
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-test("closing or replacing the target cancels a pending request and ignores its late result", async () => {
-  let finish!: (reply: AgentVerifyReply) => void;
-  vi.spyOn(opsApi, "agentVerify")
-    .mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    )
-    .mockResolvedValueOnce({
-      ...reply,
-      diagnosticCode: "server_unavailable",
-      checks: [{ code: "server_unavailable", ok: false, count: null }],
-    })
-    .mockReturnValue(new Promise(() => {}));
-  const cancel = vi
-    .spyOn(opsApi, "cancelAgentVerify")
-    .mockResolvedValue(undefined);
+test("a service switch requires a refresh and binds the next check to the new discovery", async () => {
+  const verify = vi
+    .spyOn(opsApi, "agentVerify")
+    .mockRejectedValueOnce("invalid_input")
+    .mockResolvedValueOnce(reply);
   const { rerender } = render(<AgentHealthDialog language="en" host={host} />);
   fireEvent.click(screen.getByRole("button", { name: /Health check/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel check" }));
-  expect(cancel).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: /Health check/ }));
-  expect(
-    await screen.findByText(/Make sure the service is running/),
-  ).toBeTruthy();
-  await act(async () => finish(reply));
+  expect(await screen.findByText(/refresh the Agent list/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
   expect(screen.queryByText(/Checks passed/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
-  rerender(
-    <AgentHealthDialog
-      language="en"
-      host={{ ...host, instanceRef: "b".repeat(64) }}
-    />,
-  );
-  expect(cancel).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  const fresh = {
+    ...host,
+    configuredEndpoint: "http://localhost:8000/team-b",
+    endpointDigest: "d".repeat(64),
+  };
+  rerender(<AgentHealthDialog language="en" host={fresh} />);
+  expect(verify).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: /Health check/ }));
+  expect(await screen.findByText(/Checks passed/)).toBeTruthy();
+  expect(verify.mock.calls.map(([input]) => input.endpointDigest)).toEqual([
+    host.endpointDigest,
+    fresh.endpointDigest,
+  ]);
 });
+
+test.each([
+  { instanceRef: "b".repeat(64) },
+  { endpointDigest: "d".repeat(64) },
+])(
+  "closing or replacing the target (%o) cancels a pending request and ignores its late result",
+  async (change) => {
+    let finish!: (reply: AgentVerifyReply) => void;
+    vi.spyOn(opsApi, "agentVerify")
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({
+        ...reply,
+        diagnosticCode: "server_unavailable",
+        checks: [{ code: "server_unavailable", ok: false, count: null }],
+      })
+      .mockReturnValue(new Promise(() => {}));
+    const cancel = vi
+      .spyOn(opsApi, "cancelAgentVerify")
+      .mockResolvedValue(undefined);
+    const { rerender } = render(
+      <AgentHealthDialog language="en" host={host} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Health check/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel check" }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: /Health check/ }));
+    expect(
+      await screen.findByText(/Make sure the service is running/),
+    ).toBeTruthy();
+    await act(async () => finish(reply));
+    expect(screen.queryByText(/Checks passed/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    rerender(<AgentHealthDialog language="en" host={{ ...host, ...change }} />);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel.mock.calls[1][0].endpointDigest).toBe(host.endpointDigest);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  },
+);
 
 test("MiniMax snapshot, timeouts and errors are localized without raw exception text", async () => {
   vi.spyOn(opsApi, "agentVerify")

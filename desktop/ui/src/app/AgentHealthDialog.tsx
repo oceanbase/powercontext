@@ -71,26 +71,27 @@ type Props = {
   language: "zh" | "en";
   host: Pick<
     AgentHostStatus,
-    "hostId" | "instanceRef" | "supportedActions" | "configuredEndpoint"
+    "hostId" | "instanceRef" | "supportedActions" | "endpointDigest"
   >;
 };
 
 export function AgentHealthDialog({ language, host }: Props) {
-  if (!host.instanceRef || !host.supportedActions.includes("verify"))
+  if (
+    !host.instanceRef ||
+    !host.endpointDigest ||
+    !host.supportedActions.includes("verify")
+  )
     return null;
   const input = {
     hostId: host.hostId,
     instanceRef: host.instanceRef,
+    endpointDigest: host.endpointDigest,
     probeNativeMcp: true,
     probeServer: true,
   };
   return (
     <HealthCheck
-      key={JSON.stringify([
-        host.hostId,
-        host.instanceRef,
-        host.configuredEndpoint,
-      ])}
+      key={JSON.stringify([host.hostId, host.instanceRef, host.endpointDigest])}
       language={language}
       input={input}
     />
@@ -109,7 +110,7 @@ function HealthCheck({
   const title = zh ? "健康检查" : "Health check";
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState<
-    AgentVerifyReply | "error" | "timeout" | null
+    AgentVerifyReply | "error" | "timeout" | "stale" | null
   >(null);
   const active = useRef<AgentVerifyInput | null>(null);
 
@@ -128,8 +129,9 @@ function HealthCheck({
       const reply = await opsApi.agentVerify(request);
       if (active.current === request) setResult(reply);
     } catch (error) {
-      if (active.current === request)
-        setResult(error === "timeout" ? "timeout" : "error");
+      if (active.current !== request) return;
+      if (error === "invalid_input") setResult("stale");
+      else setResult(error === "timeout" ? "timeout" : "error");
     } finally {
       if (active.current === request) active.current = null;
     }
@@ -145,6 +147,10 @@ function HealthCheck({
       return zh
         ? "检查超时。请确认宿主和服务可用后重试。"
         : "Check timed out. Confirm the host and service are available, then retry.";
+    if (result === "stale")
+      return zh
+        ? "默认配置或服务地址已变更。请关闭对话框，刷新 Agent 列表后再检查。"
+        : "The default configuration or service address changed. Close this dialog and refresh the Agent list before checking again.";
     if (!reply)
       return zh
         ? "无法完成检查。请刷新 Agent 列表并确认默认配置。"
@@ -260,7 +266,7 @@ function HealthCheck({
               {close}
             </Button>
           </DialogClose>
-          {result !== null && (
+          {result !== null && result !== "stale" && (
             <Button type="button" onClick={() => void run()}>
               {zh ? "重新检查" : "Check again"}
             </Button>

@@ -192,6 +192,14 @@ fn agent_host(v: &Value) -> Result<AgentHostStatus> {
             AgentServiceRelation::None
         },
         configured_endpoint,
+        // Bind the exact Ops service base, before URL parsing normalizes it for display.
+        // A missing endpoint hashes as empty bytes. Empty strings fail agent_endpoint.
+        endpoint_digest: sha256(
+            v["configured_endpoint"]
+                .as_str()
+                .unwrap_or_default()
+                .as_bytes(),
+        ),
         matched_profile_ids: vec![],
         endpoint_match_kind: None,
     })

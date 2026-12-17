@@ -47,6 +47,7 @@ const host: AgentHostStatus = {
   installState: "installed",
   integrationStatus: "configured",
   pluginEnabled: true,
+  endpointDigest: "c".repeat(64),
   configuredEndpoint: "http://127.0.0.1:8000",
   allowInsecureHttp: false,
   credentialStatus: "not_applicable",

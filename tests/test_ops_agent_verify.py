@@ -40,17 +40,30 @@ _REQUEST = {
     "action": "agent_verify",
     "host_id": "codex",
     "instance_ref": "a" * 64,
+    "endpoint_digest": "b" * 64,
     "options": {"probe_native_mcp": True, "probe_server": True},
 }
 
 
+def _verify_request(host="codex"):
+    status = agents.discover([host])["hosts"][0]
+    return {
+        **_REQUEST,
+        "host_id": host,
+        "instance_ref": status["instance_ref"],
+        "endpoint_digest": hashlib.sha256(status["configured_endpoint"].encode()).hexdigest(),
+    }
+
+
 @contextmanager
-def _service(*, redirect=False):
+def _service(*, redirect=False, on_request=None):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             requests.append(self.path)
+            if on_request:
+                on_request()
             self.send_response(302 if redirect else 200)
             if redirect:
                 self.send_header("Location", "/unexpected")
@@ -72,6 +85,11 @@ def _service(*, redirect=False):
     [
         {"instance_ref": "/outside/home"},
         {"path": "/outside/home"},
+        {"endpoint_digest": None},
+        {"endpoint_digest": "A" * 64},
+        {"endpoint_digest": "a" * 63},
+        {"endpoint_digest": "https://other.example"},
+        {"configured_endpoint": "https://other.example"},
         {"host_id": "other"},
         {"options": {"probe_native_mcp": 1, "probe_server": True}},
         {"options": {"probe_native_mcp": True, "probe_server": True, "server_url": "https://other.example"}},
@@ -82,12 +100,52 @@ def test_reject_untrusted_targets_and_options(changes):
         protocol.request({**_REQUEST, **changes})
 
 
+def test_verify_requires_discovery_binding():
+    legacy = _REQUEST.copy()
+    del legacy["endpoint_digest"]
+    with pytest.raises(protocol.OpsError, match="invalid_request"):
+        protocol.request(legacy)
+
+
+@pytest.mark.parametrize("change", ["before", "native", "liveness"])
+def test_service_switch_in_same_directory_rejects_stale_card(home, change):
+    config = next(_codex(home).rglob(".mcp.json"))
+    marker = home / "ran"
+    replacement = home / "replacement.json"
+    with _service(on_request=(lambda: replacement.replace(config)) if change == "liveness" else None) as (
+        base,
+        requests,
+    ):
+        for path, endpoint in [(config, base), (replacement, base.replace("team-a", "team-b"))]:
+            _write(path, {"mcpServers": {"powercontext": {"type": "http", "url": endpoint + "/mcp/"}}})
+        _write(
+            home / ".local/bin/codex",
+            f"""#!{sys.executable} -S
+from pathlib import Path
+Path({str(marker)!r}).touch()
+if {change == "native"}:
+    Path({str(replacement)!r}).replace({str(config)!r})
+""",
+        )
+        request = _verify_request()
+        if change == "before":
+            replacement.replace(config)
+        result = _launch(home, protocol.canonical(request))
+        assert result["error"] == {"code": "instance_changed"}
+        assert "checks" not in result
+        assert marker.exists() == (change != "before")
+        assert requests == (["/team-a/health/live"] if change == "liveness" else [])
+        fresh = _verify_request()
+        assert fresh["instance_ref"] == request["instance_ref"]
+        assert fresh["endpoint_digest"] != request["endpoint_digest"]
+
+
 def test_replaced_default_never_launches_probe(home):
     root = _codex(home)
-    ref = agents.discover(["codex"])["hosts"][0]["instance_ref"]
+    request = _verify_request()
     root.rename(home / "old")
     _codex(home)
-    result = _launch(home, protocol.canonical({**_REQUEST, "instance_ref": ref}))
+    result = _launch(home, protocol.canonical(request))
     assert result["error"]["code"] == "instance_changed"
     assert not (home / "unexpected").exists()
 
@@ -113,10 +171,8 @@ for line in sys.stdin:
         print(json.dumps(dict(id=2,result=dict(data=[dict(name="powercontext",tools=tools)]))),flush=True)
 """,
         )
-        ref = agents.discover(["codex"])["hosts"][0]["instance_ref"]
-        result = _launch(
-            home, protocol.canonical({**_REQUEST, "instance_ref": ref}), CODEX_HOME=str(home / "alternate")
-        )
+        request = _verify_request()
+        result = _launch(home, protocol.canonical(request), CODEX_HOME=str(home / "alternate"))
         assert result["verification_status"] == ("failed" if redirect else "verified")
         assert result["diagnostic_code"] == ("server_unavailable" if redirect else None)
         assert result["checks"][-2] == {"id": "mcp_tools", "code": "tools_discovered", "count": 3, "status": "ok"}
@@ -158,9 +214,7 @@ print(json.dumps({{"installed":[{{"name":"powercontext","marketplaceName":"local
             before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
             status = agents.discover(["minimax"])["hosts"][0]
             assert status["plugin_enabled"] is None and status["configured_endpoint"] == endpoint
-            result = _launch(
-                home, protocol.canonical({**_REQUEST, "host_id": "minimax", "instance_ref": status["instance_ref"]})
-            )
+            result = _launch(home, protocol.canonical(_verify_request("minimax")))
             assert result["verification_status"] == "verified"
             assert result["checks"][-2] == {"id": "native_snapshot", "code": "snapshot_verified", "status": "ok"}
             assert requests == ["/team-a/health/live"]
@@ -190,7 +244,7 @@ time.sleep(30)
 time.sleep(30)
 """,
     )
-    ref = agents.discover(["codex"])["hosts"][0]["instance_ref"]
+    request = _verify_request()
     with subprocess.Popen(
         [sys.executable, "-I", "-B", "-m", "powercontext.ops", "--host-only"],
         cwd=home,
@@ -200,7 +254,7 @@ time.sleep(30)
         stderr=subprocess.PIPE,
     ) as process:
         assert process.stdin
-        process.stdin.write(protocol.canonical({**_REQUEST, "instance_ref": ref}) + b"\n")
+        process.stdin.write(protocol.canonical(request) + b"\n")
         process.stdin.flush()
         try:
             deadline = time.monotonic() + 10

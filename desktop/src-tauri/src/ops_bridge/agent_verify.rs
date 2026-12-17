@@ -34,6 +34,7 @@ use ts_rs::TS;
 pub struct AgentVerifyInput {
     pub host_id: AgentHostId,
     pub instance_ref: String,
+    pub endpoint_digest: String,
     pub probe_native_mcp: bool,
     pub probe_server: bool,
 }
@@ -83,18 +84,34 @@ pub struct AgentVerifyReply {
 struct Current {
     host: AgentHostId,
     reference: String,
+    endpoint_digest: String,
     cancelled: Weak<AtomicBool>,
 }
 
 #[derive(Default)]
 pub(super) struct Verification(Mutex<Option<Current>>);
 
+impl AgentVerifyInput {
+    fn validate(&self) -> Result<(), Error> {
+        if !trust::is_digest(&self.instance_ref)
+            || !trust::is_digest(&self.endpoint_digest)
+            || !self.probe_native_mcp
+            || !self.probe_server
+        {
+            return Err(Error::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
 impl OpsHost {
     pub fn cancel_agent_verify(&self, input: AgentVerifyInput) -> Result<(), Error> {
+        input.validate()?;
         let slot = self.0.verification.0.lock().map_err(|_| Error::Storage)?;
         if let Some(current) = slot.as_ref()
             && current.host == input.host_id
             && current.reference == input.instance_ref
+            && current.endpoint_digest == input.endpoint_digest
             && let Some(token) = current.cancelled.upgrade()
         {
             token.store(true, Ordering::Release);
@@ -103,10 +120,7 @@ impl OpsHost {
     }
 
     pub async fn agent_verify(&self, input: AgentVerifyInput) -> Result<AgentVerifyReply, Error> {
-        if !trust::is_digest(&input.instance_ref) || !input.probe_native_mcp || !input.probe_server
-        {
-            return Err(Error::InvalidInput);
-        }
+        input.validate()?;
         let started = Instant::now();
         let deadline = Duration::from_secs(20);
         #[cfg(test)]
@@ -124,6 +138,7 @@ impl OpsHost {
             *slot = Some(Current {
                 host: input.host_id,
                 reference: input.instance_ref.clone(),
+                endpoint_digest: input.endpoint_digest.clone(),
                 cancelled: Arc::downgrade(&token),
             });
         }
@@ -138,6 +153,7 @@ impl OpsHost {
                 OpsAction::AgentVerify,
                 json!({
                     "host_id":input.host_id, "instance_ref":input.instance_ref,
+                    "endpoint_digest":input.endpoint_digest,
                     "options":{"probe_native_mcp":input.probe_native_mcp,"probe_server":input.probe_server}
                 }),
             );
