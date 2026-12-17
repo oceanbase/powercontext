@@ -99,7 +99,7 @@ powercontext candidate approve --scope-id "$SCOPE_ID" "$CANDIDATE_ID" --expected
 
 Tag candidates preserve the selected supporting Artifact references and recheck their access at approval. A revision submits the complete proposal; only after_tags may change. The target, ETag, content baseline, and before_tags remain immutable. Omitting sources or artifacts retains the existing evidence; explicitly supplying either replaces that evidence list.
 
-The unified Dashboard lists Artifact and Tag candidates through one cursor and supports filtering by candidate_kind. A stale version, changed target, revoked evidence, or changed Tag ETag leaves the candidate pending with a conflict. Inspect current state before submitting another decision. `no_change` and `needs_evidence` create no candidate. Neither a model proposal nor approval proves improvement on later tasks.
+The unified Dashboard lists Artifact and Tag candidates through one cursor and supports filtering by candidate_kind. A stale version, changed target, revoked evidence, or changed Tag ETag leaves a pending candidate pending with a conflict. Inspect current state before submitting another decision. After authorization, approving an already rejected Tag candidate returns a terminal-state error before validating its evidence, content baseline, or Tag ETag; repeating approval of an approved Tag candidate with the same version returns its stored result, and a mismatched version returns a version conflict. `no_change` and `needs_evidence` create no candidate. Neither a model proposal nor approval proves improvement on later tasks.
 
 ## Revise one Atomic Memory
 
