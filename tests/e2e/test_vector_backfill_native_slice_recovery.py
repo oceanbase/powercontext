@@ -92,15 +92,14 @@ def test_native_sigkill_between_write_slices_resumes_committed_cursor(backend, t
     _apply(runner, policy="skip")
     config = config.model_copy(
         update={
+            "inference": config.inference.model_copy(update={"embedding_batch_size": 20}),
             "runtime": RuntimeConfig(
                 vector_backfill_batch_size=20,
-                vector_backfill_request_max_items=20,
-                vector_backfill_request_max_tokens=8192,
                 vector_backfill_concurrency=3,
                 vector_backfill_requests_per_second=1000,
                 vector_backfill_commit_max_vectors=5,
                 vector_backfill_write_pause_ms=10_000,
-            )
+            ),
         }
     )
     assert_slice_recovery(tmp_path, config, scope_id, records, lambda: _progress(backend), timeout=90)

@@ -55,19 +55,21 @@ Completion enables vector recall without a restart. After interruption, restarti
 
 ## Bound background work
 
-These `server.env` settings apply only to historical backfill and stay independent of online `embedding_batch_size`:
+Backfill and normal writes share the [inference settings](configuration.md) `embedding_batch_size` (default 10),
+`embedding_input_tokens_per_text_limit` and `embedding_input_tokens_per_batch_limit`. Without token limits, PC batches by item count alone.
+The following `server.env` settings apply only to backfill.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_BATCH_SIZE` | `20` | Artifact heads read per scan batch |
-| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUEST_MAX_ITEMS` | `10` | Maximum input texts per model request. Lower this value explicitly if the provider accepts fewer than 10 texts per request |
-| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUEST_MAX_TOKENS` | `8192` | Maximum estimated input tokens per model request (capped by `embedding_input_tokens_per_batch_limit` when unset) |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_CONCURRENCY` | `1` | Maximum concurrent backfill model requests (`1` runs serially; `> 1` uses a bounded pipeline) |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUESTS_PER_SECOND` | `1` | Maximum backfill request start rate |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum vectors written per commit transaction (an oversized Topic still commits atomically) |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_WRITE_PAUSE_MS` | `30` (SQLite) / `10` (seekDB, OceanBase) | Pause in milliseconds after each committed write slice (outside locks and transactions) |
 
-An explicit backfill token limit must fit the declared per-batch model token limit. Each model request contains one Scope. Topic vectors may require several requests, but the topic and its saved chunks are published together. An input exceeding the token bound fails explicitly; backfill never truncates content or creates new chunks. Choose limits for the configured model and available capacity; normal writes continue sharing the same provider and database.
+Each model request contains one Scope. Topic vectors may require several requests, but the topic and its saved chunks
+are published together. If one input exceeds a configured per-text or per-batch token limit, backfill fails without
+truncating content or creating new chunks.
 
 All backends default to `concurrency=1` and `requests_per_second=1` to limit the impact on online reads and writes.
 Keep SQLite at `concurrency=1` with small commit slices and a nonzero write pause to reduce single-writer contention.

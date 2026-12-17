@@ -30,7 +30,7 @@ from powercontext.builtin.artifacts.topic_memory.chunking import prepare_topic_m
 from powercontext.builtin.inference.errors import InferencePrivacyError, InferenceUnavailableError
 from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.runtime.composition import open_builtin_contexts
-from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
+from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
 from powercontext.server.factory import create_server_app
 from tests.builtin.runtime.test_vector_online_backfill import (
     PROFILE,
@@ -42,16 +42,17 @@ from tests.builtin.runtime.test_vector_online_backfill import (
     wait_ready,
 )
 
+_HISTORICAL_TOPIC = TopicMemoryContent(
+    title="Historical topic",
+    summary="Project history",
+    detail="\n\n".join(f"Historical detail section {number}. " * 80 for number in range(4)),
+)
 
-def seed_pipeline_history(path, count, *, topic=False):
+
+def seed_pipeline_history(path, count, *, topic=None):
     seed_history(path, tuple(f"Historical pipeline record {number:03d}." for number in range(count)))
 
-    async def create_topic():
-        content = TopicMemoryContent(
-            title="Historical topic",
-            summary="Project history",
-            detail="\n\n".join(f"Historical detail section {number}. " * 80 for number in range(4)),
-        )
+    async def create_topic(content):
         async with (
             open_builtin_contexts(BuiltinConfig(database=settings(path).database)) as contexts,
             contexts.database.transaction() as connection,
@@ -64,8 +65,8 @@ def seed_pipeline_history(path, count, *, topic=False):
                 prepare_topic_memory_projection(content),
             )
 
-    if topic:
-        asyncio.run(create_topic())
+    if topic is not None:
+        asyncio.run(create_topic(topic))
     with sqlite3.connect(path) as connection:
         records = connection.execute(
             "SELECT artifact_id,text FROM pc_atomic_memory_current ORDER BY artifact_id"
@@ -74,18 +75,21 @@ def seed_pipeline_history(path, count, *, topic=False):
     return records
 
 
-def pipeline_settings(path, **overrides):
+def pipeline_settings(path, *, embedding_batch_size=5, **overrides):
     options = {
         "vector_backfill_batch_size": 20,
-        "vector_backfill_request_max_items": 5,
-        "vector_backfill_request_max_tokens": 8192,
         "vector_backfill_concurrency": 3,
         "vector_backfill_requests_per_second": 1000,
         "vector_backfill_commit_max_vectors": 5,
         "vector_backfill_write_pause_ms": 0,
     }
     options.update(overrides)
-    return settings(path).model_copy(update={"runtime": RuntimeConfig.model_validate(options)})
+    return settings(path).model_copy(
+        update={
+            "runtime": RuntimeConfig.model_validate(options),
+            "inference": InferenceConfig(embedding_batch_size=embedding_batch_size),
+        }
+    )
 
 
 def read_progress(path, family="atomic-memory"):
@@ -327,7 +331,7 @@ def test_model_free_scan_ranges_still_advance_checkpoint_after_concurrent_revisi
 
 def test_write_pause_releases_writer_for_other_family_and_normal_writes(tmp_path):
     path = tmp_path / "yield-writer.db"
-    seed_pipeline_history(path, 20, topic=True)
+    seed_pipeline_history(path, 20, topic=_HISTORICAL_TOPIC)
 
     class TopicGatedEmbedding:
         profile = PROFILE
@@ -343,7 +347,7 @@ def test_write_pause_releases_writer_for_other_family_and_normal_writes(tmp_path
     model = TopicGatedEmbedding()
     config = pipeline_settings(
         path,
-        vector_backfill_request_max_items=20,
+        embedding_batch_size=20,
         vector_backfill_concurrency=2,
         vector_backfill_write_pause_ms=10_000,
     )
@@ -362,9 +366,50 @@ def test_write_pause_releases_writer_for_other_family_and_normal_writes(tmp_path
     assert state["vectors"] == 6
 
 
+def test_topic_backfill_uses_the_declared_embedding_limits_for_long_inputs(tmp_path):
+    path = tmp_path / "long-topic.db"
+    topic = TopicMemoryContent(title="主题" * 150, summary="摘要" * 4000, detail="One short chunk.")
+    seed_pipeline_history(path, 0, topic=topic)
+    header = f"{topic.title}\n{topic.summary}"  # 8301 estimated tokens, including the separator.
+    requests = []
+
+    class RecordingEmbedding:
+        profile = PROFILE
+
+        async def embed(self, texts, /):
+            if header in texts or topic.detail in texts:
+                requests.append(texts)
+            return EmbeddingResult(vectors=tuple((1.0, 0.0, 0.0) for _ in texts))
+
+    config = pipeline_settings(path)
+    too_small = InferenceConfig(embedding_input_tokens_per_text_limit=8300)
+    with TestClient(
+        create_server_app(
+            settings=config.model_copy(update={"inference": too_small}), embedding_model=RecordingEmbedding()
+        )
+    ) as client:
+
+        def status():
+            return client.get("/v1/capabilities").json()["vector_backfill"]["topic-memory"]
+
+        wait_for(lambda: status()["status"] == "failed")
+        assert status()["last_error_code"] == "inference_budget_exceeded"
+        assert requests == []
+
+    # A restart with enough capacity must recover, splitting only between inputs.
+    limits = InferenceConfig(embedding_input_tokens_per_text_limit=8301, embedding_input_tokens_per_batch_limit=8301)
+    with TestClient(
+        create_server_app(
+            settings=config.model_copy(update={"inference": limits}), embedding_model=RecordingEmbedding()
+        )
+    ) as client:
+        wait_ready(client, "topic-memory")
+        assert requests == [(header,), (topic.detail,)]
+
+
 def test_topic_exceeding_commit_budget_is_not_published_until_all_requests_finish(tmp_path):
     path = tmp_path / "whole-topic.db"
-    seed_pipeline_history(path, 0, topic=True)
+    seed_pipeline_history(path, 0, topic=_HISTORICAL_TOPIC)
     with sqlite3.connect(path) as connection:
         chunks = connection.execute("SELECT * FROM pc_topic_memory_active_chunks ORDER BY chunk_ordinal").fetchall()
     assert len(chunks) > 1
@@ -389,7 +434,7 @@ def test_topic_exceeding_commit_budget_is_not_published_until_all_requests_finis
     model = LastTopicRequestGated()
     config = pipeline_settings(
         path,
-        vector_backfill_request_max_items=2,
+        embedding_batch_size=2,
         vector_backfill_commit_max_vectors=1,
         vector_backfill_concurrency=1,
     )
@@ -416,7 +461,7 @@ def test_topic_revised_during_backfill_keeps_only_its_new_chunk_vectors(tmp_path
     from tests.builtin.runtime.test_vector_online_backfill import BlockingEmbedding
 
     path = tmp_path / "topic-revision.db"
-    seed_pipeline_history(path, 0, topic=True)
+    seed_pipeline_history(path, 0, topic=_HISTORICAL_TOPIC)
     model = BlockingEmbedding()
     url = "/v1/scopes/scope/artifacts/topic-memory/topic-history"
     with TestClient(create_server_app(settings=pipeline_settings(path), embedding_model=model)) as client:
@@ -442,7 +487,7 @@ def test_topic_revised_during_backfill_keeps_only_its_new_chunk_vectors(tmp_path
 
 def test_model_concurrency_limit_is_shared_across_families(tmp_path):
     path = tmp_path / "global-concurrency.db"
-    seed_pipeline_history(path, 6, topic=True)
+    seed_pipeline_history(path, 6, topic=_HISTORICAL_TOPIC)
 
     class ConcurrentEmbedding:
         profile = PROFILE
@@ -467,7 +512,7 @@ def test_model_concurrency_limit_is_shared_across_families(tmp_path):
             return EmbeddingResult(vectors=tuple((1.0, 0.0, 0.0) for _ in texts))
 
     model = ConcurrentEmbedding()
-    config = pipeline_settings(path, vector_backfill_request_max_items=2, vector_backfill_concurrency=2)
+    config = pipeline_settings(path, embedding_batch_size=2, vector_backfill_concurrency=2)
     with TestClient(create_server_app(settings=config, embedding_model=model)) as client:
         try:
             assert model.started.wait(5)

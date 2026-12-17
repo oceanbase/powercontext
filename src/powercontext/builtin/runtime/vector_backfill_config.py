@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resolve backend backfill controls without changing online inference batching."""
+"""Resolve backend-specific scanning, scheduling, and writeback controls."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
-    from .config import InferenceConfig, RuntimeConfig
+    from .config import RuntimeConfig
 
 
 class VectorBackfillConfig(BaseModel):
@@ -30,8 +30,6 @@ class VectorBackfillConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     batch_size: int = Field(default=20, ge=1, le=1000)
-    request_max_items: int = Field(default=10, ge=1, le=1024)
-    request_max_tokens: int = Field(default=8192, ge=1)
     concurrency: int = Field(default=1, ge=1, le=32)
     requests_per_second: float = Field(default=1.0, gt=0, allow_inf_nan=False)
     commit_max_vectors: int = Field(default=5, ge=1, le=1000)
@@ -48,13 +46,8 @@ _BACKEND_DEFAULTS = {
 def resolve_vector_backfill_config(
     database_kind: Literal["sqlite", "seekdb", "oceanbase"],
     runtime: RuntimeConfig,
-    inference: InferenceConfig,
 ) -> VectorBackfillConfig:
-    """Resolve independent backfill limits and enforce the model token budget.
-
-    Explicit backfill settings are never silently reduced. Online adapter batch
-    size is a scheduling preference and has no effect on these limits.
-    """
+    """Apply runtime overrides to the backend defaults."""
 
     if database_kind not in _BACKEND_DEFAULTS:
         raise ValueError("unknown vector backfill database kind")  # noqa: TRY003
@@ -63,12 +56,4 @@ def resolve_vector_backfill_config(
         configured = getattr(runtime, f"vector_backfill_{name}")
         if configured is not None:
             values[name] = configured
-    hard_limit = inference.embedding_input_tokens_per_batch_limit
-    if hard_limit is not None:
-        configured = runtime.vector_backfill_request_max_tokens
-        if configured is not None and configured > hard_limit:
-            raise ValueError(  # noqa: TRY003
-                "vector_backfill_request_max_tokens exceeds embedding_input_tokens_per_batch_limit"
-            )
-        values["request_max_tokens"] = min(values["request_max_tokens"], hard_limit)
     return VectorBackfillConfig.model_validate(values)

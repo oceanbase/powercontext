@@ -111,7 +111,7 @@ def test_sigkill_between_write_slices_preserves_cursor_and_avoids_recomputing_co
     records = seed_pipeline_history(path, 20)
     config = pipeline_settings(
         path,
-        vector_backfill_request_max_items=20,
+        embedding_batch_size=20,
         vector_backfill_concurrency=1,
         vector_backfill_write_pause_ms=10_000,
     )

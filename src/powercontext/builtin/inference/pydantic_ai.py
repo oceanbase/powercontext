@@ -802,18 +802,15 @@ class PydanticAIEmbeddingModel:
         adapter._embedder.instrument = False
         return adapter
 
-    def _for_backfill(self, batch_size: int) -> Self:
-        """Copy batching without altering online calls or protected transports.
+    def _for_backfill(self) -> Self:
+        """Disable SDK retries without altering online calls or protected transports.
 
         OpenAI-compatible SDK retries are disabled on the copy so the backfill
         manager owns each retry. Injected custom models own their request and
         retry semantics; no physical-request guarantee is inferred for them.
         """
 
-        if batch_size < 1:
-            raise PydanticAIConfigurationError("embedding-batch-size")
         adapter = copy(self)
-        adapter._batch_size = batch_size
         adapter._embedder = copy(self._embedder)
         adapter._embedder._model = _embedding_model_for_backfill(
             cast(PydanticAIEmbeddingModelBase, self._embedder.model)

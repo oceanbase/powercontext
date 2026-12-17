@@ -732,13 +732,11 @@ async def open_builtin_runtime(  # noqa: C901
             and not _archive_recovery
             and (readiness.atomic_memory.pending or readiness.topic_memory.pending)
         ):
-            from powercontext.builtin.inference.tokens import resolve_token_estimator
-
             from .vector_backfill import VectorBackfillManager
             from .vector_backfill_config import resolve_vector_backfill_config
             from .vector_backfill_projection import BackfillProjections
 
-            backfill_config = resolve_vector_backfill_config(config.database.kind, config.runtime, config.inference)
+            backfill_config = resolve_vector_backfill_config(config.database.kind, config.runtime)
             topic_index = contexts.topic_memory_index
             if not isinstance(topic_index, CompositeTopicMemoryIndex):
                 raise BuiltinConfigurationError("database")
@@ -746,11 +744,12 @@ async def open_builtin_runtime(  # noqa: C901
             backfill = VectorBackfillManager(
                 contexts.database,
                 BackfillProjections(contexts.atomic_memory_index, topic_vector),
-                lambda: _backfill_embedding_model(configured_embedding, backfill_config.request_max_items),
+                lambda: _backfill_embedding_model(configured_embedding),
                 contexts.vector_readiness,
                 config=backfill_config,
                 usage_reporter=contexts.model_usage_reporter,
-                token_estimator=token_estimator or resolve_token_estimator(config.inference.embedding_budget.estimator),
+                embedding_batch_size=config.inference.embedding_batch_size,
+                embedding_budget=config.inference.embedding_budget,
             )
             if _run_vector_backfill:
                 await resources.enter_async_context(backfill.running())
@@ -2816,16 +2815,15 @@ def _usage_reporting_embedding_model(model: EmbeddingModel | None) -> EmbeddingM
     return UsageReportingEmbeddingModel(model)
 
 
-def _backfill_embedding_model(model: EmbeddingModel, batch_size: int) -> EmbeddingModel:
-    """Rebatch owned adapters; custom ports keep ownership of request semantics."""
+def _backfill_embedding_model(model: EmbeddingModel) -> EmbeddingModel:
+    """Let the backfill manager own retries while retaining the online request limits."""
 
-    from powercontext.builtin.inference.minimax import MiniMaxEmbeddingModel
     from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
 
     if isinstance(model, UsageReportingEmbeddingModel):
-        return UsageReportingEmbeddingModel(_backfill_embedding_model(model._delegate, batch_size))
-    if isinstance(model, (PydanticAIEmbeddingModel, MiniMaxEmbeddingModel)):
-        return model._for_backfill(batch_size)
+        return UsageReportingEmbeddingModel(_backfill_embedding_model(model._delegate))
+    if isinstance(model, PydanticAIEmbeddingModel):
+        return model._for_backfill()
     return model
 
 

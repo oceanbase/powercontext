@@ -29,7 +29,8 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from powercontext._logging import log_safely
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
-from powercontext.builtin.inference import EmbeddingModel, character_token_estimator
+from powercontext.builtin.inference import EmbeddingModel
+from powercontext.builtin.inference.budget import EmbeddingBudget, plan_embedding_batches
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
     InferenceConfigurationError,
@@ -38,6 +39,7 @@ from powercontext.builtin.inference.errors import (
     InferenceUnavailableError,
     InvalidInferenceOutputError,
 )
+from powercontext.builtin.inference.tokens import resolve_token_estimator
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.sqlite import is_sqlite_lock_error
@@ -115,17 +117,20 @@ class VectorBackfillManager:
         model_factory: Callable[[], EmbeddingModel],
         readiness: VectorReadiness,
         *,
-        config: VectorBackfillConfig | None = None,
+        config: VectorBackfillConfig,
+        embedding_batch_size: int,
+        embedding_budget: EmbeddingBudget,
         usage_reporter=None,
-        token_estimator=None,
     ):
         self.database = database
         self.projections = projections
         self._model_factory = model_factory
         self.readiness = readiness
-        self.config = config or VectorBackfillConfig()
+        self.config = config
         self.usage_reporter = usage_reporter
-        self.estimator = token_estimator or character_token_estimator()
+        self.embedding_batch_size = embedding_batch_size
+        self.embedding_budget = embedding_budget
+        self.estimator = resolve_token_estimator(embedding_budget.estimator)
         self.repository = VectorBackfillRepository()
         self._semaphore = asyncio.Semaphore(self.config.concurrency)
         self._rate_lock = asyncio.Lock()
@@ -331,15 +336,18 @@ class VectorBackfillManager:
         inputs = {item.cursor: item for item in page.pending}
         pending_ids: list[BackfillCursor] = []
         pending_inputs: list[BackfillInput] = []
+        token_limit = self.embedding_budget.max_input_tokens_per_batch
         items = tokens = 0
         for identity in page.identities:
             item = inputs.get(identity)
             item_count = 0 if item is None else len(item.texts)
-            item_tokens = 0 if item is None else sum(self.estimator.estimate(value) for value in item.texts)
+            item_tokens = 0
+            if token_limit is not None and item is not None:
+                item_tokens = sum(self.estimator.estimate(value) for value in item.texts)
             if pending_ids and (
                 identity[0] != pending_ids[0][0]
-                or items + item_count > self.config.request_max_items
-                or tokens + item_tokens > self.config.request_max_tokens
+                or items + item_count > self.embedding_batch_size
+                or (token_limit is not None and tokens + item_tokens > token_limit)
             ):
                 yield _Batch(tuple(pending_ids), tuple(pending_inputs), page.ineligible.intersection(pending_ids))
                 pending_ids, pending_inputs = [], []
@@ -493,23 +501,12 @@ class VectorBackfillManager:
         return state
 
     async def _compute(self, items):
-        # _batches keeps each job within one Scope. A large Topic can span requests.
+        # Plan before rate limiting so every request, including parts of a large
+        # Topic, acquires its own slot. Publish the complete revision together.
+        texts = tuple(value for item in items for value in item.texts)
         vectors = []
-        batch = []
-        tokens = 0
-        for value in (value for item in items for value in item.texts):
-            count = self.estimator.estimate(value)
-            if count > self.config.request_max_tokens:
-                raise VectorBackfillError("embedding_input_too_large")
-            if batch and (
-                len(batch) == self.config.request_max_items or tokens + count > self.config.request_max_tokens
-            ):
-                vectors.extend(await self._request(items[0], tuple(batch)))
-                batch, tokens = [], 0
-            batch.append(value)
-            tokens += count
-        if batch:
-            vectors.extend(await self._request(items[0], tuple(batch)))
+        for batch in plan_embedding_batches(self.embedding_budget, texts, self.embedding_batch_size):
+            vectors.extend(await self._request(items[0], batch))
         results = []
         offset = 0
         for item in items:

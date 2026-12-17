@@ -24,6 +24,7 @@ from sqlalchemy import event
 from sqlalchemy.dialects import mysql
 
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
+from powercontext.builtin.inference.budget import EmbeddingBudget
 from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile, SQLiteTopicMemoryVectorIndex
@@ -64,6 +65,8 @@ async def _open(path, *, vector=_VECTOR):
             BackfillProjections(SQLiteAtomicMemoryIndex(PROFILE), SQLiteTopicMemoryVectorIndex(PROFILE)),
             lambda: _Embedding(vector),
             VectorReadiness(enabled=True),
+            embedding_batch_size=10,
+            embedding_budget=EmbeddingBudget(),
             config=VectorBackfillConfig(batch_size=4, requests_per_second=1000, write_pause_ms=0),
         )
 

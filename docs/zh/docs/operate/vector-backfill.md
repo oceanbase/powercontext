@@ -55,19 +55,19 @@ family 就绪前，自动召回使用全文检索，显式 vector/hybrid 查询�
 
 ## 限制后台工作量
 
-以下 `server.env` 配置只控制历史补算，不与在线 `embedding_batch_size` 联动：
+历史补算与正常写入共用[推理配置](configuration.md) `embedding_batch_size`（默认 10）、`embedding_input_tokens_per_text_limit` 和
+`embedding_input_tokens_per_batch_limit`。未配置 token 上限时，PC 仅按条数分批。以下 `server.env` 配置只控制后台补算。
 
 | 配置 | 默认值 | 含义 |
 | --- | --- | --- |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_BATCH_SIZE` | `20` | 每批扫描读取的 Artifact head 数量 |
-| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUEST_MAX_ITEMS` | `10` | 单次模型请求的最大输入文本数量。若模型每次最多接收少于 10 条文本，请显式调低此值 |
-| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUEST_MAX_TOKENS` | `8192` | 单次模型请求的最大估算输入 token 数量（未显式配置时自动与 `embedding_input_tokens_per_batch_limit` 取交集） |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_CONCURRENCY` | `1` | 补算模型请求的最大并发数（`1` 为串行，`> 1` 启用有界流水线） |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUESTS_PER_SECOND` | `1` | 每秒最多发起的补算请求数量 |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5`（SQLite）/ `20`（seekDB、OceanBase） | 单个回写事务最多提交的向量条数（超大 Topic 仍保持单事务原子提交） |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_WRITE_PAUSE_MS` | `30`（SQLite）/ `10`（seekDB、OceanBase） | 每片写回事务提交后在锁外让出的毫秒数 |
 
-显式设置的补算请求 token 上限不得超过模型声明的每批 token 上限。每次模型请求只包含一个 Scope。Topic 向量可以分多次请求计算，但主题及其原有分块的向量一起发布。单条输入超过 token 上限时明确失败，不会截断正文或重新分块。请按模型限制和可用资源调整参数；正常写入仍与补算共享模型服务和数据库。
+每次模型请求只包含一个 Scope。Topic 向量可以分多次请求计算，但主题及其原有分块的向量一起发布。
+单条输入超过已配置的单条或每批 token 上限时，补算失败，不截断正文或重新分块。
 
 所有后端默认使用 `concurrency=1` 和 `requests_per_second=1`，以减少对在线读写的影响。
 SQLite 应保持 `concurrency=1`，每次少量提交，并保留非零的写入暂停时间，以减少单写入者限制带来的争用。
