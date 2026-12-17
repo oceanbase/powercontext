@@ -5,7 +5,7 @@ description: 注册本地 Codex 或 Claude Code 的 Skill 目录，用于发现�
 
 # 将 Skill 安装到 Agent
 
-在扫描 external Skill，或以编程方式发布 approved managed Skill 前，先注册本地 target。
+本指南面向需要对接本地或远端 Agent Skill 目录的开发者与运维人员。在扫描外部 Skill 或通过接口发布已批准的托管 Skill 前，需先注册对应的本地 target 目录。
 
 ## 1. 设置 target 配置
 
@@ -24,8 +24,13 @@ export POWERCONTEXT_SERVER_EXTERNAL_SKILLS='{
 }'
 ```
 
-每个目录使用唯一的 `target_id`。`agent_kind` 为 `codex` 或 `claude_code`；`installation_scope` 为 `user`、`project`
-或 `plugin`。Claude Code 使用其 Skill 目录，例如 `/srv/project/.claude/skills`。
+| 字段 | 说明 |
+| --- | --- |
+| `target_id` | 每个目录的唯一标识 |
+| `agent_kind` | 支持 `codex` 或 `claude_code` |
+| `installation_scope` | 支持 `user`、`project` 或 `plugin` |
+| `path` | Server 所在主机上的 Skill 目录（例如 Claude Code 的 `/srv/project/.claude/skills`） |
+| `allow_managed_publish` | 默认 `false`；仅在允许已认证 Server 发布托管 Skill 的 target 上设为 `true` |
 
 ## 2. 重启并检查
 
@@ -48,14 +53,13 @@ powercontext external-skill resolve \
   EXTERNAL_SKILL_ID
 ```
 
-`resolve` 只读取并核对 host-local package，不安装或执行它。文件内容变化后 fingerprint 会失效；重新 scan、检查差异，
-再决定是否导入。Server 只扫描列出的 target 下的直接 package 目录，不会推断 home 目录或安装 package。
+### 扫描、发布与远程主机边界
 
-`allow_managed_publish` 默认是 `false`。只在允许 authenticated Server 发布 approved managed Skill 的 target 上将其设为
-`true`。发布不能选择任意路径，也不会覆盖外部或已被修改的 package。
+- **只读核对**：`resolve` 仅读取并校验主机本地 package，不安装或执行。文件内容变化后 `fingerprint` 会失效，需重新 scan 并核对差异。Server 只扫描配置 target 下的直接子目录，不推断 home 目录。
+- **发布限制**：`allow_managed_publish` 默认为 `false`；发布只能写入已允许的 target，不能指定任意路径，也不会覆盖外部或已被修改的 package。
+- **跨主机发布**：如果 Server 与 Agent 不在同一主机，请使用已注册的 remote receiver target 和独立的 receiver 凭据。发布前先读取精确的 managed Skill Revision，发布后核对 receiver 返回的 generation、tree digest 和本地冲突状态。
 
-如果 Server 与 Agent 不在同一主机，应使用已注册的 remote receiver target 和独立的 receiver 凭据完成发布；不要把远程
-机器路径写成当前用户的本地路径，也不要把普通用户 Bearer token 当作 receiver 凭据。发布前先读取精确的 managed Skill
-Revision，发布后检查 receiver 返回的 generation、tree digest 和本地冲突状态。
+> [!WARNING]
+> 跨主机发布时，请勿把远程路径写成当前用户的本地路径，也不要将普通用户 Bearer token 当作 receiver 凭据。
 
 配置 schema 和兼容格式见[配置](../operate/configuration.md)。

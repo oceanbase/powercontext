@@ -12,7 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::{CanonicalMessage, CanonicalRequest, Role};
 use serde_json::Value;
+
+/// The current prompt is the latest user message other than a standalone harness reminder.
+pub fn last_user_index(request: &CanonicalRequest) -> Option<usize> {
+    request
+        .messages
+        .iter()
+        .rposition(|message| message.role == Role::User && !is_reminder_only(&message.content))
+}
+
+pub(crate) fn is_host_reminder(message: &CanonicalMessage) -> bool {
+    message.role == Role::User && is_reminder_only(&message.content)
+}
 
 pub fn is_text_part(part: &Value) -> bool {
     matches!(
@@ -28,7 +41,7 @@ pub fn text_part(part: &Value) -> Option<&str> {
         None
     }
 }
-/// Whether the content contains only standalone harness reminders.
+
 pub fn is_reminder_only(content: &[Value]) -> bool {
     match content {
         [Value::String(text)] => is_reminder_text(text),

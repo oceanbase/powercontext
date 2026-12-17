@@ -19,7 +19,7 @@ use pc_gateway_evidence::{
     Sending, Terminal, UsageEvidence, UsageMapping,
 };
 use pc_gateway_transport::{
-    NotSentReason, RawResponse, SendIndeterminateReason, TransportObservation,
+    LiveProgress, NotSentReason, RawResponse, SendIndeterminateReason, TransportObservation,
 };
 use std::time::Instant;
 
@@ -29,6 +29,7 @@ pub(crate) struct CallRecorder<'a> {
     cancellation: RequestCancellation,
     call: CallEvidence,
     attempt: Option<(AttemptEvidence, Instant)>,
+    live: Option<LiveProgress>,
     transport: TransportObservation,
 }
 
@@ -57,6 +58,7 @@ impl<'a> CallRecorder<'a> {
             cancellation,
             call,
             attempt: None,
+            live: None,
             transport: TransportObservation::default(),
         }
     }
@@ -95,6 +97,22 @@ impl<'a> CallRecorder<'a> {
         (self.call.attempts, &mut self.transport)
     }
 
+    pub(crate) fn stream_complete(&self) -> Option<bool> {
+        self.transport.stream_complete
+    }
+
+    pub(crate) fn take_stream_projection(&mut self) -> Option<bytes::Bytes> {
+        self.transport.stream_projection.take()
+    }
+
+    pub(crate) fn take_stream_tools(&mut self) -> Vec<Option<u64>> {
+        std::mem::take(&mut self.transport.stream_tools)
+    }
+
+    pub(crate) fn stream_terminal(&self) -> Option<bool> {
+        self.transport.stream_terminal
+    }
+
     pub(crate) fn received(&mut self, raw: &RawResponse) {
         self.call.sending = Sending::ResponseReceived;
         self.call.upstream_status = Some(raw.status);
@@ -102,7 +120,7 @@ impl<'a> CallRecorder<'a> {
             self.call.usage_mapping = Some(UsageMapping::Anthropic);
             Some(native)
         } else {
-            raw.usage.as_ref()
+            raw.usage.as_ref().or(self.transport.stream_usage.as_ref())
         };
         self.call.usage = self
             .call
@@ -127,7 +145,13 @@ impl<'a> CallRecorder<'a> {
         self.call.sending = Sending::DefinitelyNotSent;
         if let Some((attempt, _)) = &mut self.attempt {
             attempt.outcome = match reason {
+                NotSentReason::TlsUntrusted => AttemptOutcome::TlsUntrusted,
+                NotSentReason::TlsExpired => AttemptOutcome::TlsExpired,
+                NotSentReason::TlsHostname => AttemptOutcome::TlsHostname,
+                NotSentReason::TlsHandshake => AttemptOutcome::TlsHandshake,
+                NotSentReason::ProxyFailed => AttemptOutcome::ProxyFailed,
                 NotSentReason::ConnectRefused => AttemptOutcome::ConnectRefused,
+                NotSentReason::ConnectFailed => AttemptOutcome::ConnectFailed,
                 NotSentReason::RejectedLocally => AttemptOutcome::RejectedLocally,
             };
         }
@@ -163,6 +187,16 @@ impl<'a> CallRecorder<'a> {
 
     fn finish_attempt(&mut self) {
         if let Some((mut attempt, start)) = self.attempt.take() {
+            if let Some(complete) = self.transport.stream_complete {
+                self.sink.record_protocol_completion(complete);
+            }
+            if let (Some(usage), Some(mapping)) =
+                (&self.transport.stream_usage, self.call.usage_mapping)
+            {
+                self.call.usage = UsageEvidence::from_provider(Some(usage), mapping);
+                attempt.usage = self.call.usage.clone();
+            }
+            attempt.transport = self.transport.transport();
             attempt.request_body_bytes = self.transport.request_body_bytes;
             attempt.http_status = self.transport.http_status;
             attempt.response_first_byte_ms = self
@@ -194,6 +228,10 @@ impl<'a> CallRecorder<'a> {
     pub(crate) fn prepare_failed(&mut self) {
         self.sink.record_not_sent(0, "prepare_failed");
     }
+    /// 这次调用的响应出口；销毁时据此记录是否提前交付过内容，执行中途被丢弃时也一样。
+    pub(crate) fn live(&mut self, progress: LiveProgress) {
+        self.live = Some(progress);
+    }
     pub(crate) fn authorized(&mut self) {
         self.call.release_authorized_ms = Some(self.observation.elapsed_ms());
     }
@@ -216,12 +254,17 @@ impl Drop for CallRecorder<'_> {
             self.call.sending = snapshot.model_send;
             self.call.interruption = Some(if self.cancellation.is_cancelled() {
                 Interruption::CancellationRequested
-            } else if tokio::time::Instant::now() >= self.observation.deadline() {
+            } else if self
+                .observation
+                .absolute_deadline()
+                .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+            {
                 Interruption::DeadlineElapsed
             } else {
                 Interruption::FutureDropped
             });
         }
+        self.call.early_release = self.live.as_ref().is_some_and(LiveProgress::forwarded);
         self.call.duration_ms = self.observation.elapsed_ms();
         self.sink.record_call(&self.call);
     }

@@ -18,6 +18,7 @@ use axum::{
     body::Bytes,
     extract::State,
     http::{HeaderMap, Uri},
+    response::IntoResponse,
     routing::post,
     Json, Router,
 };
@@ -76,6 +77,7 @@ struct Peers {
     sent: Mutex<Vec<(HeaderMap, Bytes)>>,
     checks: Mutex<Vec<Value>>,
     check_headers: Mutex<Vec<HeaderMap>>,
+    models_headers: Mutex<Vec<HeaderMap>>,
     send_verdict_overrides: Mutex<VecDeque<Value>>,
     queries: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
@@ -110,6 +112,15 @@ async fn upstream(
         reply.body,
     )
         .into_response()
+}
+
+async fn models(State(peers): State<Arc<Peers>>, headers: HeaderMap) -> axum::response::Response {
+    peers.models_headers.lock().unwrap().push(headers);
+    Json(json!({
+        "object": "list",
+        "data": [{"id": "fixture-model", "object": "model", "created": 1, "owned_by": "fixture"}]
+    }))
+    .into_response()
 }
 
 async fn check(
@@ -323,6 +334,27 @@ impl Gateway {
         target_support: bool,
         required: bool,
     ) -> Self {
+        Self::start_with_capabilities(
+            replies,
+            deny,
+            settings,
+            enforcing,
+            target_support,
+            required,
+            false,
+        )
+        .await
+    }
+
+    async fn start_with_capabilities(
+        replies: Vec<Reply>,
+        deny: Option<(&'static str, &'static str)>,
+        settings: &[(&str, &str)],
+        enforcing: bool,
+        target_support: bool,
+        required: bool,
+        independent: bool,
+    ) -> Self {
         let peers = Arc::new(Peers {
             replies: Mutex::new(replies.into()),
             deny,
@@ -345,12 +377,15 @@ impl Gateway {
             .route(
                 "/v1/capabilities",
                 axum::routing::get(move || async move {
+                    let mut versions = vec!["powercontext.context-check.v1"];
+                    if target_support {
+                        versions.push("powercontext.context-target.v1");
+                    }
+                    if independent {
+                        versions.push("powercontext.gateway-independent.v1");
+                    }
                     Json(json!({"context_protection": {
-                        "check_versions": if target_support {
-                            vec!["powercontext.context-check.v1", "powercontext.context-target.v1"]
-                        } else {
-                            vec!["powercontext.context-check.v1"]
-                        },
+                        "check_versions": versions,
                         "payload_versions": ["powercontext.model-json-payload.v1"],
                         "reuse_versions": [], "reuse_families": [], "enforcing": enforcing,
                         "limits": {"payload_bytes": 1_048_576, "binding_bytes": 8192,
@@ -362,6 +397,7 @@ impl Gateway {
             .route("/v1/chat/completions", post(upstream))
             .route("/v1/responses", post(upstream))
             .route("/v1/messages", post(upstream))
+            .route("/v1/models", axum::routing::get(models))
             .with_state(peers.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = reqwest::Client::builder()
@@ -691,6 +727,55 @@ async fn chat_preserves_request_fields_and_tool_continuations() {
 }
 
 #[tokio::test]
+async fn chat_captures_refusal_text_from_json_and_streamed_deltas() {
+    let refusal = "I cannot do that.";
+    let message = json!({"role": "assistant", "content": null, "refusal": refusal});
+    let json_body = json!({"choices": [{"index": 0, "message": message, "finish_reason": "stop"}]});
+    let stream = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"I cannot \"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"do that.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let json_bytes = serde_json::to_vec(&json_body).unwrap();
+    let replies = vec![
+        Reply {
+            body: json_bytes.clone(),
+            content_type: "application/json",
+            status: 200,
+        },
+        Reply {
+            body: stream.as_bytes().to_vec(),
+            content_type: "text/event-stream",
+            status: 200,
+        },
+    ];
+    let gateway =
+        Gateway::start_with_env(replies, None, &[("PC_GATEWAY_SEDIMENT", "on")], false).await;
+    for (streaming, expected) in [(false, json_bytes.as_slice()), (true, stream.as_bytes())] {
+        let response = gateway
+            .post_turn(&request("chat", "simple", streaming))
+            .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+    }
+    let captures = gateway.peers.captures.lock().unwrap();
+    assert_eq!(captures.len(), 2);
+    for batch in captures.iter() {
+        let source = &batch["sources"][0];
+        let turn: Value = serde_json::from_str(source["content"].as_str().unwrap()).unwrap();
+        assert_eq!(turn["assistant"], refusal);
+        assert_eq!(
+            source["metadata"]["powercontext_capture_coverage"]["status"],
+            "complete"
+        );
+    }
+    assert_eq!(
+        captures[0]["sources"][0]["source_id"],
+        captures[1]["sources"][0]["source_id"]
+    );
+}
+
+#[tokio::test]
 async fn chat_captures_a_streamed_turn_after_tool_continuation() {
     let tool = Reply::fixture("fantasy_chat_tool_streaming", 0);
     let mut terminal = Reply::fixture("fantasy_chat_tool_streaming", 1);
@@ -874,6 +959,61 @@ async fn an_unknown_turn_marker_is_rejected_instead_of_silently_captured() {
 }
 
 #[tokio::test]
+async fn auth_rejections_are_logged_and_recorded_but_stay_retryable() {
+    use std::time::{Duration, Instant};
+
+    let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
+    let body = request("chat", "simple", true);
+    let settings = [
+        ("PC_GATEWAY_INJECTION", "off"),
+        ("PC_GATEWAY_SEDIMENT", "off"),
+    ];
+    let gateway = Gateway::start_with_env(vec![reply], None, &settings, true).await;
+
+    for (status, code) in [(401_u16, "unauthorized"), (403_u16, "forbidden")] {
+        *gateway.peers.reject_check.lock().unwrap() = Some((
+            status,
+            json!({"error": {"code": code, "message": "access denied"}}),
+        ));
+        let response = gateway.post("chat/completions", &body).await;
+        assert_eq!(response.status(), 503, "status {status}");
+        let payload: Value = response.json().await.unwrap();
+        assert_eq!(payload["decision"], "gate_paused", "status {status}");
+        assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
+            let recorded = log.lines().any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .is_some_and(|value| {
+                        value["evidence"]["terminal"] == "gate_paused"
+                            && value["evidence"]["core_status"] == status
+                            && value["evidence"]["core_error_code"] == code
+                    })
+            });
+            if recorded {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "auth rejection evidence was not exported: {log}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let log = gateway.files.read_log();
+    assert!(log.contains("core_status=401"), "missing 401 log: {log}");
+    assert!(log.contains("core_status=403"), "missing 403 log: {log}");
+    assert!(
+        log.contains("error_code=\"forbidden\""),
+        "missing 403 code: {log}"
+    );
+}
+
+#[tokio::test]
 async fn a_check_rejection_names_core_reason_and_does_not_retry() {
     let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
     let body = request("chat", "simple", true);
@@ -926,7 +1066,7 @@ async fn a_check_rejection_names_core_reason_and_does_not_retry() {
         );
     }
 
-    // A Core access-layer 422 has the envelope but no request-level reason; it stays retryable.
+    // A Core access-layer 422 for the generic resource code has no request-level reason and stays retryable.
     *gateway.peers.reject_check.lock().unwrap() = Some((
         422,
         json!({"error": {"code": "invalid_access_request", "message": "The Access request is invalid."}}),
@@ -1733,6 +1873,39 @@ async fn upstream_errors_keep_their_status_and_body_for_streaming_clients() {
             gateway.assert_forwarded(&[body], &[bytes]);
         }
     }
+}
+
+#[tokio::test]
+async fn background_responses_reject_streaming_and_skip_capture_while_pending() {
+    let pending = ["queued", "in_progress"].map(|status| {
+        json!({
+            "id": "resp_test", "object": "response", "status": status, "output": []
+        })
+    });
+    let replies = pending
+        .iter()
+        .map(|response| Reply {
+            body: serde_json::to_vec(response).unwrap(),
+            content_type: "application/json",
+            status: 200,
+        })
+        .collect();
+    let gateway =
+        Gateway::start_with_env(replies, None, &[("PC_GATEWAY_SEDIMENT", "on")], false).await;
+    let mut body = json!({"model": "m", "input": "question", "background": true, "stream": true});
+    let rejected = gateway.post("responses", &body).await;
+    assert_eq!(rejected.status(), 400);
+    let error: Value = rejected.json().await.unwrap();
+    assert_eq!(error["error"], "unsupported_field");
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+    body["stream"] = json!(false);
+    for expected in pending {
+        let response = gateway.post("responses", &body).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.json::<Value>().await.unwrap(), expected);
+    }
+    assert!(gateway.peers.captures.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2561,7 +2734,8 @@ async fn messages_routes_through_bound_checks() {
         "type": "message", "id": "msg_test", "role": "assistant", "model": "claude-test",
         "content": [{"type":"text", "text":"answer"}],
         "stop_reason": "end_turn", "stop_sequence": null,
-        "usage": {"input_tokens": 10, "output_tokens": 2}
+        "usage": {"input_tokens": 10, "output_tokens": 2,
+                  "cache_read_input_tokens": 6, "cache_creation_input_tokens": 4}
     });
     let reply = || Reply {
         body: serde_json::to_vec(&message).unwrap(),
@@ -2643,6 +2817,18 @@ async fn messages_routes_through_bound_checks() {
         "missing {sample}"
     );
 
+    for sample in [
+        r#"powercontext_gateway_attempt_tokens_total{direction="input"} 40"#,
+        r#"powercontext_gateway_attempt_tokens_total{direction="output"} 4"#,
+        r#"powercontext_gateway_attempt_tokens_total{direction="cache_read"} 12"#,
+        r#"powercontext_gateway_attempt_tokens_total{direction="cache_write"} 8"#,
+    ] {
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
+
     request["stream"] = false.into();
     let sent = gateway.peers.sent.lock().unwrap();
     let checks = gateway.peers.checks.lock().unwrap();
@@ -2676,6 +2862,121 @@ async fn messages_routes_through_bound_checks() {
             reply().body
         );
     }
+}
+
+#[tokio::test]
+async fn messages_remains_managed_next_to_independent_chat() {
+    let gateway = Gateway::start_with_capabilities(
+        vec![
+            Reply {
+                body: br#"{"choices":[{"index":0,"message":{"role":"assistant","content":"chat reply"},"finish_reason":"stop"}]}"#.to_vec(),
+                content_type: "application/json",
+                status: 200,
+            },
+            Reply {
+                body: br#"{"type":"message","id":"msg_mixed","role":"assistant","model":"claude-test","content":[{"type":"text","text":"messages reply"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":2}}"#.to_vec(),
+                content_type: "application/json",
+                status: 200,
+            },
+        ],
+        None,
+        &[],
+        false,
+        false,
+        false,
+        true,
+    ).await;
+    let chat = gateway
+        .client
+        .post(format!("{}/chat/completions", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .json(&json!({"model":"chat-test","messages":[{"role":"user","content":"chat"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chat.status(), 200);
+    assert!(gateway.peers.checks.lock().unwrap().is_empty());
+
+    let response = gateway
+        .client
+        .post(format!("{}/messages", gateway.base))
+        .header("x-api-key", "gateway-test-key")
+        .json(&json!({"model":"claude-test","max_tokens":64,"stream":true,
+            "messages":[{"role":"user","content":"messages"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let events = sse_data(&response.bytes().await.unwrap());
+    assert!(events
+        .iter()
+        .any(|event| event["delta"]["text"] == "messages reply"));
+    let checks = gateway.peers.checks.lock().unwrap();
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0]["phase"], "before_send");
+    assert_eq!(checks[1]["phase"], "before_release");
+    assert_eq!(checks[1]["request_binding"], "test-before_send");
+}
+
+#[tokio::test]
+async fn messages_capture_identity_ignores_recognized_cache_metadata() {
+    let reply = || {
+        Reply {
+        body: br#"{"type":"message","id":"msg_retry","role":"assistant","model":"claude-test","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}"#.to_vec(),
+        content_type: "application/json",
+        status: 200,
+    }
+    };
+    let gateway = Gateway::start_with_env(
+        vec![reply(), reply(), reply()],
+        None,
+        &[("PC_GATEWAY_SEDIMENT", "on")],
+        true,
+    )
+    .await;
+    let request = |cache| {
+        json!({
+            "model":"claude-test", "max_tokens":64,
+            "messages":[{"role":"user","content":[
+                if cache { json!({"type":"text","text":"same prompt","cache_control":{"type":"ephemeral"}}) }
+                else { json!({"type":"text","text":"same prompt"}) }
+            ]}]
+        })
+    };
+    for (session, body) in [
+        ("first", request(true)),
+        ("first", request(false)),
+        ("second", request(false)),
+    ] {
+        let response = gateway
+            .client
+            .post(format!("{}/messages", gateway.base))
+            .header("x-api-key", "gateway-test-key")
+            .header("x-claude-code-session-id", session)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    let captures = gateway.peers.captures.lock().unwrap();
+    assert_eq!(captures.len(), 3);
+    let source = |index: usize| &captures[index]["sources"][0];
+    assert_eq!(source(0)["content"], source(1)["content"]);
+    assert_eq!(source(0)["source_id"], source(1)["source_id"]);
+    assert_ne!(source(0)["source_id"], source(2)["source_id"]);
+
+    let sent = gateway.peers.sent.lock().unwrap();
+    let original: Value = serde_json::from_slice(&sent[0].1).unwrap();
+    let retried: Value = serde_json::from_slice(&sent[1].1).unwrap();
+    assert_eq!(
+        original["messages"][0]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert!(retried["messages"][0]["content"][0]
+        .get("cache_control")
+        .is_none());
 }
 
 #[tokio::test]
@@ -3612,6 +3913,57 @@ async fn responses_history_references_keep_the_original_recall_path() {
         );
         assert_eq!(main["conversation"], request["conversation"], "{name}");
     }
+}
+
+#[tokio::test]
+async fn models_route_proxies_to_the_configured_upstream_with_its_credential() {
+    let gateway = Gateway::start_with_binding(Vec::new(), None, &[], true, true, false).await;
+    let origin = gateway.base.trim_end_matches("/gateway/v1");
+    for path in ["/gateway/v1/models", "/v1/models", "/models"] {
+        let response = gateway
+            .client
+            .get(format!("{origin}{path}"))
+            .bearer_auth("gateway-test-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/json",
+            "{path}"
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["object"], "list", "{path}");
+        assert_eq!(body["data"][0]["id"], "fixture-model", "{path}");
+    }
+    let requests = gateway.peers.models_headers.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests
+        .iter()
+        .all(|headers| headers["authorization"] == "Bearer provider-test-key"));
+}
+
+#[tokio::test]
+async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
+    let gateway = Gateway::start_with_env(
+        Vec::new(),
+        None,
+        &[("PC_GATEWAY_UPSTREAM_URL_CHAT", "")],
+        true,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

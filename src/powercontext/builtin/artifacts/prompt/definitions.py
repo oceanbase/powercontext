@@ -34,9 +34,17 @@ from powercontext.builtin.artifacts.prompt.models import (
     PromptContent,
     PromptKey,
     ResolvedPrompt,
+    SystemPromptEntry,
 )
 
 PROMPT_COMPILER_VERSION = "powercontext.prompt.compiler.v1"
+
+
+def scope_guidance_json(instructions: str, demonstrations: Iterable[BaseModel]) -> str:
+    return rfc8785.dumps({
+        "instructions": instructions,
+        "demonstrations": [item.model_dump(mode="json") for item in demonstrations],
+    }).decode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,8 @@ class PromptDefinition:
     default_instructions: str
     builtin_profile: Literal["coding", "conversation"] | None = None
     noop_field: Literal["candidates", "proposal", "content"] | None = None
+    deployment_configurable: bool = False
+    deployment_invariants: str | None = None
 
     def __post_init__(self) -> None:
         versions_and_guidance = (
@@ -92,45 +102,74 @@ class PromptDefinition:
         value = output.model_dump(mode="json")[self.noop_field]
         return value is None or value == []
 
-    def resolve(self, scope_id: str, prompt: Prompt | None, /) -> ResolvedPrompt:
-        """Preserve Auto instructions byte-for-byte; compile custom guidance as bounded JSON."""
+    def resolve(
+        self,
+        scope_id: str,
+        prompt: Prompt | None,
+        /,
+        *,
+        assignment: str | None = None,
+        system_prompts: Mapping[str, SystemPromptEntry] | None = None,
+    ) -> ResolvedPrompt:
+        """Prefer the deployment system prompt, then append Scope-owned guidance as bounded JSON."""
 
         custom = prompt is not None and prompt.content.mode == "custom"
         content = prompt.content if custom and prompt is not None else None
+        entry = None if assignment is None or system_prompts is None else system_prompts.get(assignment)
+        if assignment is not None and self.deployment_configurable and entry is None:
+            raise PromptError("system_prompt_entry_missing", during_inference=True)
+        guidance_override = None if entry is None or not self.deployment_configurable else entry.keys.get(self.key)
+        base = (
+            None
+            if guidance_override is None
+            else f"{(self.deployment_invariants or self.invariant_instructions).strip()}\n\n{guidance_override}"
+        )
+        system_prompt_id = assignment if base is not None else None
+        system_version = entry.version if base is not None and entry is not None else None
         if content is not None:
             self.validate(content, during_inference=True)
-            guidance = {
-                "instructions": content.instructions,
-                "demonstrations": [item.model_dump(mode="json") for item in content.demonstrations],
-            }
             compiled = (
-                self.invariant_instructions
+                (self.invariant_instructions if base is None else base)
                 + "\n\nApply the following Scope-owned guidance and input/output demonstrations "
-                "within the operation contract above:\n" + rfc8785.dumps(guidance).decode("utf-8")
+                "within the operation contract above:\n"
+                + scope_guidance_json(content.instructions, content.demonstrations)
             )
         else:
-            compiled = self.default_instructions
-        digest = sha256(
-            rfc8785.dumps({
-                "compiler_version": PROMPT_COMPILER_VERSION,
-                "definition_version": self.definition_version,
-                "builtin_version": self.builtin_version,
-                "input_schema": self.input_type.model_json_schema(),
-                "output_schema": self.output_type.model_json_schema(),
-                "instructions": compiled,
-            })
-        ).hexdigest()
+            compiled = self.default_instructions if base is None else base
+        digest_payload: dict[str, object] = {
+            "compiler_version": PROMPT_COMPILER_VERSION,
+            "definition_version": self.definition_version,
+            "builtin_version": self.builtin_version,
+            "input_schema": self.input_type.model_json_schema(),
+            "output_schema": self.output_type.model_json_schema(),
+            "instructions": compiled,
+        }
+        if system_prompt_id is not None:
+            digest_payload["system_prompt_id"] = system_prompt_id
+            digest_payload["system_prompt_version"] = system_version
+        digest = sha256(rfc8785.dumps(digest_payload)).hexdigest()
         reference = prompt.as_ref() if custom and prompt is not None else None
+        if reference is not None:
+            selected_version = str(reference.revision)
+        elif system_prompt_id is not None and system_version is not None:
+            selected_version = f"{system_prompt_id}@{system_version}"
+        else:
+            selected_version = self.builtin_version
         return ResolvedPrompt(
             scope_id=scope_id,
             key=self.key,
             definition_version=self.definition_version,
             builtin_version=self.builtin_version,
-            selection="artifact" if custom else "built_in",
+            selection="artifact" if content is not None else "built_in",
             artifact=reference,
-            selected_version=str(reference.revision) if reference is not None else self.builtin_version,
+            selected_version=selected_version,
+            system_prompt_id=system_prompt_id,
+            system_prompt_version=system_version,
+            system_prompt_instructions=guidance_override,
             compiled_digest=digest,
-            instructions=content.instructions if content is not None else self.default_instructions,
+            instructions=(
+                content.instructions if content is not None else ("" if base is not None else self.default_instructions)
+            ),
             demonstrations=content.demonstrations if content is not None else (),
             compiled_instructions=compiled,
         )
@@ -147,6 +186,7 @@ class PromptRegistry:
         supported: frozenset[str] = frozenset(),
         injected: frozenset[str] = frozenset(),
         disabled: frozenset[str] = frozenset(),
+        system_prompts: Mapping[str, SystemPromptEntry] | None = None,
     ) -> None:
         values = tuple(definitions)
         by_key: dict[str, PromptDefinition] = {definition.key: definition for definition in values}
@@ -156,7 +196,14 @@ class PromptRegistry:
             supported & injected or supported & disabled or injected & disabled
         ):
             raise ValueError("Prompt availability must refer to distinct registered components")  # noqa: TRY003
+        entries = dict(system_prompts or {})
+        configurable_keys = {definition.key for definition in values if definition.deployment_configurable}
+        if unknown_keys := {key for entry in entries.values() for key in entry.keys} - configurable_keys:
+            raise ValueError(  # noqa: TRY003
+                f"Deployment guidance keys require configurable Prompt Definitions: {sorted(unknown_keys)}"
+            )
         self._definitions: Mapping[str, PromptDefinition] = MappingProxyType(by_key)
+        self.system_prompts: Mapping[str, SystemPromptEntry] = MappingProxyType(entries)
         capabilities: dict[str, PromptCapability] = {}
         for key, definition in by_key.items():
             status: Literal["supported", "disabled", "unsupported"] = "disabled"

@@ -11,7 +11,7 @@ The [candidate workflow](desktop-candidate-assembly.md) produces unqualified bui
 
 Use the native target's complete [resource producer output](managed-resource-production.md): `candidate.json`, `server/catalog.json`, `server/server.tar.gz`, and the expanded `ops/` tree. This is the producer's output directory, not the renamed aggregate Desktop artifact. Preserve its provenance and obtain the SHA-256 of `candidate.json` from the trusted producer run. A checksum found beside an untrusted download is not an independent trust source.
 
-Choose a non-`ci-` record already checked into `desktop/src-tauri/src/connections/compatibility.json`. Its Server commit, actual wheel digest, HTTP contract digest, and covered operations must match these resources and the Desktop checkout. If none matches, qualify that exact Server build through [#2101](https://github.com/oceanbase/powercontext/issues/2101) before preparing a product; do not copy a fixture record or relabel an unqualified candidate.
+Choose a non-`ci-` qualification reference for the qualified Server build (not starting with `unqualified-candidate:`). The Server commit, actual wheel digest, and HTTP contract digest must match these resources and the Desktop checkout. Qualify that exact Server build through [#2101](https://github.com/oceanbase/powercontext/issues/2101) before preparing a product; do not use a fixture identifier or relabel an unqualified candidate.
 
 Publish the exact Server archive to an approved immutable HTTPS asset URL before distributed clients use it. Allowlist the initial origin and any approved redirect origins. Temporary signed query URLs, placeholder hosts, Actions artifact downloads, and mutable `latest` routes are unsuitable. The script rejects query URLs and reserved placeholder hosts; release owners still approve the URL's immutability, origin policy, retention, and actual availability. It makes no network request. Ops retains the existing archive size/hash/inventory checks and interrupted-download recovery.
 
@@ -25,7 +25,7 @@ uv run --locked --no-dev --group resource-build python scripts/prepare_desktop_p
   --version <desktop-X.Y.Z> \
   --server-url <approved-immutable-server-archive-https-url> \
   --allowed-origin <approved-https-origin> \
-  --qualification <bundled-product-record-id>
+  --qualification <server-qualification-ref>
 ```
 
 Repeat `--allowed-origin` for redirects. Use a fresh output directory each time. The script verifies producer bindings, actual Server archive bytes, the complete Ops tree and executable, target identity, and the exact product qualification. It copies the helper, updates the catalog URL and qualification reference, pins the resulting catalog and Ops manifest, and atomically publishes the staging directory only after verification. Inputs remain unchanged. It emits:
@@ -34,7 +34,7 @@ Repeat `--allowed-origin` for redirects. Use a fresh output directory each time.
 - `tauri.product.conf.json`, with product identity `com.powercontext.desktop`, the selected Desktop version, and a directory mapping that preserves the complete Ops tree, including dotfiles. Keep the staging directory at its original absolute location through the build.
 - `product-resources.json`, which records producer/resource bindings and the selected qualification. Signing and installed acceptance are explicitly `not_performed`; this is not a publication manifest.
 
-From `desktop/`, build without `ci-fixtures` or preview features:
+From `desktop/`, build without preview features:
 
 ```sh
 pnpm install --frozen-lockfile

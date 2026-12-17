@@ -26,7 +26,7 @@ use std::task::{Context, Poll};
 use tokio::sync::Semaphore;
 
 pub struct ResourceLimits {
-    model_body_bytes: usize,
+    state: Arc<crate::AppState>,
     fallback_body_bytes: usize,
     model_concurrent: Arc<Semaphore>,
     fallback_concurrent: Arc<Semaphore>,
@@ -37,12 +37,12 @@ pub struct ResourceLimits {
 
 impl ResourceLimits {
     pub fn new(
-        model_body_bytes: usize,
+        state: Arc<crate::AppState>,
         fallback_body_bytes: usize,
         max_concurrent: usize,
     ) -> Arc<Self> {
         Arc::new(Self {
-            model_body_bytes,
+            state,
             fallback_body_bytes,
             model_concurrent: Arc::new(Semaphore::new(max_concurrent)),
             fallback_concurrent: Arc::new(Semaphore::new(max_concurrent)),
@@ -64,8 +64,23 @@ impl GatewayMiddleware for ResourceLimits {
     ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
         Box::pin(async move {
             let model_route = crate::connection::is_model_route(req.uri().path());
+            let messages = req.uri().path() == "/gateway/v1/messages";
+            let models = self.state.models.get();
             let body_limit = if model_route {
-                self.model_body_bytes
+                models.map_or(0, |model| {
+                    if messages {
+                        return model
+                            .messages
+                            .as_ref()
+                            .map_or(model.max_body_bytes, |route| route.max_body_bytes);
+                    }
+                    model
+                        .budget
+                        .as_ref()
+                        .map_or(model.max_body_bytes, |budget| {
+                            model.max_body_bytes.min(budget.max_input_bytes())
+                        })
+                })
             } else {
                 self.fallback_body_bytes
             };
@@ -77,8 +92,11 @@ impl GatewayMiddleware for ResourceLimits {
                 );
             }
             if model_route && body_limit == 0 {
-                return reject(StatusCode::SERVICE_UNAVAILABLE, "input_capacity_unconfirmed",
-                    "Core input capacity could not be confirmed; restart after restoring the contract");
+                return reject(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "input_capacity_unconfirmed",
+                    "Core capability discovery pending; model routes recover automatically",
+                );
             }
             // 1) 请求体上限：优先用 Content-Length 预检（零拷贝拒绝）。
             if let Some(len) = req
@@ -90,6 +108,18 @@ impl GatewayMiddleware for ResourceLimits {
                 if len > body_limit {
                     self.rejected_body.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!(bytes = len, limit = body_limit, "request body rejected");
+                    // A client that has already started uploading may see a TCP
+                    // reset instead of our 413. Drain without buffering while a
+                    // slot is available. Never trigger a 100 Continue here.
+                    if model_route
+                        && !messages
+                        && models.is_some_and(|model| model.executor.independent())
+                        && !req.headers().contains_key(axum::http::header::EXPECT)
+                    {
+                        if let Ok(_permit) = self.model_concurrent.try_acquire() {
+                            crate::capacity::drain_rejected(req.into_body()).await;
+                        }
+                    }
                     return reject(
                         StatusCode::PAYLOAD_TOO_LARGE,
                         "request_body_too_large",
@@ -126,6 +156,9 @@ impl GatewayMiddleware for ResourceLimits {
             // while it still owns pending writes. The connection is the owner.
             if model_route {
                 if let Some(owner) = req.extensions().get::<crate::connection::ModelConnection>() {
+                    if !messages && models.is_some_and(|model| model.executor.independent()) {
+                        owner.use_progress_timeouts();
+                    }
                     if let Some(permit) = permit.take() {
                         owner.hold(permit);
                     }

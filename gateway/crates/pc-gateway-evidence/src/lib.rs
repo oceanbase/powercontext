@@ -179,6 +179,10 @@ pub struct CallEvidence {
     /// participates in preparation, injection, replay or conversation capture.
     #[serde(default)]
     pub internal: bool,
+    /// With Core's permission, the response was handed to the client while it arrived. `terminal` and the
+    /// release timestamps then describe the release record made after delivery, not a gate before it.
+    #[serde(default)]
+    pub early_release: bool,
     /// HTTP status Core returned when it rejected the context check.
     #[serde(default)]
     pub core_status: Option<u16>,
@@ -198,6 +202,13 @@ pub enum AttemptOutcome {
     Delivered,
     UpstreamError,
     ConnectRefused,
+    ConnectFailed,
+    TlsUntrusted,
+    TlsExpired,
+    TlsHostname,
+    TlsHandshake,
+    ProxyFailed,
+
     RejectedLocally,
     LostAfterHandoff,
     TimeoutAwaitingResponse,
@@ -217,16 +228,19 @@ pub struct AttemptEvidence {
     pub started_ms: u64,
     /// Executor handoff to transport result or future destruction, in milliseconds.
     pub duration_ms: u64,
-    /// Final entity body handed to the HTTP client, regardless of connection outcome.
+    /// Optional observations from this attempt. Absent on older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<pc_gateway_types::TransportEvidence>,
+    /// Serialized model payload size, excluding transport framing and headers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_body_bytes: Option<u64>,
     /// Real HTTP status, including headers from an incomplete response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
-    /// Transport's own send start (before awaiting headers) to first nonempty HTTP body chunk.
+    /// Transport send start to the first nonempty model response chunk.
     /// Its origin differs from `started_ms`; adding them does not give an exact call-relative timestamp.
     pub response_first_byte_ms: Option<u64>,
-    /// Same transport send-start origin as `response_first_byte_ms`, to complete buffered response.
+    /// Same origin as `response_first_byte_ms`, to response EOF or the final WebSocket event.
     pub response_complete_ms: Option<u64>,
     pub upstream_status: Option<u16>,
     pub usage: UsageEvidence,
@@ -349,6 +363,10 @@ impl Drop for StageTimer<'_> {
 /// Synchronous submissions MUST be bounded, nonblocking and non-I/O.
 /// Use JsonEvidenceSink to isolate arbitrary I/O on a dedicated bounded worker.
 pub trait EvidenceSink: Send + Sync {
+    /// Whether an independent stream reached a model-level terminal event.
+    fn record_protocol_completion(&self, _complete: bool) {}
+    /// The model returned a final answer without an outstanding client tool call.
+    fn record_turn_finished(&self) {}
     fn client_route(&self) -> Option<ClientRoute> {
         None
     }

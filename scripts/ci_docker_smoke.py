@@ -99,8 +99,8 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def verify_license_files(image: str) -> None:
-    root = Path(__file__).resolve().parents[1]
+def verify_license_files(image: str, root: Path) -> None:
+    root = root.resolve()
     with (root / "pyproject.toml").open("rb") as project:
         patterns = tomllib.load(project)["project"]["license-files"]
     expected = {
@@ -272,8 +272,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
     parser.add_argument("--output", type=Path, default=Path("docker-smoke"))
+    parser.add_argument("--source-root", type=Path, default=Path(__file__).resolve().parents[1])
     arguments = parser.parse_args()
-    verify_license_files(arguments.image)
+    verify_license_files(arguments.image, arguments.source_root)
     cases = (
         ("seekdb", "seekdb", {}),
         ("sqlite", "sqlite", {"POWERCONTEXT_SERVER_DATABASE_KIND": "sqlite"}),

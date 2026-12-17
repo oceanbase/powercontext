@@ -19,12 +19,15 @@
 //! 文本；字段不截断，步骤不省略。独立的宿主提醒、推理密文、各类 ID、状态、用量等传输元数据不进入记录，二进制数据（截图、
 //! 图片、文件）记为带字节数的占位文本。用户文本取自注入前的请求，不含准备结果。
 //!
-//! 一段 Source 的估算规模不超过 Core 生效的 Atomic Memory 输入上限，也不超过 [`MAX_SOURCE_TOKENS`]；超过时记录
-//! 按顺序拆成几段，每段都是独立的 Source。
+//! 一段 Source 同时受 Atomic Memory 的估算 token 上限和 Source 正文字符上限约束。超过时按顺序拆成几段，
+//! 每段都是独立的 Source，整个回合在一个批次中提交。
 
 use crate::capture_coverage::declaration;
-use crate::turn_message::{is_reminder_only, is_user_prompt};
-use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, OutputProtocol, Role, SseFramer};
+use crate::turn_message::{is_reminder_only, last_user_index};
+use pc_gateway_protocol::{
+    tool_fingerprint, CanonicalMessage, CanonicalRequest, OutputProtocol, Role, SseFramer,
+    StreamProjection,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -36,6 +39,10 @@ pub(crate) const PROJECTION: &str = "gateway-turn-text.v2";
 pub const MAX_SOURCE_TOKENS: usize = 50_000;
 /// 段的外层（kind、part、parts、括号与分隔符）占用的估算 token 余量。
 const PART_ENVELOPE_TOKENS: usize = 200;
+/// CaptureContentSourcesRequest 最多接受 128 段。按最大的段号预留外层字符数。
+const MAX_BATCH_PARTS: usize = 128;
+const PART_ENVELOPE_CHARS: usize =
+    r#"{"kind":"gateway_turn","part":128,"parts":128,"steps":[]}"#.len();
 
 /// 一段 Source 的估算 token 上限：Core 生效的 Atomic Memory 输入上限与 [`MAX_SOURCE_TOKENS`] 中较小的一个。Core
 /// 没有报告上限时用 [`MAX_SOURCE_TOKENS`]。结果不小于段外层余量的两倍，这样每段总能放进内容。
@@ -98,15 +105,213 @@ struct Transcript {
 
 /// Anthropic sends tool results in user-role messages, so they cannot start a new turn alone.
 pub(crate) fn turn_start(request: &CanonicalRequest, protocol: OutputProtocol) -> Option<usize> {
+    if protocol != OutputProtocol::AnthropicMessages {
+        return last_user_index(request);
+    }
     request.messages.iter().rposition(|message| {
-        is_user_prompt(message)
-            && (protocol != OutputProtocol::AnthropicMessages
-                || message.content.iter().any(|part| !is_tool_result(part)))
+        message.role == Role::User
+            && !is_reminder_only(&message.content)
+            && message.content.iter().any(|part| !is_tool_result(part))
     })
 }
 
 fn is_tool_result(part: &Value) -> bool {
     part.get("type").and_then(Value::as_str) == Some("tool_result")
+}
+
+/// A model step can request several tools in a single reply. Use the last
+/// call in that step as its branch identity, independent of tool result order.
+pub(crate) fn parent_tool(request: &CanonicalRequest) -> Option<u64> {
+    let mut result = None;
+    let prompt = last_user_index(request)?;
+    for message in request.messages[prompt + 1..].iter().rev() {
+        match message.role {
+            Role::Assistant => {
+                if let Some(calls) = &message.tool_calls {
+                    return calls.last()?.get("id")?.as_str().map(tool_fingerprint);
+                }
+            }
+            Role::Tool => {
+                if let Some(id) = &message.tool_call_id {
+                    result.get_or_insert_with(|| tool_fingerprint(id));
+                } else if let [item] = message.content.as_slice() {
+                    match classify(item) {
+                        ItemKind::ClientCall => {
+                            return item
+                                .get("call_id")
+                                .or_else(|| item.get("id"))?
+                                .as_str()
+                                .map(tool_fingerprint)
+                        }
+                        ItemKind::CallOutput => {
+                            if let Some(id) = item
+                                .get("call_id")
+                                .or_else(|| item.get("approval_request_id"))
+                                .and_then(Value::as_str)
+                            {
+                                result.get_or_insert_with(|| tool_fingerprint(id));
+                            }
+                        }
+                        ItemKind::Message if item["role"] == "user" => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+/// Inspect terminal metadata without making another full copy of text, images or tool arguments.
+#[derive(Default)]
+pub(crate) struct ResponseState {
+    pub complete: bool,
+    pub terminal: bool,
+    pub tools: Vec<Option<u64>>,
+}
+
+pub(crate) fn requested_chat_choices(request: &CanonicalRequest) -> Option<u64> {
+    request.passthrough_fields.as_ref()?.get("n")?.as_u64()
+}
+
+#[derive(serde::Deserialize)]
+struct ChatChoice<M> {
+    index: Option<u64>,
+    finish_reason: Option<String>,
+    message: Option<M>,
+}
+
+impl<M> ChatChoice<M> {
+    fn tool_finish(&self) -> bool {
+        matches!(
+            self.finish_reason.as_deref(),
+            Some("tool_calls" | "function_call")
+        )
+    }
+
+    fn complete(&self) -> bool {
+        self.message.is_some()
+            && self
+                .finish_reason
+                .as_deref()
+                .is_some_and(pc_gateway_protocol::valid_chat_finish)
+    }
+}
+
+/// Sort only the parsed choices, never the provider's wire response. The
+/// requested count is untrusted and must not determine allocation size.
+fn ordered_choices<M>(
+    mut choices: Vec<ChatChoice<M>>,
+    expected: u64,
+) -> Option<Vec<ChatChoice<M>>> {
+    if choices.len() as u64 != expected.max(1) {
+        return None;
+    }
+    if choices.len() == 1 {
+        // Some compatible providers omit the index when only one answer exists.
+        return (choices[0].index.unwrap_or(0) == 0).then_some(choices);
+    }
+    choices.sort_unstable_by_key(|choice| choice.index);
+    for (index, choice) in choices.iter().enumerate() {
+        if choice.index != Some(index as u64) || !choice.complete() {
+            return None;
+        }
+    }
+    Some(choices)
+}
+
+pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> ResponseState {
+    #[derive(serde::Deserialize)]
+    struct Response {
+        status: Option<String>,
+        output: Option<Vec<Item>>,
+        choices: Option<Vec<ChatChoice<Message>>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Item {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        role: Option<String>,
+        id: Option<String>,
+        call_id: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Tool {
+        id: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Message {
+        tool_calls: Option<Vec<Tool>>,
+        function_call: Option<serde::de::IgnoredAny>,
+    }
+    let Ok(response) = serde_json::from_slice::<Response>(bytes) else {
+        return ResponseState::default();
+    };
+    if list_key == pc_gateway_protocol::RESPONSES_LIST_KEY {
+        let complete = response.status.as_deref().is_none_or(|s| s == "completed")
+            && response
+                .output
+                .as_ref()
+                .is_some_and(|items| !items.is_empty());
+        let terminal = complete
+            && response.output.as_ref().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.role.as_deref() == Some("assistant"))
+                    && items.iter().all(|item| {
+                        matches!(
+                            classify_type(item.kind.as_deref().unwrap_or("message")),
+                            ItemKind::Message
+                                | ItemKind::Reasoning
+                                | ItemKind::HostedCall
+                                | ItemKind::Ignored
+                        )
+                    })
+            });
+        let tool = response.output.as_ref().and_then(|items| {
+            let item = items.iter().rev().find(|item| {
+                classify_type(item.kind.as_deref().unwrap_or("message")) == ItemKind::ClientCall
+            })?;
+            item.call_id
+                .as_deref()
+                .or(item.id.as_deref())
+                .map(tool_fingerprint)
+        });
+        ResponseState {
+            complete,
+            terminal,
+            tools: tool.map_or_else(Vec::new, |id| vec![Some(id)]),
+        }
+    } else {
+        let Some(choices) = response
+            .choices
+            .and_then(|choices| ordered_choices(choices, expected))
+        else {
+            return ResponseState::default();
+        };
+        // Match parent_tool: one branch per choice, keyed by its last call.
+        let mut tools = Vec::new();
+        for choice in &choices {
+            if let Some(message) = &choice.message {
+                let last = message.tool_calls.as_ref().and_then(|calls| calls.last());
+                if last.is_some() || message.function_call.is_some() || choice.tool_finish() {
+                    tools.push(
+                        last.and_then(|call| call.id.as_deref())
+                            .map(tool_fingerprint),
+                    );
+                }
+            }
+        }
+        let primary = &choices[0];
+        ResponseState {
+            complete: primary.complete(),
+            terminal: primary.message.is_some()
+                && primary.finish_reason.as_deref() == Some("stop")
+                && tools.is_empty(),
+            tools,
+        }
+    }
 }
 
 /// 回合的记录：放得下时是一段，否则按顺序拆成几段；以及投影的覆盖声明。
@@ -121,28 +326,42 @@ pub(crate) struct TurnProjection {
 pub(crate) fn turn_transcript(
     request: &CanonicalRequest,
     response: &str,
-    protocol: OutputProtocol,
     content_type: &str,
+    protocol: OutputProtocol,
     source_tokens: usize,
 ) -> Option<TurnProjection> {
-    let (final_steps, assistant) = match protocol {
-        OutputProtocol::OpenAiChat
-            if content_type
-                .split(';')
-                .next()?
-                .trim()
-                .eq_ignore_ascii_case("text/event-stream") =>
-        {
-            (Vec::new(), chat_stream_final_text(response)?)
-        }
-        OutputProtocol::OpenAiChat => (
-            Vec::new(),
-            chat_final_text(&serde_json::from_str(response).ok()?)?,
-        ),
-        OutputProtocol::OpenAiResponses => responses_final(&serde_json::from_str(response).ok()?)?,
-        OutputProtocol::AnthropicMessages => {
-            anthropic_final(&serde_json::from_str(response).ok()?)?
-        }
+    turn_transcript_limited(
+        request,
+        response,
+        content_type,
+        protocol,
+        source_tokens,
+        4 * MAX_SOURCE_TOKENS,
+    )
+}
+
+/// Core 按 Source 正文的 Unicode 字符数校验长度，另按正文作为 JSON 字符串转义后的内容估算 token。
+pub(crate) fn turn_transcript_limited(
+    request: &CanonicalRequest,
+    response: &str,
+    content_type: &str,
+    protocol: OutputProtocol,
+    source_tokens: usize,
+    max_chars: usize,
+) -> Option<TurnProjection> {
+    let mime = content_type.split(';').next()?.trim();
+    let (final_steps, assistant) = if protocol == OutputProtocol::AnthropicMessages {
+        anthropic_final(&serde_json::from_str(response).ok()?)?
+    } else if protocol == OutputProtocol::OpenAiResponses {
+        responses_final(&serde_json::from_str(response).ok()?)?
+    } else {
+        let expected = requested_chat_choices(request).unwrap_or(1);
+        let text = if mime.eq_ignore_ascii_case("text/event-stream") {
+            chat_stream_final_text(response, expected)?
+        } else {
+            chat_final_text(response.as_bytes(), expected)?
+        };
+        (Vec::new(), text)
     };
     let start = turn_start(request, protocol)?;
     let initial = &request.messages[start].content;
@@ -186,7 +405,7 @@ pub(crate) fn turn_transcript(
         assistant,
     };
     Some(TurnProjection {
-        parts: split(&transcript, source_tokens)?,
+        parts: split(&transcript, source_tokens, max_chars)?,
         coverage: declaration(PROJECTION, &[]),
     })
 }
@@ -195,32 +414,46 @@ pub(crate) fn turn_transcript(
 /// `{"kind": "gateway_turn", "part": i, "parts": n, "steps": [...]}`，用户文本作为第一段的第一个步骤（`user`），
 /// 助手文本作为最后一段的最后一个步骤；单个步骤放不下时，它最长的文本字段拆成连续的几个同类步骤，后续部分带
 /// `"continued": true`，断点优先落在换行处。
-fn split(transcript: &Transcript, source_tokens: usize) -> Option<Vec<String>> {
-    let budget = source_tokens * UNITS_PER_TOKEN;
+fn split(transcript: &Transcript, source_tokens: usize, max_chars: usize) -> Option<Vec<String>> {
+    let budget = source_tokens.saturating_mul(UNITS_PER_TOKEN);
     let whole = serde_json::to_string(transcript).ok()?;
-    if units(&whole) <= budget {
+    let chars = whole.chars().count();
+    if chars <= max_chars && units(&whole) <= budget {
         return Some(vec![whole]);
     }
+    // 分段只会增加外层开销。极小的字符限制不应让单次请求产生大量无法提交的小段。
+    if chars > max_chars.saturating_mul(MAX_BATCH_PARTS) {
+        return None;
+    }
+    let budget = budget.checked_sub(PART_ENVELOPE_TOKENS * UNITS_PER_TOKEN)?;
+    let char_budget = max_chars.checked_sub(PART_ENVELOPE_CHARS)?;
     let mut entries = vec![serde_json::json!({"type": "user", "text": transcript.user})];
     for step in &transcript.steps {
         entries.push(serde_json::to_value(step).ok()?);
     }
     entries.push(serde_json::json!({"type": "assistant", "text": transcript.assistant}));
-    let budget = budget.saturating_sub(PART_ENVELOPE_TOKENS * UNITS_PER_TOKEN);
-    let pieces: Vec<Value> = entries
-        .into_iter()
-        .flat_map(|entry| fit(entry, budget))
-        .collect();
     let mut groups: Vec<Vec<Value>> = vec![Vec::new()];
     let mut used = 0;
-    for piece in pieces {
-        let size = units(&piece.to_string()) + 4;
-        if used + size > budget && !groups.last().is_some_and(Vec::is_empty) {
-            groups.push(Vec::new());
-            used = 0;
+    let mut used_chars = 0;
+    for entry in entries {
+        for piece in fit(entry, budget, char_budget)? {
+            let json = piece.to_string();
+            let size = units(&json) + 4;
+            let chars = json.chars().count();
+            if (used + size > budget || used_chars + chars > char_budget)
+                && !groups.last()?.is_empty()
+            {
+                if groups.len() == MAX_BATCH_PARTS {
+                    return None;
+                }
+                groups.push(Vec::new());
+                used = 0;
+                used_chars = 0;
+            }
+            used += size;
+            used_chars += chars + 1; // 下一步之前的逗号。
+            groups.last_mut()?.push(piece);
         }
-        used += size;
-        groups.last_mut()?.push(piece);
     }
     let count = groups.len();
     groups
@@ -240,75 +473,117 @@ fn split(transcript: &Transcript, source_tokens: usize) -> Option<Vec<String>> {
 
 /// 把一个放不下的步骤按其最长的字符串字段拆成连续的几个步骤，每个的估算单位数都不超过 `budget`。断点落在
 /// 最后一个换行之后；只有一行自身就放不下时才在行内断开。
-fn fit(entry: Value, budget: usize) -> Vec<Value> {
-    if units(&entry.to_string()) < budget {
-        return vec![entry];
+fn fit(mut entry: Value, budget: usize, char_budget: usize) -> Option<Vec<Value>> {
+    let json = entry.to_string();
+    if json.chars().count() <= char_budget && units(&json) < budget {
+        return Some(vec![entry]);
     }
-    let Some(fields) = entry.as_object() else {
-        return vec![entry];
-    };
-    let Some((key, text)) = fields
+    let key = entry
+        .as_object()?
         .iter()
-        .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_owned())))
-        .max_by_key(|(_, text)| text.len())
-    else {
-        return vec![entry];
+        .filter(|(key, _)| *key != "type")
+        .filter_map(|(key, value)| Some((key, value.as_str()?.len())))
+        .max_by_key(|(_, len)| *len)?
+        .0
+        .clone();
+    // 只复制空壳，避免每次截取小段都复制整条长文本。
+    let Value::String(text) = std::mem::replace(&mut entry[&key], Value::from("")) else {
+        return None;
     };
-    let mut shell = fields.clone();
-    shell.insert(key.clone(), Value::from(""));
-    shell.insert("continued".into(), Value::from(true));
-    let room = budget
-        .saturating_sub(units(&Value::Object(shell).to_string()))
-        .max(1);
-    // 每个字符在步骤 JSON 里转义一次、在 Source 字符串里再转义一次后的单位数。
-    let cost = |c: char| units(&Value::from(c.to_string()).to_string()) - units("\"\"");
-    let mut chunks = vec![String::new()];
-    let mut used = 0;
-    for c in text.chars() {
-        let size = cost(c);
-        if used + size > room && !chunks.last().is_some_and(String::is_empty) {
-            let line = chunks
-                .last_mut()
-                .and_then(|chunk| chunk.rfind('\n').map(|at| chunk.split_off(at + 1)))
-                .unwrap_or_default();
-            used = line.chars().map(cost).sum();
-            if used + size > room {
-                // 这一行自身放不下：留在原处，从行内断开。
-                if let Some(chunk) = chunks.last_mut() {
-                    chunk.push_str(&line);
+    entry["continued"] = Value::from(true);
+    let shell = entry.to_string();
+    let room = budget.checked_sub(units(&shell))?;
+    let char_room = char_budget.checked_sub(shell.chars().count())?;
+    let mut pieces = Vec::new();
+    let mut remaining = text.as_str();
+    while !remaining.is_empty() {
+        if pieces.len() == MAX_BATCH_PARTS {
+            return None;
+        }
+        let (mut used, mut chars, mut end, mut line) = (0, 0, 0, 0);
+        for (offset, c) in remaining.char_indices() {
+            // 字符数按步骤 JSON 的一次转义计算，token 单位数还需计入外层 Source 字符串的转义。
+            let (width, cost) = match c {
+                '"' | '\\' => (2, 16),
+                '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => (2, 12),
+                '\0'..='\u{1f}' => (6, 28),
+                c if c.is_ascii() => (1, 4),
+                _ => (1, 16),
+            };
+            if used + cost > room || chars + width > char_room {
+                if line > 0 {
+                    end = line;
                 }
-                chunks.push(String::new());
-                used = 0;
-            } else {
-                chunks.push(line);
+                break;
+            }
+            used += cost;
+            chars += width;
+            end = offset + c.len_utf8();
+            if c == '\n' {
+                line = end;
             }
         }
-        used += size;
-        if let Some(chunk) = chunks.last_mut() {
-            chunk.push(c);
+        if end == 0 {
+            return None;
         }
+        let mut piece = entry.clone();
+        if pieces.is_empty() {
+            piece.as_object_mut()?.remove("continued");
+        }
+        piece[&key] = Value::from(&remaining[..end]);
+        remaining = &remaining[end..];
+        pieces.push(piece);
     }
-    chunks
-        .into_iter()
-        .enumerate()
-        .map(|(index, chunk)| {
-            let mut piece = fields.clone();
-            piece.insert(key.clone(), Value::from(chunk));
-            if index > 0 {
-                piece.insert("continued".into(), Value::from(true));
-            }
-            Value::Object(piece)
-        })
-        .collect()
+    (!pieces.is_empty()).then_some(pieces)
 }
 
-/// Chat 终止响应：第一个 choice 的消息既没有 `tool_calls`，也没有旧式的 `function_call`。
-fn chat_final_text(response: &Value) -> Option<String> {
-    let message = response.get("choices")?.get(0)?.get("message")?;
-    if chat_has_tool_call(message) {
+/// Capture the primary answer only after all choices are free of client tools.
+fn chat_final_text(response: &[u8], expected: u64) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Chat {
+        choices: Vec<ChatChoice<Value>>,
+    }
+    let chat = serde_json::from_slice::<Chat>(response).ok()?;
+    let choices = ordered_choices(chat.choices, expected)?;
+    let choice = choices.first()?;
+    let message = choice.message.as_ref()?;
+    if !message.is_object()
+        || choice
+            .finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason != "stop")
+        || choices
+            .iter()
+            .any(|c| c.tool_finish() || c.message.as_ref().is_some_and(chat_has_tool_call))
+    {
         return None;
     }
-    Some(content_text(message.get("content")))
+    chat_message_text(message)
+}
+
+/// Preserve each visible channel without promoting audio or refusals to
+/// ordinary Chat content. A missing transcript would make the Source partial.
+fn chat_message_text(message: &Value) -> Option<String> {
+    let mut text = content_text(message.get("content"));
+    let mut append = |part: &str| {
+        if !part.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(part);
+        }
+    };
+    if !message["audio"].is_null() {
+        let transcript = message["audio"]["transcript"].as_str()?;
+        if transcript.trim().is_empty() {
+            return None;
+        }
+        append(transcript);
+    }
+    if !message["refusal"].is_null() {
+        append(message["refusal"].as_str()?);
+    }
+    Some(text)
 }
 
 fn anthropic_final(response: &Value) -> Option<(Vec<Step>, String)> {
@@ -394,9 +669,8 @@ fn scrub_binary_sources(value: &mut Value) {
             for (key, field) in fields {
                 if key == "source" {
                     scrub_base64_source(field);
-                } else {
-                    scrub_binary_sources(field);
                 }
+                scrub_binary_sources(field);
             }
         }
         Value::Array(items) => items.iter_mut().for_each(scrub_binary_sources),
@@ -421,53 +695,22 @@ fn chat_has_tool_call(message: &Value) -> bool {
 }
 
 /// Project the primary choice of an approved Chat stream once it has a terminal finish reason.
-fn chat_stream_final_text(response: &str) -> Option<String> {
+fn chat_stream_final_text(response: &str, expected: u64) -> Option<String> {
     let response = response.strip_prefix('\u{feff}').unwrap_or(response);
     let mut framer = SseFramer::default();
-    let mut text = String::new();
-    let mut finished = false;
-    let mut done = false;
+    let mut projection = StreamProjection::default();
+    projection.expect_chat_choices(expected);
     for line in response.split_inclusive('\n') {
         if !matches!(line, "\n" | "\r\n") {
             framer.push(line.as_bytes());
             continue;
         }
-        // Dispatch only blank-line-terminated events, one block at a time.
+        // Use the same completed-event projection as independent Chat delivery.
         for event in framer.finish() {
-            if done || event.event.as_deref() == Some("error") {
-                return None;
-            }
-            if event.data == "[DONE]" {
-                done = true;
-                continue;
-            }
-            let chunk: Value = serde_json::from_slice(&event.data).ok()?;
-            for choice in chunk.get("choices")?.as_array()? {
-                if choice.get("index")?.as_u64()? != 0 {
-                    continue;
-                }
-                let delta = &choice["delta"];
-                if finished || chat_has_tool_call(delta) {
-                    return None;
-                }
-                match &delta["content"] {
-                    Value::String(part) => text.push_str(part),
-                    Value::Null => {}
-                    _ => return None,
-                }
-                match &choice["finish_reason"] {
-                    Value::Null => {}
-                    Value::String(reason)
-                        if matches!(reason.as_str(), "stop" | "length" | "content_filter") =>
-                    {
-                        finished = true
-                    }
-                    _ => return None,
-                }
-            }
+            projection.event(event.event.as_deref().unwrap_or_default(), &event.data);
         }
     }
-    finished.then_some(text)
+    chat_final_text(&projection.into_response()?, expected)
 }
 
 /// Responses 条目按语义分类。
@@ -496,11 +739,15 @@ const HOSTED_CALLS: &[&str] = &[
 ];
 
 fn classify(item: &Value) -> ItemKind {
-    match item
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("message")
-    {
+    classify_type(
+        item.get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("message"),
+    )
+}
+
+fn classify_type(kind: &str) -> ItemKind {
+    match kind {
         "message" => ItemKind::Message,
         "reasoning" => ItemKind::Reasoning,
         "mcp_list_tools" => ItemKind::Ignored,
@@ -516,6 +763,12 @@ fn classify(item: &Value) -> ItemKind {
 /// Responses 终止响应：output 只含助手消息、推理、可忽略的条目和已在响应内完成的内置工具。
 /// 需要客户端执行的调用或无法识别的条目都表示回合尚未结束。
 fn responses_final(response: &Value) -> Option<(Vec<Step>, String)> {
+    if matches!(
+        response.get("status").and_then(Value::as_str),
+        Some("queued" | "in_progress")
+    ) {
+        return None;
+    }
     let output = response.get("output")?.as_array()?;
     let mut steps = Vec::new();
     let mut texts = Vec::new();
@@ -634,12 +887,19 @@ fn item_steps(item: &Value) -> Vec<Step> {
                 .or_else(|| item.get("type").and_then(Value::as_str))
                 .unwrap_or_default()
                 .to_owned();
-            let excluded: Vec<&str> = CALL_METADATA.iter().chain(CALL_RESULTS).copied().collect();
+            let mut excluded: Vec<&str> =
+                CALL_METADATA.iter().chain(CALL_RESULTS).copied().collect();
+            let mut results = keep_keys(item, CALL_RESULTS);
+            if let (Some("image_generation_call"), Some(data)) =
+                (item["type"].as_str(), item["result"].as_str())
+            {
+                excluded.push("result");
+                results["result"] = omitted_data("image", data).into();
+            }
             let mut steps = vec![Step::ToolCall {
                 name,
                 arguments: fields_text(&drop_keys(item, &excluded)),
             }];
-            let results = keep_keys(item, CALL_RESULTS);
             if results.as_object().is_some_and(|fields| !fields.is_empty()) {
                 steps.push(Step::ToolOutput {
                     output: fields_text(&results),
@@ -731,7 +991,12 @@ fn binary_placeholder(data_url: &str) -> String {
         .and_then(|rest| rest.split([';', ',']).next())
         .filter(|media| !media.is_empty())
         .unwrap_or("binary");
-    format!("[{media} data omitted: {} bytes]", data_url.len())
+    omitted_data(media, data_url)
+}
+
+/// Count bytes of the omitted wire value, including any encoding.
+fn omitted_data(media: &str, data: &str) -> String {
+    format!("[{media} data omitted: {} bytes]", data.len())
 }
 
 /// 字符串或内容块数组中的文本。
@@ -753,6 +1018,13 @@ fn parts_text(parts: &[Value]) -> String {
             _ => match part.get("type").and_then(Value::as_str) {
                 Some("text" | "input_text" | "output_text" | "summary_text") => {
                     part.get("text").and_then(Value::as_str).map(str::to_owned)
+                }
+                Some("input_audio") => {
+                    let mut captured = without_binary(part);
+                    if let Some(data) = part["input_audio"]["data"].as_str() {
+                        captured["input_audio"]["data"] = omitted_data("audio", data).into();
+                    }
+                    Some(captured.to_string())
                 }
                 Some(kind) => Some(match first_text(part, &["image_url", "file_url", "url"]) {
                     Some(url) if url.starts_with("data:") => binary_placeholder(&url),
@@ -834,13 +1106,107 @@ mod tests {
     }
 
     #[test]
+    fn chat_audio_needs_a_transcript_for_complete_capture_in_both_formats() {
+        let request = chat_turn(&[]);
+        for transcript in [Some("spoken answer"), None, Some(" ")] {
+            let message = serde_json::json!({
+                "role":"assistant", "content":null,
+                "audio":{"data":"YWJj","id":"audio-1","transcript":transcript}
+            });
+            let json = serde_json::json!({"choices":[{
+                "index":0, "message":message, "finish_reason":"stop"
+            }]});
+            let chunk = serde_json::json!({"choices":[{
+                "index":0, "delta":message, "finish_reason":"stop"
+            }]});
+            let stream = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+            for (body, mime) in [
+                (json.to_string(), "application/json"),
+                (stream, "text/event-stream"),
+            ] {
+                let captured = turn_transcript(
+                    &request,
+                    &body,
+                    mime,
+                    OutputProtocol::OpenAiChat,
+                    MAX_SOURCE_TOKENS,
+                );
+                if transcript == Some("spoken answer") {
+                    assert_eq!(single(&captured.unwrap())["assistant"], "spoken answer");
+                } else {
+                    assert!(captured.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn captured_chat_audio_keeps_the_format_and_omits_the_encoded_data() {
+        let mut request = chat_turn(&[]);
+        request.messages[0].content = vec![
+            serde_json::json!({"type": "text", "text": "Transcribe VE9LRU4="}),
+            serde_json::json!({"type": "input_audio", "input_audio": {"format": "wav", "data": "UklGRg=="}}),
+        ];
+        let transcript = single(
+            &turn_transcript(
+                &request,
+                FINAL,
+                "application/json",
+                OutputProtocol::OpenAiChat,
+                MAX_SOURCE_TOKENS,
+            )
+            .unwrap(),
+        );
+        let (prompt, part) = transcript["user"]
+            .as_str()
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        assert_eq!(prompt, "Transcribe VE9LRU4=");
+        assert_eq!(
+            serde_json::from_str::<Value>(part).unwrap(),
+            serde_json::json!({"type": "input_audio", "input_audio": {
+                "format": "wav", "data": "[audio data omitted: 8 bytes]"
+            }})
+        );
+        assert_eq!(transcript["assistant"], "done");
+    }
+
+    #[test]
+    fn captured_generated_image_keeps_the_call_and_omits_the_encoded_result() {
+        let response = serde_json::json!({"output": [
+            {"type": "image_generation_call", "status": "completed", "revised_prompt": "one pixel",
+             "result": "iVBORw0KGgo="},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}
+        ]});
+        let transcript = single(
+            &turn_transcript(
+                &chat_turn(&[]),
+                &response.to_string(),
+                "application/json",
+                OutputProtocol::OpenAiResponses,
+                MAX_SOURCE_TOKENS,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            transcript["steps"],
+            serde_json::json!([
+                {"type": "tool_call", "name": "image_generation_call", "arguments": "one pixel"},
+                {"type": "tool_output", "output": "[image data omitted: 12 bytes]"}
+            ])
+        );
+        assert_eq!(transcript["assistant"], "done");
+    }
+
+    #[test]
     fn a_turn_is_recorded_in_full_and_declares_the_complete_projection() {
         let long = "文".repeat(10_000);
         let projection = turn_transcript(
             &chat_turn(std::slice::from_ref(&long)),
             FINAL,
-            OutputProtocol::OpenAiChat,
             "application/json",
+            OutputProtocol::OpenAiChat,
             MAX_SOURCE_TOKENS,
         )
         .unwrap();
@@ -872,8 +1238,8 @@ mod tests {
             turn_transcript(
                 &request,
                 FINAL,
-                OutputProtocol::OpenAiChat,
                 "application/json",
+                OutputProtocol::OpenAiChat,
                 source_token_limit(limit),
             )
             .unwrap()
@@ -885,6 +1251,93 @@ mod tests {
         assert!(parts
             .iter()
             .all(|part| units(part) <= 24_000 * UNITS_PER_TOKEN));
+    }
+
+    #[test]
+    fn a_short_turn_uses_the_exact_character_limit_before_reserving_space_for_parts() {
+        let mut request = chat_turn(&[]);
+        request.messages[0].content = vec![Value::from("中文🌏")];
+        let project = |chars| {
+            turn_transcript_limited(
+                &request,
+                FINAL,
+                "application/json",
+                OutputProtocol::OpenAiChat,
+                MAX_SOURCE_TOKENS,
+                chars,
+            )
+        };
+        let whole = project(512).unwrap();
+        assert_eq!(single(&whole)["user"], "中文🌏");
+        let chars = whole.parts[0].chars().count();
+        assert!(chars < whole.parts[0].len());
+        assert_eq!(project(chars), Some(whole));
+        assert!(project(chars - 1).is_none());
+    }
+
+    #[test]
+    fn a_small_source_fits_both_limits_without_losing_escaped_or_non_ascii_text() {
+        let output = format!(
+            "{}\n{}{}",
+            "x".repeat(1_200),
+            "中文🌏".repeat(600),
+            "\"\\\t\r\n\u{08}\u{0c}\u{01}".repeat(130)
+        );
+        let request = chat_turn(std::slice::from_ref(&output));
+        for tokens in [400, MAX_SOURCE_TOKENS] {
+            let projection = turn_transcript_limited(
+                &request,
+                FINAL,
+                "application/json",
+                OutputProtocol::OpenAiChat,
+                tokens,
+                512,
+            )
+            .unwrap();
+            let count = projection.parts.len();
+            assert!(count > 1);
+            let mut restored = String::new();
+            for (index, part) in projection.parts.iter().enumerate() {
+                assert!(part.chars().count() <= 512);
+                assert!(units(part) <= tokens * UNITS_PER_TOKEN);
+                let part: Value = serde_json::from_str(part).unwrap();
+                assert_eq!(part["part"], index + 1);
+                assert_eq!(part["parts"], count);
+                for step in part["steps"].as_array().unwrap() {
+                    if step["type"] == "tool_output" {
+                        assert_eq!(step["continued"] == true, !restored.is_empty());
+                        restored.push_str(step["output"].as_str().unwrap());
+                    }
+                }
+            }
+            assert_eq!(restored, output);
+        }
+    }
+
+    #[test]
+    fn impossible_char_or_batch_limits_skip_the_entire_turn() {
+        let request = chat_turn(&["x".repeat(60_000)]);
+        for chars in [0, 1, 104, 512] {
+            assert!(turn_transcript_limited(
+                &request,
+                FINAL,
+                "application/json",
+                OutputProtocol::OpenAiChat,
+                MAX_SOURCE_TOKENS,
+                chars
+            )
+            .is_none());
+        }
+        let request = chat_turn(&["\0".repeat(8)]);
+        assert!(turn_transcript_limited(
+            &request,
+            FINAL,
+            "application/json",
+            OutputProtocol::OpenAiChat,
+            MAX_SOURCE_TOKENS,
+            104
+        )
+        .is_none());
     }
 
     #[test]
@@ -901,8 +1354,8 @@ mod tests {
         let projection = turn_transcript(
             &request,
             FINAL,
-            OutputProtocol::OpenAiChat,
             "application/json",
+            OutputProtocol::OpenAiChat,
             MAX_SOURCE_TOKENS,
         )
         .unwrap();
@@ -980,8 +1433,8 @@ mod tests {
         let projection = turn_transcript(
             &request,
             &response,
-            OutputProtocol::OpenAiResponses,
             "application/json",
+            OutputProtocol::OpenAiResponses,
             MAX_SOURCE_TOKENS,
         )
         .unwrap();
@@ -1022,8 +1475,8 @@ mod tests {
             &turn_transcript(
                 &request,
                 RESPONSES_FINAL,
-                OutputProtocol::OpenAiResponses,
                 "application/json",
+                OutputProtocol::OpenAiResponses,
                 MAX_SOURCE_TOKENS,
             )
             .unwrap(),
@@ -1051,8 +1504,8 @@ mod tests {
         let projection = turn_transcript(
             &request,
             RESPONSES_FINAL,
-            OutputProtocol::OpenAiResponses,
             "application/json",
+            OutputProtocol::OpenAiResponses,
             MAX_SOURCE_TOKENS,
         )
         .unwrap();
@@ -1063,6 +1516,22 @@ mod tests {
                 "{\"logs\":\"Verified account total: 12345.67 USD\",\"type\":\"logs\"}\n[image: https://example.com/plot.png]"})
         );
         assert_eq!(projection.coverage["status"], "complete");
+    }
+
+    #[test]
+    fn document_content_projection_keeps_text_and_minimizes_image_data() {
+        let document = serde_json::json!({
+            "type":"document",
+            "source":{"type":"content", "content":[
+                {"type":"text", "text":"diagram caption"},
+                {"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":"YQ=="}}
+            ]}
+        });
+        let projected = anthropic_content(&document);
+        let parts = &projected["source"]["content"];
+        assert_eq!(parts[0]["text"], "diagram caption");
+        assert_eq!(parts[1]["source"]["data"], "[base64 data omitted: 4 bytes]");
+        assert_eq!(document["source"]["content"][1]["source"]["data"], "YQ==");
     }
 
     #[test]
@@ -1093,8 +1562,8 @@ mod tests {
             &turn_transcript(
                 &request,
                 FINAL,
-                OutputProtocol::OpenAiChat,
                 "application/json",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS,
             )
             .unwrap(),
@@ -1120,8 +1589,8 @@ mod tests {
                 turn_transcript(
                     &request,
                     &response,
-                    OutputProtocol::OpenAiResponses,
                     "application/json",
+                    OutputProtocol::OpenAiResponses,
                     MAX_SOURCE_TOKENS
                 ),
                 None,
@@ -1134,12 +1603,51 @@ mod tests {
             turn_transcript(
                 &request,
                 legacy,
-                OutputProtocol::OpenAiChat,
                 "application/json",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_text_alternative_to_a_tool_call_is_not_a_completed_transcript() {
+        let mut request = chat_turn(&[]);
+        request
+            .passthrough_fields
+            .get_or_insert_default()
+            .insert("n".into(), Value::from(2));
+        let text = serde_json::json!({"role":"assistant","content":"alternative"});
+        let tool = serde_json::json!({"role":"assistant","tool_calls":[
+            {"index":0,"type":"function","id":"b","function":{"name":"read","arguments":"{}"}}
+        ]});
+        for (key, mime) in [
+            ("message", "application/json"),
+            ("delta", "text/event-stream"),
+        ] {
+            let project = |second: &Value, reason: &str| {
+                let choices = serde_json::json!({"choices":[
+                    {"index":1,(key):second,"finish_reason":reason},
+                    {"index":0,(key):text,"finish_reason":"stop"}
+                ]});
+                let body = if key == "delta" {
+                    format!("data: {choices}\n\ndata: [DONE]\n\n")
+                } else {
+                    choices.to_string()
+                };
+                turn_transcript(
+                    &request,
+                    &body,
+                    mime,
+                    OutputProtocol::OpenAiChat,
+                    MAX_SOURCE_TOKENS,
+                )
+            };
+            assert!(project(&text, "stop").is_some());
+            assert!(project(&tool, "tool_calls").is_none());
+            assert!(project(&tool, "stop").is_none());
+        }
     }
 
     #[test]
@@ -1151,8 +1659,8 @@ mod tests {
             turn_transcript(
                 &request,
                 calling,
-                OutputProtocol::OpenAiChat,
                 "application/json",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS
             ),
             None
@@ -1161,8 +1669,8 @@ mod tests {
             turn_transcript(
                 &request,
                 "not json",
-                OutputProtocol::OpenAiChat,
                 "application/json",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS
             ),
             None
@@ -1173,8 +1681,8 @@ mod tests {
             turn_transcript(
                 &request,
                 responses_calling,
-                OutputProtocol::OpenAiResponses,
                 "application/json",
+                OutputProtocol::OpenAiResponses,
                 MAX_SOURCE_TOKENS
             ),
             None
