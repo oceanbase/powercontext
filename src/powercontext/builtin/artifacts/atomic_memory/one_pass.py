@@ -39,6 +39,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import PREFIX_EVIDENCE_NOTE
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
+    AtomicMemoryArtifactEvidence,
     AtomicMemoryReconciliationContent,
     AtomicMemoryReconciliationOutput,
     AtomicMemoryWindowWorkset,
@@ -450,12 +451,19 @@ def _validate_created(
     validate_extraction_output(extraction_input, AtomicMemoryExtractionOutput(candidates=(candidate,)))
 
 
-def _memory(label: str, item: AtomicMemoryWorkingItem) -> dict[str, str | None]:
+def _memory(label: str, item: AtomicMemoryWorkingItem) -> dict[str, object]:
+    chronology = [
+        timing
+        for evidence in item.evidence
+        if isinstance(evidence, AtomicMemoryArtifactEvidence)
+        for timing in evidence.source_chronology
+    ]
     return {
         "id": label,
         "kind": item.content.kind,
         "text": item.content.text,
         "description": item.content.description,
+        **({"source_chronology": chronology} if chronology else {}),
     }
 
 

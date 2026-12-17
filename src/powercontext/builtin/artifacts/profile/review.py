@@ -70,7 +70,9 @@ async def decide_profile(service, connection, candidate_id, expected_version, *,
             connection, service._scope_id, candidate_id, expected_version, "source_input_unavailable"
         )
     if reason is None:
-        await service._validate_evidence(connection, candidate.sources, candidate.artifacts)
+        # The current Profile is the update target. Its historical inputs may have
+        # been purged since publication. Actual comparison inputs were checked above.
+        await service._validate_evidence(connection, candidate.sources, candidate.artifacts, target=candidate.target)
         try:
             current = await service._artifacts.latest(connection, service._scope_id, "profile", PROFILE_ARTIFACT_ID)
         except RepositoryNotFoundError:

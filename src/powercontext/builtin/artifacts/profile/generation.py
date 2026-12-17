@@ -18,10 +18,19 @@
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
 from powercontext.builtin.inference import StructuredGenerator
 
-PROFILE_INSTRUCTIONS_VERSION = "powercontext.profile.generate.v2"
+PROFILE_INSTRUCTIONS_VERSION = "powercontext.profile.generate.v3"
 
 PROFILE_INSTRUCTIONS = """You are a user profile extraction specialist. Use the existing profile in previous_content and the new
 material in sources to extract and update the user profile for the current Scope.
+
+[Shared chronology]
+When shared_sources is present, new material means newly delivered. It can predate the existing profile.
+Use previous_content_sources for the original timing of evidence behind previous_content. For each conflicting
+fact, compare explicit effective or event times first, then original recording times, then original positions
+within the same origin Scope. The server marks sources recorded before all of that prior evidence in
+older_recording_ids. Keep the existing preference when an older message conflicts with it, unless that message
+has a later explicit effective or event time. If order cannot be established, keep the existing fact.
+An older message can still add an independent fact. If its only information is superseded, return content=null.
 
 [Reference Topics]
 The following topics are for reference only. Select information supported by the actual material;

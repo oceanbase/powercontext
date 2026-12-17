@@ -40,6 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncTransaction
 from sqlalchemy.pool import QueuePool
 
+from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.experience import EXPERIENCE_INCUBATION_CURSOR_NAME
 from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
@@ -65,6 +66,7 @@ from powercontext.builtin.persistence.source_references import (
     shareable,
 )
 from powercontext.builtin.persistence.tables import (
+    ARTIFACT_LINEAGE_SOURCES_TABLE,
     SOURCE_JOURNAL_HEADS_TABLE,
     SOURCE_SHARING_COLUMNS,
     SOURCES_TABLE,
@@ -579,6 +581,43 @@ class SourceRepository:
                 "material_digest": digest,
             })
         return dependencies
+
+    async def shared_lineage(
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[ArtifactRef], /
+    ) -> dict[tuple[str, str, int], tuple[StoredSource, ...]]:
+        """Resolve current, readable shared evidence for the exact revisions being compared."""
+        lineage = ARTIFACT_LINEAGE_SOURCES_TABLE.c
+        source = SOURCES_TABLE.c
+        identity = (lineage.family, lineage.artifact_id, lineage.revision)
+        keys = tuple(dict.fromkeys((ref.family, ref.artifact_id, ref.revision) for ref in refs))
+        by_revision: dict[tuple[str, str, int], builtins.list[str]] = {}
+        records: dict[str, Row] = {}
+        for offset in range(0, len(keys), _BOUND_KEYS_PER_STATEMENT):
+            query = (
+                select(*identity, SOURCES_TABLE)
+                .select_from(ARTIFACT_LINEAGE_SOURCES_TABLE)
+                .join(
+                    SOURCES_TABLE,
+                    and_(
+                        lineage.scope_id == source.scope_id,
+                        lineage.source_type == source.source_type,
+                        lineage.source_id == source.source_id,
+                    ),
+                )
+                .where(
+                    lineage.scope_id == scope_id,
+                    tuple_(*identity).in_(keys[offset : offset + _BOUND_KEYS_PER_STATEMENT]),
+                    source.origin_scope_id.is_not(None),
+                )
+                .order_by(*identity, lineage.ordinal)
+            )
+            for row in (await connection.execute(query)).mappings():
+                key = (row["family"], row["artifact_id"], row["revision"])
+                by_revision.setdefault(key, []).append(row["source_id"])
+                records[row["source_id"]] = row
+        resolved = await self.resolve_rows(connection, scope_id, tuple(records.values()))
+        readable = {item.ref.source_id: item for item in resolved if not item.unavailable}
+        return {key: tuple(readable[i] for i in ids if i in readable) for key, ids in by_revision.items()}
 
     async def with_predecessors(
         self, connection: AsyncConnection, scope_id: str, rows: Sequence[StoredSource], /, *, through: int, limit: int

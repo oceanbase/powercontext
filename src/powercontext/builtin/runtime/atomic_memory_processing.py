@@ -67,6 +67,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryWorkingItem,
     RedundantAtomicMemoryRevisionError,
 )
+from powercontext.builtin.artifacts.generation import source_chronology
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.memory.protocols import (
@@ -448,8 +449,9 @@ class AtomicMemorySourceWindowProcessor:
             ):
                 await self._lock_publication(connection, scope_id, processing)
                 await require_processing_enabled(connection, scope_id, expected_version=scope_version)
-                if eligible and not await self.sources.check_inputs(
-                    connection, scope_id, tuple(item.ref for item in eligible), for_update=True
+                input_refs = (*(item.ref for item in eligible), *workset.chronology_refs.values())
+                if input_refs and not await self.sources.check_inputs(
+                    connection, scope_id, input_refs, for_update=True
                 ):
                     _conflict("Source input is no longer available")
                 actual = await self.cursors.load(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME, for_update=True)
@@ -484,9 +486,7 @@ class AtomicMemorySourceWindowProcessor:
                 ):
                     await application.security.authorize(connection, scope_id, context, "read")
                     await application.security.authorize(connection, scope_id, context, "create")
-                    await application.security.authorize_sources(
-                        connection, scope_id, context, tuple(item.ref for item in eligible)
-                    )
+                    await application.security.authorize_sources(connection, scope_id, context, input_refs)
                     held = decision is not None and decision.verdict is MemoryWriteVerdict.HOLD
                     for ref in consulted_artifacts:
                         read = workset.reads.get(ref.artifact_id)
@@ -538,12 +538,11 @@ class AtomicMemorySourceWindowProcessor:
         return finalized
 
     async def _prepare(self, scope_id, eligible, pipeline, context, *, primary_count):  # noqa: C901
-        workset = AtomicMemoryWindowWorkset()
         artifacts: dict[tuple[str, str, int], ArtifactRef] = {}
         compared_keys: set[str] = set()
         admissions: dict[tuple[str, str, int, int], bool] = {}
         if pipeline is None:
-            return workset, (), eligible
+            return AtomicMemoryWindowWorkset(), (), eligible
         evidence = tuple([
             await project_atomic_memory_evidence(item, self.sources, evidence_id=f"source:{item.journal_position}")
             for item in eligible
@@ -557,6 +556,7 @@ class AtomicMemorySourceWindowProcessor:
             evidence = evidence[:primary_count]
             extraction_input = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
         self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
+        workset = AtomicMemoryWindowWorkset(compare_shared=extraction_input.shared_sources is not None)
         extraction_prompt = current_prompt("atomic_memory.extract")
         prompt_refs = (
             () if extraction_prompt is None or extraction_prompt.artifact is None else (extraction_prompt.artifact,)
@@ -684,14 +684,9 @@ class AtomicMemorySourceWindowProcessor:
                             }.values()
                         )
                         artifacts[(ref.family, ref.artifact_id, ref.revision)] = ref
-                    await self._authorize_comparison_basis(
-                        scope_id, context, (workset.items[workset.resolve(key)], *related)
-                    )
-                    await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
+                    basis = (workset.items[workset.resolve(key)], *related)
                     try:
-                        with recheck_model_retries(
-                            partial(self._authorize_model_input, scope_id, context, eligible, prompt_refs)
-                        ):
+                        async with self._comparison_inputs(scope_id, context, workset, basis, eligible, prompt_refs):
                             result = await pipeline.reconciler.generate(value)
                         key = workset.apply(
                             key, related, AtomicMemoryReconciliationOutput.model_validate(result.output)
@@ -818,7 +813,7 @@ class AtomicMemorySourceWindowProcessor:
         self, scope_id, eligible, context, conversation, first, extraction_input, prompt_refs, local_policy
     ):
         """Run the steps of one conversation whose first message is ``first``; ``None`` when step 2 is over budget."""
-        workset = AtomicMemoryWindowWorkset()
+        workset = AtomicMemoryWindowWorkset(compare_shared=extraction_input.shared_sources is not None)
         admissions: dict[tuple[str, str, int, int], bool] = {}
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
         entries = await conversation.turn(first, parse_one_pass_entries)
@@ -856,13 +851,12 @@ class AtomicMemorySourceWindowProcessor:
             )
             return None
         basis = tuple(workset.items[key] for key in shown.values())
-        await self._authorize_comparison_basis(scope_id, context, basis)
-        await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
-        operations = await conversation.turn(
-            message,
-            lambda reply: apply_one_pass_operations(workset, reply, shown, extraction_input, entries.output),
-            entries,
-        )
+        async with self._comparison_inputs(scope_id, context, workset, basis, eligible, prompt_refs):
+            operations = await conversation.turn(
+                message,
+                lambda reply: apply_one_pass_operations(workset, reply, shown, extraction_input, entries.output),
+                entries,
+            )
         workset, created = operations.output
 
         workset = await self._recheck_one_pass(
@@ -937,27 +931,23 @@ class AtomicMemorySourceWindowProcessor:
                 "atomic_memory.reconcile",
                 estimated=conversation.estimate(message, operations),
             )
-            await self._authorize_comparison_basis(
-                scope_id,
-                context,
-                (
-                    *basis,
-                    *(workset.items[workset.resolve(item)] for label in batch for item in unseen[label].values()),
-                ),
+            current = (
+                *basis,
+                *(workset.items[workset.resolve(item)] for label in batch for item in unseen[label].values()),
             )
             try:
-                await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
-                rechecked = await conversation.turn(
-                    message,
-                    partial(
-                        apply_one_pass_recheck,
-                        workset,
-                        created=batch,
-                        unseen={label: unseen[label] for label in batch},
-                        extraction_input=extraction_input,
-                    ),
-                    operations,
-                )
+                async with self._comparison_inputs(scope_id, context, workset, current, eligible, prompt_refs):
+                    rechecked = await conversation.turn(
+                        message,
+                        partial(
+                            apply_one_pass_recheck,
+                            workset,
+                            created=batch,
+                            unseen={label: unseen[label] for label in batch},
+                            extraction_input=extraction_input,
+                        ),
+                        operations,
+                    )
             except AtomicMemoryRevisionIdentityError:
                 # A memory merged by an earlier batch holds several identities. Once correction is exhausted, keep
                 # this batch's created memories unchanged, as a create for each; the rejected reply is not applied.
@@ -1000,7 +990,7 @@ class AtomicMemorySourceWindowProcessor:
         for hit, _, _ in allowed:
             if hit.artifact_ref.artifact_id not in joined_heads:
                 raise RepositoryNotFoundError("artifact", (scope_id, "atomic-memory", hit.artifact_ref.artifact_id))
-        recalled = []
+        accepted = []
         for hit, key, admitted in allowed:
             try:
                 # Pages may have been released from the workset. Rehydrate and validate the current
@@ -1020,15 +1010,26 @@ class AtomicMemorySourceWindowProcessor:
             if key is not None:
                 # Only full read+write comparison authorization may populate True for reuse.
                 admissions[key] = True
+            accepted.append((read, content))
+        chronology = {}
+        if workset.compare_shared and accepted:
+            chronology = await self.sources.shared_lineage(
+                connection, scope_id, tuple(read.ref for read, _ in accepted)
+            )
+        recalled = []
+        for read, content in accepted:
+            previous = chronology.get((read.ref.family, read.ref.artifact_id, read.ref.revision), ())
             supported = AtomicMemoryArtifactEvidence(
                 evidence_id=f"artifact:{read.ref.artifact_id}@{read.ref.revision}",
                 artifact_ref=read.ref,
                 content=content,
+                source_chronology=tuple(source_chronology(item) for item in previous),
+                chronology_refs=tuple(item.ref for item in previous),
             )
             recalled.append(
                 workset.add(
                     AtomicMemoryWorkingItem(
-                        key=f"memory:{hit.artifact_ref.artifact_id}",
+                        key=f"memory:{read.ref.artifact_id}",
                         content=content,
                         origins=(read,),
                         evidence=(supported,),
@@ -1229,6 +1230,27 @@ class AtomicMemorySourceWindowProcessor:
             for vector in result.vectors
         )
 
+    @asynccontextmanager
+    async def _comparison_inputs(self, scope_id, context, workset, basis, eligible, prompt_refs):
+        # Check the exact inputs of this turn (including any conversation history). Even an uncited
+        # timestamp can influence the decision, so retain its reference for the commit check.
+        refs = {
+            ref.source_id: ref
+            for item in basis
+            for evidence in item.evidence
+            if isinstance(evidence, AtomicMemoryArtifactEvidence)
+            for ref in evidence.chronology_refs
+        }
+        workset.chronology_refs.update(refs)
+
+        async def check():
+            await self._authorize_comparison_basis(scope_id, context, basis)
+            await self._authorize_model_input(scope_id, context, eligible, prompt_refs, tuple(refs.values()))
+
+        await check()
+        with recheck_model_retries(check):
+            yield
+
     async def _authorize_comparison_basis(self, scope_id, context, items):
         """Recheck one model batch's exact published basis and write authority."""
         if context is None or (context.access is None and context.trusted_local):
@@ -1242,7 +1264,7 @@ class AtomicMemorySourceWindowProcessor:
         ):
             await self.application.service.authorize_comparison_reads(connection, scope_id, reads, context)
 
-    async def _authorize_model_input(self, scope_id, context, generation_sources, artifact_refs=()):
+    async def _authorize_model_input(self, scope_id, context, generation_sources, artifact_refs=(), chronology_refs=()):
         """Admit Source and Prompt content against current data and authority."""
         access = None if context is None else context.access
         local_policy = (
@@ -1268,14 +1290,16 @@ class AtomicMemorySourceWindowProcessor:
                 ) as ready:
                     if ready:
                         await self._require_model_authority(
-                            connection, scope_id, context, generation_sources, artifact_refs
+                            connection, scope_id, context, generation_sources, artifact_refs, chronology_refs
                         )
                         return
         async with (
             self._read_transaction(context) as connection,
             self._prefetch_artifact_policy(connection, scope_id, context, refs, include_scope=True),
         ):
-            await self._require_model_authority(connection, scope_id, context, generation_sources, artifact_refs)
+            await self._require_model_authority(
+                connection, scope_id, context, generation_sources, artifact_refs, chronology_refs
+            )
             await self._observe_model_input(connection, scope_id, generation_sources)
 
     async def _observe_model_input(self, connection, scope_id, generation_sources, *, include_policy=False):
@@ -1328,12 +1352,16 @@ class AtomicMemorySourceWindowProcessor:
             revision = None if observed is None else str(observed)
         return revision
 
-    async def _require_model_authority(self, connection, scope_id, context, generation_sources, artifact_refs):
+    async def _require_model_authority(
+        self, connection, scope_id, context, generation_sources, artifact_refs, chronology_refs
+    ):
         await self.application.security.authorize(connection, scope_id, context, "read")
         await self.application.security.authorize(connection, scope_id, context, "create")
         await self.application.security.authorize_sources(
-            connection, scope_id, context, tuple(item.ref for item in generation_sources)
+            connection, scope_id, context, (*(item.ref for item in generation_sources), *chronology_refs)
         )
+        if chronology_refs and not await self.sources.check_inputs(connection, scope_id, chronology_refs):
+            _conflict("Shared evidence for a published memory changed")
         for ref in artifact_refs:
             await self._authorize_artifact(connection, scope_id, context, ref)
 

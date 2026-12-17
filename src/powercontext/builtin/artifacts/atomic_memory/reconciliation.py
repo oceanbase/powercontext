@@ -22,6 +22,7 @@ from functools import cached_property
 from typing import Any, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
@@ -112,6 +113,10 @@ class AtomicMemoryArtifactEvidence(BaseModel):
     evidence_id: str
     artifact_ref: ArtifactRef
     content: AtomicMemoryContent
+    source_chronology: SkipJsonSchema[tuple[dict[str, str | int | None], ...]] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    chronology_refs: SkipJsonSchema[tuple[SourceRef, ...]] = Field(default=(), exclude=True)
 
 
 AtomicMemoryReconciliationEvidence = AtomicMemoryEvidence | AtomicMemoryArtifactEvidence
@@ -221,7 +226,10 @@ class AtomicMemoryWorkingItem:
 class AtomicMemoryWindowWorkset:
     """Resolve all later comparisons against the window's current in-memory decisions."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, compare_shared: bool = False) -> None:
+        self.compare_shared = compare_shared
+        # Retain the dependencies of comparisons across pages, without their bodies or a new citation.
+        self.chronology_refs: dict[str, SourceRef] = {}
         self.items: dict[str, AtomicMemoryWorkingItem] = {}
         self.aliases: dict[str, str] = {}
         self.origins: dict[str, str] = {}
@@ -230,7 +238,8 @@ class AtomicMemoryWindowWorkset:
     def copy(self) -> AtomicMemoryWindowWorkset:
         """Return an independent workset over the same immutable items."""
 
-        duplicate = AtomicMemoryWindowWorkset()
+        duplicate = AtomicMemoryWindowWorkset(compare_shared=self.compare_shared)
+        duplicate.chronology_refs = dict(self.chronology_refs)
         duplicate.items = dict(self.items)
         duplicate.aliases = dict(self.aliases)
         duplicate.origins = dict(self.origins)

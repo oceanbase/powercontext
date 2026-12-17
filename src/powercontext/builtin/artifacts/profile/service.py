@@ -31,7 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.builtin.artifacts.generation import SharedSourceGuide, SourceGuide
+from powercontext.builtin.artifacts.generation import SharedSourceGuide, SourceGuide, source_chronology
 from powercontext.builtin.artifacts.profile.models import (
     PROFILE_ARTIFACT_ID,
     PROFILE_SOURCE_WINDOW_BINDING,
@@ -55,7 +55,7 @@ from powercontext.builtin.persistence.errors import GenerationConflictError, Rep
 from powercontext.builtin.persistence.generation_sources import check_processing_inputs, require_processing_enabled
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
-from powercontext.builtin.persistence.sources import SourceRepository
+from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
 from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE, SCOPES_TABLE
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
@@ -103,6 +103,8 @@ async def _generate_within_budget(
     window: tuple[Any, ...],
     previous_content: str | None,
     prepare: Callable[[tuple[Any, ...], int, bool], Awaitable[tuple[Any, ...]]] | None = None,
+    *,
+    previous_shared: tuple[StoredSource, ...] = (),
 ) -> tuple[tuple[Any, ...], int, str | None]:
     """Generate from as much of the window as the configured budget admits.
 
@@ -115,7 +117,7 @@ async def _generate_within_budget(
     deadline = asyncio.timeout(timeout)
     try:
         async with deadline:
-            return await _generate_profile_prefix(generator, window, previous_content, prepare)
+            return await _generate_profile_prefix(generator, window, previous_content, prepare, previous_shared)
     except TimeoutError as error:
         if not deadline.expired():
             raise
@@ -124,7 +126,33 @@ async def _generate_within_budget(
         raise InferenceTimeoutError("profile.generate", timeout or 0) from error
 
 
-async def _generate_profile_prefix(generator, window, previous_content, prepare):
+def _recorded_before(item: StoredSource, prior: StoredSource) -> bool:
+    if item.saved_at is not None and prior.saved_at is not None and item.saved_at != prior.saved_at:
+        return item.saved_at < prior.saved_at
+    return (
+        item.origin_scope_id == prior.origin_scope_id
+        and item.origin_journal_position is not None
+        and prior.origin_journal_position is not None
+        and item.origin_journal_position < prior.origin_journal_position
+    )
+
+
+def _profile_guide(inputs: tuple[StoredSource, ...], previous: tuple[StoredSource, ...]) -> SharedSourceGuide | None:
+    shared = tuple(item for item in inputs if item.origin_ref is not None)
+    if not shared:
+        return None
+    return SharedSourceGuide(
+        ids=tuple(item.ref.source_id for item in shared),
+        previous_content_sources=tuple(source_chronology(row) for row in previous),
+        older_recording_ids=tuple(
+            item.ref.source_id
+            for item in shared
+            if previous and all(_recorded_before(item, prior) for prior in previous)
+        ),
+    )
+
+
+async def _generate_profile_prefix(generator, window, previous_content, prepare, previous_shared):
     from powercontext.builtin.inference import InferenceBudgetExceededError
 
     candidates = window
@@ -141,12 +169,11 @@ async def _generate_profile_prefix(generator, window, previous_content, prepare)
                 else recheck_model_retries(partial(prepare, inputs, candidates[-1].journal_position, False))
             )
             with guard:
-                shared = tuple(item.ref.source_id for item in inputs if item.origin_ref is not None)
                 markdown = await generator.generate(
                     ProfileGenerationInput(
                         previous_content=previous_content,
                         sources=tuple(item.value.model_dump_json() for item in inputs),
-                        shared_sources=SharedSourceGuide(ids=shared) if shared else None,
+                        shared_sources=_profile_guide(inputs, previous_shared),
                     )
                 )
         except InferenceBudgetExceededError as error:
@@ -330,6 +357,13 @@ class RelationalProfileService:
         through = window[-1].journal_position
         evidence = tuple(item for item in window if is_generation_eligible(item.value))
         markdown = None
+        previous_shared: tuple[StoredSource, ...] = ()
+
+        def model_refs(rows):
+            # Prior times affect a decision, but never count as newly processed or cited Sources.
+            prior = previous_shared if any(item.origin_ref is not None for item in rows) else ()
+            return tuple({(item.ref.source_type, item.ref.source_id): item.ref for item in (*rows, *prior)}.values())
+
         if evidence:
             generator = self.generator
             if generator is None and self.generator_factory is not None:
@@ -340,6 +374,10 @@ class RelationalProfileService:
 
                 raise GenerationCapabilityUnavailableError("profile")
             previous_content = None if current is None else current.content.content
+            if current is not None and current.lineage.sources and any(item.origin_ref for item in evidence):
+                async with self.database.transaction() as connection:
+                    history = await self.sources.shared_lineage(connection, scope_id, (current.as_ref(),))
+                previous_shared = history.get((current.family, current.artifact_id, current.revision), ())
 
             async def prepare(rows, upper, supplement):
                 async with self.database.transaction() as connection:
@@ -351,12 +389,14 @@ class RelationalProfileService:
                         connection,
                         scope_id,
                         self.sources,
-                        tuple(item.ref for item in rows),
+                        model_refs(rows),
                         expected_version=scope_version,
                     )
                     return rows
 
-            evidence, through, markdown = await _generate_within_budget(generator, window, previous_content, prepare)
+            evidence, through, markdown = await _generate_within_budget(
+                generator, window, previous_content, prepare, previous_shared=previous_shared
+            )
             if markdown is not None:
                 try:
                     markdown = normalize_profile_markdown(markdown)
@@ -383,8 +423,9 @@ class RelationalProfileService:
                     if processing is not None:
                         await processing.guard(connection)
                     refs = tuple(item.ref for item in evidence)
+                    input_refs = model_refs(evidence)
                     await check_processing_inputs(
-                        connection, scope_id, self.sources, refs, expected_version=scope_version, for_update=True
+                        connection, scope_id, self.sources, input_refs, expected_version=scope_version, for_update=True
                     )
                     locked = await self.policies.get(connection, scope_id, for_update=True)
                     actual_cursor = await self.cursors.load(
@@ -427,7 +468,7 @@ class RelationalProfileService:
                             target=None if current is None else current.as_ref(),
                             reason="New source evidence",
                         )
-                        await self.candidates.bind_inputs(connection, scope_id, (candidate,), self.sources, refs)
+                        await self.candidates.bind_inputs(connection, scope_id, (candidate,), self.sources, input_refs)
                         await self.policies.update(connection, updated, pending_candidate_id=candidate_id)
                     else:
                         if markdown is not None:

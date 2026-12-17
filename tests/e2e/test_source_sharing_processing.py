@@ -116,6 +116,91 @@ def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_curso
     asyncio.run(run())
 
 
+def test_backfilled_profile_compares_the_previous_revision_without_replaying_its_sources(tmp_path):
+    class DeliveryProfile(_Profile):
+        async def generate(self, value):
+            await super().generate(value)
+            request = self.requests[-1]
+            if request["shared_sources"].get("older_recording_ids"):
+                return None
+            return self.inputs[-1][0]["content"].split(".")[0] + "."
+
+    async def run():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'profile.db'}"))
+        generator = DeliveryProfile()
+        async with open_builtin_runtime(config, profile_generator=generator) as runtime:
+            assert runtime.profiles is not None
+            origin, user = await _scopes(runtime)
+            await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            await runtime.sources.for_scope(origin).capture(
+                CaptureSource(source_id="51", content="Lin prefers Monday delivery.", metadata={})
+            )
+            await _shared(runtime, origin, user, "52", "Lin prefers Friday delivery. Private detail.")
+            assert (await runtime.profiles.flush(user)).current_cursor == 1
+
+        async with open_builtin_runtime(config, profile_generator=generator) as runtime:
+            assert runtime.profiles is not None and runtime.source_sharing is not None
+            await runtime.source_sharing.share(origin, "content", "51", [{"scope_id": user}])
+            result = await runtime.profiles.flush(user)
+            assert (result.status, result.current_cursor, result.processed_source_count) == ("noop", 2, 1)
+            request = generator.requests[-1]
+            assert len(request["sources"]) == 1 and "Private detail" not in json.dumps(request)
+            previous = request["shared_sources"]["previous_content_sources"]
+            assert request["shared_sources"]["older_recording_ids"] == request["shared_sources"]["ids"]
+            assert len(previous) == 1 and previous[0]["origin_source_id"] == "52"
+            assert (
+                previous[0]["origin_saved_at"]
+                == generator.inputs[0][0]["metadata"]["scope_reference"]["origin_saved_at"]
+            )
+            # A genuinely newer preference still updates the same Profile.
+            await _shared(runtime, origin, user, "53", "Lin prefers Thursday delivery.")
+            result = await runtime.profiles.flush(user)
+            assert (result.status, result.current_cursor) == ("updated", 3)
+            assert not generator.requests[-1]["shared_sources"].get("older_recording_ids")
+            assert generator.requests[-1]["previous_content"].strip() == "Lin prefers Friday delivery."
+
+    asyncio.run(run())
+
+
+def test_profile_rechecks_previous_shared_times_at_approval_and_omits_purged_inputs():
+    class ChangingProfile(_Profile):
+        async def generate(self, value):
+            await super().generate(value)
+            return f"Preference {len(self.requests)}"
+
+    async def run():
+        generator = ChangingProfile()
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=generator) as runtime:
+            assert runtime.profiles is not None and runtime.source_sharing is not None
+            origin, user = await _scopes(runtime)
+            await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            await _shared(runtime, origin, user, "old", "Friday delivery.")
+            assert (await runtime.profiles.flush(user)).current_cursor == 1
+            policy = await runtime.profiles.get_policy(user)
+            await runtime.profiles.put_policy(
+                user, generation_enabled=True, activation_mode="review_required", expected_version=policy.version
+            )
+            await _shared(runtime, origin, user, "new", "Leave parcels in the lobby.")
+            pending = await runtime.profiles.flush(user)
+            assert pending.candidate_id and pending.current_cursor == 1
+            assert not generator.requests[-1]["shared_sources"].get("older_recording_ids")
+            await runtime.source_sharing.purge(origin, "content", "old")
+            rejected = await runtime.review.for_scope(user).approve(
+                ApproveCandidateRequest(candidate_id=pending.candidate_id, expected_version=1)
+            )
+            assert rejected.status.value == "rejected"
+            retry = await runtime.profiles.flush(user)
+            assert retry.previous_cursor == 1 and retry.candidate_id
+            assert not generator.requests[-1]["shared_sources"].get("previous_content_sources")
+            approved = await runtime.review.for_scope(user).approve(
+                ApproveCandidateRequest(candidate_id=retry.candidate_id, expected_version=1)
+            )
+            assert approved.status.value == "approved"
+            assert (await runtime.profiles.flush(user)).current_cursor == 2
+
+    asyncio.run(run())
+
+
 def test_profile_invalidated_after_restart_keeps_cursor_and_reprocesses_remaining_evidence(tmp_path):
     async def run():
         config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'profile.db'}"))
