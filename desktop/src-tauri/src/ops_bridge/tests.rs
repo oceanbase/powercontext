@@ -1913,6 +1913,17 @@ async fn packaged_discovery_verifies_in_place_without_provisioning_a_server_copy
     assert!(read().await.unwrap().hosts.is_empty());
     assert!(fixture.support.join("reads").is_file());
     assert!(!fixture.support.join("bundles").exists());
-    fs::write(source.join("entry.py"), b"tampered").unwrap();
+    // A repeated read must check contents, even when size and mtime match.
+    let entry = source.join("entry.py");
+    let modified = entry.metadata().unwrap().modified().unwrap();
+    let mut contents = fs::read(&entry).unwrap();
+    contents[0] ^= 1;
+    fs::write(&entry, contents).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&entry)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     assert_eq!(read().await.unwrap_err(), OpsBridgeError::IntegrityFailure);
 }
