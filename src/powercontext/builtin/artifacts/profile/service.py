@@ -35,6 +35,7 @@ from powercontext.builtin.artifacts.generation import (
     MAX_GENERATION_EVIDENCE,
     SharedSourceGuide,
     SourceGuide,
+    has_explicit_time,
     recorded_before,
     source_chronology,
 )
@@ -136,16 +137,23 @@ async def _generate_within_budget(
         raise InferenceTimeoutError("profile.generate", timeout or 0) from error
 
 
-def _profile_guide(inputs: tuple[StoredSource, ...], previous: tuple[StoredSource, ...]) -> SharedSourceGuide | None:
+def _profile_guide(
+    inputs: tuple[StoredSource, ...], previous: tuple[StoredSource, ...], primary_count: int
+) -> SharedSourceGuide | None:
     shared = {item.ref.source_id: source_chronology(item) for item in inputs if item.origin_ref is not None}
     if not shared:
         return None
     history = tuple(source_chronology(row) for row in previous)
+    older = tuple(name for name, item in shared.items() if any(recorded_before(item, prior) for prior in history))
     return SharedSourceGuide(
         ids=tuple(shared),
         previous_content_sources=history,
-        older_recording_ids=tuple(
-            name for name, item in shared.items() if any(recorded_before(item, prior) for prior in history)
+        older_recording_ids=older,
+        append_only=all(
+            row.origin_ref is not None
+            and row.ref.source_id in older
+            and not has_explicit_time(shared[row.ref.source_id])
+            for row in inputs[:primary_count]
         ),
     )
 
@@ -166,12 +174,13 @@ async def _generate_profile_prefix(generator, window, previous_content, prepare,
                 if prepare is None
                 else recheck_model_retries(partial(prepare, inputs, candidates[-1].journal_position, False))
             )
+            guide = _profile_guide(inputs, previous_shared, len(eligible))
             with guard:
                 markdown = await generator.generate(
                     ProfileGenerationInput(
                         previous_content=previous_content,
                         sources=tuple(item.value.model_dump_json() for item in inputs),
-                        shared_sources=_profile_guide(inputs, previous_shared),
+                        shared_sources=guide,
                     )
                 )
         except InferenceBudgetExceededError as error:
@@ -188,6 +197,10 @@ async def _generate_profile_prefix(generator, window, previous_content, prepare,
                 raise
             candidates = candidates[: max(1, len(candidates) // 2)]
             continue
+        # A generator can still treat the last delivery as a correction. In a pure
+        # backfill, keep the canonical Profile (including its final newline) intact.
+        if guide and guide.append_only and previous_content and markdown and not markdown.startswith(previous_content):
+            markdown = None
         return inputs, candidates[-1].journal_position, markdown
 
 

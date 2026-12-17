@@ -49,6 +49,7 @@ def recorded_before(item: dict[str, str | int | None], prior: dict[str, str | in
 
 def source_chronology(item: StoredSource) -> dict[str, str | int | None]:
     """Project comparison metadata from a verified reference, without replaying its text."""
+    from powercontext.builtin.artifacts.atomic_memory.temporal import text_time_literals
     from powercontext.builtin.sources.content import ContentSource
 
     if not isinstance(item.value, ContentSource) or item.origin_ref is None:
@@ -67,7 +68,15 @@ def source_chronology(item: StoredSource) -> dict[str, str | int | None]:
             except ValueError:
                 continue
             times[key] = value
+    if text_time_literals(item.value.content):
+        # The model must determine which fact a date qualifies. Do not copy body text into later requests.
+        times["time_in_content"] = True
     return times
+
+
+def has_explicit_time(timing: dict[str, str | int | None]) -> bool:
+    """A recording timestamp alone cannot settle a conflict with an explicit fact time."""
+    return any(timing.get(key) for key in ("effective_at", "event_at", "time_in_content"))
 
 
 class SharedSourceGuide(BaseModel, frozen=True):
@@ -76,6 +85,7 @@ class SharedSourceGuide(BaseModel, frozen=True):
     ids: tuple[str, ...]
     previous_content_sources: tuple[dict[str, str | int | None], ...] = Field(default=(), exclude_if=lambda v: not v)
     older_recording_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
+    append_only: bool = Field(default=False, exclude=True)
 
     @computed_field
     @property
@@ -97,6 +107,11 @@ class SharedSourceGuide(BaseModel, frozen=True):
                 "Keep the existing preference on a conflict unless the incoming message has a later explicit "
                 "effective or event time. A backfill can add independent facts. If its only information is "
                 "superseded, return content=null."
+            )
+        if self.append_only:
+            rules += (
+                " All primary sources are historical. Return null for conflicting or redundant facts. "
+                "For independent additions, copy previous_content exactly and append only new facts on separate lines."
             )
         return rules
 
@@ -146,6 +161,7 @@ __all__ = [
     "GenerationEvidenceKind",
     "SharedSourceGuide",
     "SourceGuide",
+    "has_explicit_time",
     "recorded_before",
     "shared_evidence_guide",
     "source_chronology",

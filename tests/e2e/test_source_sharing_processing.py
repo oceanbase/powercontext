@@ -120,9 +120,7 @@ def test_backfilled_profile_compares_the_previous_revision_without_replaying_its
     class DeliveryProfile(_Profile):
         async def generate(self, value):
             await super().generate(value)
-            request = self.requests[-1]
-            if request["shared_sources"].get("older_recording_ids"):
-                return None
+            # Even a generator that always prefers the last delivery cannot erase a newer preference.
             return self.inputs[-1][0]["content"].split(".")[0] + "."
 
     async def run():
@@ -169,8 +167,6 @@ def test_profile_keeps_comparison_times_across_an_unrelated_update():
             text = self.inputs[-1][0]["content"]
             if "cat" in text:
                 return f"{value.previous_content}Lin has a cat."
-            if value.shared_sources.older_recording_ids:
-                return None
             return text
 
     async def run():
@@ -192,6 +188,42 @@ def test_profile_keeps_comparison_times_across_an_unrelated_update():
                 "50",
             }
             assert (result.status, result.current_cursor) == ("noop", 3)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("content", "metadata", "direct"),
+    [
+        ("New delivery day.", {"effective_at": "2030-04-10"}, None),
+        ("New delivery day effective 2030-04-10.", {}, None),
+        ("An earlier delivery day.", {}, "Direct correction."),
+    ],
+)
+def test_profile_backfill_allows_an_explicit_time_or_a_new_direct_correction(content, metadata, direct):
+    class DatedProfile(_Profile):
+        async def generate(self, value):
+            await super().generate(value)
+            return self.inputs[-1][-1]["content"]
+
+    async def run():
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=DatedProfile()) as rt:
+            assert rt.profiles is not None and rt.source_sharing is not None
+            origin, user = await _scopes(rt)
+            await rt.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            await rt.sources.for_scope(origin).capture(
+                CaptureSource(source_id="51", content=content, metadata=metadata)
+            )
+            await _shared(rt, origin, user, "52", "Original delivery day.")
+            await rt.profiles.flush(user)
+            await rt.source_sharing.share(origin, "content", "51", [{"scope_id": user}])
+            if direct:
+                await rt.sources.for_scope(user).capture(CaptureSource(source_id="direct", content=direct, metadata={}))
+            result = await rt.profiles.flush(user)
+            assert (result.status, result.current_cursor) == ("updated", 3 if direct else 2)
+            async with rt.primary_database.transaction() as connection:
+                current = await rt.profiles.latest(connection, user)
+            assert current is not None and current.content.content.strip() == (direct or content)
 
     asyncio.run(run())
 

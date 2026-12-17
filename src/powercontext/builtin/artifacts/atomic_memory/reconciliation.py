@@ -34,7 +34,12 @@ from powercontext.builtin.artifacts.atomic_memory.temporal import (
     source_time_literals,
     text_time_literals,
 )
-from powercontext.builtin.artifacts.generation import SourceGuide, recorded_before, shared_evidence_guide
+from powercontext.builtin.artifacts.generation import (
+    SourceGuide,
+    has_explicit_time,
+    recorded_before,
+    shared_evidence_guide,
+)
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.inference import InvalidInferenceOutputError
 from powercontext.builtin.processing_diagnostics import (
@@ -343,7 +348,7 @@ class AtomicMemoryWindowWorkset:
         proposal = self.items[key]
         supplied = {item.key: item for item in related}
         targets = tuple(supplied[identifier] for identifier in output.target_ids)
-        if output.action == "noop":
+        if output.action == "noop" or _backfill_only(request, output):
             if not targets:
                 self.items[key] = replace(proposal, retain=False)
                 return key
@@ -519,6 +524,22 @@ def validate_reconciliation_decision(
                     failure_location="atomic-memory-reconcile",
                 ),
             )
+
+
+def _backfill_only(request: AtomicMemoryReconciliationInput, output: AtomicMemoryReconciliationOutput) -> bool:
+    """Keep a published fact when an unpublished proposal cites only older, undated additions."""
+    if not request.backfill_rule or request.proposal.original_refs or len(output.target_ids) != 1:
+        return False
+    target = next(item for item in request.related if item.item_id == output.target_ids[0])
+    # A revision may cite the existing memory alongside the incoming Sources.
+    incoming = set(output.evidence_ids).difference(target.evidence_ids)
+    if not target.original_refs or not incoming or not incoming.issubset(target.older_recording_ids):
+        return False
+    return not any(
+        has_explicit_time(item.recording)
+        for item in request.evidence
+        if isinstance(item, AtomicMemoryEvidence) and item.evidence_id in incoming and item.recording is not None
+    )
 
 
 def _published(item: AtomicMemoryComparisonItem) -> set[tuple[str, str, int]]:

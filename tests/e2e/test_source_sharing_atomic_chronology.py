@@ -48,19 +48,18 @@ def _keep_existing(request):
 
 
 @pytest.mark.parametrize("mode", ["one_pass", "recheck", "per_candidate"])
-@pytest.mark.parametrize("backfill", [True, False], ids=["older", "newer"])
-def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_body(mode, backfill):
+@pytest.mark.parametrize("delivery", ["older", "newer", "later_effective"])
+def test_backfilled_memory_preserves_newer_facts_without_replaying_the_body(mode, delivery):
+    backfill = delivery != "newer"
+    metadata = {"effective_at": "2099-04-06"} if delivery == "later_effective" else {}
     comparisons = []
 
     def existing(shown):
         entry = shown["recheck"][0] if mode == "recheck" else shown
         (memory,) = entry["existing_memories"]
         comparisons.append(memory)
-        operation = (
-            {"action": "noop", "target_ids": [memory["id"]], "reason": "Keep current preference."}
-            if memory.get("older_recording_ids")
-            else _write("revise", _MONDAY, memory["id"])
-        )
+        # Deliberately ignore the supplied chronology and try to overwrite the published preference.
+        operation = _write("merge" if mode == "recheck" else "revise", _MONDAY, memory["id"])
         return {"operations": [{**operation, "id": entry.get("id")}]}
 
     class Reconciler(_RevisionReconciler):
@@ -69,10 +68,7 @@ def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_bod
                 return await super().generate(request)
             (published,) = [item for item in request.model_dump(mode="json")["evidence"] if "artifact_ref" in item]
             comparisons.append({**published, **request.related[0].model_dump(mode="json")})
-            if request.related[0].older_recording_ids:
-                assert request.backfill_rule
-                return _keep_existing(request)
-            assert request.backfill_rule is None
+            assert bool(request.backfill_rule) is backfill
             return await super().generate(request)
 
     async def run():
@@ -98,7 +94,7 @@ def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_bod
             origin, user = await _scopes(runtime)
             group = runtime.sources.for_scope(origin)
             if backfill:
-                await group.capture(CaptureSource(source_id="51", content=_MONDAY, metadata={}))
+                await group.capture(CaptureSource(source_id="51", content=_MONDAY, metadata=metadata))
             await group.capture(
                 CaptureSource(
                     source_id="52",
@@ -114,7 +110,8 @@ def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_bod
                 await runtime.source_sharing.share(origin, "content", name, [{"scope_id": user}])
                 assert (await memory.flush()).current_cursor == cursor
             (record,) = (await memory.list()).items
-            assert record.artifact.content.text == (_FRIDAY if backfill else _MONDAY)
+            assert record.artifact.content.text == (_FRIDAY if delivery == "older" else _MONDAY)
+            assert record.artifact.revision == (1 if delivery == "older" else 2)
             (previous,) = comparisons
             (order,) = previous["source_chronology"]
             assert order["origin_scope_id"] == origin
