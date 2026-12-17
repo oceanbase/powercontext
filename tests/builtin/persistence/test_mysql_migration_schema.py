@@ -111,9 +111,9 @@ def test_collection_completion_reflection_preserves_initialization_upgrade_and_d
     ]
     assert schema.identify(reflected) == "000"
     schema.verify(reflected, "000")
-    pending = schema.recovery(schema.required("v1_6_0"), "v1_6_0")
+    pending = schema.recovery(schema.required("v1_6_3"), "v1_6_3")
     assert pending.revision == "000" and pending.pending_statements == schema.statements("000")
-    completed = schema.recovery(reflected, "v1_6_0")
+    completed = schema.recovery(reflected, "v1_6_3")
     assert completed.revision == "000" and completed.pending_statements == ()
 
 
