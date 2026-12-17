@@ -50,7 +50,28 @@ fn private(path: &Path) {
         .unwrap();
     }
 }
+// A new executable script per fixture can take several seconds to launch
+// concurrently on macOS, before Python even receives the test request.
+// Share only the immutable helper inode. Each test retains its own paths,
+// pin, working directory, subprocesses and deadline.
+#[cfg(target_os = "macos")]
+fn fixture_runtime() -> Arc<tempfile::TempDir> {
+    use std::sync::Weak;
+    static RUNTIME: Mutex<Weak<tempfile::TempDir>> = Mutex::new(Weak::new());
+    let mut runtime = RUNTIME.lock().unwrap();
+    if let Some(dir) = runtime.upgrade() {
+        return dir;
+    }
+    let dir = Arc::new(fixture_dir());
+    let helper = dir.path().join("helper");
+    executable(&helper, HELPER.as_bytes());
+    *runtime = Arc::downgrade(&dir);
+    dir
+}
+
 struct Fixture {
+    #[cfg(target_os = "macos")]
+    _runtime: Arc<tempfile::TempDir>,
     _dir: tempfile::TempDir,
     resources: PathBuf,
     local: PathBuf,
@@ -69,7 +90,13 @@ impl Fixture {
             fs::create_dir_all(d).unwrap();
         }
         private(&support);
-        executable(&support.join("bundle/runtime/helper"), HELPER.as_bytes());
+        let helper = support.join("bundle/runtime/helper");
+        #[cfg(target_os = "macos")]
+        let runtime = fixture_runtime();
+        #[cfg(target_os = "macos")]
+        fs::hard_link(runtime.path().join("helper"), &helper).unwrap();
+        #[cfg(not(target_os = "macos"))]
+        executable(&helper, HELPER.as_bytes());
         fs::write(support.join("bundle/entry.py"), b"# synthetic test entry\n").unwrap();
         let files = ["runtime/helper", "entry.py"]
             .map(|p| {
@@ -99,6 +126,8 @@ impl Fixture {
         private(&support.join("target.json"));
         Self {
             _dir: dir,
+            #[cfg(target_os = "macos")]
+            _runtime: runtime,
             resources,
             local,
             home,
