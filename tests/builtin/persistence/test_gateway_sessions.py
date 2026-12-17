@@ -18,12 +18,17 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 
-from powercontext.builtin.persistence.errors import StoredPayloadConflictError
+from powercontext.builtin.persistence.errors import (
+    InvalidRepositoryArgumentError,
+    InvalidStoredColumnError,
+    StoredPayloadConflictError,
+)
 from powercontext.builtin.persistence.gateway_sessions import (
     GatewayConversationIdentity,
     GatewayReplayBlock,
@@ -34,6 +39,7 @@ from powercontext.builtin.persistence.tables import (
     BUILTIN_TABLES,
     GATEWAY_CONVERSATIONS_TABLE,
     GATEWAY_PERSISTENCE_TABLES,
+    GATEWAY_REPLAY_BLOCKS_TABLE,
     SCOPES_TABLE,
 )
 
@@ -202,9 +208,31 @@ def test_gateway_replay_pages_follow_positions_without_skipping_ties(tmp_path: P
     asyncio.run(scenario())
 
 
-def test_gateway_replay_page_rejects_oversized_stored_payload(tmp_path: Path) -> None:
-    from powercontext.builtin.persistence.errors import InvalidStoredColumnError
+@pytest.mark.parametrize("field", ["content", "core_binding", "metadata"])
+def test_gateway_replay_rejects_oversized_write_without_breaking_pagination(tmp_path: Path, field: str) -> None:
+    identity = GatewayConversationIdentity("api_key", "client-a", "scope-a", "oversized")
+    first = GatewayReplayBlock("first", 0, 0, 0, b"first")
+    middle = GatewayReplayBlock("middle", 1, 1, 0, b"middle")
+    last = GatewayReplayBlock("last", 2, 2, 0, b"last")
+    oversized = replace(middle, **{field: b"x" * (1024 * 1024 + 1)})
 
+    async def scenario() -> None:
+        async with _open_with_scope(tmp_path / "oversized.db", "scope-a") as profile:
+            repository = GatewaySessionRepository()
+            async with profile.database.engine.begin() as connection:
+                assert await repository.put_block(connection, identity, first)
+                with pytest.raises(InvalidRepositoryArgumentError) as error:
+                    await repository.put_block(connection, identity, oversized)
+                assert error.value.field == field
+                assert await repository.put_block(connection, identity, last)
+            async with profile.database.engine.connect() as connection:
+                assert await repository.blocks_page(connection, identity, limit=1) == (first,)
+                assert await repository.blocks_page(connection, identity, after=(0, 0, 0), limit=1) == (last,)
+
+    asyncio.run(scenario())
+
+
+def test_gateway_replay_page_rejects_oversized_stored_payload(tmp_path: Path) -> None:
     identity = GatewayConversationIdentity("api_key", "client-a", "scope-a", "oversized")
 
     async def scenario() -> None:
@@ -213,8 +241,11 @@ def test_gateway_replay_page_rejects_oversized_stored_payload(tmp_path: Path) ->
             profile.database.engine.begin() as connection,
         ):
             repository = GatewaySessionRepository()
-            await repository.put_block(
-                connection, identity, GatewayReplayBlock("large", 0, 0, 0, b"x" * (1024 * 1024 + 1))
+            await repository.put_block(connection, identity, GatewayReplayBlock("large", 0, 0, 0, b"original"))
+            await connection.execute(
+                update(GATEWAY_REPLAY_BLOCKS_TABLE)
+                .where(GATEWAY_REPLAY_BLOCKS_TABLE.c.message_anchor == "large")
+                .values(content=b"x" * (1024 * 1024 + 1))
             )
             with pytest.raises(InvalidStoredColumnError):
                 await repository.blocks_page(connection, identity)

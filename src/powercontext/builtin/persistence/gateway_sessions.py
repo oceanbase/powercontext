@@ -34,6 +34,7 @@ from powercontext.builtin.persistence.tables import GATEWAY_CONVERSATIONS_TABLE,
 from powercontext.builtin.sources import validate_scope_id
 
 _KIND = "gateway-replay-block"
+_MAX_BLOCK_FIELD_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +119,8 @@ class GatewaySessionRepository:
         """Persist one block; exact anchor replay is idempotent, divergence conflicts.
 
         Ordinals are unique per conversation, and the ordering fields are read
-        back explicitly. Existing anchor data is never overwritten.
+        back explicitly. Each binary field is limited to 1 MiB so accepted
+        blocks can be read through pagination. Existing anchor data is never overwritten.
         """
 
         partition = _validate_identity(identity)
@@ -246,7 +248,7 @@ class GatewaySessionRepository:
         selected = []
         total_bytes = 0
         for stored in sizes:
-            if any(size is not None and size > 1024 * 1024 for size in stored[1:]):
+            if any(size is not None and size > _MAX_BLOCK_FIELD_BYTES for size in stored[1:]):
                 raise InvalidStoredColumnError("payload", "bounded bytes")
             row_bytes = sum(size or 0 for size in stored[1:])
             if total_bytes + row_bytes > 4 * 1024 * 1024:
@@ -293,8 +295,12 @@ def _validate_block(block: GatewayReplayBlock) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             raise InvalidRepositoryArgumentError(name, f"must be an integer >= {minimum}")
     for name, value in (("content", block.content), ("core_binding", block.core_binding), ("metadata", block.metadata)):
-        if value is not None and not isinstance(value, bytes):
+        if value is None:
+            continue
+        if not isinstance(value, bytes):
             raise InvalidRepositoryArgumentError(name, "must be bytes or None")
+        if len(value) > _MAX_BLOCK_FIELD_BYTES:
+            raise InvalidRepositoryArgumentError(name, "must be at most 1 MiB")
     if block.content is None:
         raise InvalidRepositoryArgumentError("content", "must be bytes")
 
