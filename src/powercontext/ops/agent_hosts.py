@@ -44,8 +44,11 @@ HOSTS = {
 }
 
 
+_VERSION = re.compile(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}")
+
+
 def version(value: object) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}", value):
+    if not isinstance(value, str) or not _VERSION.fullmatch(value):
         raise ValueError
     return value
 
@@ -93,6 +96,27 @@ def _repair(status: dict[str, Any], code: str) -> None:
     status.update(integration_status="needs_repair", diagnostic_code=code)
 
 
+def _codex_mcp(status: dict[str, Any], entry: dict[str, Any]) -> None:
+    if "command" not in entry:
+        _mcp(status, entry)
+        status["diagnostic_code"] = "mcp_only"
+        return
+    command = entry["command"]
+    args = entry.get("args", [])
+    env = mapping(entry.get("env", {}))
+    if (
+        "url" in entry
+        or not isinstance(command, str)
+        or not command.strip()
+        or not isinstance(args, list)
+        or not all(isinstance(arg, str) for arg in args)
+        or not all(isinstance(value, str) for value in env.values())
+    ):
+        raise ValueError
+    _enabled(entry)
+    _repair(status, "unsupported_transport")
+
+
 def codex(root: Directory, status: dict[str, Any]) -> bool:
     """A standalone MCP table is not evidence of a plugin or its credential helper."""
     config = mapping(tomllib.loads((root.optional("config.toml") or b"").decode("utf-8")))
@@ -103,8 +127,7 @@ def codex(root: Directory, status: dict[str, Any]) -> bool:
         if registered:
             _repair(status, "target_conflict")
         else:
-            _mcp(status, mapping(servers["powercontext"]))
-            status["diagnostic_code"] = "mcp_only"
+            _codex_mcp(status, mapping(servers["powercontext"]))
         return False
     if not registered:
         return False
@@ -119,11 +142,11 @@ def _codex_plugin(root: Directory, status: dict[str, Any], market: str, registra
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,95}", market):
         raise ValueError
     cache = codex_cache(market)
-    versions = root.names(cache, limit=32)
+    versions = [name for name in root.names(cache, limit=32) if _VERSION.fullmatch(name)]
     if len(versions) != 1:
-        _repair(status, "target_conflict" if versions else "plugin_damaged")
+        _repair(status, "multiple_plugin_versions" if versions else "plugin_damaged")
         return False
-    plugin = cache / version(versions[0])
+    plugin = cache / versions[0]
     manifest = root.json(plugin / ".codex-plugin/plugin.json")
     if not manifest or _plugin_version(status, manifest) != versions[0]:
         _repair(status, "plugin_damaged")
@@ -153,11 +176,14 @@ def _codex_plugin(root: Directory, status: dict[str, Any], market: str, registra
 def _codex_credentials(root: Directory, status: dict[str, Any], entry: dict[str, Any]) -> bool:
     credentials = "powercontext/credentials.json"
     helper = entry.get("http_headers_helper")
-    if helper is not None and (
-        not isinstance(helper, str) or shlex.split(helper)[-2:] != ["--credential-file", str(root.path / credentials)]
-    ):
-        _repair(status, "target_conflict")
-        return False
+    if helper is not None:
+        # Setup may preserve a symlink in HOME's ancestors. Accept only the
+        # two default spellings, without resolving a path supplied by the helper.
+        expected = {str(root.path / credentials), str(Path.home() / ".codex" / credentials)}
+        args = shlex.split(helper) if isinstance(helper, str) else []
+        if len(args) < 3 or args[-2] != "--credential-file" or args[-1] not in expected:
+            _repair(status, "target_conflict")
+            return False
     # Reject redirected credential files before inspecting their content. A malformed
     # record is a credential issue; a redirected path invalidates the target itself.
     root.size(credentials)
@@ -264,9 +290,9 @@ def _minimax_connection(
     _mcp(status, active or bundled)
     if active is None:
         if enabled is None:
-            _repair(status, "target_conflict")
-        else:
-            status["integration_status"] = "disabled"
+            _repair(status, "plugin_state_unknown")
+            return False
+        status["integration_status"] = "disabled"
     if (
         active is private
         and enabled

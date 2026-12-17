@@ -118,8 +118,9 @@ def test_preflight_is_readonly_and_unknown_protocol_has_no_record(fixture: tuple
     assert plan["target_summary"]["endpoint"] == "http://127.0.0.1:8888"
     assert Path(plan["target_summary"]["data_dir"]).is_absolute()
     assert not ops.store.directory.exists()
-    result = ops.handle({**_request("inspect"), "protocol_version": 42})
-    assert result["error"]["code"] == "unsupported_protocol"
+    for request in (_request("inspect", protocol_version=42), _request("agent_discover", protocol_version=2, hosts=[])):
+        result = ops.handle(request)
+        assert result["error"]["code"] == "unsupported_protocol"
     assert not ops.store.directory.exists()
     assert adapter.definition is None
 

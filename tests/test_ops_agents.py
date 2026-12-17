@@ -296,6 +296,7 @@ def test_strict_protocol(home: Path, fields: dict[str, Any]) -> None:
     reply = _launch(home, protocol.canonical(_REQUEST | fields))
     assert reply["outcome"] == "rejected"
     assert reply["error"]["code"] in {"unsupported_action", "invalid_request"}
+    assert reply["protocol_version"] == fields.get("protocol_version", 2)
 
 
 def test_malformed_wire_and_no_v1_server_binding(home: Path) -> None:
@@ -368,6 +369,8 @@ def test_remote_http_consent_cannot_move_between_prefixes(home: Path) -> None:
             },
         )
         status = agents.discover(["codex"])["hosts"][0]
+        if prefix != "Team-a":
+            _assert_no_target(status, "insecure_endpoint")
         assert status["allow_insecure_http"] == (prefix == "Team-a")
         assert status["configured_endpoint"] == ("http://service.example/Team-a" if prefix == "Team-a" else None)
 
@@ -397,3 +400,122 @@ def test_minimax_private_credentials_are_redacted_and_permission_checked(home: P
     good = _launch(home)["hosts"][1]
     assert good["credential_status"] == "configured" and good["integration_status"] == "configured"
     assert good["instance_ref"] is None
+
+
+def _assert_no_target(status: dict[str, Any], diagnostic: str) -> None:
+    assert status["integration_status"] == (
+        "unreadable_config" if diagnostic == "unreadable_config" else "needs_repair"
+    )
+    assert status["diagnostic_code"] == diagnostic
+    assert status["instance_ref"] is None and status["supported_actions"] == []
+
+
+@pytest.mark.parametrize("key", ["POWERCONTEXT_HOME", "XDG_DATA_HOME"])
+def test_external_installation_directory_is_not_a_broken_host(
+    home: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    monkeypatch.setenv(key, str(home.parent / "secret-outside"))
+    assert agents.discover(["minimax"])["hosts"][0]["integration_status"] == "not_installed"
+    _write(
+        home / ".minimax/mcp.json",
+        {"mcpServers": {"powercontext": {"type": "streamable-http", "url": _ENDPOINT + "/mcp"}}},
+    )
+    status = agents.discover(["minimax"])["hosts"][0]
+    assert status["diagnostic_code"] == "mcp_only" and status["configured_endpoint"] == _ENDPOINT
+
+
+def test_future_connection_record_cannot_supply_a_target_or_consent(home: Path) -> None:
+    _write(
+        home / ".config/powercontext/clients.json",
+        {"version": 2, "hosts": {"codex": {"server_url": "https://secret.example"}}},
+    )
+    _minimax(home / "secret-other")
+    before = _launch(home, CODEX_HOME="secret-other")
+    assert all(status["integration_status"] == "not_installed" for status in before["hosts"])
+    assert [n["source"] for n in before["other_configurations"]] == ["known_override", "installation_record"]
+    _codex(home)
+    _minimax(home)
+    for status in _launch(home)["hosts"]:
+        _assert_no_target(status, "unsupported_record_version")
+        assert status["configured_endpoint"] is None and not status["allow_insecure_http"]
+
+
+def test_future_installation_record_does_not_hide_other_locations(home: Path) -> None:
+    _minimax(home / "secret-other")
+    directory = powercontext_data_dir() / "installations/minimax"
+    name = hashlib.sha256(os.fsencode(home / ".minimax")).hexdigest() + ".json"
+    _write(directory / name, {"version": 2})
+    before = _launch(home)
+    assert before["hosts"][1]["integration_status"] == "not_installed"
+    assert [n["source"] for n in before["other_configurations"]] == ["installation_record"]
+    (home / ".minimax").mkdir()
+    _assert_no_target(_launch(home)["hosts"][1], "unsupported_record_version")
+
+
+def test_insecure_endpoint_withholds_even_an_owned_target(home: Path) -> None:
+    root = _codex(home)
+    plugin = root / "plugins/cache/powercontext/powercontext/1.0.9"
+    entry = {"type": "http", "url": "http://192.168.1.10:8000/mcp/"}
+    _write(plugin / ".mcp.json", {"mcpServers": {"powercontext": entry}})
+    status = _launch(home)["hosts"][0]
+    _assert_no_target(status, "insecure_endpoint")
+    assert status["configured_endpoint"] is None and not status["allow_insecure_http"]
+
+
+def test_codex_cache_metadata_is_not_a_version(home: Path) -> None:
+    cache = _codex(home) / "plugins/cache/powercontext/powercontext"
+    _write(cache / ".DS_Store", "metadata")
+    (cache / "staging").mkdir()
+    status = agents.discover(["codex"])["hosts"][0]
+    assert status["instance_ref"] and status["plugin_version"] == "1.0.9"
+    (cache / "0.9.0").mkdir()
+    _assert_no_target(agents.discover(["codex"])["hosts"][0], "multiple_plugin_versions")
+
+
+@pytest.mark.parametrize("private", ["missing", "disabled"])
+def test_unknown_minimax_state_without_active_private_mcp_revokes_target(home: Path, private: str) -> None:
+    root = _minimax(home)
+    original = agents.discover(["minimax"])["hosts"][0]
+    if private == "missing":
+        (root / "mcp.json").unlink()
+    else:
+        entry = {"type": "streamable-http", "url": _ENDPOINT + "/mcp", "enabled": False}
+        _write(root / "mcp.json", {"mcpServers": {"powercontext": entry}})
+    _write(root / "v2/sqlite/runtime-state.sqlite-wal", "pending")
+    status = agents.discover(["minimax"])["hosts"][0]
+    _assert_no_target(status, "plugin_state_unknown")
+    assert status["plugin_enabled"] is None
+    with pytest.raises(protocol.OpsError, match="instance_changed"):
+        agents.revalidate_instance("minimax", original["instance_ref"])
+
+
+def test_setup_paths_under_symlinked_home_ancestor(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = home / "real/user"
+    actual.mkdir(parents=True)
+    (home / "alias").symlink_to(actual.parent, target_is_directory=True)
+    alias = home / "alias/user"
+    monkeypatch.setenv("HOME", str(alias))
+    root = _codex(alias)
+    _minimax(alias)
+    helper = f'helper --credential-file "{root}/powercontext/credentials.json"'
+    entry = {"type": "http", "url": _ENDPOINT + "/mcp", "http_headers_helper": helper}
+    _write(root / "plugins/cache/powercontext/powercontext/1.0.9/.mcp.json", {"mcpServers": {"powercontext": entry}})
+    for status in agents.discover()["hosts"]:
+        assert status["instance_ref"] and status["integration_status"] == "configured"
+
+
+@pytest.mark.parametrize(
+    ("fields", "diagnostic"),
+    [
+        ('command = "secret"\nargs = ["serve"]', "unsupported_transport"),
+        ('command = ""', "unreadable_config"),
+        ("command = 123", "unreadable_config"),
+        ('command = "secret"\nargs = [1]', "unreadable_config"),
+        ('command = "secret"\nurl = "https://example.org/mcp"', "unreadable_config"),
+    ],
+)
+def test_codex_stdio_registration_is_never_an_http_connection(home: Path, fields: str, diagnostic: str) -> None:
+    _write(home / ".codex/config.toml", f"[mcp_servers.powercontext]\n{fields}")
+    status = _launch(home)["hosts"][0]
+    _assert_no_target(status, diagnostic)
+    assert status["configured_endpoint"] is None
