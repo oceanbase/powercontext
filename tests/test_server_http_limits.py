@@ -137,6 +137,67 @@ def test_blocked_outward_response_holds_server_capacity_until_sent() -> None:
     asyncio.run(scenario())
 
 
+def test_health_reserve_keeps_probes_available_within_the_total_limit(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS", "2")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_HTTP_RESERVED_HEALTH_REQUESTS", "1")
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime.db'}"),
+            mcp=McpConfig(enabled=False),
+        )
+    )
+    app.mount("/sentinel", Response(status_code=204))
+
+    async def scenario() -> None:
+        sending = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocked_send(message: Message) -> None:
+            if message["type"] == "http.response.body":
+                sending.set()
+                await release.wait()
+
+        async with app.router.lifespan_context(app):
+            ordinary = asyncio.create_task(_invoke(app, response_send=blocked_send))
+            try:
+                await asyncio.wait_for(sending.wait(), timeout=2)
+                for method, path in (("GET", "/sentinel/"), ("POST", "/health/live"), ("GET", "/metrics")):
+                    rejected, reads = await _invoke(app, [b"unused"], path=path, method=method)
+                    assert rejected[0]["status"] == 503
+                    assert json.loads(rejected[1]["body"])["error"]["code"] == "server_overloaded"
+                    assert reads == 0
+                for path in ("/health/live", "/health/ready"):
+                    probe, _ = await _invoke(app, path=path, method="GET")
+                    assert probe[0]["status"] == 200
+
+                sending.clear()
+                held = asyncio.create_task(_invoke(app, path="/health/live", method="GET", response_send=blocked_send))
+                try:
+                    await asyncio.wait_for(sending.wait(), timeout=2)
+                    full, _ = await _invoke(app, path="/health/ready", method="GET")
+                    assert full[0]["status"] == 503
+                    assert (b"retry-after", b"1") in full[0]["headers"]
+                finally:
+                    held.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await held
+                recovered, _ = await _invoke(app, path="/health/ready", method="GET")
+                assert recovered[0]["status"] == 200
+            finally:
+                release.set()
+                await ordinary
+            accepted, _ = await _invoke(app)
+            assert accepted[0]["status"] == 204
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reserve", [-1, 2, 3])
+def test_health_reserve_must_leave_capacity_for_other_requests(reserve: int) -> None:
+    with pytest.raises(ValidationError, match="reserved_health_requests"):
+        HttpConfig(max_concurrent_requests=2, reserved_health_requests=reserve)
+
+
 def test_unauthenticated_stalled_body_does_not_hold_server_capacity() -> None:
     async def scenario() -> None:
         app = create_server_app(

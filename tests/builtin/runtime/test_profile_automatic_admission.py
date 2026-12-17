@@ -30,13 +30,17 @@ from powercontext.builtin.authz.worker import open_worker_security
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingBindingStateRepository
+from powercontext.builtin.persistence.supervision import (
+    ArtifactProcessingBindingStateRepository,
+    ArtifactProcessingLeaseRepository,
+)
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES
 from powercontext.builtin.runtime import artifact_processing as processing
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingSupervisor
 from powercontext.builtin.runtime.composition import _artifact_processing_bindings
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
 from powercontext.builtin.runtime.family_processing import process_family_invocation
+from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.scope import ScopeDraft
 from tests.builtin.runtime.test_family_processing import security_spec
@@ -125,6 +129,32 @@ async def _unconsumed(contexts, scope):
         sources = await contexts.profiles.sources.list(connection, scope, after=0, limit=10)
         assert len(sources) == 1 and sources[0].journal_position == 1
         return sources[0].value
+
+
+def test_profile_reconciliation_restores_only_enabled_scopes_for_a_new_binding(tmp_path):
+    async def scenario():
+        config = _config(tmp_path)
+        assert isinstance(config.database, SQLiteConfig)
+        async with SQLiteProfile.open(config.database, tables=BUILTIN_TABLES) as profile:
+            database = profile.database
+            contexts = RelationalContexts(database=database)
+            missing = await _scope(contexts, "missing")
+            disabled = await _scope(contexts, "disabled", enabled=False)
+            enabled = await _scope(contexts, "enabled", enabled=True)
+            async with database.transaction() as connection:
+                term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
+            fence = term.fence("single-process")
+            binding = "new-profile-binding"
+            provider = SourceProcessingPendingProvider(database, binding, "profile")
+            for _ in range(2):
+                assert await provider.reconcile(None, 1, fence=fence) == enabled
+                assert await provider.reconcile(enabled, 1, fence=fence) is None
+                assert await _intent(database, binding, missing) is None
+                assert await _intent(database, binding, disabled) is None
+                row = await _intent(database, binding, enabled)
+                assert (row.dirty_generation, row.clean_generation, row.requested_generation) == (1, 0, 0)
+
+    asyncio.run(scenario())
 
 
 def test_profile_cron_skips_ineligible_prefix_across_fires_and_later_consumes_original_sources(tmp_path, monkeypatch):

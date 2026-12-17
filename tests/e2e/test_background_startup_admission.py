@@ -53,6 +53,8 @@ def test_background_cli_rejects_uninitialized_remote_storage_before_business_wri
         pytest.fail("uninitialized remote storage reached a business profile")
 
     monkeypatch.setattr(MaintenanceConnections, "run", inspect_local_database)
+    # CliRunner must not replace logging handlers in the shared test process.
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
     monkeypatch.setattr(cli, "open_builtin_access_control", unexpected_business_profile)
     monkeypatch.setattr(cli, "open_builtin_runtime", unexpected_business_profile)
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", "oceanbase")

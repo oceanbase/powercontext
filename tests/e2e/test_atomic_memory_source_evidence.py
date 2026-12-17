@@ -27,7 +27,7 @@ from sqlalchemy import Select, event, text, update
 from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import SQLAlchemyError
 
-from powercontext.artifacts import ArtifactLineage
+from powercontext.artifacts import ArtifactLineage, ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryCandidate,
@@ -46,6 +46,7 @@ from powercontext.builtin.runtime.atomic_memory_rebuild import (
     rebuild_atomic_memory_current,
     rebuild_atomic_memory_projection,
     verify_atomic_memory_current,
+    verify_atomic_memory_evidence,
 )
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.scope import ScopeDraft
@@ -151,6 +152,55 @@ def test_batched_revisions_keep_their_own_evidence_after_reopen(migration_backen
                 evidence = await memory.evidence(f"memory-{index:04}", revision=1)
                 assert tuple(item.source_ref for item in evidence.sources) == (shared, refs[index])
                 assert all(item.declaration == MemoryEvidenceDeclaration() for item in evidence.sources)
+
+    asyncio.run(scenario())
+
+
+def test_evidence_verification_batches_repeated_identities_across_scopes(migration_backend) -> None:
+    config = BuiltinConfig(database=migration_backend.config)
+    count = 64
+    refs = tuple(SourceRef(source_type="content", source_id=key) for key in ("first", "second"))
+
+    async def scenario() -> None:
+        async with open_builtin_contexts(config) as contexts:
+            for number in range(count):
+                scope = f"scope-{number:02d}"
+                await contexts.get(scope)
+                await contexts.records.capture_sources(
+                    scope,
+                    tuple(
+                        ContentCapture(source_id=ref.source_id, content=f"{scope} {ref.source_id}", metadata={})
+                        for ref in refs
+                    ),
+                )
+                await _commit(contexts, scope, "same-id", f"Fact {number}", sources=refs if number % 2 else refs[::-1])
+
+            async with contexts.database.transaction() as connection:
+                reads = 0
+
+                def count_reads(*_args):
+                    nonlocal reads
+                    reads += 1
+
+                event.listen(connection.sync_connection, "before_cursor_execute", count_reads)
+                report = await verify_atomic_memory_evidence(connection, contexts.atomic_memory.index, batch_size=25)
+                event.remove(connection.sync_connection, "before_cursor_execute", count_reads)
+                assert report.ready and report.counts["historical_revisions"] == count, report.errors
+                # Include metadata, lineage, material, history and projections in the round-trip budget.
+                assert reads < count * 2
+
+                ref = ArtifactRef(family="atomic-memory", artifact_id="same-id", revision=1)
+                missing = ref.model_copy(update={"revision": 2})
+                first, absent, duplicate = await contexts.atomic_memory.index.read_evidence_projections(
+                    connection, "scope-00", (ref, missing, ref)
+                )
+                assert first is not None and first.scope_id == "scope-00"
+                assert tuple(item.source_ref for item in first.sources) == refs[::-1]
+                assert absent is None and duplicate == first
+
+                await connection.exec_driver_sql("DELETE FROM pc_atomic_memory_evidence WHERE scope_id = 'scope-25'")
+                report = await verify_atomic_memory_evidence(connection, contexts.atomic_memory.index, batch_size=25)
+                assert not report.ready and report.counts["evidence_projection_differences"] == 1
 
     asyncio.run(scenario())
 

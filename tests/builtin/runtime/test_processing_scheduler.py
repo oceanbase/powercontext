@@ -25,8 +25,10 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from sqlalchemy import insert
 
 from powercontext.builtin import processing_diagnostics
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
@@ -35,7 +37,7 @@ from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingBindingStateRepository,
     ArtifactProcessingLeaseRepository,
 )
-from powercontext.builtin.persistence.tables import SHARED_TABLES
+from powercontext.builtin.persistence.tables import SHARED_TABLES, SOURCE_JOURNAL_HEADS_TABLE
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -51,6 +53,8 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider
+from powercontext.builtin.sources import SourceCursor
 from powercontext.server.tracing import ServerTracing
 
 
@@ -825,6 +829,74 @@ def test_discovery_streak_does_not_cross_leadership_terms(tmp_path, monkeypatch,
     asyncio.run(scenario())
 
 
+def test_source_reconciliation_repairs_lag_without_reopening_handled_requests(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "source-reconcile") as profile:
+            database = profile.database
+            binding = "memory-binding"
+            provider = SourceProcessingPendingProvider(database, binding, "memory")
+            repository = ArtifactProcessingIntentRepository()
+            async with database.transaction() as connection:
+                term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
+                await connection.execute(
+                    insert(SOURCE_JOURNAL_HEADS_TABLE),
+                    [{"scope_id": scope, "position": 3} for scope in ("a", "b", "c", "d")],
+                )
+                for scope, name, position in (("a", binding, 3), ("b", binding, 2), ("b", "other", 3)):
+                    await SourceCursorRepository().save(
+                        connection, scope, name, SourceCursor(sequence=position), expected_generation=None
+                    )
+                for scope in ("c", "d"):
+                    await repository.mark_dirty(connection, scope, binding)
+                    await repository.request(connection, scope, binding)
+                await repository.acknowledge(connection, "d", binding, 1, clean_generation=1)
+            fence = term.fence("single-process")
+            for _ in range(2):
+                after = await provider.reconcile(None, 3, fence=fence)
+                assert after == "c"
+                assert await provider.reconcile(after, 3, fence=fence) is None
+                assert await _intent(database, binding, "a") is None
+                for scope, dirty, clean, requested, handled in (
+                    ("b", 1, 0, 0, 0),
+                    ("c", 1, 0, 1, 0),
+                    ("d", 2, 1, 1, 1),
+                ):
+                    row = await _intent(database, binding, scope)
+                    assert (row.dirty_generation, row.clean_generation) == (dirty, clean)
+                    assert (row.requested_generation, row.handled_generation) == (requested, handled)
+
+    asyncio.run(scenario())
+
+
+def test_disabled_schedule_clears_inherited_scan_and_keeps_explicit_requests(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "scan-disabled") as profile:
+            database = profile.database
+            binding = "memory-binding"
+            await _request(database, binding, "dirty-only", requested=False)
+            async with (
+                ArtifactProcessingSupervisor(database=database, bindings=(), lease_mode="oceanbase"),
+                database.transaction() as connection,
+            ):
+                inherited = await ArtifactProcessingBindingStateRepository().start_scan(connection, binding)
+            launcher = _Launcher(database)
+            async with ArtifactProcessingSupervisor(
+                database=database,
+                bindings=(ArtifactProcessingBinding(binding, "memory", launcher),),
+                lease_mode="oceanbase",
+            ) as supervisor:
+                cleared = await _wait_scan_finished(database, binding)
+                assert cleared.scan_generation == inherited.scan_generation
+                assert cleared.last_schedule_checkpoint_at == inherited.last_schedule_checkpoint_at
+                await _request(database, binding, "explicit")
+                supervisor.wake(binding)
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert [item.scope_id for item in launcher.assignments] == ["explicit"]
+                assert (await _intent(database, binding, "dirty-only")).requested_generation == 0
+
+    asyncio.run(scenario())
+
+
 def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(tmp_path, monkeypatch):
     monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
 
@@ -1185,7 +1257,9 @@ def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog
             checked = []
             checks_before_work = []
 
-            async def unavailable(_connection, scope, _binding):
+            async def unavailable(connection, scope, binding):
+                # A probe may update durable metadata before it times out.
+                await ArtifactProcessingIntentRepository().request(connection, scope, binding)
                 checked.append(scope)
                 await asyncio.Event().wait()
 
@@ -1207,6 +1281,9 @@ def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog
                 # visiting every slow Scope, allowing the peer Family to work.
                 assert len(checks_before_work) == 1 and len(checks_before_work[0]) < 3
                 assert not topic.assignments
+                for scope in checks_before_work[0]:
+                    intent = await _intent(profile.database, "topic-binding", scope)
+                    assert (intent.requested_generation, intent.handled_generation) == (1, 0)
                 assert (await _intent(profile.database, "memory-binding", "healthy")).handled_generation == 1
                 assert supervisor.status is processing.ArtifactProcessingSupervisorStatus.LEADER
 

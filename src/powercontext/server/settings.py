@@ -122,6 +122,7 @@ class HttpConfig(BaseModel):
     uds_external_scheme: Literal["http", "https"] | None = None
     max_request_body_bytes: int = Field(default=16 * 1024 * 1024, gt=0)
     max_concurrent_requests: int = Field(default=64, gt=0)
+    reserved_health_requests: int = Field(default=0, ge=0)
 
     @field_validator("uds", mode="before")
     @classmethod
@@ -133,9 +134,11 @@ class HttpConfig(BaseModel):
         return validate_socket_path(value)
 
     @model_validator(mode="after")
-    def require_uds_for_external_scheme(self) -> HttpConfig:
+    def validate_http_settings(self) -> HttpConfig:
         if self.uds_external_scheme is not None and self.uds is None:
             raise ValueError("HTTP_UDS_EXTERNAL_SCHEME requires HTTP_UDS")  # noqa: TRY003
+        if self.reserved_health_requests >= self.max_concurrent_requests:
+            raise ValueError("reserved_health_requests must be less than max_concurrent_requests")  # noqa: TRY003
         return self
 
 

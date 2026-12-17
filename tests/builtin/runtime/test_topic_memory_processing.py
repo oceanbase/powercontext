@@ -939,6 +939,56 @@ def test_model_work_outside_transaction_cannot_cross_cursor_or_fence_conflict(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("boundary", ["lock", "write", "connection"])
+def test_prepared_publication_retries_only_a_lock_conflict_before_writes(boundary: str) -> None:
+    class ContendedLeases(ArtifactProcessingLeaseRepository):
+        interrupted = False
+
+        async def lock_source_window(self, connection, fence, scope_id, /):
+            if not self.interrupted and boundary != "write":
+                self.interrupted = True
+                code = 1205 if boundary == "lock" else 2013
+                raise OperationalError(None, None, Exception(code, "interrupted"))
+            await super().lock_source_window(connection, fence, scope_id)
+
+    async def scenario() -> None:
+        manager, profile, sources, topics = await _repositories()
+        try:
+            leases = ContendedLeases()
+            async with profile.database.transaction() as connection:
+                source = await sources.add(
+                    connection,
+                    "scope-a",
+                    NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body="publish once"),
+                )
+                term = await leases.try_acquire(connection, "holder", 60)
+                assert term is not None
+            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases)
+            commits = []
+
+            async def hook(_connection):
+                commits.append("entered")
+                if boundary == "write":
+                    raise OperationalError(None, None, Exception(1205, "interrupted"))
+
+            publish = publisher.publish(
+                _assignment(term.fence("oceanbase")), {"evidence-0001": source}, (), commit_hook=hook
+            )
+            if boundary == "lock":
+                await publish
+            else:
+                with pytest.raises(OperationalError):
+                    await publish
+            async with profile.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+            assert (None if cursor is None else cursor.cursor.sequence) == (1 if boundary == "lock" else None)
+            assert commits == ([] if boundary == "connection" else ["entered"])
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 def test_tail_fence_recheck_rolls_back_topic_and_cursor() -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
@@ -3165,6 +3215,70 @@ def _run_topic_worker_without_server_imports(spec, assignment):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(builtins, "__import__", reject_server_import)
         return run_topic_memory_worker(spec, assignment)
+
+
+@pytest.mark.parametrize(("family", "vectors"), [("topic-memory", False), ("topic-memory", True), ("memory", True)])
+def test_worker_can_acknowledge_empty_work_when_the_model_cannot_open(tmp_path, monkeypatch, family, vectors) -> None:
+    from powercontext.builtin.runtime import composition
+    from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS, FamilyWorkerSpec, run_family_worker
+
+    class Embedding:
+        profile = EmbeddingProfile(profile_id="current", model="openai:test", dimension=2)
+
+        async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+            raise AssertionError
+
+    async def unavailable(*_args, **_kwargs):
+        raise ConnectionError
+
+    monkeypatch.setattr(composition, "_embedding_models" if vectors else "_open_pydantic_ai_model", unavailable)
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'empty.db'}"),
+        inference=InferenceConfig(
+            generation_model="test",
+            embedding_model=Embedding.profile.model if vectors else None,
+            embedding_profile_id=Embedding.profile.profile_id if vectors else None,
+            embedding_dimension=Embedding.profile.dimension if vectors else None,
+        ),
+    )
+    if family == "topic-memory":
+        binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+        run = partial(run_topic_memory_worker, TopicMemoryWorkerSpec(config=config))
+    else:
+        binding = FAMILY_BINDINGS[family]
+        run = partial(run_family_worker, FamilyWorkerSpec(config=config))
+
+    async def scenario() -> None:
+        async with open_builtin_contexts(config, embedding_model=Embedding() if vectors else None) as contexts:
+            scope = await contexts.get("empty")
+            intents = ArtifactProcessingIntentRepository()
+
+            async def request():
+                async with contexts.database.transaction() as connection:
+                    term = await contexts.repositories.processing_leases.start_single_process_term(connection, "holder")
+                    intent = await intents.request(connection, "empty", binding)
+                return ScopeAssignment(
+                    binding,
+                    "empty",
+                    family,
+                    intent.requested_generation,
+                    term.fence("single-process"),
+                    "worker",
+                )
+
+            empty = await request()
+            assert (await asyncio.to_thread(run, empty)).noop
+            await scope.sources.capture(ContentCapture(source_id="new", content="Keep this source pending."))
+            assert (await asyncio.to_thread(run, empty)).noop
+            with pytest.raises(ConnectionError):
+                await asyncio.to_thread(run, await request())
+            assert await _budget_row(contexts) is None
+            async with contexts.database.transaction() as connection:
+                intent = await intents.load(connection, "empty", binding)
+                assert intent is not None and intent.handled_generation == 1 and intent.requested_generation == 2
+                assert await SourceCursorRepository().load(connection, "empty", binding) is None
+
+    asyncio.run(scenario())
 
 
 def test_topic_worker_without_server_dependencies_acknowledges_and_replays_in_spawn_child(tmp_path) -> None:

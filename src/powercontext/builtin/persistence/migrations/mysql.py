@@ -504,8 +504,9 @@ class MySQLMigrationRunner:
             evidence.release_checksums[target] = self.checksums[target]
             journal.write(evidence)
             current = target
-        self.schema.verify(mysql_inventory(connection), self.bundle.head)
-        self.schema.validate_data(connection, self.bundle.head)
+        inventory = mysql_inventory(connection)
+        self.schema.verify(inventory, self.bundle.head)
+        self.schema.validate_data(connection, self.bundle.head, inventory=inventory)
         self.bundle.domains.validate(
             connection, self.bundle.head, backend=identity.product, configuration=self.configuration
         )
@@ -562,7 +563,8 @@ class MySQLMigrationRunner:
             if revision != target:
                 raise MigrationError("invalid_bundle", "Alembic selected an unexpected migration revision.")
             guard()
-            recovery = self.schema.recovery(mysql_inventory(connection), source)
+            inventory = mysql_inventory(connection)
+            recovery = self.schema.recovery(inventory, source)
             if recovery.revision != revision:
                 raise MigrationError("recovery_required", "The stored intent does not match the schema transition.")
             for statement in recovery.pending_statements:
@@ -570,8 +572,9 @@ class MySQLMigrationRunner:
                 self.schema.execute(connection, statement, self.configuration, revision=revision)
                 # DDL may already have committed; rollback cannot undo it.
                 guard()
-                self.schema.recovery(mysql_inventory(connection), source)
-            self.schema.verify(mysql_inventory(connection), revision)
+                inventory = mysql_inventory(connection)
+                self.schema.recovery(inventory, source)
+            self.schema.verify(inventory, revision)
             self.bundle.domains.apply(
                 connection,
                 revision,
@@ -701,7 +704,7 @@ class MySQLMigrationRunner:
             raise MigrationError("recovery_required", "The original external maintenance evidence is missing.")
         self._validate_position(evidence, current)
         if connection is not None and current is not None and not compatibility_steps:
-            self.schema.validate_data(connection, current)
+            self.schema.validate_data(connection, current, inventory=inventory)
             if evidence is None or evidence.pending_revision is None:
                 self.bundle.domains.validate(
                     connection, current, backend=identity.product, configuration=self.configuration
@@ -836,7 +839,7 @@ class MySQLMigrationRunner:
                 raise MigrationError(
                     "unknown_baseline", "Schema is not a registered baseline; no changes were made."
                 ) from error
-            if current is not None and current not in set(self.bundle.baselines.values()):
+            if current is not None and current not in self.bundle.baseline_revisions:
                 raise MigrationError(
                     "unknown_baseline", "This unversioned layout is not a registered adoption baseline."
                 )

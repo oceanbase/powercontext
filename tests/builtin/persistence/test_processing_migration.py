@@ -231,6 +231,21 @@ def test_mode_switch_invalidates_old_permanent_lease_without_reimporting_work() 
     asyncio.run(scenario())
 
 
+def test_readiness_detects_an_index_removed_on_the_same_connection() -> None:
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await bootstrap_processing_schema(connection, MANIFEST)
+            await assert_processing_schema_ready(connection, MANIFEST)
+            await connection.exec_driver_sql("DROP INDEX ix_pc_processing_intent_requested")
+            with pytest.raises(ProcessingSchemaNotReadyError, match="not indexed"):
+                await assert_processing_schema_ready(connection, MANIFEST)
+
+    asyncio.run(scenario())
+
+
 def test_partial_schema_column_addition_is_resumed_before_data_backfill() -> None:
     async def scenario() -> None:
         async with SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile:

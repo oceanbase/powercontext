@@ -300,6 +300,8 @@ def test_cli_checks_started_when_uvicorn_returns_normally(short_tmp_path, monkey
     def returned_startup(server, sockets=None):
         server.started = started
 
+    # CliRunner shares the test process. Keep its logging configuration intact.
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
     monkeypatch.setattr(uvicorn.Server, "run", returned_startup)
     path = short_tmp_path / "startup.sock"
     result = CliRunner().invoke(create_cli([app]), ["server", "run", "--no-env-file", "--uds", str(path)])

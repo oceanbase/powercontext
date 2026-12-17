@@ -105,11 +105,17 @@ Older libraries are rejected before database initialization or accepting writes.
 
 Server settings use the `POWERCONTEXT_SERVER_` prefix.
 
-Each Server process admits at most 64 concurrent external HTTP requests, including REST, MCP, Dashboard, and health
+By default each Server process admits up to 64 concurrent external HTTP requests, including REST, MCP, Dashboard, and health
 requests. A request occupies a slot while its body is read and until its response finishes, including streaming
 responses. Saturation returns `503` with error code `server_overloaded` and `Retry-After: 1` immediately, without
 queueing or reading the rejected request body. Exceptions and cancellation release the slot. Trusted in-process
 MCP-to-HTTP projections reuse the external request's admission.
+
+To keep health probes available when other requests fill their quota, set
+`POWERCONTEXT_SERVER_HTTP_RESERVED_HEALTH_REQUESTS` to a nonnegative integer below the total limit. With a limit
+of 64 and a reserve of 2, up to 62 other requests can run at once. Only `GET /health/live` and
+`GET /health/ready` can use the remaining slots. The probes still run the usual health checks and also receive
+`503 server_overloaded` when all 64 slots are occupied. The default reserve of 0 shares all slots.
 
 Before downstream parsing, the Server checks the actual body against a 16 MiB limit, including chunked uploads.
 An oversized declared `Content-Length` is rejected early; an absent or smaller declared length cannot bypass the
@@ -150,6 +156,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_PLUGIN_TOTAL_HOST_PROCESSES` | unset | The most host processes of all plugins in each Server process; at the limit, no process is added for load and requests queue on existing ones. Each plugin's first, always-running process is exempt |
 | `POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS` | `200000` | Effective maximum characters accepted in one Content Source write, including capture, batch, Working Note and content Source creation; `1` to `1000000`. Lowering it keeps existing Sources readable and only rejects new captures over the new limit. Built-in integrations and the Gateway still size captures for 200,000 characters and do not read this endpoint yet, so lowering the limit can reject their writes between the new value and 200,000. `GET /v1/source-limits` reports the effective value as `source_content_max_chars` |
 | `POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS` | `64` | Per-process external HTTP requests in flight, including full streaming responses |
+| `POWERCONTEXT_SERVER_HTTP_RESERVED_HEALTH_REQUESTS` | `0` | Slots reserved for health probes within the per-process HTTP limit |
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server startup directory | Resolution root for local project Agent Skill folders |
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | Enable Streamable HTTP MCP |
 | `POWERCONTEXT_SERVER_MCP_PATH` | `/mcp` | MCP path |
@@ -455,6 +462,15 @@ current health verdict. `--json` returns the Server payload unchanged.
   Generic failures retain the observing boundary (`flush` or `worker`) without assuming a model failure.
   Worker authorization failures and Worker results without a durable acknowledgement also report `worker`;
   `code` names the category, such as `access_denied` or `missing_durable_acknowledgement`.
+
+When no new sources need processing, built-in Topic Memory and Memory workers can acknowledge a request without
+opening generation or embedding clients. To confirm provider usage, check the model calls for a nonempty invocation.
+
+At startup the Supervisor reads source cursors and processing counters in bounded pages. It restores missing dirty
+signals for lagging cursors without reopening handled requests. On OceanBase, read-only request discovery and
+acknowledgement checks can observe the committed lease while a publisher holds it. Scheduling changes and worker
+publications still lock and validate the lease in the write transaction. Disabling automatic scheduling preserves
+explicit requests.
 
 Success and failure records are independent: Scope B succeeding does not clear Scope A's failure or prove its recovery.
 A historical failure also does not mean an incident is still unresolved. Observations reset on Runtime restart and do

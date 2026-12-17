@@ -140,6 +140,47 @@ def test_spawned_worker_completes_with_unregistered_intent(tmp_path, family, dre
         deployment_runner(settings).verify()
 
 
+def test_verification_checks_retained_intents_without_a_round_trip_per_scope(tmp_path):
+    path = tmp_path / "intents.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"),
+        inference=InferenceConfig(generation_model="test"),
+    )
+    prepare_server_database(settings)
+    count = 800
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("REPLACE INTO pc_artifact_processing_sequences VALUES (1, ?)", (count,))
+        connection.executemany(
+            "INSERT INTO pc_artifact_processing_intents "
+            "(binding_name,scope_id,pending_sequence,requested_generation,handled_generation) VALUES (?,?,?,1,1)",
+            [(FAMILY_BINDINGS["memory"], f"scope-{count - i:04}", i + 1) for i in range(count)],
+        )
+
+    reads = 0
+
+    def count_reads(_connection, _cursor, sql, *_args):
+        nonlocal reads
+        if "pc_artifact_processing_intents" in sql.lower():
+            reads += 1
+
+    runner = deployment_runner(settings)
+    event.listen(Engine, "before_cursor_execute", count_reads)
+    try:
+        assert runner.verify().state == "ready"
+    finally:
+        event.remove(Engine, "before_cursor_execute", count_reads)
+    assert reads < count // 10
+
+    # A completed intent still has to be decoded, even at the end of the
+    # scan and after a prior verification on the same runner.
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            "UPDATE pc_artifact_processing_intents SET consecutive_dream_attempts='invalid' WHERE scope_id='scope-0800'"
+        )
+    with pytest.raises(MigrationError, match="domain_validation_failed"):
+        runner.verify()
+
+
 @pytest.mark.parametrize(
     ("sql", "error", "match"),
     [

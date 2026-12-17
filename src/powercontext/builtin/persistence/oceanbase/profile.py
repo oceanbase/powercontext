@@ -274,7 +274,7 @@ async def _initialized_profile(
     try:
         async with profile.database.transaction() as connection:
             await _require_mysql_tenant(connection)
-        await assert_dream_schema_ready(
+        binary_columns = await assert_dream_schema_ready(
             profile.database.engine, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
         )
         if profile.tables:
@@ -282,7 +282,7 @@ async def _initialized_profile(
                 profile.database.engine, initialize=any(table.name == BUDGET for table in profile.tables)
             )
         async with profile.database.transaction() as connection:
-            await _require_compatible_identity_collations(connection, profile.tables)
+            await _require_compatible_identity_collations(connection, profile.tables, binary_columns)
             await create_tables(connection, profile.tables)
         yield profile
     finally:
@@ -308,6 +308,7 @@ async def _require_mysql_tenant(connection: AsyncConnection) -> None:
 async def _require_compatible_identity_collations(
     connection: AsyncConnection,
     tables: tuple[Table, ...],
+    binary_columns: frozenset[tuple[str, str]],
 ) -> None:
     """Reject legacy PowerContext VARCHAR columns with non-binary identity semantics."""
 
@@ -317,7 +318,9 @@ async def _require_compatible_identity_collations(
         for column in table.columns
         if getattr(column.type.dialect_impl(connection.dialect), "collation", None) == MYSQL_IDENTITY_COLLATION
     }
-    if not identity_columns:
+    # A managed startup has already reflected every table. Unmanaged
+    # databases and any uncovered extension columns still need the catalog.
+    if identity_columns <= binary_columns:
         return
 
     result = await connection.exec_driver_sql(_SCHEMA_COLUMNS_QUERY)

@@ -120,6 +120,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.builtin.runtime.processing_execution import prepared_window_transaction
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -139,6 +140,7 @@ from powercontext.sources import TEXT_EVIDENCE_PROJECTION_KEY, SourceObservation
 
 if TYPE_CHECKING:
     from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryStageBudget
+    from powercontext.builtin.runtime.composition import _WorkerEmbeddingModel
     from powercontext.builtin.runtime.protocols import RuntimeTracing
     from powercontext.builtin.runtime.relational import RelationalContexts
 
@@ -394,9 +396,10 @@ class TopicMemoryAtomicPublisher:
             raise TopicMemoryGenerationError("duplicate_operation")
         async with (
             classify_processing_storage_failure("topic-memory-publish-storage"),
-            self._database.transaction() as connection,
+            prepared_window_transaction(
+                self._database, self._leases, assignment.fence, assignment.scope_id
+            ) as connection,
         ):
-            await self._leases.lock_source_window(connection, assignment.fence, assignment.scope_id)
             cursor = await self._cursors.load(
                 connection,
                 assignment.scope_id,
@@ -1905,20 +1908,20 @@ _TOPIC_STAGES = ("probe", "global", "planner", "evolve", "temporary", "reduce", 
 @asynccontextmanager
 async def _open_topic_memory_contexts(
     config: BuiltinConfig,
-) -> AsyncIterator[tuple[RelationalContexts, EmbeddingModel | None]]:
+) -> AsyncIterator[tuple[RelationalContexts, _WorkerEmbeddingModel | None]]:
     from powercontext.builtin.artifacts.prompt import PromptRegistry
     from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-    from powercontext.builtin.inference.usage import UsageReportingEmbeddingModel
-    from powercontext.builtin.runtime.composition import _embedding_models, open_builtin_contexts
+    from powercontext.builtin.runtime.composition import _WorkerEmbeddingModel, open_builtin_contexts
 
     observation = worker_observability.get()
     instrumentation = None if observation is None else observation.instrumentation
     tracing = None if observation is None else observation.tracing
     async with AsyncExitStack() as resources:
-        raw_embedding, _ = await _embedding_models(
-            config.inference, resources, instrumentation, disable_provider_retries=True
-        )
-        embedding = None if raw_embedding is None else UsageReportingEmbeddingModel(raw_embedding)
+        embedding = None
+        if config.inference.embedding_model is not None:
+            embedding = _WorkerEmbeddingModel(
+                config.inference, resources, instrumentation, disable_provider_retries=True
+            )
         async with open_builtin_contexts(
             config,
             embedding_model=embedding,
@@ -1950,24 +1953,131 @@ async def _topic_memory_processor(
     spec: TopicMemoryWorkerSpec,
     scope_id: str,
     contexts: RelationalContexts,
-    embedding: EmbeddingModel | None,
+    embedding: _WorkerEmbeddingModel | None,
     budget: TopicMemoryStageBudget,
 ):
     """Bind Source processing to the contexts shared with Dream admission."""
 
+    from powercontext.builtin.artifacts.topic_memory.generation import narrow_stage_budget
+    from powercontext.builtin.runtime.composition import BuiltinConfigurationError, _validate_generation_endpoint
+    from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor
+
+    config = spec.config
+    inference = config.inference
+    if inference.generation_model is None:
+        raise BuiltinConfigurationError("topic-memory-generation")
+    _validate_generation_endpoint(
+        inference.generation_model,
+        inference.generation_base_url,
+        inference.generation_headers,
+        inference.protection,
+        disable_provider_retries=True,
+    )
+    stage_budgets = {}
+    for name in _TOPIC_STAGES:
+        try:
+            stage_budgets[name] = narrow_stage_budget(budget, inference.generation_budget(f"topic_memory.{name}"))
+        except TopicMemoryGenerationError as error:
+            raise BuiltinConfigurationError(f"topic-memory-{name}-budget") from error
+    async with AsyncExitStack() as resources:
+        prompt_keys = tuple(f"topic_memory.{stage_name}" for stage_name in _TOPIC_STAGES)
+        await resources.enter_async_context(contexts.prompts.snapshot(scope_id, prompt_keys))
+        for key in prompt_keys:
+            await resources.enter_async_context(contexts.prompts.bind(scope_id, key))
+
+        probe = current_prompt("topic_memory.probe")
+        probe_fixed_prompt = topic_memory_stage_fixed_prompt(
+            TOPIC_MEMORY_PROBE_INSTRUCTIONS if probe is None else probe.compiled_instructions,
+            TopicMemoryProbeInput,
+            TopicMemoryProbeOutput,
+        )
+        security = None
+        if spec.worker_security is not None:
+            # Runtime-only SDK workers do not require the optional Server adapter.
+            from powercontext.builtin.authz.worker import open_worker_security
+
+            security = await resources.enter_async_context(
+                open_worker_security(spec.worker_security, contexts.database)
+            )
+        if security is not None:
+            await security.authorize_scope(scope_id)
+        commit_authorizer = None if security is None else security.topic_commit
+        publisher = TopicMemoryAtomicPublisher(
+            contexts.database,
+            contexts.repositories.sources,
+            contexts.repositories.topic_memories,
+            cursors=contexts.repositories.cursors,
+            leases=contexts.repositories.processing_leases,
+            commit_authorizer=commit_authorizer,
+        )
+
+        async def load_processor() -> TopicMemoryProcessor:
+            if embedding is not None:
+                await embedding.open()
+            stages, prompt_refs = await resources.enter_async_context(
+                _topic_memory_stages(inference, contexts, budget, stage_budgets, probe_fixed_prompt)
+            )
+            observation = worker_observability.get()
+            return TopicMemoryProcessor(
+                database=contexts.database,
+                sources=contexts.repositories.sources,
+                topics=contexts.repositories.topic_memories,
+                stages=stages,
+                publisher=publisher,
+                embedding_model=embedding,
+                # The runtime-owned recorder writes this window's usage, so the
+                # worker's own deadline never covers a statistics transaction.
+                usage_reporter=contexts.model_usage_reporter(scope_id),
+                history_max_candidates=config.runtime.topic_memory_history_max_candidates,
+                history_rrf_threshold=config.runtime.topic_memory_history_rrf_threshold,
+                history_min_candidates=config.runtime.topic_memory_history_min_candidates,
+                prompt_refs=prompt_refs,
+                tracing=None if observation is None else observation.tracing,
+            )
+
+        try:
+            yield TopicMemoryScopeProcessor(
+                contexts.database,
+                load_processor,
+                TopicMemoryWindowSelector(
+                    contexts.database,
+                    contexts.repositories.sources,
+                    contexts.token_estimator,
+                    context_window_tokens=inference.generation_model_context_window_tokens,
+                    input_tokens_limit=stage_budgets["probe"].input_tokens_limit,
+                    # Size windows against the Scope's selected probe Prompt, not the built-in one.
+                    probe_fixed_prompt=probe_fixed_prompt,
+                ),
+                cursors=contexts.repositories.cursors,
+                leases=contexts.repositories.processing_leases,
+                commit_authorizer=commit_authorizer,
+                source_window_limit=config.runtime.topic_memory_source_window_limit,
+            )
+        finally:
+            # A completed window leaves its own usage readable, matching the
+            # family worker's completion boundary.
+            await contexts.flush_model_usage()
+
+
+@asynccontextmanager
+async def _topic_memory_stages(
+    inference: InferenceConfig,
+    contexts: RelationalContexts,
+    budget: TopicMemoryStageBudget,
+    stage_budgets: Mapping[str, TopicMemoryStageBudget],
+    probe_fixed_prompt: str,
+) -> AsyncIterator[tuple[TopicMemoryStageSet, dict[str, ArtifactRef]]]:
+    """Open the provider once for all windows of this invocation."""
     from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.artifacts.topic_memory.generation import (
         TOPIC_MEMORY_EVOLVE_INSTRUCTIONS,
         TOPIC_MEMORY_GLOBAL_INSTRUCTIONS,
         TOPIC_MEMORY_PLANNER_INSTRUCTIONS,
-        TOPIC_MEMORY_PROBE_INSTRUCTIONS,
         TOPIC_MEMORY_RECONCILE_INSTRUCTIONS,
         TOPIC_MEMORY_REDUCTION_INSTRUCTIONS,
         TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS,
         BudgetedTopicMemoryGenerator,
-        narrow_stage_budget,
-        topic_memory_stage_fixed_prompt,
     )
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
     from powercontext.builtin.inference.usage import UsageReportingStructuredGenerator
@@ -1978,9 +2088,6 @@ async def _topic_memory_processor(
 
     observation = worker_observability.get()
     instrumentation = None if observation is None else observation.instrumentation
-    tracing = None if observation is None else observation.tracing
-    config = spec.config
-    inference = config.inference
     if inference.generation_model is None:
         raise BuiltinConfigurationError("topic-memory-generation")
     settings = cast(ModelSettings, dict(inference.generation_model_settings))
@@ -1996,13 +2103,7 @@ async def _topic_memory_processor(
             stream_idle_timeout_seconds=inference.generation_stream_idle_timeout_seconds,
             protection=inference.protection,
         )
-        prompt_keys = tuple(f"topic_memory.{stage_name}" for stage_name in _TOPIC_STAGES)
-        await resources.enter_async_context(contexts.prompts.snapshot(scope_id, prompt_keys))
-        for key in prompt_keys:
-            await resources.enter_async_context(contexts.prompts.bind(scope_id, key))
-
         fixed_prompts: dict[str, str] = {}
-        stage_input_tokens_limits: dict[str, int] = {}
         prompt_refs: dict[str, ArtifactRef] = {}
 
         def stage(
@@ -2014,11 +2115,7 @@ async def _topic_memory_processor(
         ):
             prompt_key = f"topic_memory.{stage_name}"
             stage_allowance = inference.generation_budget(prompt_key)
-            try:
-                stage_budget = narrow_stage_budget(budget, stage_allowance)
-            except TopicMemoryGenerationError as error:
-                raise BuiltinConfigurationError(f"topic-memory-{stage_name}-budget") from error
-            stage_input_tokens_limits[stage_name] = stage_budget.input_tokens_limit
+            stage_budget = stage_budgets[stage_name]
             operation_limits = inference.generation_limits(prompt_key)
             stage_limits = InferenceLimits(
                 timeout_seconds=operation_limits.timeout_seconds,
@@ -2031,7 +2128,11 @@ async def _topic_memory_processor(
             if selection is not None and selection.artifact is not None:
                 prompt_refs[stage_name] = selection.artifact
             selected_instructions = instructions if selection is None else selection.compiled_instructions
-            fixed_prompt = topic_memory_stage_fixed_prompt(selected_instructions, input_type, output_type)
+            fixed_prompt = (
+                probe_fixed_prompt
+                if stage_name == "probe"
+                else topic_memory_stage_fixed_prompt(selected_instructions, input_type, output_type)
+            )
             fixed_prompts[stage_name] = fixed_prompt
             raw = PydanticAIStructuredGenerator(
                 model=model,
@@ -2109,70 +2210,9 @@ async def _topic_memory_processor(
             fixed_prompts=fixed_prompts,
             max_requests=budget.max_requests,
             transcript_reserve=budget.transcript_reserve,
-            stage_input_tokens_limits=stage_input_tokens_limits,
+            stage_input_tokens_limits={key: value.input_tokens_limit for key, value in stage_budgets.items()},
         )
-
-        from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor
-
-        security = None
-        if spec.worker_security is not None:
-            # Runtime-only SDK workers do not require the optional Server adapter.
-            from powercontext.builtin.authz.worker import open_worker_security
-
-            security = await resources.enter_async_context(
-                open_worker_security(spec.worker_security, contexts.database)
-            )
-        if security is not None:
-            await security.authorize_scope(scope_id)
-        commit_authorizer = None if security is None else security.topic_commit
-        publisher = TopicMemoryAtomicPublisher(
-            contexts.database,
-            contexts.repositories.sources,
-            contexts.repositories.topic_memories,
-            cursors=contexts.repositories.cursors,
-            leases=contexts.repositories.processing_leases,
-            commit_authorizer=commit_authorizer,
-        )
-        processor = TopicMemoryProcessor(
-            database=contexts.database,
-            sources=contexts.repositories.sources,
-            topics=contexts.repositories.topic_memories,
-            stages=stages,
-            publisher=publisher,
-            embedding_model=embedding,
-            # The runtime-owned recorder writes this window's usage, so the
-            # worker's own deadline never covers a statistics transaction.
-            usage_reporter=contexts.model_usage_reporter(scope_id),
-            history_max_candidates=config.runtime.topic_memory_history_max_candidates,
-            history_rrf_threshold=config.runtime.topic_memory_history_rrf_threshold,
-            history_min_candidates=config.runtime.topic_memory_history_min_candidates,
-            prompt_refs=prompt_refs,
-            tracing=tracing,
-        )
-        try:
-            yield TopicMemoryScopeProcessor(
-                contexts.database,
-                processor,
-                TopicMemoryWindowSelector(
-                    contexts.database,
-                    contexts.repositories.sources,
-                    contexts.token_estimator,
-                    context_window_tokens=inference.generation_model_context_window_tokens,
-                    input_tokens_limit=narrow_stage_budget(
-                        budget, inference.generation_budget("topic_memory.probe")
-                    ).input_tokens_limit,
-                    # Size windows against the Scope's selected probe Prompt, not the built-in one.
-                    probe_fixed_prompt=fixed_prompts["probe"],
-                ),
-                cursors=contexts.repositories.cursors,
-                leases=contexts.repositories.processing_leases,
-                commit_authorizer=commit_authorizer,
-                source_window_limit=config.runtime.topic_memory_source_window_limit,
-            )
-        finally:
-            # A completed window leaves its own usage readable, matching the
-            # family worker's completion boundary.
-            await contexts.flush_model_usage()
+        yield stages, prompt_refs
 
 
 def _topic_memory_item_count(value: BaseModel) -> int | None:

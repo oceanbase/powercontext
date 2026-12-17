@@ -19,6 +19,7 @@ SQLite supplies the stored data; native backend acceptance has separate tests.
 
 import copy
 import shutil
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -26,17 +27,41 @@ from sqlalchemy import create_engine
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.persistence.migrations import mysql as migration
-from powercontext.builtin.persistence.migrations import mysql_schema
+from powercontext.builtin.persistence.migrations import mysql_schema, vector_profile
 from powercontext.builtin.persistence.migrations.bundle import MigrationBundle
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.mysql_schema import _parse_table
+from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
+from powercontext.builtin.persistence.migrations.sources import MigrationSources
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.migrations.vector_profile import load_sqlite_vector_extension
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
+
+
+@pytest.mark.parametrize("source_release", [None, "1.4.0"])
+def test_native_vector_admission_needs_no_sqlite_database(monkeypatch, source_release):
+    def unavailable(*args, **kwargs):
+        pytest.fail("Native admission opened a SQLite database")
+
+    monkeypatch.setattr(sqlite3.dbapi2, "connect", unavailable)
+    profile = EmbeddingProfile(profile_id="native-only", model="fixture", dimension=7)
+    default = server_bundle(embedding_profile=profile)
+    bridge = server_bundle(embedding_profile=profile, source_release="1.4.0")
+    sources = MigrationSources(default, (bridge,))
+    selected = bridge if source_release else default
+    schema = mysql_schema.MySQLSchema(selected)
+    baseline = schema.required(selected.revisions[0])
+    assert sources.select(evidence=None, revision=None, initialized=False, inventory=baseline) is selected
+    current = schema.required(selected.head)
+    schema.verify(current, selected.head)
+    current["tables"]["pc_atomic_memory_current"]["columns"]["embedding"]["type"] = ["vector", ["8"]]
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        schema.verify(current, selected.head)
+    schema.verify(schema.required(selected.head), selected.head)
 
 
 @pytest.fixture
@@ -113,6 +138,41 @@ def managed(tmp_path, monkeypatch):
         inventory=inventory,
         control=control,
     )
+
+
+def test_worker_rechecks_live_layout_profile_and_revision_on_every_assignment(managed, monkeypatch):
+    engine = create_engine(f"sqlite:///{managed.database}")
+    profile = managed.profile
+    monkeypatch.setattr(vector_profile, "read_embedding_profile", lambda _connection: profile)
+    try:
+        with engine.connect() as storage:
+            connection = SimpleNamespace(
+                engine=SimpleNamespace(url=SimpleNamespace(drivername="mysql+aoceanbase")),
+                dialect=SimpleNamespace(name="mysql"),
+                exec_driver_sql=storage.exec_driver_sql,
+            )
+            check_server_schema(connection, _spawned_worker=True)
+            columns = managed.inventory["tables"]["pc_atomic_memory_current"]["columns"]
+            embedding = columns.pop("embedding")
+            with pytest.raises(MigrationError, match="incompatible_schema"):
+                check_server_schema(connection, _spawned_worker=True)
+            columns["embedding"] = embedding
+            identity = managed.inventory["tables"]["pc_artifact_processing_leases"]["columns"]["holder_id"]
+            collation = identity["collation"]
+            identity["collation"] = "utf8mb4_general_ci"
+            with pytest.raises(MigrationError, match="incompatible_schema"):
+                check_server_schema(connection, _spawned_worker=True)
+            identity["collation"] = collation
+            profile = profile.model_copy(update={"dimension": profile.dimension + 1})
+            with pytest.raises(MigrationError, match="incompatible_schema"):
+                check_server_schema(connection, _spawned_worker=True)
+            profile = managed.profile
+            check_server_schema(connection, _spawned_worker=True)
+            storage.exec_driver_sql("UPDATE pc_schema_revision SET version_num = 'obsolete'")
+            with pytest.raises(MigrationError, match="migration_required"):
+                check_server_schema(connection, _spawned_worker=True)
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("change", ["profile", "resource"])

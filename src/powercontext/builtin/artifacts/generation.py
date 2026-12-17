@@ -16,12 +16,25 @@
 
 from __future__ import annotations
 
+import json
 from enum import StrEnum
+from functools import lru_cache
 
 from pydantic import BaseModel, Field
 
 MAX_GENERATION_EVIDENCE = 32
 MAX_GENERATION_EVIDENCE_CHARS = 64_000
+
+
+@lru_cache(maxsize=64)
+def generation_schemas_json(input_type: type[BaseModel], output_type: type[BaseModel], /) -> str:
+    """Share immutable contract schemas between prompt digests and stage accounting.
+
+    The typed contracts are fixed for the process. Keep instructions, examples
+    and Scope selections out of the cache, including for reusable workers.
+    """
+    schemas = {"input_schema": input_type.model_json_schema(), "output_schema": output_type.model_json_schema()}
+    return json.dumps(schemas, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 class GenerationEvidenceKind(StrEnum):

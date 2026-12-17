@@ -78,6 +78,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME` | 未设置 | 私有 UDS 上可信代理的外部协议（`http` 或 `https`），须与 `POWERCONTEXT_SERVER_HTTP_UDS` 同配 |
 | `POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES` | `16777216` | 解析前允许的外部 HTTP 请求体字节上限（含分块上传），正整数 |
 | `POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS` | `64` | 每进程并发外部 HTTP 请求上限（含流式响应），正整数 |
+| `POWERCONTEXT_SERVER_HTTP_RESERVED_HEALTH_REQUESTS` | `0` | 每进程 HTTP 并发上限内为健康探针预留的名额 |
 | `POWERCONTEXT_SERVER_PLUGINS_DIR` | 未设置 | 插件目录，每个子目录为一个插件；见[编写插件](../develop/plugins.md) |
 | `POWERCONTEXT_SERVER_PLUGINS_RESCAN_SECONDS` | `60` | 插件目录扫描间隔秒数；`0` 表示仅启动时加载 |
 | `POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES` | `33554432` | 插件转发接口（`/v1/plugins/{name}/api/...` 及 Dashboard 插件页）的请求体与响应体上限 |
@@ -226,6 +227,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 ### HTTP 并发、请求体上限与 MCP
 
 - **并发准入**：每进程默认接纳 64 个并发外部 HTTP 请求（含 REST、MCP、Dashboard、健康检查与流式响应），满载立即返回 `503`（`server_overloaded`）与 `Retry-After: 1`，不排队也不读请求体；进程内可信 MCP 转发不重复计数。
+- 为**健康探针**预留名额，可将 `POWERCONTEXT_SERVER_HTTP_RESERVED_HEALTH_REQUESTS` 设为小于总上限的非负整数。总上限为 64、预留 2 个名额时，其他请求最多同时处理 62 个，剩余名额仅供 `GET /health/live` 和 `GET /health/ready` 使用。探针仍执行正常的健康检查，全部 64 个名额占满时也会收到 `503 server_overloaded`。默认预留 0 个名额，所有请求共享全部名额。
 - **请求体上限**：解析前按实际接收字节限流（默认 16 MiB，含分块上传），超限返回 `413`（`request_too_large`）并立即停止读取。默认值可容纳 5 MiB Skill archive 的 base64 编码及 JSON 封装；按内存评估配额（64 × 16 MiB 仅缓冲即占 1 GiB）。Dashboard 登录取配置值与 32 KiB 较小者；远端 Skill 注册仅允许 `POST`、要求 HTTPS 或回环地址（除非开启 `POWERCONTEXT_SERVER_ALLOW_INSECURE_HTTP`），请求体上限取配置值与 8 KiB 较小者；远端 Skill reconciliation、Receipt 与包下载在读请求体前校验 Receiver 凭据。来源速率配额与跨进程总额度由反向代理控制。
 - **无状态 MCP**：MCP 采用 stateless Streamable HTTP，每次工具调用沿用当前请求认证身份，不发放传输 Session ID，也不保留跨请求 SSE 会话；从旧 stateful Server 升级后重新连接客户端即可。
 
@@ -285,6 +287,10 @@ powercontext --server-url http://powercontext.internal.example:8765 \
   - `background.location`：`local`、`external` 或 `none`；本地 Supervisor 的 `role`（`leader`/`standby`）与 `state`（`running`/`degraded`/`stopped`）独立。
   - `observation.since`：本次 Runtime 观察起点；`status` 为 `unverified` 或 `observed`，按 Scope 独立记录 `last_success_at` 与 `last_failure`（重启清空）。
   - `last_failure.stage`：`inference`、`flush`、`worker` 等观测边界；Worker 授权失败与未持久确认的 Worker 结果也报告为 `worker`，具体类别见 `code`（如 `access_denied`、`missing_durable_acknowledgement`）。
+
+没有新来源需要处理时，内置 Topic Memory 和 Memory Worker 可以在不初始化生成或嵌入客户端的情况下确认请求。要确认是否使用了模型服务，请检查有实际输入的任务所产生的模型调用记录。
+
+启动时，Supervisor 分页读取来源游标和处理计数器。游标落后且缺少待处理标记时，Supervisor 会补齐标记，不会重新打开已确认的请求。使用 OceanBase 时，在发布事务持有租约锁期间，只读的请求发现和确认检查可以读取已提交的租约。调度变更和 Worker 发布仍在写事务内锁定并校验租约。关闭自动调度后，显式请求仍然有效。
 
 指定文件 SQLite 并启用定时提取示例：
 

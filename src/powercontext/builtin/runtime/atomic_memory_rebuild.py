@@ -52,6 +52,7 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     AtomicMemoryIndex,
     AtomicMemoryIndexError,
     AtomicMemoryProjectionPublisher,
+    RelationalAtomicMemoryIndex,
     atomic_memory_embedding_input,
     atomic_memory_embedding_input_hash,
     atomic_memory_profile_fingerprint,
@@ -67,6 +68,7 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
     ensure_supported_atomic_memory_schema,
 )
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.evidence_queries import EVIDENCE_PAGE_SIZE, with_evidence_keys
 from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
 from powercontext.builtin.persistence.revision_metadata_schema import ensure_artifact_revision_metadata_schema
 from powercontext.builtin.persistence.sources import SourceRepository
@@ -152,8 +154,7 @@ async def _evidence_history(
 ) -> AsyncIterator[tuple[AtomicMemoryEvidenceAnnotation, ...]]:
     table = ARTIFACTS_TABLE
     evidence = AtomicMemoryEvidenceRepository()
-    if connection.dialect.name == "sqlite":
-        batch_size = min(batch_size, 400)
+    batch_size = min(batch_size, EVIDENCE_PAGE_SIZE)
     after: tuple[str, str, int] | None = None
     while True:
         statement = select(*ARTIFACT_REVISION_COLUMNS).where(table.c.family == AtomicMemory.family)
@@ -168,42 +169,31 @@ async def _evidence_history(
         ).all()
         if not rows:
             break
-        # Rows are ordered by scope, so one page holds contiguous per-scope groups.
-        for scope_id, group in groupby(rows, key=lambda row: str(row.scope_id)):
-            revisions = tuple(group)
-            lineage = ARTIFACT_LINEAGE_SOURCES_TABLE
-            keys = tuple((str(row.artifact_id), int(row.revision)) for row in revisions)
-            source_rows = (
-                (
-                    await connection.execute(
-                        select(lineage)
-                        .where(
-                            lineage.c.scope_id == scope_id,
-                            lineage.c.family == AtomicMemory.family,
-                            tuple_(lineage.c.artifact_id, lineage.c.revision).in_(keys),
-                        )
-                        .order_by(lineage.c.artifact_id, lineage.c.revision, lineage.c.ordinal)
-                    )
-                )
-                .mappings()
-                .all()
+        # Scope is part of every key, even when two revisions share both
+        # the Artifact ID and the exact Source identities.
+        keys = tuple((str(row.scope_id), str(row.artifact_id), int(row.revision)) for row in rows)
+        lineage = ARTIFACT_LINEAGE_SOURCES_TABLE
+        query = with_evidence_keys(
+            select(lineage).where(lineage.c.family == AtomicMemory.family),
+            connection.dialect.name,
+            (lineage.c.scope_id, lineage.c.artifact_id, lineage.c.revision),
+            keys,
+        ).order_by(lineage.c.scope_id, lineage.c.artifact_id, lineage.c.revision, lineage.c.ordinal)
+        by_revision: dict[tuple[str, str, int], list[SourceRef]] = {}
+        for source in await connection.execute(query):
+            key = (str(source.scope_id), str(source.artifact_id), int(source.revision))
+            by_revision.setdefault(key, []).append(
+                SourceRef(source_type=source.source_type, source_id=source.source_id)
             )
-            by_revision: dict[tuple[str, int], list[SourceRef]] = {}
-            for row in source_rows:
-                by_revision.setdefault((str(row["artifact_id"]), int(row["revision"])), []).append(
-                    SourceRef(source_type=row["source_type"], source_id=row["source_id"])
-                )
-            inputs = []
-            for row in revisions:
-                reference = ArtifactRef(
-                    family=AtomicMemory.family, artifact_id=str(row.artifact_id), revision=int(row.revision)
-                )
-                AtomicMemoryContent.model_validate(artifacts.decode_content(row._mapping))
-                # Evidence binds exact Source identities, independently of citation
-                # positions introduced by a later schema revision.
-                inputs.append((reference, by_revision.get((reference.artifact_id, reference.revision), ())))
-                after = scope_id, reference.artifact_id, reference.revision
-            yield await evidence.verify_many(connection, scope_id, inputs, sources=sources)
+        inputs = []
+        for row, key in zip(rows, keys, strict=True):
+            scope, artifact_id, revision = key
+            reference = ArtifactRef(family=AtomicMemory.family, artifact_id=artifact_id, revision=revision)
+            AtomicMemoryContent.model_validate(artifacts.decode_content(row._mapping))
+            # Evidence binds exact Source identities independently of citation positions.
+            inputs.append((scope, reference, by_revision.get(key, ())))
+        after = keys[-1]
+        yield await evidence.verify_page(connection, inputs, sources=sources)
 
 
 def _obsolete_evidence():
@@ -245,6 +235,26 @@ async def rebuild_atomic_memory_evidence(
     await connection.execute(statement)
 
 
+async def _evidence_projection_differences(
+    connection: AsyncConnection, index: AtomicMemoryIndex, batch: tuple[AtomicMemoryEvidenceAnnotation, ...]
+) -> int:
+    if isinstance(index, RelationalAtomicMemoryIndex):
+        projected = await index.read_evidence_page(
+            connection, tuple((item.scope_id, item.artifact_ref) for item in batch)
+        )
+        return sum(expected != actual for expected, actual in zip(batch, projected, strict=True))
+
+    # The index protocol only requires single-Scope reads. History is ordered by Scope.
+    differing = 0
+    for scope_id, items in groupby(batch, key=lambda item: item.scope_id):
+        group = tuple(items)
+        projected = await index.read_evidence_projections(
+            connection, scope_id, tuple(item.artifact_ref for item in group)
+        )
+        differing += sum(expected != actual for expected, actual in zip(group, projected, strict=True))
+    return differing
+
+
 async def _verify_history(
     connection: AsyncConnection,
     index: AtomicMemoryIndex,
@@ -262,10 +272,7 @@ async def _verify_history(
             for source in annotation.sources
         )
         if require_projection:
-            projected = await index.read_evidence_projections(
-                connection, batch[0].scope_id, tuple(item.artifact_ref for item in batch)
-            )
-            differing += sum(expected != actual for expected, actual in zip(batch, projected, strict=True))
+            differing += await _evidence_projection_differences(connection, index, batch)
     counts = {"historical_revisions": revisions, "neutral_sources": neutral_sources}
     if require_projection:
         counts["evidence_projection_differences"] = differing + int(

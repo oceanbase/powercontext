@@ -123,7 +123,7 @@ from powercontext.builtin.processing_diagnostics import (
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, deferred_decision_audit
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
 from powercontext.builtin.runtime.models import MemoryFlushResult
-from powercontext.builtin.runtime.processing_execution import ScopeInvocation
+from powercontext.builtin.runtime.processing_execution import ScopeInvocation, prepared_window_transaction
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
@@ -396,13 +396,19 @@ class AtomicMemorySourceWindowProcessor:
         return prepared, decision, observation
 
     @staticmethod
-    async def _lock_publication(connection, scope_id: str, processing: ScopeInvocation | None) -> None:
+    @asynccontextmanager
+    async def _publication_transaction(database, scope_id: str, processing: ScopeInvocation | None):
         if processing is None:
-            await lock_source_head(connection, scope_id)
+            async with database.transaction() as connection:
+                await lock_source_head(connection, scope_id)
+                yield connection
             return
-        await processing.leases.lock_source_window(connection, processing.assignment.fence, scope_id)
-        # Revalidate the term after waiting for the journal, then lock the intent.
-        await processing.guard(connection)
+        async with prepared_window_transaction(
+            database, processing.leases, processing.assignment.fence, scope_id
+        ) as connection:
+            # Revalidate the term after waiting for the journal, then lock the intent.
+            await processing.guard(connection)
+            yield connection
 
     async def _publish(
         self,
@@ -433,9 +439,8 @@ class AtomicMemorySourceWindowProcessor:
         ):
             async with (
                 classify_processing_storage_failure("atomic-memory-publish-storage"),
-                application.database.transaction() as connection,
+                self._publication_transaction(application.database, scope_id, processing) as connection,
             ):
-                await self._lock_publication(connection, scope_id, processing)
                 actual = await self.cursors.load(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME, for_update=True)
                 actual_generation = None if actual is None else actual.generation
                 expected_generation = None if cursor is None else cursor.generation

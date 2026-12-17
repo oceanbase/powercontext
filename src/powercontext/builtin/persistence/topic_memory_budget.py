@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import delete, insert, select, update
@@ -171,16 +171,30 @@ async def require_topic_memory_work_available(
 
 async def record_topic_memory_work_failure(
     connection: AsyncConnection, scope_id: str, binding_name: str, error_code: str, *, attempt_id: str | None = None
-) -> None:
-    """Settle a failed attempt after Worker exit without changing its allowance."""
+) -> Literal["exhausted"] | int | None:
+    """Signal exhaustion or return the explicit retry generation at the same Cursor."""
     await lock_source_head(connection, scope_id)
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
-    row = await load_topic_memory_work_budget(
-        connection, scope_id, binding_name, 0 if cursor is None else cursor.cursor.sequence, for_update=True
-    )
-    if row is None or (attempt_id is not None and row["attempt_id"] != attempt_id):
-        return
+    after = 0 if cursor is None else cursor.cursor.sequence
+    row = await load_topic_memory_work_budget(connection, scope_id, binding_name, after, for_update=True)
     blocks = TOPIC_MEMORY_WORK_BLOCKS_TABLE
+    if row is None and attempt_id is None:
+        # An explicit retry deletes the exhausted budget. It can commit between
+        # the Worker's final diagnostic and the supervisor observing its exit.
+        return await connection.scalar(
+            select(blocks.c.retry_request_generation)
+            .where(
+                blocks.c.scope_id == scope_id,
+                blocks.c.binding_name == binding_name,
+                blocks.c.source_after == after,
+                blocks.c.retry_request_generation.is_not(None),
+            )
+            .order_by(blocks.c.retry_request_generation.desc())
+            .limit(1)
+            .with_for_update()
+        )
+    if row is None or (attempt_id is not None and row["attempt_id"] != attempt_id):
+        return None
     if await connection.scalar(
         select(blocks.c.block_id).where(
             blocks.c.scope_id == scope_id,
@@ -189,7 +203,7 @@ async def record_topic_memory_work_failure(
             blocks.c.attempt_id == row["attempt_id"],
         )
     ):
-        return
+        return "exhausted"
     table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
     await connection.execute(
         update(table)
@@ -204,6 +218,7 @@ async def record_topic_memory_work_failure(
             last_error_code=row["last_error_code"] or error_code,
         )
     )
+    return "exhausted" if exhausted_reason(row) else None
 
 
 class TopicMemoryWorkBudget:

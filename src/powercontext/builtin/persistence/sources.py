@@ -48,6 +48,7 @@ from powercontext.builtin.persistence.errors import (
     RepositoryNotFoundError,
     StoredPayloadConflictError,
 )
+from powercontext.builtin.persistence.evidence_queries import EVIDENCE_PAGE_SIZE, with_evidence_keys
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.source_definitions import SourceDefinitionManifestRepository
 from powercontext.builtin.persistence.tables import (
@@ -430,14 +431,34 @@ class SourceRepository:
         This does not supply a decoder or provider value for ordinary reads.
         """
 
-        _require_identity("scope_id", scope_id, MAX_SCOPE_ID_LENGTH)
-        identities = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
-        if not identities:
-            return ()
-        by_ref, bindings = await self._historical_rows(connection, scope_id, identities)
+        return (await self.historical_evidence_by_scope(connection, {scope_id: refs}))[scope_id]
+
+    async def historical_evidence_by_scope(
+        self, connection: AsyncConnection, references: Mapping[str, Sequence[SourceRef]], /
+    ) -> dict[str, tuple[SourceEvidence, ...]]:
+        """Share reads across Scopes while resolving material and declarations within each Scope."""
+        identities: dict[str, tuple[tuple[str, str], ...]] = {}
+        for scope, refs in references.items():
+            _require_identity("scope_id", scope, MAX_SCOPE_ID_LENGTH)
+            identities[scope] = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
+        keys = tuple((scope, kind, source_id) for scope, group in identities.items() for kind, source_id in group)
+        if not keys:
+            return dict.fromkeys(references, ())
+        rows, bindings = await self._historical_rows(connection, keys)
         manifests = await SourceDefinitionManifestRepository().evidence_many(
-            connection, ((binding["definition_name"], binding["definition_version"]) for binding in bindings.values())
+            connection,
+            (
+                (binding["definition_name"], binding["definition_version"])
+                for group in bindings.values()
+                for binding in group.values()
+            ),
         )
+        return {
+            scope: self._scope_evidence(scope, refs, rows.get(scope, {}), bindings.get(scope, {}), manifests)
+            for scope, refs in identities.items()
+        }
+
+    def _scope_evidence(self, scope_id, identities, by_ref, bindings, manifests) -> tuple[SourceEvidence, ...]:
         materials: list[SourceEvidence] = []
         fingerprints: dict[tuple[str, str], str | None] = {}
         for ref in identities:
@@ -473,10 +494,10 @@ class SourceRepository:
         return self._bound_evidence(tuple(materials), fingerprints, bindings, manifests)
 
     @staticmethod
-    async def _historical_rows(connection: AsyncConnection, scope_id: str, identities: tuple[tuple[str, str], ...]):
+    async def _historical_rows(connection: AsyncConnection, identities: tuple[tuple[str, str, str], ...]):
         """Join accepted material and its immutable binding in the caller's read transaction."""
-        by_ref: dict[tuple[str, str], Mapping[Any, Any]] = {}
-        bindings: dict[tuple[str, str], Mapping[str, Any]] = {}
+        by_ref: dict[str, dict[tuple[str, str], Mapping[Any, Any]]] = {}
+        bindings: dict[str, dict[tuple[str, str], Mapping[str, Any]]] = {}
         table = SOURCE_EVIDENCE_BINDINGS_TABLE
         joined = SOURCES_TABLE.outerjoin(
             table,
@@ -484,24 +505,19 @@ class SourceRepository:
             & (SOURCES_TABLE.c.source_type == table.c.source_type)
             & (SOURCES_TABLE.c.source_id == table.c.source_id),
         )
-        for offset in range(0, len(identities), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
-            rows = (
-                await connection.execute(
-                    select(SOURCES_TABLE, *(column.label(f"evidence_{column.name}") for column in table.c))
-                    .select_from(joined)
-                    .where(
-                        SOURCES_TABLE.c.scope_id == scope_id,
-                        tuple_(SOURCES_TABLE.c.source_type, SOURCES_TABLE.c.source_id).in_(
-                            identities[offset : offset + _SOURCE_LOOKUP_KEYS_PER_STATEMENT]
-                        ),
-                    )
-                )
-            ).mappings()
-            for row in rows:
+        statement = select(SOURCES_TABLE, *(col.label(f"evidence_{col.name}") for col in table.c)).select_from(joined)
+        columns = (SOURCES_TABLE.c.scope_id, SOURCES_TABLE.c.source_type, SOURCES_TABLE.c.source_id)
+        for offset in range(0, len(identities), EVIDENCE_PAGE_SIZE):
+            keys = identities[offset : offset + EVIDENCE_PAGE_SIZE]
+            query = with_evidence_keys(statement, connection.dialect.name, columns, keys)
+            for row in (await connection.execute(query)).mappings():
+                scope = row["scope_id"]
                 identity = (row["source_type"], row["source_id"])
-                by_ref[identity] = row
+                by_ref.setdefault(scope, {})[identity] = row
                 if row["evidence_source_id"] is not None:
-                    bindings[identity] = {column.name: row[f"evidence_{column.name}"] for column in table.c}
+                    bindings.setdefault(scope, {})[identity] = {
+                        column.name: row[f"evidence_{column.name}"] for column in table.c
+                    }
         return by_ref, bindings
 
     def _historical_material(

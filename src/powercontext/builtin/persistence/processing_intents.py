@@ -26,16 +26,19 @@ so discovery and backlog counts can read an index range.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import bindparam, func, insert, select, true, update
+from sqlalchemy import Connection, RowMapping, bindparam, func, insert, select, true, tuple_, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
 from powercontext.builtin.persistence.errors import InvalidRepositoryArgumentError
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_BINDING_STATES_TABLE,
@@ -82,6 +85,45 @@ _INTENT_COLUMNS = tuple(
     ARTIFACT_PROCESSING_INTENTS_TABLE.c[name] for name in StoredArtifactProcessingIntent.model_fields
 )
 
+_validation_read: ContextVar[Callable[[Connection, str, str], RowMapping | None] | None] = ContextVar(
+    "processing_intent_validation_read", default=None
+)
+
+
+@contextmanager
+def batch_intent_validation(connection: Connection) -> Iterator[None]:
+    """Read ahead for the per-key checks in a single frozen readiness validator.
+
+    The validator enumerates keys without an ORDER BY. Follow the usual
+    covering index for each backend, but use only exact matches. A different
+    scan order falls back to point reads. Only refill a fully consumed page
+    so a miss cannot cause repeated range scans.
+    """
+    rows: dict[tuple[str, str], RowMapping] = {}
+    after: tuple[str, int | str] | None = None
+
+    def take(active: Connection, scope_id: str, binding_name: str) -> RowMapping | None:
+        nonlocal after
+        if active is not connection:
+            return None
+        if not rows:
+            columns = ARTIFACT_PROCESSING_INTENTS_TABLE.c
+            position = columns.scope_id if active.dialect.name == "sqlite" else columns.pending_sequence
+            order = columns.binding_name, position
+            statement = select(*_INTENT_COLUMNS).order_by(*order).limit(256)
+            if after is not None:
+                statement = statement.where(tuple_(*order) > after)
+            for row in active.execute(statement).mappings():
+                rows[row["scope_id"], row["binding_name"]] = row
+                after = row["binding_name"], row[position]
+        return rows.pop((scope_id, binding_name), None)
+
+    token = _validation_read.set(take)
+    try:
+        yield
+    finally:
+        _validation_read.reset(token)
+
 
 class PendingInvocationObservation(BaseModel):
     """Global pending Scope count and the database snapshot time in naive UTC."""
@@ -105,6 +147,10 @@ class ArtifactProcessingIntentRepository:
         for_update: bool = False,
     ) -> StoredArtifactProcessingIntent | None:
         _require_key(scope_id, binding_name)
+        if not for_update and (read := _validation_read.get()) is not None:
+            prefetched = await connection.run_sync(read, scope_id, binding_name)
+            if prefetched is not None:
+                return StoredArtifactProcessingIntent.model_validate(dict(prefetched))
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
         condition = (table.c.scope_id == scope_id) & (table.c.binding_name == binding_name)
         if for_update and connection.dialect.name == "sqlite":
@@ -125,32 +171,11 @@ class ArtifactProcessingIntentRepository:
         current = await self.load(connection, scope_id, binding_name)
         if current is not None:
             return current
-        sequence = ARTIFACT_PROCESSING_SEQUENCES_TABLE
-        if connection.dialect.name == "sqlite":
-            seed = sqlite_insert(sequence).values(singleton=1, sequence=0).on_conflict_do_nothing()
-        elif connection.dialect.name == "mysql":
-            seed = mysql_insert(sequence).values(singleton=1, sequence=0)
-            seed = seed.on_duplicate_key_update(sequence=sequence.c.sequence)
-        else:
-            raise InvalidRepositoryArgumentError("dialect", "processing intents require SQLite or MySQL")
-        await connection.execute(seed)
-        # Serialize first registrations across bindings. Recheck using a current
-        # locked read after waiting, including under MySQL repeatable read.
-        await connection.execute(update(sequence).where(sequence.c.singleton == 1).values(sequence=sequence.c.sequence))
+        await _lock_registration_sequence(connection)
         current = await self.load(connection, scope_id, binding_name, for_update=True)
         if current is not None:
             return current
-        await connection.execute(
-            update(sequence).where(sequence.c.singleton == 1).values(sequence=sequence.c.sequence + 1)
-        )
-        allocated = int(
-            cast(int, await connection.scalar(select(sequence.c.sequence).where(sequence.c.singleton == 1)))
-        )
-        await connection.execute(
-            insert(ARTIFACT_PROCESSING_INTENTS_TABLE).values(
-                binding_name=binding_name, scope_id=scope_id, pending_sequence=allocated
-            )
-        )
+        await _insert_registrations(connection, [(scope_id, binding_name)])
         return cast(StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name))
 
     async def mark_dirty(
@@ -173,46 +198,45 @@ class ArtifactProcessingIntentRepository:
             raise InvalidRepositoryArgumentError("increment", "must be a positive integer")
         for name in names:
             _require_key(scope_id, name)
-        table = ARTIFACT_PROCESSING_INTENTS_TABLE
         selection = {"requested_scope_id": scope_id, "binding_names": names}
         existing = set((await connection.execute(_DIRTY_BINDING_SELECTION, selection)).scalars())
         if len(existing) != len(names):
-            sequence = ARTIFACT_PROCESSING_SEQUENCES_TABLE
-            if connection.dialect.name == "sqlite":
-                seed = sqlite_insert(sequence).values(singleton=1, sequence=0).on_conflict_do_nothing()
-            elif connection.dialect.name == "mysql":
-                seed = mysql_insert(sequence).values(singleton=1, sequence=0)
-                seed = seed.on_duplicate_key_update(sequence=sequence.c.sequence)
-            else:
-                raise InvalidRepositoryArgumentError("dialect", "processing intents require SQLite or MySQL")
-            await connection.execute(seed)
-            # The global sequence lock also serializes a first registration
-            # in another Scope. Recheck after waiting for that writer.
-            await connection.execute(
-                update(sequence).where(sequence.c.singleton == 1).values(sequence=sequence.c.sequence)
-            )
+            await _lock_registration_sequence(connection)
             existing = set((await connection.execute(_DIRTY_BINDING_SELECTION.with_for_update(), selection)).scalars())
-            missing = tuple(name for name in names if name not in existing)
-            if missing:
-                await connection.execute(
-                    update(sequence)
-                    .where(sequence.c.singleton == 1)
-                    .values(sequence=sequence.c.sequence + len(missing))
-                )
-                end = int(
-                    cast(int, await connection.scalar(select(sequence.c.sequence).where(sequence.c.singleton == 1)))
-                )
-                await connection.execute(
-                    insert(table),
-                    [
-                        {"binding_name": name, "scope_id": scope_id, "pending_sequence": end - len(missing) + offset}
-                        for offset, name in enumerate(missing, start=1)
-                    ],
-                )
+            await _insert_registrations(connection, [(scope_id, name) for name in names if name not in existing])
         await connection.execute(
             _DIRTY_BINDING_ADVANCE,
             {**selection, "dirty_increment": increment},
         )
+
+    async def reconcile_dirty(
+        self, connection: AsyncConnection, binding_name: str, scope_ids: Sequence[str], /
+    ) -> None:
+        """Restore missing dirty signals for lagging cursors under the caller's locked fence."""
+        scopes = tuple(dict.fromkeys(scope_ids))
+        for scope in scopes:
+            _require_key(scope, binding_name)
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        for start in range(0, len(scopes), SELECTION_BATCH_SIZE):
+            batch = scopes[start : start + SELECTION_BATCH_SIZE]
+            selection = (table.c.binding_name == binding_name) & table.c.scope_id.in_(batch)
+            statement = select(table.c.scope_id).where(selection)
+            existing = set(await connection.scalars(statement))
+            if len(existing) != len(batch):
+                # Match first publication's lock order and register only keys
+                # still absent after waiting for a concurrent writer.
+                await _lock_registration_sequence(connection)
+                existing = set(await connection.scalars(statement.with_for_update()))
+                await _insert_registrations(
+                    connection, [(scope, binding_name) for scope in batch if scope not in existing]
+                )
+            # Cleaning requires this same lease. A concurrent source append can
+            # advance dirty, so test the counters again in the UPDATE itself.
+            await connection.execute(
+                update(table)
+                .where(selection, table.c.dirty_generation == table.c.clean_generation)
+                .values(dirty_generation=table.c.dirty_generation + 1, is_dirty=True)
+            )
 
     async def request(
         self,
@@ -398,6 +422,38 @@ class ArtifactProcessingIntentRepository:
             )
         )
         return cast(StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name))
+
+
+async def _lock_registration_sequence(connection: AsyncConnection) -> None:
+    """Serialize first registrations. Recheck missing keys under lock before allocating."""
+    sequence = ARTIFACT_PROCESSING_SEQUENCES_TABLE
+    if connection.dialect.name == "sqlite":
+        seed = sqlite_insert(sequence).values(singleton=1, sequence=0).on_conflict_do_nothing()
+    elif connection.dialect.name == "mysql":
+        seed = mysql_insert(sequence).values(singleton=1, sequence=0)
+        seed = seed.on_duplicate_key_update(sequence=sequence.c.sequence)
+    else:
+        raise InvalidRepositoryArgumentError("dialect", "processing intents require SQLite or MySQL")
+    await connection.execute(seed)
+    await connection.execute(update(sequence).where(sequence.c.singleton == 1).values(sequence=sequence.c.sequence))
+
+
+async def _insert_registrations(connection: AsyncConnection, keys: Sequence[tuple[str, str]]) -> None:
+    """Allocate consecutive sequences for distinct missing keys in caller order under the sequence lock."""
+    if not keys:
+        return
+    sequence = ARTIFACT_PROCESSING_SEQUENCES_TABLE
+    await connection.execute(
+        update(sequence).where(sequence.c.singleton == 1).values(sequence=sequence.c.sequence + len(keys))
+    )
+    end = int(cast(int, await connection.scalar(select(sequence.c.sequence).where(sequence.c.singleton == 1))))
+    await connection.execute(
+        insert(ARTIFACT_PROCESSING_INTENTS_TABLE),
+        [
+            {"binding_name": name, "scope_id": scope, "pending_sequence": end - len(keys) + offset}
+            for offset, (scope, name) in enumerate(keys, start=1)
+        ],
+    )
 
 
 def _require_key(scope_id: str, binding_name: str) -> None:
