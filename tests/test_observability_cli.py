@@ -119,6 +119,20 @@ def test_model_gateway_check_requires_scrape_and_traffic(
             "Request hit rate",
             "Input token reuse",
         ]
+    # Grafana shows "Value #A" for a Loki instant query with only a legend.
+    # Each session statistic needs a visible name alongside its number.
+    for panel in dashboard["panels"]:
+        if panel["type"] != "stat" or panel["datasource"]["uid"] != "loki":
+            continue
+        names_by_ref = {
+            override["matcher"]["options"]: prop["value"]
+            for override in panel["fieldConfig"]["overrides"]
+            if override["matcher"]["id"] == "byFrameRefID"
+            for prop in override["properties"]
+            if prop["id"] == "displayName"
+        }
+        for query in panel["targets"]:
+            assert names_by_ref.get(query["refId"]) == query["legendFormat"]
     detail = panels_by_title["Attempt details · Session"]
     assert detail["datasource"]["uid"] == "loki"
     assert detail["type"] == "table"

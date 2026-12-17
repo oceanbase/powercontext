@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import multiprocessing
 import os
 import signal
@@ -24,6 +25,8 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, suppress
+from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock
@@ -31,10 +34,13 @@ from unittest.mock import Mock
 import pytest
 
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.errors import (
+    ArtifactProcessingClaimLostError,
+    ArtifactProcessingLeadershipLostError,
+)
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
+from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import SHARED_TABLES
 from powercontext.builtin.runtime import artifact_processing as artifact_processing_module
 from powercontext.builtin.runtime.artifact_processing import (
@@ -61,8 +67,8 @@ async def _request(database: AsyncDatabase, scope_id: str) -> None:
 
 
 class _CapturingSpawnLauncher:
-    def __init__(self, entrypoint: WorkerEntrypoint | None = None) -> None:
-        self._launcher = SpawnArtifactProcessingWorkerLauncher(entrypoint or _ignore_sigterm)
+    def __init__(self, entrypoint: WorkerEntrypoint | None = None, *, reuse: bool = False) -> None:
+        self._launcher = SpawnArtifactProcessingWorkerLauncher(entrypoint or _ignore_sigterm, reuse=reuse)
         self.assignment: ArtifactProcessingWorkAssignment | None = None
         self.process_pid: int | None = None
         self.started = asyncio.Event()
@@ -247,12 +253,6 @@ def test_spawn_launcher_runs_a_real_child_process(entrypoint, expected) -> None:
             scope_id="scope-a",
             artifact_family="topic-memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global",
-                holder_id="holder-a",
-                supervisor_generation=1,
-                lease_mode="single-process",
-            ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
         handle = await SpawnArtifactProcessingWorkerLauncher(entrypoint).start(assignment)
@@ -284,9 +284,6 @@ def test_spawn_launcher_defaults_openblas_in_the_child_only(tmp_path, monkeypatc
         scope_id=str(report),
         artifact_family="topic-memory",
         claimed_request_generation=1,
-        fence=ArtifactProcessingFence(
-            supervisor_group="global", holder_id="holder-a", supervisor_generation=1, lease_mode="single-process"
-        ),
         worker_id="00000000-0000-4000-8000-000000000001",
     )
 
@@ -455,12 +452,6 @@ def test_stop_worker_before_result_endpoint_is_restored(tmp_path) -> None:
             scope_id="scope-a",
             artifact_family="topic-memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global",
-                holder_id="holder-a",
-                supervisor_generation=1,
-                lease_mode="single-process",
-            ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
         ready = tmp_path / "unpickle-paused"
@@ -489,8 +480,9 @@ def test_stop_worker_before_result_endpoint_is_restored(tmp_path) -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("reuse", [False, True], ids=["one-shot", "reuse"])
 @pytest.mark.parametrize("reset_on_eof", [False, True], ids=["native", "reset"])
-def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path, monkeypatch, reset_on_eof) -> None:
+def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path, monkeypatch, reset_on_eof, reuse) -> None:
     async def scenario() -> None:
         if reset_on_eof:
             loop = asyncio.get_running_loop()
@@ -508,7 +500,7 @@ def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path, monkeypatch
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'spawn-crash.db'}")
         async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
             await _request(profile.database, "scope-a")
-            launcher = _CapturingSpawnLauncher(_spawn_crash)
+            launcher = _CapturingSpawnLauncher(_spawn_crash, reuse=reuse)
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(ArtifactProcessingBinding(BINDING, "topic-memory", launcher, max_workers=1),),
@@ -546,12 +538,6 @@ def test_cancelled_wait_keeps_reaping_owned_until_exit_status_is_published(
             scope_id=str(ready),
             artifact_family="topic-memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global",
-                holder_id="holder-a",
-                supervisor_generation=1,
-                lease_mode="single-process",
-            ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
         handle = await SpawnArtifactProcessingWorkerLauncher(_ignore_sigterm).start(assignment)
@@ -603,13 +589,14 @@ def test_cancelled_wait_keeps_reaping_owned_until_exit_status_is_published(
     asyncio.run(scenario())
 
 
-def test_supervisor_close_kills_spawned_worker_and_stales_its_fence(tmp_path) -> None:
+@pytest.mark.parametrize("reuse", [False, True], ids=["one-shot", "reuse"])
+def test_supervisor_close_kills_spawned_worker_and_releases_its_claim(tmp_path, reuse) -> None:
     async def scenario() -> None:
         ready = tmp_path / "worker-ready"
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'spawn-close.db'}")
         async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
             await _request(profile.database, str(ready))
-            launcher = _CapturingSpawnLauncher()
+            launcher = _CapturingSpawnLauncher(reuse=reuse)
             supervisor = ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(
@@ -627,29 +614,22 @@ def test_supervisor_close_kills_spawned_worker_and_stales_its_fence(tmp_path) ->
                 return ready.exists()
 
             await _wait_until(child_is_ready, timeout_seconds=SPAWN_STARTUP_TIMEOUT_SECONDS)
-            old_fence = launcher.assignment.fence if launcher.assignment is not None else None
+            assignment = launcher.assignment
             child_pid = launcher.process_pid
-            assert old_fence is not None
+            assert assignment is not None
             assert child_pid is not None
 
             await asyncio.wait_for(supervisor.close(), timeout=SPAWN_TEST_TIMEOUT_SECONDS)
             _assert_child_exited(child_pid)
 
-            async with ArtifactProcessingSupervisor(
-                database=profile.database,
-                bindings=(),
-                lease_mode="single-process",
-                holder_id="holder-b",
-            ) as successor:
-                assert successor.fence is not None
-                assert successor.fence.supervisor_generation > old_fence.supervisor_generation
-                async with profile.database.transaction() as connection:
-                    stale_fence_rejected = False
-                    try:
-                        await ArtifactProcessingLeaseRepository().require_fence(connection, old_fence)
-                    except ArtifactProcessingLeadershipLostError:
-                        stale_fence_rejected = True
-                    assert stale_fence_rejected
+            # Closing ends the claim, so another node can take the Scope at once and the
+            # terminated invocation can no longer commit.
+            intents = ArtifactProcessingIntentRepository()
+            async with profile.database.transaction() as connection:
+                row = await intents.schedule(connection, assignment.scope_id, BINDING)
+                assert row is not None and row.claim_token is None and row.report is None
+                with pytest.raises(ArtifactProcessingClaimLostError):
+                    await intents.require_claim(connection, assignment.scope_id, BINDING, assignment.worker_id)
 
     asyncio.run(scenario())
 
@@ -890,12 +870,6 @@ def test_spawn_launcher_reaps_child_when_popen_raises_before_publication(tmp_pat
             scope_id=str(ready),
             artifact_family="topic-memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global",
-                holder_id="holder-a",
-                supervisor_generation=1,
-                lease_mode="single-process",
-            ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
         start_task = asyncio.create_task(SpawnArtifactProcessingWorkerLauncher(_ignore_sigterm).start(assignment))
@@ -940,12 +914,6 @@ def test_cancelled_spawn_start_reaps_the_published_child_before_returning(tmp_pa
             scope_id=str(ready),
             artifact_family="topic-memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global",
-                holder_id="holder-a",
-                supervisor_generation=1,
-                lease_mode="single-process",
-            ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
         start_task = asyncio.create_task(SpawnArtifactProcessingWorkerLauncher(_ignore_sigterm).start(assignment))
@@ -1000,12 +968,6 @@ def test_spawn_launcher_reaps_child_when_initializer_cleanup_fails_before_handof
             scope_id=str(ready),
             artifact_family="topic-memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global",
-                holder_id="holder-a",
-                supervisor_generation=1,
-                lease_mode="single-process",
-            ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
         initializer = _FailingInitializerCleanup(ready)
@@ -1033,5 +995,265 @@ def test_spawn_launcher_reaps_child_when_initializer_cleanup_fails_before_handof
                         process.join(timeout=SPAWN_TEST_TIMEOUT_SECONDS)
                 with suppress(Exception):
                     process.close()
+
+    asyncio.run(scenario())
+
+
+def _report_assignment(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    if assignment.scope_id == "fail":
+        raise RuntimeError("synthetic")
+    if assignment.scope_id == "wait":
+        time.sleep(60)
+    return ArtifactProcessingWorkerCompletion(held_count=os.getpid(), hold_codes=(assignment.scope_id,))
+
+
+_child_context: ContextVar[str] = ContextVar("child_context")
+
+
+def _initialize_child_context() -> None:
+    _child_context.set("initialized")
+
+
+class _OneShotWrapper:
+    def __init__(self, entrypoint: WorkerEntrypoint) -> None:
+        self.entrypoint = entrypoint
+
+    @property
+    def worker_context(self) -> str:
+        return _child_context.get()
+
+    def __call__(self, assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion | None:
+        assert self.worker_context == "initialized"
+        return self.entrypoint(assignment)
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_one_shot_wrapper_only_reads_context_after_child_initialization(reuse) -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(
+            _report_assignment, initializer=_initialize_child_context, entrypoint_wrapper=_OneShotWrapper, reuse=reuse
+        )
+        handle = await launcher.start(_reuse_assignment())
+        try:
+            async with asyncio.timeout(SPAWN_COMPLETION_TIMEOUT_SECONDS):
+                report = await handle.wait()
+            _assert_child_reaped(report.held_count)
+        finally:
+            await handle.terminate()
+            await launcher.drain_idle()
+
+    asyncio.run(scenario())
+
+
+def _reuse_assignment() -> ArtifactProcessingWorkAssignment:
+    return ArtifactProcessingWorkAssignment(
+        binding_name=BINDING,
+        scope_id="scope-a",
+        artifact_family="topic-memory",
+        claimed_request_generation=1,
+        worker_id="00000000-0000-4000-8000-000000000001",
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+def test_reuse_preserves_assignment_identity_and_reaps_idle_children() -> None:
+    async def scenario() -> None:
+        assignment = _reuse_assignment()
+        launcher = SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True)
+        reports = []
+        try:
+            for index in range(9):
+                scope = f"scope-{index}"
+                handle = await launcher.start(replace(assignment, scope_id=scope, worker_id=str(index)))
+                async with asyncio.timeout(SPAWN_COMPLETION_TIMEOUT_SECONDS):
+                    report = await handle.wait()
+                assert report.hold_codes == (scope,)
+                reports.append(report.held_count)
+                await handle.terminate()
+            assert reports[0] == reports[1]
+            assert reports[0] != reports[-1]
+            failed = await launcher.start(replace(assignment, scope_id="fail"))
+            with pytest.raises(RuntimeError):
+                await failed.wait()
+            _assert_child_reaped(reports[-1])
+            fresh = await launcher.start(assignment)
+            fresh_pid = (await fresh.wait()).held_count
+            blocked = await launcher.start(replace(assignment, scope_id="wait"))
+            task = asyncio.create_task(blocked.wait())
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await blocked.terminate()
+            _assert_child_reaped(fresh_pid)
+        finally:
+            await launcher.drain_idle()
+        for pid in set(reports):
+            _assert_child_reaped(pid)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [("missing", "missing_durable_acknowledgement"), ("timeout", "worker_timeout"), ("read", "processing_failed")],
+)
+def test_failed_acknowledgement_reaps_reused_worker(tmp_path, fault, expected_error) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ack.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            marker = tmp_path / "flushed"
+            await _request(profile.database, str(marker))
+            launcher = _CapturingSpawnLauncher(_flush_on_exit, reuse=True)
+
+            class Supervisor(ArtifactProcessingSupervisor):
+                async def _verify_acknowledgement(self, assignment):
+                    if fault != "missing":
+                        async with profile.database.transaction() as connection:
+                            await ArtifactProcessingIntentRepository().acknowledge(
+                                connection, assignment.scope_id, BINDING, 1
+                            )
+                        if fault == "read":
+                            raise RuntimeError("synthetic")
+                        async with asyncio.timeout(0):
+                            await asyncio.Event().wait()
+                    await super()._verify_acknowledgement(assignment)
+
+            try:
+                async with Supervisor(
+                    database=profile.database,
+                    bindings=(ArtifactProcessingBinding(BINDING, "topic-memory", launcher, max_workers=1),),
+                    lease_mode="single-process",
+                    retry_base_seconds=60,
+                ) as supervisor:
+
+                    async def failed() -> bool:
+                        return supervisor.family_status["topic-memory"]["failed"] == 1
+
+                    await _wait_until(failed, timeout_seconds=SPAWN_COMPLETION_TIMEOUT_SECONDS)
+                    assert supervisor.family_status["topic-memory"]["last_error"] == expected_error
+                    assert launcher.process_pid is not None
+                    _assert_child_reaped(launcher.process_pid)
+                    assert marker.exists()
+            finally:
+                await launcher._launcher.drain_idle()
+
+    asyncio.run(scenario())
+
+
+def _crash_after_warmup(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    if assignment.scope_id == "scope-a":
+        return _report_assignment(assignment)
+    if sys.platform == "linux" and assignment.scope_id == "writer" and os.fork() == 0:
+        time.sleep(6)
+    os._exit(1)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+@pytest.mark.parametrize("crash", ["exit", "writer"])
+def test_reused_worker_exit_without_result_is_a_crash(crash) -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(_crash_after_warmup, reuse=True)
+        warm = await launcher.start(_reuse_assignment())
+        pid = (await warm.wait()).held_count
+        handle = await launcher.start(replace(_reuse_assignment(), scope_id=crash))
+        try:
+            with pytest.raises(artifact_processing_module._WorkerExecutionError) as raised:
+                await asyncio.wait_for(handle.wait(), timeout=4)
+            assert raised.value.failure.error_code == "worker_crash"
+            _assert_child_reaped(pid)
+        finally:
+            await handle.terminate()
+
+    asyncio.run(scenario())
+
+
+def _flush_on_exit(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    marker = Path(assignment.scope_id)
+    atexit.register(marker.touch)
+    if marker.name == "failure":
+        raise RuntimeError("synthetic")
+    if marker.name == "conflict":
+        return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
+    return _report_assignment(assignment)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+@pytest.mark.parametrize("outcome", ["failure", "conflict"])
+def test_reused_worker_flushes_both_jobs_after_unsuccessful_report(tmp_path, outcome) -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(_flush_on_exit, reuse=True)
+        assignment = _reuse_assignment()
+        try:
+            first = await launcher.start(replace(assignment, scope_id=str(tmp_path / "success")))
+            pid = (await first.wait()).held_count
+            second = await launcher.start(replace(assignment, scope_id=str(tmp_path / outcome)))
+            if outcome == "failure":
+                with pytest.raises(artifact_processing_module._WorkerExecutionError) as raised:
+                    await second.wait()
+                assert raised.value.failure.exception_type == "RuntimeError"
+            else:
+                assert (await second.wait()).outcome is ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT
+            _assert_child_reaped(pid)
+            assert (tmp_path / "success").exists()
+            assert (tmp_path / outcome).exists()
+        finally:
+            await launcher.drain_idle()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+def test_reused_workers_flush_on_retirement_and_idle_shutdown(tmp_path) -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(_flush_on_exit, reuse=True)
+        try:
+            for i in range(9):
+                handle = await launcher.start(replace(_reuse_assignment(), scope_id=str(tmp_path / str(i))))
+                await handle.wait()
+        finally:
+            await launcher.drain_idle()
+        assert all((tmp_path / str(i)).exists() for i in range(9))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+def test_completed_handle_cannot_consume_next_report() -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True)
+        first = await launcher.start(_reuse_assignment())
+        report = await first.wait()
+        second = await launcher.start(replace(_reuse_assignment(), scope_id="scope-b"))
+        try:
+            assert await first.wait() == report
+            async with asyncio.timeout(SPAWN_TEST_TIMEOUT_SECONDS):
+                assert (await second.wait()).hold_codes == ("scope-b",)
+        finally:
+            await second.terminate()
+            await launcher.drain_idle()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+def test_cancel_during_idle_reaping_stops_checkout() -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True)
+        assignment = _reuse_assignment()
+        first = await launcher.start(assignment)
+        pid = (await first.wait()).held_count
+        changed = replace(assignment, binding_name="other-binding")
+        task = asyncio.create_task(launcher.start(changed))
+        asyncio.get_running_loop().call_soon(task.cancel)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            _assert_child_reaped(pid)
+        finally:
+            if not task.cancelled():
+                await task.result().terminate()
+            await launcher.drain_idle()
 
     asyncio.run(scenario())

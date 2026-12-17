@@ -17,6 +17,7 @@ from pathlib import Path
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     Date,
     DateTime,
@@ -76,6 +77,8 @@ def _column_budget(column) -> int:
         return column.type.length * UTF8MB4_MAX_BYTES_PER_CHARACTER
     if isinstance(column.type, BigInteger):
         return 8
+    if isinstance(column.type, Boolean):
+        return 1
     if isinstance(column.type, LargeBinary):
         assert column.type.length is not None
         return column.type.length
