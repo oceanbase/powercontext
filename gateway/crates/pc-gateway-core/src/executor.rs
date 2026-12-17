@@ -1583,67 +1583,53 @@ where
         let Some(message) = call.request.messages.get_mut(index) else {
             return;
         };
-        // Core accepts Responses prepared-context locations only in input_text parts.
-        // Normalize only when injecting, preserving uninjected payloads.
-        if list_key == "input" {
+        let independent = self.independent();
+        // Only managed Responses need an input_text part for Core's reuse binding.
+        // Changing a string to an array on just the injected turn breaks prefix reuse.
+        if !independent && list_key == "input" {
             if let [serde_json::Value::String(text)] = message.content.as_slice() {
                 message.content = vec![serde_json::json!({"type": "input_text", "text": text})];
             }
         }
-        match message.content.as_slice() {
-            [serde_json::Value::String(s)] => {
-                let new_text = format!("{block}\n\n{s}");
-                message.content = vec![serde_json::Value::String(new_text)];
-            }
-            // typed parts：只修改第一个 text 部件注入记忆（不重复注入），
-            // 保留所有非文本部件（image_url 等）——移除非文本部件会让 Core
-            // 看不到不支持的内容（安全缺陷），重复注入会膨胀 payload（审计缺陷）。
-            parts if !parts.is_empty() => {
-                let first_text_idx = parts.iter().position(is_text_part);
-                let Some(text_idx) = first_text_idx else {
+        let (target, pointer) = match message.content.as_mut_slice() {
+            [text @ serde_json::Value::String(_)] => (text, format!("/{list_key}/{index}/content")),
+            parts => {
+                let position = if independent {
+                    parts.iter().rposition(|part| text_part(part).is_some())
+                } else {
+                    parts.iter().position(is_text_part)
+                };
+                let Some(part) = position else {
                     return;
                 };
-                let text = parts[text_idx]
-                    .get("text")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
-                let new_parts: Vec<serde_json::Value> = parts
-                    .iter()
-                    .enumerate()
-                    .map(|(j, p)| {
-                        if j == text_idx {
-                            let mut np = p.clone();
-                            np["text"] = serde_json::json!(format!("{block}\n\n{text}"));
-                            np
-                        } else {
-                            p.clone() // 其余部件（含非第一个 text）原样保留
-                        }
-                    })
-                    .collect();
-                message.content = new_parts;
-                // typed parts 的 prepared_contexts 指针必须指向具体 text 部件
-                // （/messages/{i}/content 是纯字符串形态的指针，数组形态用
-                //  /messages/{i}/content/{j}/text——PC 契约的两种合法形态）。
-                call.prepared_contexts.push(PreparedContextLocation {
-                    binding: binding.to_string(),
-                    location: ModelJsonTextLocation {
-                        schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
-                        pointer: format!("/{list_key}/{index}/content/{text_idx}/text"),
-                        start_byte: 0,
-                        end_byte: block.len() as u64,
-                    },
-                });
-                return;
+                (
+                    &mut parts[part]["text"],
+                    format!("/{list_key}/{index}/content/{part}/text"),
+                )
             }
-            _ => return,
-        }
+        };
+
+        let start_byte = if independent {
+            let serde_json::Value::String(text) = target else {
+                return;
+            };
+            text.reserve_exact(2 + block.len());
+            text.push_str("\n\n");
+            let start = text.len();
+            text.push_str(block);
+            start
+        } else {
+            let text = target.as_str().unwrap_or("");
+            *target = serde_json::Value::String(format!("{block}\n\n{text}"));
+            0
+        };
         call.prepared_contexts.push(PreparedContextLocation {
             binding: binding.to_string(),
             location: ModelJsonTextLocation {
                 schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
-                pointer: format!("/{list_key}/{index}/content"),
-                start_byte: 0,
-                end_byte: block.len() as u64,
+                pointer,
+                start_byte: start_byte as u64,
+                end_byte: (start_byte + block.len()) as u64,
             },
         });
     }

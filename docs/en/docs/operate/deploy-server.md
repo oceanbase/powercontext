@@ -211,6 +211,10 @@ Use a Gateway with clients trusted to select the Scopes available to its Core cr
 
 When the gateway connects to the Core over UDS (`PC_GATEWAY_CORE_UDS`, the combined deployment), it injects prepared context by default into Chat and Responses requests that belong to a conversation. Within a conversation it prepares once per new user message and replays the exact result for the rest of that turn, such as an agent's tool loop.
 
+On independent Chat and Responses routes, clients can resend their original history without saving injected memory. The gateway appends two newlines and the prepared block to the last text part of the latest user prompt. String content stays a string, including in Responses. If the preceding input stays the same, the next request shares the prefix through the original text and diverges where the earlier block was omitted. Check the provider's cached input token count to measure actual reuse.
+
+Codex WebSocket tool continuations can upload just the new items when the rendered history matches. Omitting an earlier block changes that history and requires a full upload. Managed routes still prepend the block to the first text part and convert injected Responses strings to `input_text` so Core can verify the binding.
+
 The gateway identifies the conversation from the first of these request headers with a valid value:
 
 | Header | Sent by | Conversation |

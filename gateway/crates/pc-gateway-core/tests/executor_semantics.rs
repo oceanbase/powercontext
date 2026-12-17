@@ -5431,6 +5431,102 @@ fn independent_memory(text: &str) -> Result<PrepareContextResult, GateError> {
     }))
 }
 
+#[tokio::test]
+async fn independent_recall_preserves_the_wire_prefix_through_the_last_user_text() {
+    use pc_gateway_protocol::{GatewayRenderer, OpenAiChatRenderer, OpenAiResponsesRenderer};
+    use serde_json::{json, Value};
+
+    let text = "检查 \"file\"\n最后一行";
+    let block = "记忆\nverbatim ";
+    for renderer in [
+        GatewayRenderer::Chat(OpenAiChatRenderer),
+        GatewayRenderer::Responses(OpenAiResponsesRenderer),
+    ] {
+        let key = renderer.message_list_key();
+        let responses = key == "input";
+        let (kind, image) = if responses {
+            (
+                "input_text",
+                json!({"type":"input_image","image_url":"https://example.org/image"}),
+            )
+        } else {
+            (
+                "text",
+                json!({"type":"image_url","image_url":{"url":"https://example.org/image"}}),
+            )
+        };
+        let parts = |last: &str| {
+            vec![
+                json!({"type":kind,"text":"first"}),
+                image.clone(),
+                json!({"type":kind,"text":last,"metadata":{"key":"keep"}}),
+                image.clone(),
+            ]
+        };
+        let appended = format!("{text}\n\n{block}");
+        for (content, expected) in [
+            (vec![json!(text)], json!(appended)),
+            (
+                vec![json!({"type":kind,"text":text})],
+                json!([{"type":kind,"text":appended}]),
+            ),
+            (parts(text), json!(parts(&appended))),
+        ] {
+            let answers = (0..3)
+                .map(|_| {
+                    if responses {
+                        responses_output(json!([{
+                            "type":"message", "role":"assistant",
+                            "content":[{"type":"output_text","text":"done"}]
+                        }]))
+                    } else {
+                        chat_final_response("done")
+                    }
+                })
+                .collect();
+            let (executor, _, transport, gate) = harness(vec![], answers, 1);
+            let executor = executor.with_independent(true).with_core_enforcement(false);
+            *gate.prepare_result.lock().unwrap() = Some(independent_memory(block));
+            for (follow_up, inject) in [(false, true), (true, true), (true, false)] {
+                let mut call = tool_loop_call("next", 0, responses);
+                let mut user = call.request.messages[0].clone();
+                user.content = content.clone();
+                if follow_up {
+                    let mut reply = user.clone();
+                    reply.role = Role::Assistant;
+                    reply.content = vec![json!("done")];
+                    call.request.messages.splice(0..0, [user, reply]);
+                } else {
+                    call.request.messages = vec![user];
+                }
+                call.inject_context = inject;
+                let outcome = executor
+                    .run(request_control(), call, &renderer, &NoopEvidenceSink)
+                    .await;
+                assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+            }
+            let sent = transport.sends.lock().unwrap();
+            let first: Value = serde_json::from_slice(&sent[0]).unwrap();
+            assert_eq!(first[key][0]["content"], expected);
+            // Empty recall and disabled injection leave the follow-up history unchanged.
+            assert_eq!(sent[1], sent[2]);
+            let next: Value = serde_json::from_slice(&sent[1]).unwrap();
+            let original = if content[0].is_string() {
+                json!(text)
+            } else {
+                json!(content)
+            };
+            assert_eq!(next[key][0]["content"], original);
+            // Include JSON escapes but exclude the closing quote where recall starts.
+            let encoded = serde_json::to_string(text).unwrap();
+            let history = std::str::from_utf8(&sent[1]).unwrap();
+            let end = history.find(&encoded).unwrap() + encoded.len() - 1;
+            assert!(sent[0].starts_with(&sent[1][..end]));
+            assert!(gate.seen.lock().unwrap().is_empty());
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn independent_tool_turn_keeps_the_same_prefix_until_terminal_and_never_checks() {
     let mut responses = (0..19)
@@ -5488,7 +5584,7 @@ async fn independent_tool_turn_keeps_the_same_prefix_until_terminal_and_never_ch
         let name = if ix == 20 { "B" } else { "A" };
         assert_eq!(
             body["messages"][0]["content"],
-            format!("snapshot {name}\n\nmake the change")
+            format!("make the change\n\nsnapshot {name}")
         );
     }
     assert!(gate.seen.lock().unwrap().is_empty());
@@ -5786,7 +5882,7 @@ async fn an_independent_terminal_sibling_keeps_the_snapshot_for_a_tool_continuat
             };
             assert_eq!(
                 body["messages"][0]["content"],
-                format!("{expected}\n\nquestion")
+                format!("question\n\n{expected}")
             );
         }
         assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
