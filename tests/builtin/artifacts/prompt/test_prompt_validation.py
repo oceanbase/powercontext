@@ -424,7 +424,26 @@ def test_profile_noop_demonstration_uses_null_content() -> None:
     definition.validate(_content(case))
 
 
-def test_planner_demonstrations_group_shared_candidates() -> None:
+@pytest.mark.parametrize("stage", ["probe", "global", "evolve", "temporary"])
+def test_topic_demonstrations_infer_only_unambiguous_evidence(stage: str) -> None:
+    key = f"topic_memory.{stage}"
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    case = deepcopy(_case(key))
+    draft = {"content": {"title": "Ports", "summary": "Ports are checked.", "detail": "Ports are checked."}}
+    if stage == "probe":
+        case["expected_output"] = {"probes": [{"query": "port checks"}]}
+    elif stage == "evolve":
+        case["expected_output"] = {"proposal": draft}
+    else:
+        case["expected_output"] = {"proposals": [draft]}
+    definition.validate(_content(case))
+    case["input"]["evidence"].append({"evidence_id": "e2", "source_type": "source", "content": "Other work."})
+    with pytest.raises(PromptError) as caught:
+        definition.validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+
+
+def test_planner_demonstrations_group_only_selected_candidates() -> None:
     definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.planner")
 
     case = deepcopy(_case("topic_memory.planner"))
@@ -433,10 +452,14 @@ def test_planner_demonstrations_group_shared_candidates() -> None:
         {"probe_id": "p2", "query": "port conflicts", "evidence_ids": ["e1"], "candidate_ids": ["c1"]},
     ]
     case["expected_output"]["items"] = [{"probe_ids": ["p1"]}, {"probe_ids": ["p2"]}]
+    definition.validate(_content(case))
+    case["expected_output"]["items"][0]["candidate_id"] = "c1"
     with pytest.raises(PromptError) as caught:
         definition.validate(_content(case))
     assert caught.value.code == "prompt_definition_incompatible"
 
+    case["expected_output"]["items"][1]["candidate_id"] = "c1"
+    definition.validate(_content(case))
     case["expected_output"]["items"] = [{"probe_ids": ["p1", "p2"]}]
     definition.validate(_content(case))
 
@@ -454,6 +477,10 @@ def test_reconcile_demonstrations_preserve_distinct_historical_identities() -> N
     case["input"]["proposals"] = [dict(proposal)]
     case["expected_output"]["proposals"] = [dict(proposal)]
     definition.validate(_content(case))
+
+    for ref in ({"proposal_id": "r1"}, {"candidate_id": "cand-1"}):
+        case["expected_output"]["proposals"] = [dict(content=proposal["content"], **ref)]
+        definition.validate(_content(case))
 
     case["expected_output"]["proposals"] = [dict(proposal, candidate_id="cand-2")]
     with pytest.raises(PromptError) as caught:
@@ -482,6 +509,9 @@ def test_reconcile_demonstrations_may_bind_unbound_proposals_to_supplied_history
     case["expected_output"]["proposals"] = [dict(unbound, candidate_id="cand-1")]
     definition.validate(_content(case))
 
+    case["expected_output"]["proposals"] = [{"content": unbound["content"], "candidate_id": "cand-1"}]
+    definition.validate(_content(case))
+
     case["expected_output"]["proposals"] = [dict(unbound, candidate_id="cand-99")]
     with pytest.raises(PromptError) as caught:
         definition.validate(_content(case))
@@ -491,7 +521,7 @@ def test_reconcile_demonstrations_may_bind_unbound_proposals_to_supplied_history
 @pytest.mark.parametrize(
     ("key", "contract"),
     [
-        ("topic_memory.probe", "Each probe cites one or more supplied evidence_id values."),
+        ("topic_memory.probe", "Omit evidence_ids only if the entire input has a single ID."),
         ("topic_memory.planner", "Partition every supplied probe exactly once"),
         ("topic_memory.reduce", "exact union of the supplied evidence_ids"),
         ("topic_memory.reconcile", "never merge two distinct historical identities"),

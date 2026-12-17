@@ -87,14 +87,14 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "eed129cc08b23e1131ef4c3d37f519687030e257ce1ce603a2a9977fb9338da8"),
-        ("coding", "custom", "fd0835f29edb7a4ad67ea001e58c4e56e2872c6e508b8b138ea436244ec1f74a"),
-        ("conversation", "auto", "e1bb1eb3e2ae0d89db103fe79c03d00217247e579c3f45088b76b5701e7c5698"),
-        ("conversation", "custom", "bee69f2123e7006fa79787373ba7deff00dfb787874a1b769039b870bcc85a58"),
+        ("coding", "auto", "d55dd01127a5f2bd9913922373a849bbf34eab305373d278c45e6cfd2caa5473"),
+        ("coding", "custom", "74b05e45ea38e1024c2a5e40a30bc4f2cc4fbd3acbb338019ef4855d920dd6ba"),
+        ("conversation", "auto", "3765f4541919f54e783f99b5ad56929436d268a66ae78b16080c8198b227f021"),
+        ("conversation", "custom", "316b115e82ecf7ee1b98fcfb1faf3c810a3b6b5d1f81804b2575a43596148649"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
-    # Captured on upstream 74d6f331 before deployment guidance was introduced.
+    # The unassigned path must preserve the built-in guidance for every family, including Topic evidence binding.
     content = PromptContent(
         schema_version="powercontext.prompt.v1",
         mode=mode,

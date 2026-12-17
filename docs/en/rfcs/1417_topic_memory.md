@@ -113,9 +113,11 @@ processed in the current run.
 ## Topic evidence and Source lineage
 
 The Source Window only bounds the input that the model may read; it is not the evidence for every Topic. The server
-creates operation-local evidence IDs for Sources in the Window. For each CREATE or UPDATE, the model returns the
-`evidence_ids` it actually used. The server maps them back to exact SourceRefs and rejects references that do not exist
-or fall outside the Window.
+issues operation-local evidence IDs and limits them to material visible in the current call. This may be a fragment
+batch, the filtered Window, the Work Item's original evidence or temporary summaries, or a group's proposals. With
+one distinct ID in the entire input, the server can bind it to each nonempty result. With multiple IDs, each result
+must supply its actual `evidence_ids`, even when citing just one. The server deduplicates in first-seen order, rejects
+out-of-range references and checks the exact SourceRefs again at publication.
 
 For example:
 
@@ -323,14 +325,21 @@ The Planner does not read complete Sources or all historical Detail. It divides 
 following rules:
 
 - each Probe belongs to exactly one Work Item;
-- Probes that hit the same historical ArtifactRef must enter the same Work Item;
+- Probes with overlapping matches can explicitly update different Topics. Each Probe in an update must list its target.
+- An unbound Probe cannot also match a target selected for update in this wave, to avoid losing a correction.
+- For Work Items updating the same target, the server combines Probes and deduplicates evidence before one full rewrite.
 - one historical Topic Head is owned by only one Work Item in a wave;
 - the same SourceRef may belong to Work Items for different topics;
 - an UpdateWorkItem binds exactly one target ArtifactRef held by the server;
 - a CreateWorkItem binds no historical target.
 
-Each Work Item then loads its own original Source content and at most one complete historical Topic body. If the
-material fits within the context budget, the Item Evolver produces final Topic content directly.
+For a single Probe without candidates, the server builds an unbound Work Item and skips the planning model.
+If the planning input itself exceeds the budget, the server groups overlapping matches within the stage limits
+and leaves the groups unbound for the second retrieval of new drafts.
+
+Each Work Item loads its own Source content and at most one complete historical Topic body. When the material
+fits, the Item Evolver can produce final content or return NOOP. The server binds the selected target. The model
+can omit it, and the server rejects explicit conflicts.
 
 ### Oversized Work Items and temporary Topics
 
@@ -352,8 +361,10 @@ to the result. A temporary Topic has no identity, is not written to the database
 and is discarded when the Worker ends.
 
 Temporary results are reduced incrementally before count or token overflow, and again if needed before adding the
-historical Topic. Reduction never publishes intermediate state. Missing input coverage, invented evidence or targets,
-an oversized result, or failure to make progress aborts the Window with its Cursor unchanged. If even a reduced result
+historical Topic. Reduction combines the whole batch into one result. The server derives input coverage and the
+union of evidence IDs, so the model can omit `covered_indices` and the evidence list. Reduction never publishes
+intermediate state. Conflicting coverage or evidence, invented targets, an oversized result or failure to make
+progress aborts the Window with its Cursor unchanged. If even a reduced result
 plus the historical Topic cannot fit, the Worker fails closed; it does not split or truncate historical content or
 start an unlimited reduction loop. This does not guarantee semantic summary quality or successful processing of
 arbitrarily large input within the Worker timeout.
@@ -374,6 +385,17 @@ The Planner should eliminate obvious duplication first; related-group reconcilia
 combine multiple CREATEs from the current wave into one CREATE, or fold multiple CREATEs from the current wave into one
 UPDATE of the same historical Topic. It must not merge two existing historical Artifact identities. If there is no
 CREATE, the second retrieval and reconciliation are skipped.
+
+The server assigns temporary IDs to new drafts. A group cannot return more results than it received. The model
+may omit new draft IDs. Each bound update must survive exactly once, identified by its proposal ID or historical
+target ID. When supplied together, both must match the original binding. Reconciliation can direct new drafts to
+other eligible historical Topics in the group. It cannot swap IDs to change an existing binding.
+
+Multi-source reconciliation has one exception. When citations are absent or empty and the title, summary
+and detail match exactly one input draft, the server reuses that draft's evidence if the historical target is
+unchanged and any supplied proposal ID matches. Rewritten content, ambiguous matches and explicit invalid
+citations do not qualify. Within a group, the server keeps only the first create with identical content and
+the same set of evidence IDs.
 
 ## Evolution operations and model output
 
