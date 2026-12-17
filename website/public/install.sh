@@ -133,11 +133,11 @@ parse_args() {
 }
 
 download() {
-    local timeout=${3:-30}
+    local timeout=${3:-30} retries=${4:-3}
     if command -v curl >/dev/null 2>&1; then
         # Retry transient fetch failures on the selected source before executing the download.
         curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --connect-timeout 15 --max-time "$timeout" --retry 3 --retry-connrefused --retry-max-time 120 "$1" -o "$2"
+            --connect-timeout 15 --max-time "$timeout" --retry "$retries" --retry-connrefused --retry-max-time 120 "$1" -o "$2"
     else
         timeout=${3:-15}
         # wget cannot restrict redirect protocols; reject redirects rather than allow a downgrade.
@@ -246,6 +246,18 @@ check_index() {
     printf 'Package index: %s\n' "$INDEX_URL"
 }
 
+download_uv_installer() {
+    local started=$SECONDS status=0
+    download "$1" "$TEMP_DIR/uv-install.sh" || status=$?
+    # curl's transient retries miss disconnects during the TLS handshake (exit 35).
+    # Allow one more transfer within the retry window, without a new retry cycle.
+    if (( status == 35 && SECONDS - started < 120 )); then
+        download "$1" "$TEMP_DIR/uv-install.sh" 30 0
+    else
+        return "$status"
+    fi
+}
+
 ensure_uv() {
     local uv_install_dir=${UV_INSTALL_DIR:-$HOME/.local/bin}
     if command -v uv >/dev/null 2>&1; then
@@ -261,17 +273,17 @@ ensure_uv() {
         # A custom installer may install another version; never pair it with our pinned mirror.
         if [[ "$REGION" == cn && -z "${POWERCONTEXT_UV_INSTALLER_URL:-}${UV_DOWNLOAD_URL:-}${INSTALLER_DOWNLOAD_URL:-}${UV_INSTALLER_GITHUB_BASE_URL:-}${UV_INSTALLER_GHE_BASE_URL:-}${UV_ASTRAL_MIRROR_URL:-}" ]]; then
             printf 'uv mirror: %s\n' "$mirror"
-            if download "$mirror/uv-installer.sh" "$TEMP_DIR/uv-install.sh"; then
+            if download_uv_installer "$mirror/uv-installer.sh"; then
                 # The official shell installer supports an ordered list of artifact sources.
                 UV_DOWNLOAD_URL="$mirror $official https://github.com/astral-sh/uv/releases/download/$UV_VERSION" \
                     UV_INSTALL_DIR="$uv_install_dir" UV_NO_MODIFY_PATH=1 sh "$TEMP_DIR/uv-install.sh" || fail "uv installation failed."
             else
                 printf '%s\n' 'uv mirror unavailable; using the official installer.'
-                download "$installer_url" "$TEMP_DIR/uv-install.sh" || fail "Could not download the uv installer."
+                download_uv_installer "$installer_url" || fail "Could not download the uv installer."
                 UV_INSTALL_DIR="$uv_install_dir" UV_NO_MODIFY_PATH=1 sh "$TEMP_DIR/uv-install.sh" || fail "uv installation failed."
             fi
         else
-            download "$installer_url" "$TEMP_DIR/uv-install.sh" || fail "Could not download the uv installer. Check POWERCONTEXT_UV_INSTALLER_URL."
+            download_uv_installer "$installer_url" || fail "Could not download the uv installer. Check POWERCONTEXT_UV_INSTALLER_URL."
             UV_INSTALL_DIR="$uv_install_dir" UV_NO_MODIFY_PATH=1 sh "$TEMP_DIR/uv-install.sh" || fail "uv installation failed. Check the configured download source."
         fi
         UV_BIN="$uv_install_dir/uv"

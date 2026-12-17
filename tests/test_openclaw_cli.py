@@ -108,7 +108,9 @@ _FAKE_OPENCLAW = r"""
 import json
 import os
 import pathlib
+import shutil
 import sys
+import time
 
 state = pathlib.Path(os.environ["OPENCLAW_STATE_DIR"])
 config_file = state / "openclaw.json"
@@ -166,13 +168,24 @@ elif arguments[:2] == ["plugins", "install"]:
         if entry.get("enabled") is not False and plugins.get("enabled") is not False:
             entry["enabled"] = True
             plugins.setdefault("slots", {})["memory"] = plugin_id
-    (state / "extensions" / plugin_id).mkdir(parents=True, exist_ok=True)
+    # Like OpenClaw, replace the installed plugin with the archive's files.
+    installed = state / "extensions" / plugin_id
+    shutil.rmtree(installed, ignore_errors=True)
+    for name, text in json.loads(pathlib.Path(archive).read_text(encoding="utf-8")).items():
+        (installed / name).parent.mkdir(parents=True, exist_ok=True)
+        (installed / name).write_text(text, encoding="utf-8")
+    # OpenClaw installs dependencies itself; their bookkeeping may differ between identical installs.
+    (installed / "node_modules").mkdir()
+    (installed / "node_modules" / ".install-time").write_text(str(time.time_ns()), encoding="utf-8")
     # Lets a test change the policy as a user would between installation and activation.
     for update in json.loads(os.environ.get("FAKE_OPENCLAW_USER_UPDATES_AFTER_INSTALL", "[]")):
         *parents, leaf = update["path"].split(".")
         node(parents, create=True)[leaf] = update["value"]
     save()
 elif arguments[:3] == ["plugins", "inspect", plugin_id]:
+    if not (state / "extensions" / plugin_id).is_dir():
+        print(json.dumps({"ok": False, "error": {"message": f"Plugin not found: {plugin_id}."}}))
+        sys.exit(1)
     print(json.dumps({"install": {"installPath": str(state / "extensions" / plugin_id)}}))
 elif arguments == ["plugins", "enable", plugin_id]:
     node(["plugins", "entries", plugin_id], create=True)["enabled"] = True
@@ -206,7 +219,12 @@ if "build" in sys.argv:
             current[leaf] = update["value"]
         config_file.write_text(json.dumps(config), encoding="utf-8")
 if "pack" in sys.argv:
-    (pathlib.Path(sys.argv[-1]) / "plugin.tgz").write_bytes(b"archive")
+    files = {
+        path.relative_to(plugin).as_posix(): path.read_text(encoding="utf-8")
+        for path in plugin.rglob("*")
+        if path.is_file()
+    }
+    (pathlib.Path(sys.argv[-1]) / "plugin.tgz").write_text(json.dumps(files), encoding="utf-8")
 """
 
 _OPENCLAW_2026_8_1 = "OpenClaw 2026.8.1 (ea80657)"
@@ -462,6 +480,37 @@ def test_setup_openclaw_restarts_when_only_the_memory_slot_is_selected(
     assert json.loads(config.read_text(encoding="utf-8"))["plugins"]["slots"] == {"memory": "memory-powercontext"}
     assert ["gateway", "restart"] in commands()
     assert ["plugins", "enable", "memory-powercontext"] not in commands()
+
+
+@pytest.mark.parametrize("no_enable", [False, True], ids=["without-no-enable", "with-no-enable"])
+@pytest.mark.parametrize("change", ["unchanged", "changed", "changed-but-disabled"])
+def test_setup_openclaw_repeat_restarts_only_when_it_replaced_the_installed_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, openclaw_host, no_enable, change
+) -> None:
+    config, commands = openclaw_host
+    if no_enable:
+        monkeypatch.setenv("FAKE_OPENCLAW_VERSION", "OpenClaw 2026.12.0")
+        monkeypatch.setenv("FAKE_OPENCLAW_NO_ENABLE", "1")
+    plugin = _write_openclaw_plugin(tmp_path / "checkout")
+    (plugin / "index.ts").write_text("export const release = 1;\n", encoding="utf-8")
+    install_plugin("openclaw", source=str(plugin), server_url="http://127.0.0.1:8765")
+    if change == "changed-but-disabled":
+        native = json.loads(config.read_text(encoding="utf-8"))
+        native["plugins"]["entries"]["memory-powercontext"]["enabled"] = False
+        config.write_text(json.dumps(native), encoding="utf-8")
+    if change != "unchanged":
+        (plugin / "index.ts").write_text("export const release = 2;\n", encoding="utf-8")
+    before = config.read_text(encoding="utf-8")
+    (config.parent / "commands.jsonl").unlink()
+
+    install_plugin("openclaw", source=str(plugin), server_url="http://127.0.0.1:8765")
+
+    # A repeat setup adds no settings; a running Gateway keeps the replaced plugin code until it restarts.
+    assert json.loads(config.read_text(encoding="utf-8")) == json.loads(before)
+    installed = config.parent / "extensions" / "memory-powercontext" / "index.ts"
+    assert installed.read_text(encoding="utf-8") == f"export const release = {1 if change == 'unchanged' else 2};\n"
+    assert ["plugins", "enable", "memory-powercontext"] not in commands()
+    assert (["gateway", "restart"] in commands()) is (change == "changed")
 
 
 def test_setup_openclaw_without_no_enable_rechecks_native_policy_after_building(

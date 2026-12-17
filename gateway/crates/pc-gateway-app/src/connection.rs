@@ -42,8 +42,8 @@ pub(crate) fn is_model_route(path: &str) -> bool {
     )
 }
 
-/// Routes that send a model request upstream: their 180-second deadline starts at request intake. Prefixed
-/// extraction is one of them, but it keeps the fallback body limit and concurrency of a non-model route.
+/// Managed routes and prefix extraction start with the existing 180-second
+/// deadline. Independent model routes switch to progress limits before intake.
 fn has_model_deadline(path: &str) -> bool {
     is_model_route(path) || path == "/gateway/v1/extract"
 }
@@ -62,6 +62,8 @@ struct ModelState {
     control: Option<RequestControl>,
     lifecycle: Option<RequestLifecycle>,
     permit: Option<OwnedSemaphorePermit>,
+    input_reservation: Option<OwnedSemaphorePermit>,
+    telemetry: Option<Arc<crate::telemetry::ModelCall>>,
 }
 
 /// Inserted before polling the Router. The connection driver clears resource
@@ -78,6 +80,27 @@ impl ModelConnection {
         state.lifecycle = Some(control.lifecycle());
         state.control = Some(control);
         self.registered.notify_one();
+    }
+
+    /// Called once by model middleware, before admission or body consumption.
+    /// Preserve a cancellation already observed during connection handoff.
+    pub(crate) fn use_progress_timeouts(&self) {
+        let Some(lifecycle) = self.lifecycle() else {
+            return;
+        };
+        if lifecycle.checkpoint().is_ok() {
+            self.begin(RequestControl::without_deadline(
+                lifecycle.observation().request_id().map(str::to_owned),
+            ));
+        }
+    }
+
+    pub(crate) fn observe_delivery(&self, telemetry: Arc<crate::telemetry::ModelCall>) {
+        self.state.lock().unwrap().telemetry = Some(telemetry);
+    }
+
+    pub(crate) fn hold_input(&self, permit: OwnedSemaphorePermit) {
+        self.state.lock().unwrap().input_reservation = Some(permit);
     }
 
     pub(crate) fn take_control(&self) -> RequestControl {
@@ -109,6 +132,20 @@ impl ModelConnection {
     /// The client has been handed the reply's protocol end, or the whole upstream body.
     pub(crate) fn reply_complete(&self) {
         self.state.lock().unwrap().reply_complete = true;
+    }
+
+    /// Hyper flushes the socket only after draining its pending body frames.
+    /// A Responses client can then close at response.completed, before HTTP
+    /// EOF. No remote receipt is inferred, and the execution still owns capture.
+    fn flushed(&self) {
+        let state = self.state.lock().unwrap();
+        if state.reply_complete {
+            if let Some(lifecycle) = &state.lifecycle {
+                if lifecycle.observation().absolute_deadline().is_none() {
+                    lifecycle.complete_local_delivery();
+                }
+            }
+        }
     }
 
     /// Owned execution that is still running after its complete reply was handed over.
@@ -160,7 +197,14 @@ impl ModelConnection {
                 let cancellation = lifecycle.cancellation();
                 tokio::select! {
                     _ = cancellation.cancelled() => {}
-                    _ = tokio::time::sleep_until(lifecycle.observation().deadline()) => {}
+                    _ = async {
+                        if let Some(deadline) = lifecycle.observation().absolute_deadline() {
+                            tokio::time::sleep_until(deadline).await;
+                        } else {
+                            std::future::pending().await
+                        }
+                    } => {}
+                    _ = registered => continue,
                 }
                 return lifecycle.checkpoint().unwrap_err();
             }
@@ -249,6 +293,81 @@ impl Drop for ConnectionResources {
     }
 }
 
+/// The read side can be idle during a long generation. Only a pending socket
+/// write/flush measures client backpressure, independently of upstream events.
+struct WriteProgress<I> {
+    inner: I,
+    owner: ModelConnection,
+    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<I> WriteProgress<I> {
+    fn check<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        result: Poll<std::io::Result<T>>,
+    ) -> Poll<std::io::Result<T>> {
+        if result.is_ready() {
+            self.stalled = None;
+        } else if self
+            .owner
+            .lifecycle()
+            .is_some_and(|lifecycle| lifecycle.observation().absolute_deadline().is_none())
+        {
+            let timer = self.stalled.get_or_insert_with(|| {
+                Box::pin(tokio::time::sleep(std::time::Duration::from_secs(180)))
+            });
+            if timer.as_mut().poll(cx).is_ready() {
+                self.owner.interrupt(LifecycleStopReason::DeadlineExceeded);
+                return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
+            }
+        }
+        result
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for WriteProgress<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+impl<I: AsyncWrite + Unpin> AsyncWrite for WriteProgress<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.check(cx, result)
+    }
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        self.check(cx, result)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_flush(cx);
+        if matches!(result, Poll::Ready(Ok(()))) {
+            self.owner.flushed();
+        }
+        self.check(cx, result)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_shutdown(cx);
+        self.check(cx, result)
+    }
+}
+
 pub(crate) async fn drive<I>(io: I, app: Router, mut shutdown: watch::Receiver<Option<Deadlines>>)
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -285,6 +404,11 @@ where
         });
     // HTTP/1 only; half-close remains disabled so Hyper can observe EOF while
     // an inline service is waiting. No competing socket reader is installed.
+    let io = WriteProgress {
+        inner: io,
+        owner: owner.clone(),
+        stalled: None,
+    };
     let mut connection = Box::pin(
         hyper::server::conn::http1::Builder::new()
             .serve_connection(hyper_util::rt::TokioIo::new(io), service),
@@ -458,6 +582,34 @@ mod tests {
     };
     use std::{sync::atomic::Ordering, time::Duration};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test(start_paused = true)]
+    async fn independent_delivery_allows_slow_generation_but_ends_a_stalled_write() {
+        let owner = ModelConnection::default();
+        owner.begin(RequestControl::new(
+            tokio::time::Instant::now() + Duration::from_secs(180),
+            Some("request".into()),
+        ));
+        owner.use_progress_timeouts();
+        let lifecycle = owner.take_control().lifecycle();
+        lifecycle.begin_local_delivery();
+        let (socket, _client) = tokio::io::duplex(1);
+        let mut writer = WriteProgress {
+            inner: socket,
+            owner,
+            stalled: None,
+        };
+        tokio::time::advance(Duration::from_secs(360)).await;
+        assert_eq!(lifecycle.checkpoint(), Ok(()));
+        assert_eq!(lifecycle.observation().request_id(), Some("request"));
+        writer.write_all(b"x").await.unwrap();
+        let error = writer.write_all(b"y").await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(
+            lifecycle.checkpoint(),
+            Err(LifecycleStopReason::DeadlineExceeded)
+        );
+    }
 
     const REQUEST: &[u8] = b"POST /gateway/v1/chat/completions HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer gateway-key\r\nContent-Length: 63\r\n\r\n{\"model\":\"test\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
 
