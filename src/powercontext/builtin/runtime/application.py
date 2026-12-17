@@ -1167,6 +1167,9 @@ class StatisticsApplication:
 _PREPARE_ATOMIC_CONTEXT: ContextVar[ArtifactSearchExecutionContext | None] = ContextVar(
     "prepare_atomic_context", default=None
 )
+_ADMITTED_OPERATIONS: ContextVar[tuple[tuple[BuiltinRuntime, asyncio.Task[Any]], ...]] = ContextVar(
+    "runtime_admitted_operations", default=()
+)
 
 
 class ScopedContextApplication:
@@ -4886,16 +4889,25 @@ class BuiltinRuntime:
         task = asyncio.current_task()
         if task is None:
             raise RuntimeError("Runtime operations require an asyncio Task")  # noqa: TRY003
+        token = None
         async with self._lifecycle:
             depth = self._operation_depths.get(task, 0)
             if depth == 0:
-                if self._closing or self._closed:
+                admitted = not self._closed and any(
+                    runtime is self and ancestor in self._operation_depths
+                    for runtime, ancestor in _ADMITTED_OPERATIONS.get()
+                )
+                if self._closed or (self._closing and not admitted):
                     raise _RuntimeStateError("closed")
                 self._active_operations += 1
             self._operation_depths[task] = depth + 1
         try:
+            if depth == 0:
+                token = _ADMITTED_OPERATIONS.set((*_ADMITTED_OPERATIONS.get(), (self, task)))
             yield
         finally:
+            if token is not None:
+                _ADMITTED_OPERATIONS.reset(token)
             async with self._lifecycle:
                 depth = self._operation_depths[task] - 1
                 if depth > 0:
