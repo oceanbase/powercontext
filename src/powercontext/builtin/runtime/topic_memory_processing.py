@@ -120,6 +120,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.builtin.runtime.processing_execution import prepared_window_transaction
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -395,9 +396,10 @@ class TopicMemoryAtomicPublisher:
             raise TopicMemoryGenerationError("duplicate_operation")
         async with (
             classify_processing_storage_failure("topic-memory-publish-storage"),
-            self._database.transaction() as connection,
+            prepared_window_transaction(
+                self._database, self._leases, assignment.fence, assignment.scope_id
+            ) as connection,
         ):
-            await self._leases.lock_source_window(connection, assignment.fence, assignment.scope_id)
             cursor = await self._cursors.load(
                 connection,
                 assignment.scope_id,

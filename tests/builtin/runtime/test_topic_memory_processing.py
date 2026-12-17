@@ -939,6 +939,56 @@ def test_model_work_outside_transaction_cannot_cross_cursor_or_fence_conflict(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("boundary", ["lock", "write", "connection"])
+def test_prepared_publication_retries_only_a_lock_conflict_before_writes(boundary: str) -> None:
+    class ContendedLeases(ArtifactProcessingLeaseRepository):
+        interrupted = False
+
+        async def lock_source_window(self, connection, fence, scope_id, /):
+            if not self.interrupted and boundary != "write":
+                self.interrupted = True
+                code = 1205 if boundary == "lock" else 2013
+                raise OperationalError(None, None, Exception(code, "interrupted"))
+            await super().lock_source_window(connection, fence, scope_id)
+
+    async def scenario() -> None:
+        manager, profile, sources, topics = await _repositories()
+        try:
+            leases = ContendedLeases()
+            async with profile.database.transaction() as connection:
+                source = await sources.add(
+                    connection,
+                    "scope-a",
+                    NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body="publish once"),
+                )
+                term = await leases.try_acquire(connection, "holder", 60)
+                assert term is not None
+            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases)
+            commits = []
+
+            async def hook(_connection):
+                commits.append("entered")
+                if boundary == "write":
+                    raise OperationalError(None, None, Exception(1205, "interrupted"))
+
+            publish = publisher.publish(
+                _assignment(term.fence("oceanbase")), {"evidence-0001": source}, (), commit_hook=hook
+            )
+            if boundary == "lock":
+                await publish
+            else:
+                with pytest.raises(OperationalError):
+                    await publish
+            async with profile.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+            assert (None if cursor is None else cursor.cursor.sequence) == (1 if boundary == "lock" else None)
+            assert commits == ([] if boundary == "connection" else ["entered"])
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 def test_tail_fence_recheck_rolls_back_topic_and_cursor() -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()

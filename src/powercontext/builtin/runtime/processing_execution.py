@@ -20,20 +20,54 @@ processor remains responsible for deciding whether domain work remains.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.persistence.database import AsyncDatabase, is_transaction_contention
 from powercontext.builtin.persistence.processing_intents import (
     ArtifactProcessingIntentRepository,
     StoredArtifactProcessingIntent,
 )
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
+from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 
 
 class InvocationAlreadyHandled(Exception):
     """A duplicate invocation must finish without selecting any new input."""
+
+
+@asynccontextmanager
+async def prepared_window_transaction(
+    database: AsyncDatabase, leases: ArtifactProcessingLeaseRepository, fence: ArtifactProcessingFence, scope_id: str
+) -> AsyncIterator[AsyncConnection]:
+    """Keep prepared inference across one transient conflict acquiring the publication locks."""
+    for first in (True, False):
+        lock_error = None
+        try:
+            async with database.transaction() as connection:
+                try:
+                    await leases.lock_source_window(connection, fence, scope_id)
+                except OperationalError as error:
+                    lock_error = error
+                    raise
+                yield connection
+        except OperationalError as error:
+            # Only retry after rollback of the initial lease -> journal acquisition.
+            # The new transaction must revalidate the original term. Never replay
+            # the body, a commit, or a failure while settling the transaction.
+            if (
+                error is not lock_error
+                or not first
+                or fence.lease_mode != "oceanbase"
+                or error.connection_invalidated
+                or not is_transaction_contention(error)
+            ):
+                raise
+        else:
+            return
 
 
 class ScopeInvocation:

@@ -101,8 +101,10 @@ def test_lease_holder_can_lock_journal_while_publisher_waits(migration_backend: 
                         )
                         await publisher.publish(window, {}, ())
                         return
-                    async with database.transaction() as connection:
-                        await AtomicMemorySourceWindowProcessor._lock_publication(connection, "scope", invocation)
+                    async with AtomicMemorySourceWindowProcessor._publication_transaction(
+                        database, "scope", invocation
+                    ):
+                        pytest.fail("stale term admitted for publication")
 
             async with asyncio.timeout(15), asyncio.TaskGroup() as tasks, database.transaction() as holder:
                 assert await invocation.leases.load(holder, "global", for_update=True) is not None
