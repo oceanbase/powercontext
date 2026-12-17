@@ -865,3 +865,34 @@ async def _insert_archive_scope(connection) -> None:
             version=1,
         )
     )
+
+
+def test_fabricated_operations_become_noops_and_the_grounded_write_publishes(tmp_path: Path) -> None:
+    fabricated = {**_write("create", f"Pending since 2025-07-29 04:23:41 UTC: {OWNER}"), "evidence_ids": ["source:1"]}
+    conversation = _Conversation(
+        _facts("rollout budget", "rollout owner"),
+        {"operations": [_write("create", BUDGET_100), fabricated]},
+    )
+
+    async def scenario(contexts, memory) -> None:
+        await contexts.records.capture_source(SCOPE, "content", "first", f"{BUDGET_100} {OWNER}", {})
+        result = await contexts.process_memory(SCOPE, 1)
+        assert result.processed and result.current_cursor == 1
+        assert await _texts(memory) == {BUDGET_100}
+
+    _run(tmp_path, conversation, scenario)
+
+
+def test_a_window_of_only_fabricated_writes_still_advances_the_cursor(tmp_path: Path) -> None:
+    conversation = _Conversation(
+        _facts("rollout budget"),
+        {"operations": [_write("create", f"Pending since 2025-07-29 04:23:41 UTC: {BUDGET_100}")]},
+    )
+
+    async def scenario(contexts, memory) -> None:
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+        result = await contexts.process_memory(SCOPE, 1)
+        assert result.processed and result.current_cursor == 1
+        assert not await _texts(memory)
+
+    _run(tmp_path, conversation, scenario)

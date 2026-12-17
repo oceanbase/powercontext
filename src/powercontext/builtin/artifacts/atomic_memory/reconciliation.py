@@ -29,6 +29,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import LANGUAGE_RUL
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent, AtomicMemoryRead
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    check_grounded_time_literals,
     preserves_time_literals,
     source_time_literals,
     text_time_literals,
@@ -452,6 +453,29 @@ def validate_reconciliation_decision(
         if evidence.evidence_id in output.evidence_ids
     ):
         _invalid("final text must retain explicit time qualifiers from the selected evidence")
+    if output.content is not None:
+        # Cited evidence grounds dates, and so does the evidence of the memories the write consumes: their
+        # facts are the write's own basis even where evidence_ids cite only the new Sources.
+        target_evidence_ids = {identifier for item in targets for identifier in item.evidence_ids}
+        grounding = tuple(
+            evidence
+            for evidence in request.evidence
+            if evidence.evidence_id in output.evidence_ids or evidence.evidence_id in target_evidence_ids
+        )
+        check_grounded_time_literals(
+            output.content.text,
+            (
+                value
+                for evidence in grounding
+                for value in (
+                    (evidence.content, evidence.source_metadata)
+                    if isinstance(evidence, AtomicMemoryEvidence)
+                    else (evidence.content.text,)
+                )
+            ),
+            "atomic-memory-reconcile",
+            output,
+        )
     proposal_refs = _published(request.proposal)
     if output.action == "noop":
         if not targets and proposal_refs:

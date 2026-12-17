@@ -32,7 +32,11 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
     prefix_handle,
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
-from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
+from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    check_grounded_time_literals,
+    preserves_time_literals,
+    source_time_literals,
+)
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -297,6 +301,13 @@ def validate_extraction_output(value: AtomicMemoryExtractionInput, output: Atomi
                     failure_location="atomic-memory-extract",
                 ),
             )
+        cited = tuple(supplied[identifier] for identifier in candidate.evidence_ids)
+        check_grounded_time_literals(
+            candidate.text,
+            (value for item in cited for value in (item.content, item.source_metadata)),
+            "atomic-memory-extract",
+            output,
+        )
 
 
 def _duplicates_body(value: JsonValue, body: JsonValue) -> bool:

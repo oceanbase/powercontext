@@ -180,6 +180,14 @@ input exceeded `atomic_memory_input_tokens_limit` and the window was processed p
 afterwards has still emitted it, and a window that fails during the conversation emits none. Processing failure
 diagnostics report failures. The default mode emits no such event. The event carries no Source, memory, prompt, or
 response content.
+A WARNING `atomic_memory.ungrounded_time` event with `unit` `inference` reports that bounded correction could not
+remove ISO date or time literals the model invented without any calendar date in the cited evidence, and processing
+continued past them instead of stalling the window. `operation` is `atomic_memory.extract`, `atomic_memory.reconcile`,
+or `atomic_memory.one_pass`. `outcome` is `dropped` when extraction dropped only the fabricated candidates and kept
+the grounded ones, or `recovered` when reconciliation or one-pass processing dropped the rejected write and kept the
+proposal's current content. `dropped_count` is the number of dropped extraction candidates or one-pass write
+operations and is absent when nothing countable was dropped. The event carries no Source, memory, prompt, or response
+content; the rejected text is never logged.
 For child cancellation, the supervisor emits `artifact_processing.failed` at `INFO` with outcome/category `cancelled`
 and diagnostic code `worker_cancelled`. Application spans classify mapped diagnostic codes even when sensitive
 exception values are excluded from logs and traces.

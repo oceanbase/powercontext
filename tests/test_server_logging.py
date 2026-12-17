@@ -846,3 +846,20 @@ def test_application_failure_category_matches_transport_and_trace(caplog, tmp_pa
     finally:
         caplog.handler.removeFilter(filter_)
         provider.shutdown()
+
+
+def test_ungrounded_time_recovery_fields_survive_json_and_console_formats() -> None:
+    record = logging.makeLogRecord({
+        "msg": "Atomic Memory processing continued past unsupported ISO dates",
+        "levelname": "WARNING",
+        "event": "atomic_memory.ungrounded_time",
+        "operation": "atomic_memory.extract",
+        "unit": "inference",
+        "outcome": "dropped",
+        "dropped_count": 2,
+        "memory_text": "must-never-appear",
+    })
+    payload = json.loads(JsonFormatter().format(record))
+    assert payload["event"] == "atomic_memory.ungrounded_time"
+    assert payload["dropped_count"] == 2 and payload["outcome"] == "dropped"
+    assert "memory_text" not in payload and "must-never-appear" not in json.dumps(payload)
