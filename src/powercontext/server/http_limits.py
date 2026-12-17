@@ -34,17 +34,30 @@ _REMOTE_ENROLLMENT_MAX_BODY_BYTES = 8 * 1024
 class HttpAdmissionMiddleware:
     """Bound concurrent external response lifetimes."""
 
-    def __init__(self, app: ASGIApp, *, max_concurrent_requests: int) -> None:
+    def __init__(self, app: ASGIApp, *, max_concurrent_requests: int, reserved_health_requests: int = 0) -> None:
         self.app = app
         self._max_requests = max_concurrent_requests
+        self._max_ordinary = max_concurrent_requests - reserved_health_requests
         self._active = 0
+        self._ordinary = 0
+
+    def _try_acquire(self, *, probe: bool) -> bool:
+        # Probes share the hard limit. Count ordinary requests separately so
+        # their capacity is independent of the order in which probes finish.
+        if self._active >= self._max_requests or (not probe and self._ordinary >= self._max_ordinary):
+            return False
+        self._active += 1
+        if not probe:
+            self._ordinary += 1
+        return True
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         # MCP's trusted in-process HTTP projection belongs to its admitted request.
         if scope["type"] != "http" or is_internal_bridge():
             await self.app(scope, receive, send)
             return
-        if self._active >= self._max_requests:
+        probe = scope["method"] == "GET" and scope["path"] in {"/health/live", "/health/ready"}
+        if not self._try_acquire(probe=probe):
             response = JSONResponse(
                 ErrorResponse(
                     error=ErrorDetail(code="server_overloaded", message="The Server is at HTTP capacity.", details=None)
@@ -54,8 +67,6 @@ class HttpAdmissionMiddleware:
             )
             await response(scope, receive, send)
             return
-        # Admission has no await between checking capacity and reserving a slot.
-        self._active += 1
         released = False
 
         def release() -> None:
@@ -63,6 +74,8 @@ class HttpAdmissionMiddleware:
             if not released:
                 released = True
                 self._active -= 1
+                if not probe:
+                    self._ordinary -= 1
 
         trailers = False
 
