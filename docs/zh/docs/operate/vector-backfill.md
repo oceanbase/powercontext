@@ -47,6 +47,8 @@ description: 在单个受管 Server 中补齐历史 Atomic Memory 和 Topic Memo
 }
 ```
 
+请按 family 名称读取状态，允许 Server 增加新键。若 `vector_backfill` 缺失、为 `null` 或未包含某个 family，该 family 的状态未知。
+
 `absent` 表示未配置 embedding profile；`running` 表示补算待执行或执行中；`verifying` 表示正在核验完整性；`failed` 携带脱敏后的错误类别 `last_error_code`；`ready` 表示可使用向量召回。补算状态不改变 `/health/ready`。
 
 family 就绪前，自动召回使用全文检索，显式 vector/hybrid 查询返回 HTTP 503 和 `vector_not_ready`。Atomic Memory 后台抽取在 `atomic_memory_related_mode=auto`（默认）或 `fts` 时使用全文检索并继续处理。显式选择 `vector` 或 `hybrid` 时，只有启用 `atomic_memory_related_fts_fallback` 才会改用全文检索，否则暂缓抽取，不消费 Source。Topic Memory 后台处理使用全文检索召回历史候选，并继续为新内容生成向量。

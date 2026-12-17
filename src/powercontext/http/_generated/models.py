@@ -1129,7 +1129,7 @@ class FamilyVectorBackfill(BaseModel):
     )
     status: Status1
     last_error_code: Annotated[
-        StrictStr | None, Field(description="Sanitized failure category, present only when status is failed.")
+        StrictStr | None, Field(description="Sanitized failure category when status is failed, otherwise null.")
     ]
 
 
@@ -5345,14 +5345,6 @@ class MergeArtifactsRequest(BaseModel):
     artifact_refs: list[ArtifactReference] | None = None
 
 
-class VectorBackfill(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    atomic_memory: Annotated[FamilyVectorBackfill, Field(alias="atomic-memory")]
-    topic_memory: Annotated[FamilyVectorBackfill, Field(alias="topic-memory")]
-
-
 class ExtractionObservation(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6651,9 +6643,9 @@ class Capabilities(BaseModel):
     ]
     search_modes: list[MemorySearchMode]
     vector_backfill: Annotated[
-        VectorBackfill | None,
+        dict[str, FamilyVectorBackfill] | None,
         Field(
-            description="In-memory historical vector readiness by Artifact family. Absence means this runtime does not report backfill state. This observation does not change Server health readiness."
+            description="In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness."
         ),
     ] = None
     context_versions: list[PreparedContextSchema]

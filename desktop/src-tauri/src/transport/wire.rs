@@ -1072,9 +1072,16 @@ pub struct Capabilities {
     pub handoff_generation: bool,
     #[serde(rename = "search_modes")]
     pub search_modes: Vec<MemorySearchMode>,
+    /// In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness.
     #[ts(optional)]
-    #[serde(rename = "vector_backfill", skip_serializing_if = "Option::is_none")]
-    pub vector_backfill: Option<VectorBackfill>,
+    #[ts(as = "_")]
+    #[serde(
+        rename = "vector_backfill",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vector_backfill: Option<Option<std::collections::HashMap<String, FamilyVectorBackfill>>>,
     #[serde(rename = "context_versions")]
     pub context_versions: Vec<PreparedContextSchema>,
     #[ts(optional)]
@@ -1713,7 +1720,7 @@ impl FamilyCount {
 pub struct FamilyVectorBackfill {
     #[serde(rename = "status")]
     pub status: FamilyVectorBackfillStatus,
-    /// Sanitized failure category, present only when status is failed.
+    /// Sanitized failure category when status is failed, otherwise null.
     #[ts(type = "string | null")]
     #[serde(rename = "last_error_code", deserialize_with = "Option::deserialize")]
     pub last_error_code: Option<String>,
@@ -4299,28 +4306,6 @@ impl UsageStatistics {
     }
 }
 
-#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct VectorBackfill {
-    #[serde(rename = "atomic-memory")]
-    pub atomic_memory: FamilyVectorBackfill,
-    #[serde(rename = "topic-memory")]
-    pub topic_memory: FamilyVectorBackfill,
-}
-
-impl VectorBackfill {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        atomic_memory: FamilyVectorBackfill,
-        topic_memory: FamilyVectorBackfill,
-    ) -> VectorBackfill {
-        VectorBackfill {
-            atomic_memory,
-            topic_memory,
-        }
-    }
-}
-
 #[rustfmt::skip]
 pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
     vec![
@@ -4485,6 +4470,5 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <TopicMemoryWriteContent as ts_rs::TS>::decl(config),
         <Type as ts_rs::TS>::decl(config),
         <UsageStatistics as ts_rs::TS>::decl(config),
-        <VectorBackfill as ts_rs::TS>::decl(config),
     ]
 }

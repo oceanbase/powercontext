@@ -9429,23 +9429,47 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "search_modes": {"items": {"$ref": "#/components/schemas/MemorySearchMode"}, "type": "array"},
                     "vector_backfill": {
-                        "$ref": "#/components/schemas/VectorBackfill",
+                        "additionalProperties": {"$ref": "#/components/schemas/FamilyVectorBackfill"},
+                        "type": "object",
                         "description": "In-memory "
                         "historical "
                         "vector "
                         "readiness "
+                        "keyed "
                         "by "
                         "Artifact "
-                        "family. "
-                        "Absence "
+                        "family "
+                        "name. "
+                        "Clients "
+                        "must "
+                        "accept "
+                        "new "
+                        "family "
+                        "names. "
+                        "A "
+                        "missing "
+                        "or "
+                        "null "
+                        "map "
+                        "or "
+                        "an "
+                        "omitted "
+                        "family "
                         "means "
-                        "this "
-                        "runtime "
-                        "does "
+                        "its "
+                        "state "
+                        "is "
+                        "unreported. "
+                        "Only "
+                        "an "
+                        "explicit "
+                        "absent "
+                        "status "
+                        "means "
+                        "embeddings "
+                        "are "
                         "not "
-                        "report "
-                        "backfill "
-                        "state. "
+                        "configured. "
                         "This "
                         "observation "
                         "does "
@@ -9473,21 +9497,12 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "context_versions",
                 ],
             },
-            "VectorBackfill": {
-                "properties": {
-                    "atomic-memory": {"$ref": "#/components/schemas/FamilyVectorBackfill"},
-                    "topic-memory": {"$ref": "#/components/schemas/FamilyVectorBackfill"},
-                },
-                "additionalProperties": False,
-                "type": "object",
-                "required": ["atomic-memory", "topic-memory"],
-            },
             "FamilyVectorBackfill": {
                 "properties": {
                     "status": {"type": "string", "enum": ["absent", "running", "verifying", "failed", "ready"]},
                     "last_error_code": {
                         "type": "string",
-                        "description": "Sanitized failure category, present only when status is failed.",
+                        "description": "Sanitized failure category when status is failed, otherwise null.",
                         "nullable": True,
                     },
                 },

@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
+from pydantic import TypeAdapter
 from starlette.datastructures import State
 from starlette.middleware import Middleware
 
@@ -80,6 +81,7 @@ from powercontext.http import (
     Capabilities,
     ContextProtectionCapabilities,
     ExtractionStatus,
+    FamilyVectorBackfill,
     MemorySearchMode,
     PreparedContextSchema,
     PromptCapability,
@@ -119,6 +121,8 @@ from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
 from powercontext.server.worker_tracing import WorkerTracing
 
 logger = logging.getLogger(__name__)
+
+_VECTOR_BACKFILL = TypeAdapter(dict[str, FamilyVectorBackfill] | None)
 
 
 class BackgroundRoleRequiresBackgroundRunnerError(RuntimeError):
@@ -427,14 +431,10 @@ def create_server_app(  # noqa: C901
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
-                from powercontext.http._generated.models import VectorBackfill
-
                 vector_backfill, modes = runtime.vector_capabilities()
                 return capabilities.model_copy(
                     update={
-                        "vector_backfill": None
-                        if vector_backfill is None
-                        else VectorBackfill.model_validate(vector_backfill),
+                        "vector_backfill": _VECTOR_BACKFILL.validate_python(vector_backfill),
                         "search_modes": [MemorySearchMode(mode) for mode in modes],
                         "extraction": (
                             None if extraction is None else ExtractionStatus.model_validate(extraction.model_dump())
@@ -811,8 +811,6 @@ async def _server_capabilities(
     *,
     access_mode: Literal["disabled", "enforced"],
 ) -> Capabilities:
-    from powercontext.http._generated.models import VectorBackfill
-
     capabilities = await runtime.capabilities()
     check_versions = ["powercontext.context-check.v1"]
     if access_mode == "enforced" and runtime.inference_protection.targets:
@@ -849,9 +847,7 @@ async def _server_capabilities(
         external_skill_registry=capabilities.external_skill_registry,
         handoff_generation=capabilities.handoff_generation,
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
-        vector_backfill=None
-        if capabilities.vector_backfill is None
-        else VectorBackfill.model_validate(capabilities.vector_backfill),
+        vector_backfill=_VECTOR_BACKFILL.validate_python(capabilities.vector_backfill),
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
             "check_versions": check_versions,

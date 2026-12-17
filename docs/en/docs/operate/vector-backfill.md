@@ -47,6 +47,8 @@ Read `GET /v1/capabilities` using the deployment's normal authentication. `vecto
 }
 ```
 
+Read states by family name and allow new keys. If `vector_backfill` is missing or `null`, or omits a family, that family's state is unknown.
+
 `absent` means no embedding profile; `running` means backfill is pending or computing; `verifying` means completeness is being checked; `failed` includes a sanitized `last_error_code`; `ready` enables vector recall. Backfill status does not alter `/health/ready`.
 
 Until a family is ready, automatic recall uses full-text search and explicit vector/hybrid searches return HTTP 503 with `vector_not_ready`. Atomic Memory extraction continues with full-text search when `atomic_memory_related_mode` is `auto` (the default) or `fts`. Explicit `vector` or `hybrid` modes use full-text search only when `atomic_memory_related_fts_fallback` is enabled. Otherwise extraction waits without consuming Sources. Topic Memory processing uses full-text search for historical candidates and continues generating vectors for new content.

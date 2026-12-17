@@ -3799,19 +3799,17 @@ export interface components {
             /** @description Whether exact evidence can be generated into an inspectable Handoff Draft. */
             handoff_generation: boolean;
             search_modes: components["schemas"]["MemorySearchMode"][];
-            /** @description In-memory historical vector readiness by Artifact family. Absence means this runtime does not report backfill state. This observation does not change Server health readiness. */
-            vector_backfill?: components["schemas"]["VectorBackfill"];
+            /** @description In-memory historical vector readiness keyed by Artifact family name. Clients must accept new family names. A missing or null map or an omitted family means its state is unreported. Only an explicit absent status means embeddings are not configured. This observation does not change Server health readiness. */
+            vector_backfill?: {
+                [key: string]: components["schemas"]["FamilyVectorBackfill"];
+            } | null;
             context_versions: components["schemas"]["PreparedContextSchema"][];
             context_protection?: components["schemas"]["ContextProtectionCapabilities"];
-        };
-        VectorBackfill: {
-            "atomic-memory": components["schemas"]["FamilyVectorBackfill"];
-            "topic-memory": components["schemas"]["FamilyVectorBackfill"];
         };
         FamilyVectorBackfill: {
             /** @enum {string} */
             status: "absent" | "running" | "verifying" | "failed" | "ready";
-            /** @description Sanitized failure category, present only when status is failed. */
+            /** @description Sanitized failure category when status is failed, otherwise null. */
             last_error_code: string | null;
         };
         ExtractionStatus: {

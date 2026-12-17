@@ -342,6 +342,9 @@ def test_capabilities_report_semantics_without_runtime_tuning_values() -> None:
         "context_protection",
         "prompts",
     }
+    backfill = properties["vector_backfill"]
+    assert not backfill.get("required")
+    assert backfill["additionalProperties"] == {"$ref": "#/components/schemas/FamilyVectorBackfill"}
     assert "CapabilityLimit" not in schemas
 
 
