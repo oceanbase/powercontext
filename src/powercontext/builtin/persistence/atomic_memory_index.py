@@ -316,6 +316,8 @@ class AtomicMemoryIndex(Protocol):
         self, connection: AsyncConnection, scope_id: str, artifact_id: str, tag_keys: tuple[str, ...], /
     ) -> None: ...
 
+    async def snapshot_token(self, connection: AsyncConnection, scope_id: str, /) -> object: ...
+
 
 class AtomicMemoryProjectionPublisher:
     """Prepare vectors outside writes and publish with the authoritative transaction."""
@@ -999,6 +1001,8 @@ def combine_atomic_memory_related_ranks(
 class RelationalAtomicMemoryIndex:
     """Shared same-row publication and eligibility completeness checks."""
 
+    speculative_fts = False
+
     def __init__(self, table: Table, profile: EmbeddingProfile | None) -> None:
         if profile is not None and (profile.dimension < 1 or profile.distance != "l2"):
             raise AtomicMemoryIndexError("embedding-profile", "Atomic Memory requires a positive L2 embedding profile")
@@ -1093,6 +1097,25 @@ class RelationalAtomicMemoryIndex:
                 "Atomic Memory uses an obsolete development projection schema. Stop writers and run "
                 "powercontext server atomic-memory-rebuild-projection --maintenance-confirmed.",
             )
+
+    async def snapshot_token(self, connection: AsyncConnection, scope_id: str, /) -> tuple[tuple[object, ...], ...]:
+        """Enumerate the Scope's lexical projection identities for optimistic prefetch validation."""
+
+        table = self.table
+        rows = await connection.execute(
+            select(
+                table.c.artifact_id,
+                table.c.revision,
+                table.c.state_version,
+                table.c.content_hash,
+                table.c.projection_format,
+                table.c.kind,
+                table.c.tag_keys,
+            )
+            .where(table.c.scope_id == scope_id)
+            .order_by(table.c.artifact_id)
+        )
+        return tuple(tuple(row) for row in rows)
 
     async def replace_many(
         self, connection: AsyncConnection, scope_id: str, projections: Sequence[AtomicMemoryProjection], /

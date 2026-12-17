@@ -40,6 +40,7 @@ from powercontext.builtin.inference import (
     InvalidInferenceOutputError,
 )
 from powercontext.builtin.inference.protocols import embed_query
+from powercontext.builtin.runtime.lexical_prefetch import cancel_prefetch, settle_prefetch
 
 logger = logging.getLogger(__name__)
 
@@ -62,11 +63,13 @@ class TopicMemorySearcher:
         embedding_model: EmbeddingModel | None = None,
         observer: Callable[[str, bool], None] | None = None,
         capabilities: TopicMemoryCapabilities | None = None,
+        prefetch: Callable[..., Awaitable[Any]] | None = None,
     ) -> None:
         self._search = search
         self._embedding = embedding_model
         self._observer = observer
         self._capabilities = capabilities
+        self._prefetch = prefetch
 
     async def search(
         self,
@@ -183,15 +186,38 @@ class TopicMemorySearcher:
                 **keywords,
             )
             return result.model_copy(update={"query_embedding": query_embedding, "embedding_calls": 0}), None
-        started = asyncio.get_running_loop().time()
-        embedded, fallback = await self._embed_for_search(
-            embedding,
-            query,
-            timeout_seconds=embedding_timeout_seconds,
-            allow_fallback=plan is None or plan.fallback_allowed,
+        prefetch_task = (
+            asyncio.create_task(
+                self._prefetch_lexical(
+                    scope_id,
+                    query,
+                    limit=limit,
+                    admission=admission,
+                    execution_context=execution_context,
+                ),
+                name="powercontext-topic-lexical-prefetch",
+            )
+            if (
+                mode == "hybrid"
+                and self._prefetch is not None
+                and getattr(self._capabilities, "speculative_fts", False)
+            )
+            else None
         )
+        started = asyncio.get_running_loop().time()
+        try:
+            embedded, fallback = await self._embed_for_search(
+                embedding,
+                query,
+                timeout_seconds=embedding_timeout_seconds,
+                allow_fallback=plan is None or plan.fallback_allowed,
+            )
+        except BaseException:
+            await cancel_prefetch(prefetch_task)
+            raise
         waited = asyncio.get_running_loop().time() - started
         if embedded is None:
+            await cancel_prefetch(prefetch_task)
             result = await self._search(scope_id, query, mode="fts", **keywords)
             return (
                 result.model_copy(
@@ -199,6 +225,9 @@ class TopicMemorySearcher:
                 ),
                 fallback,
             )
+        prefetch = await settle_prefetch(prefetch_task)
+        if prefetch is not None:
+            keywords["lexical_prefetch"] = prefetch
         result = await self._search(
             scope_id,
             query,
@@ -216,6 +245,25 @@ class TopicMemorySearcher:
                 "embedding_wait_seconds": waited,
             }
         ), None
+
+    async def _prefetch_lexical(
+        self,
+        scope_id: str,
+        query: str,
+        *,
+        limit: int,
+        admission: AdmissionFloor | None,
+        execution_context: ArtifactSearchExecutionContext | None,
+    ) -> Any | None:
+        if self._prefetch is None:
+            return None
+        return await self._prefetch(
+            scope_id,
+            query,
+            limit=limit,
+            admission=admission,
+            execution_context=execution_context,
+        )
 
     async def _embed_for_search(
         self,

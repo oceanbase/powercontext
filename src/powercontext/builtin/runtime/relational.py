@@ -175,7 +175,7 @@ from powercontext.builtin.persistence.supervision import (
 )
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, SCOPES_TABLE
 from powercontext.builtin.persistence.tags import RelationalTagService
-from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
+from powercontext.builtin.persistence.topic_memory import TopicLexicalPrefetch, TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_index import NoTopicMemoryIndex, TopicMemoryIndex
 from powercontext.builtin.persistence.topic_memory_management import TopicMemoryManagementWriter
 from powercontext.builtin.portability import PortableBundleService
@@ -1230,6 +1230,7 @@ class RelationalContexts:
         query_embedding: MemoryQueryEmbedding | None = None,
         artifact_request: TopicArtifactSearchRequest | None = None,
         execution_context: ArtifactSearchExecutionContext | None = None,
+        lexical_prefetch: TopicLexicalPrefetch | None = None,
     ) -> TopicMemorySearchResult:
         """Search current active Topic projections in this deployment."""
 
@@ -1269,7 +1270,51 @@ class RelationalContexts:
                 query_vector=query_vector,
                 embedding_profile=embedding_profile,
                 admission=admission,
-                **({} if artifact_request is None else {"artifact_request": artifact_request}),
+                artifact_request=artifact_request,
+                lexical_prefetch=lexical_prefetch,
+            )
+
+    async def prefetch_topic_memory_lexical(
+        self,
+        scope_id: str,
+        query: str,
+        /,
+        *,
+        limit: int,
+        admission: AdmissionFloor | None = None,
+        execution_context: ArtifactSearchExecutionContext | None = None,
+    ) -> TopicLexicalPrefetch:
+        """Read authorized lexical Topic channels in a snapshot before query inference."""
+
+        scope = validate_scope_id(scope_id)
+        access = None if execution_context is None else execution_context.access
+        if execution_context is not None and access is None and not execution_context.trusted_local:
+            from powercontext.builtin.authz import AccessDeniedError
+
+            raise AccessDeniedError
+        audit = nullcontext() if access is None else access.defer_decision_audit()
+        async with audit, self.database.transaction(consistent_snapshot=True) as connection:
+            if execution_context is not None and access is not None:
+                await connection.execute(
+                    select(ARTIFACT_HEADS_TABLE.c.revision)
+                    .where(
+                        ARTIFACT_HEADS_TABLE.c.scope_id == scope,
+                        ARTIFACT_HEADS_TABLE.c.family == TopicMemory.family,
+                    )
+                    .limit(1)
+                )
+                await access.require_scope_read(
+                    execution_context.principal,
+                    scope,
+                    connection=connection,
+                    context=execution_context.audit,
+                )
+            return await self.repositories.topic_memories.prefetch_lexical(
+                connection,
+                scope,
+                query,
+                limit=limit,
+                admission=admission,
             )
 
     async def search_skills(

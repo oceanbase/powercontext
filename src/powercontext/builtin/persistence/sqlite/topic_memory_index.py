@@ -63,6 +63,7 @@ from powercontext.builtin.persistence.tables import (
 )
 from powercontext.builtin.persistence.topic_memory_index import (
     topic_memory_embedding_profile_fingerprint,
+    topic_memory_lexical_snapshot_token,
     validate_current_topic_vectors,
 )
 from powercontext.limits import MAX_ARTIFACT_ID_LENGTH, MAX_SCOPE_ID_LENGTH
@@ -325,6 +326,10 @@ class SQLiteTopicMemoryFTSIndex:
 
     capabilities = TopicMemoryCapabilities(fts=True)
     tables: tuple[Table, ...] = SQLITE_TOPIC_MEMORY_FTS_TABLES
+    speculative_fts = False
+
+    async def snapshot_token(self, connection: AsyncConnection, scope_id: str, /) -> object:
+        return await topic_memory_lexical_snapshot_token(connection, scope_id)
 
     async def validate_current(self, _connection: AsyncConnection, /) -> None:
         pass

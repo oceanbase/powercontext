@@ -126,11 +126,15 @@ class CompositeTopicMemoryIndex:
         if len(fts_indexes) != 1 or len(vector_indexes) > 1:
             raise ValueError("Topic Memory requires exactly one FTS index and at most one vector index")  # noqa: TRY003
         profile = vector_indexes[0].capabilities.embedding_profile if vector_indexes else None
+        fts_index = fts_indexes[0]
         self.capabilities = TopicMemoryCapabilities(
             fts=True,
             vector=bool(vector_indexes),
             hybrid=bool(vector_indexes),
             embedding_profile=profile,
+            speculative_fts=bool(
+                getattr(fts_index, "speculative_fts", False) and callable(getattr(fts_index, "snapshot_token", None))
+            ),
         )
         self.tables = tuple(table for index in indexes for table in index.tables)
 
@@ -162,6 +166,13 @@ class CompositeTopicMemoryIndex:
         for index in self.indexes:
             await index.replace_many(connection, scope_id, items)
 
+    async def snapshot_token(self, connection: AsyncConnection, scope_id: str, /) -> object:
+        for index in self.indexes:
+            token = getattr(index, "snapshot_token", None)
+            if index.capabilities.fts and callable(token):
+                return await token(connection, scope_id)
+        return None
+
     async def search(
         self,
         connection: AsyncConnection,
@@ -172,33 +183,57 @@ class CompositeTopicMemoryIndex:
         channels = TopicMemorySearchChannels()
         for index in self.indexes:
             result = await index.search(connection, scope_id, request)
-            channels = TopicMemorySearchChannels(
-                topic_fts=channels.topic_fts + result.topic_fts,
-                topic_vector=channels.topic_vector + result.topic_vector,
-                detail_fts=channels.detail_fts + result.detail_fts,
-                detail_vector=channels.detail_vector + result.detail_vector,
-                topic_fts_retrieved=_combine_retrieved(channels.topic_fts_retrieved, result.topic_fts_retrieved),
-                topic_vector_retrieved=_combine_retrieved(
-                    channels.topic_vector_retrieved,
-                    result.topic_vector_retrieved,
-                ),
-                detail_fts_retrieved=_combine_retrieved(channels.detail_fts_retrieved, result.detail_fts_retrieved),
-                detail_vector_retrieved=_combine_retrieved(
-                    channels.detail_vector_retrieved,
-                    result.detail_vector_retrieved,
-                ),
-                topic_fts_eligible=_combine_retrieved(channels.topic_fts_eligible, result.topic_fts_eligible),
-                topic_vector_eligible=_combine_retrieved(
-                    channels.topic_vector_eligible,
-                    result.topic_vector_eligible,
-                ),
-                detail_fts_eligible=_combine_retrieved(channels.detail_fts_eligible, result.detail_fts_eligible),
-                detail_vector_eligible=_combine_retrieved(
-                    channels.detail_vector_eligible,
-                    result.detail_vector_eligible,
-                ),
-            )
+            channels = combine_topic_memory_channels(channels, result)
         return channels
+
+
+def combine_topic_memory_channels(
+    left: TopicMemorySearchChannels, right: TopicMemorySearchChannels
+) -> TopicMemorySearchChannels:
+    return TopicMemorySearchChannels(
+        topic_fts=left.topic_fts + right.topic_fts,
+        topic_vector=left.topic_vector + right.topic_vector,
+        detail_fts=left.detail_fts + right.detail_fts,
+        detail_vector=left.detail_vector + right.detail_vector,
+        topic_fts_retrieved=_combine_retrieved(left.topic_fts_retrieved, right.topic_fts_retrieved),
+        topic_vector_retrieved=_combine_retrieved(left.topic_vector_retrieved, right.topic_vector_retrieved),
+        detail_fts_retrieved=_combine_retrieved(left.detail_fts_retrieved, right.detail_fts_retrieved),
+        detail_vector_retrieved=_combine_retrieved(left.detail_vector_retrieved, right.detail_vector_retrieved),
+        topic_fts_eligible=_combine_retrieved(left.topic_fts_eligible, right.topic_fts_eligible),
+        topic_vector_eligible=_combine_retrieved(left.topic_vector_eligible, right.topic_vector_eligible),
+        detail_fts_eligible=_combine_retrieved(left.detail_fts_eligible, right.detail_fts_eligible),
+        detail_vector_eligible=_combine_retrieved(left.detail_vector_eligible, right.detail_vector_eligible),
+    )
+
+
+async def topic_memory_lexical_snapshot_token(connection: AsyncConnection, scope_id: str, /) -> object:
+    """Enumerate active lexical projection identities for optimistic prefetch validation."""
+
+    topics = tuple(
+        (str(row[0]), int(row[1]))
+        for row in await connection.execute(
+            select(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id, TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.revision)
+            .where(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.scope_id == scope_id)
+            .order_by(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id)
+        )
+    )
+    chunks = tuple(
+        (str(row[0]), int(row[1]), int(row[2]))
+        for row in await connection.execute(
+            select(
+                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.artifact_id,
+                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.revision,
+                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.chunk_ordinal,
+            )
+            .where(TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.scope_id == scope_id)
+            .order_by(
+                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.artifact_id,
+                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.revision,
+                TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.c.chunk_ordinal,
+            )
+        )
+    )
+    return (topics, chunks)
 
 
 def _combine_retrieved(left: int | None, right: int | None) -> int | None:

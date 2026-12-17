@@ -158,6 +158,7 @@ class TopicMemoryCapabilities(BaseModel):
     vector: bool = False
     hybrid: bool = False
     embedding_profile: EmbeddingProfile | None = None
+    speculative_fts: bool = False
 
 
 class TopicMemorySearchRequest(BaseModel):

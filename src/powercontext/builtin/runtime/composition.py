@@ -1217,6 +1217,7 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
         embedding_model=embedding_model,
         observer=observer,
         capabilities=contexts.topic_memory_index.capabilities,
+        prefetch=contexts.prefetch_topic_memory_lexical,
     )
     artifact_search.register(topic_memory_searcher, embedding_purpose=ModelUsagePurpose.TOPIC_MEMORY_RECALL)
     artifact_search.register(

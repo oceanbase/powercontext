@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
@@ -52,6 +53,7 @@ from powercontext.builtin.artifacts.topic_memory import (
     TopicMemoryDraft,
     TopicMemoryProjection,
     TopicMemoryProjectionError,
+    TopicMemorySearchChannels,
     TopicMemorySearchMode,
     TopicMemorySearchRequest,
     TopicMemorySearchResult,
@@ -77,9 +79,21 @@ from powercontext.builtin.persistence.tags import tag_predicate
 from powercontext.builtin.persistence.topic_memory_index import (
     NoTopicMemoryIndex,
     TopicMemoryIndex,
+    combine_topic_memory_channels,
     topic_memory_embedding_profile_fingerprint,
 )
 from powercontext.builtin.tags import TagFilter
+
+
+@dataclass(frozen=True)
+class TopicLexicalPrefetch:
+    """Lexical channels read before query inference and their validated projection token."""
+
+    channels: TopicMemorySearchChannels
+    token: object
+    query: str
+    admission: AdmissionFloor | None
+    candidate_limit: int
 
 
 class TopicMemoryRepository:
@@ -536,6 +550,62 @@ class TopicMemoryRepository:
             for row in rows
         )
 
+    async def prefetch_lexical(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        query: str,
+        /,
+        *,
+        limit: int,
+        admission: AdmissionFloor | None = None,
+    ) -> TopicLexicalPrefetch:
+        """Read only the lexical channels in the caller's snapshot for later validation."""
+
+        if not 1 <= limit <= MAX_TOPIC_MEMORY_SEARCH_LIMIT:
+            raise InvalidRepositoryArgumentError(
+                "limit",
+                f"must be between 1 and {MAX_TOPIC_MEMORY_SEARCH_LIMIT}",
+            )
+        if query != query.strip() or not query:
+            raise InvalidRepositoryArgumentError("query", "must be a non-empty trimmed string")
+        if len(query) > MAX_TOPIC_MEMORY_QUERY_LENGTH:
+            raise InvalidRepositoryArgumentError(
+                "query",
+                f"must contain at most {MAX_TOPIC_MEMORY_QUERY_LENGTH} characters",
+            )
+        if len(set(analyze_text(query).split())) > MAX_TOPIC_MEMORY_QUERY_TERMS:
+            raise InvalidRepositoryArgumentError(
+                "query",
+                f"must contain at most {MAX_TOPIC_MEMORY_QUERY_TERMS} distinct Analyzer terms",
+            )
+        candidate_limit = min(MAX_TOPIC_MEMORY_CHANNEL_CANDIDATES, max(limit * 4, 32))
+        query_terms = tuple(sorted(set(analyze_fts_query(query).split())))
+        await self.check_retrieval_shape(connection)
+        if not query_terms:
+            channels = TopicMemorySearchChannels()
+        else:
+            channels = await self.index.search(
+                connection,
+                scope_id,
+                TopicMemorySearchRequest(
+                    query=query,
+                    analyzed_query=" ".join(query_terms),
+                    candidate_limit=candidate_limit,
+                    mode="fts",
+                    admission=admission,
+                ),
+            )
+        token_method = getattr(self.index, "snapshot_token", None)
+        token = None if not callable(token_method) else await token_method(connection, scope_id)
+        return TopicLexicalPrefetch(
+            channels=channels,
+            token=token,
+            query=query,
+            admission=admission,
+            candidate_limit=candidate_limit,
+        )
+
     async def search(
         self,
         connection: AsyncConnection,
@@ -549,6 +619,7 @@ class TopicMemoryRepository:
         embedding_profile: EmbeddingProfile | None = None,
         admission: AdmissionFloor | None = None,
         artifact_request: TopicArtifactSearchRequest | None = None,
+        lexical_prefetch: TopicLexicalPrefetch | None = None,
     ) -> TopicMemorySearchResult:
         """Search current complete projections and fuse two or four logical channels.
 
@@ -584,16 +655,26 @@ class TopicMemoryRepository:
         await self.check_retrieval_shape(connection)
         if not query_terms and used_mode == "fts":
             return TopicMemorySearchResult(mode=used_mode)
+        candidate_limit = min(MAX_TOPIC_MEMORY_CHANNEL_CANDIDATES, max(limit * 4, 32))
         request = TopicMemorySearchRequest(
             query=query,
             analyzed_query=" ".join(query_terms),
-            candidate_limit=min(MAX_TOPIC_MEMORY_CHANNEL_CANDIDATES, max(limit * 4, 32)),
+            candidate_limit=candidate_limit,
             mode=used_mode,
             query_vector=query_vector,
             embedding_profile=embedding_profile,
             admission=admission,
         )
-        channels = await self.index.search(connection, scope_id, request)
+        channels = await self._search_channels(
+            connection,
+            scope_id,
+            request,
+            query=query,
+            admission=admission,
+            candidate_limit=candidate_limit,
+            used_mode=used_mode,
+            lexical_prefetch=lexical_prefetch,
+        )
         outcome = _fuse_topic_memory_rankings(
             query,
             channels,
@@ -633,6 +714,34 @@ class TopicMemoryRepository:
                 rejected=outcome.rejected,
             ),
         )
+
+    async def _search_channels(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        request: TopicMemorySearchRequest,
+        /,
+        *,
+        query: str,
+        admission: AdmissionFloor | None,
+        candidate_limit: int,
+        used_mode: TopicMemoryUsedSearchMode,
+        lexical_prefetch: TopicLexicalPrefetch | None,
+    ) -> TopicMemorySearchChannels:
+        token_method = getattr(self.index, "snapshot_token", None)
+        if (
+            lexical_prefetch is not None
+            and used_mode == "hybrid"
+            and lexical_prefetch.query == query
+            and lexical_prefetch.admission == admission
+            and lexical_prefetch.candidate_limit == candidate_limit
+            and callable(token_method)
+            and await token_method(connection, scope_id) == lexical_prefetch.token
+        ):
+            vector_request = request.model_copy(update={"mode": "vector"})
+            vector_channels = await self.index.search(connection, scope_id, vector_request)
+            return combine_topic_memory_channels(lexical_prefetch.channels, vector_channels)
+        return await self.index.search(connection, scope_id, request)
 
     async def _activate(
         self,

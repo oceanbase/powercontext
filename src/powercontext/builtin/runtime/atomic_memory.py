@@ -91,6 +91,7 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     AtomicMemoryIndexFilter,
     AtomicMemoryIndexHit,
     AtomicMemoryProjectionPublisher,
+    AtomicMemorySearchChannels,
     AtomicMemorySearchMode,
     AtomicMemorySearchRequest,
     atomic_memory_embedding_input_hash,
@@ -106,6 +107,7 @@ from powercontext.builtin.records import BaseOperationNotSupportedError, Invalid
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, merge_artifact_tags
 from powercontext.builtin.runtime.diagnostic_text import memory_text
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
+from powercontext.builtin.runtime.lexical_prefetch import cancel_prefetch, settle_prefetch
 from powercontext.builtin.runtime.receipt_capture import current_receipt_evidence
 from powercontext.builtin.source_eligibility import (
     ArtifactLineageTarget,
@@ -405,6 +407,16 @@ class AtomicMemoryApplication:
         await merge_artifact_tags(
             connection, scope_id, result_id, input_ids, family=self.security.family, maximum=self.tag_limit
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _AtomicLexicalPrefetch:
+    channels: AtomicMemorySearchChannels
+    token: object
+    query: str
+    kind: str | None
+    admission: AdmissionFloor | None
+    limit: int
 
 
 class ScopedAtomicMemory:
@@ -908,16 +920,40 @@ class ScopedAtomicMemory:
                 text="validation",
                 description="validation",
             )
-        started = asyncio.get_running_loop().time()
-        mode, vector, query_embedding, embedding_calls, embedding_fallback = await self._resolve_query_embedding(
-            query,
-            mode,
-            query_embedding,
-            embedding_timeout_seconds,
-            allow_embedding,
-            public_search=artifact_request is not None,
+        effective_limit = limit if application.reranker is None else max(limit, application.rerank_candidate_limit)
+        prefetch_task = (
+            asyncio.create_task(
+                self._prefetch_lexical(
+                    query,
+                    kind=kind,
+                    tag_filter=tag_filter,
+                    admission=admission,
+                    limit=effective_limit,
+                    context=context,
+                ),
+                name="powercontext-atomic-lexical-prefetch",
+            )
+            if self._should_prefetch_lexical(mode, query_embedding, allow_embedding)
+            else None
         )
+        started = asyncio.get_running_loop().time()
+        try:
+            mode, vector, query_embedding, embedding_calls, embedding_fallback = await self._resolve_query_embedding(
+                query,
+                mode,
+                query_embedding,
+                embedding_timeout_seconds,
+                allow_embedding,
+                public_search=artifact_request is not None,
+            )
+        except BaseException:
+            await cancel_prefetch(prefetch_task)
+            raise
         embedding_wait_seconds = asyncio.get_running_loop().time() - started
+        if mode != "hybrid" or vector is None:
+            await cancel_prefetch(prefetch_task)
+            prefetch_task = None
+        prefetch = await settle_prefetch(prefetch_task)
         channel_weights = application.recall_channel_weights if mode == "hybrid" else None
         profile = application.index.capabilities.embedding_profile if vector is not None else None
         # Inference finishes before the business snapshot opens. Builtin policy
@@ -929,12 +965,31 @@ class ScopedAtomicMemory:
                 query,
                 replace(filters, kind=kind),
                 mode=cast(AtomicMemorySearchMode, "fts" if mode == "text" else mode),
-                limit=limit if application.reranker is None else max(limit, application.rerank_candidate_limit),
+                limit=effective_limit,
                 query_vector=vector,
                 embedding_profile=profile,
                 admission=admission,
             )
-            channels = await application.index.search(connection, self.scope_id, request)
+            channels = None
+            if (
+                prefetch is not None
+                and mode == "hybrid"
+                and vector is not None
+                and prefetch.query == query
+                and prefetch.kind == kind
+                and prefetch.admission == admission
+                and prefetch.limit == request.limit
+                and callable(getattr(application.index, "snapshot_token", None))
+                and await application.index.snapshot_token(connection, self.scope_id) == prefetch.token
+            ):
+                vector_request = replace(request, mode="vector")
+                vector_channels = await application.index.search(connection, self.scope_id, vector_request)
+                channels = AtomicMemorySearchChannels(
+                    fts=prefetch.channels.fts,
+                    vector=vector_channels.vector,
+                )
+            if channels is None:
+                channels = await application.index.search(connection, self.scope_id, request)
             hits = combine_atomic_memory_channels(
                 channels,
                 fusion=None if plan is None else plan.fusion,
@@ -1011,6 +1066,72 @@ class ScopedAtomicMemory:
                 )
             page = replace(page, matches=tuple(matches))
         return replace(page, recoverable=recoverable, embedding_wait_seconds=embedding_wait_seconds)
+
+    def _should_prefetch_lexical(
+        self,
+        mode: str,
+        reuse: MemoryQueryEmbedding | None,
+        allow_embedding: bool,
+    ) -> bool:
+        application = self.application
+        index = application.index
+        capabilities = index.capabilities
+        profile = capabilities.embedding_profile
+        model = application.embedding_model
+        if (
+            not getattr(index, "speculative_fts", False)
+            or not callable(getattr(index, "snapshot_token", None))
+            or not capabilities.fts
+            or not capabilities.hybrid
+            or profile is None
+            or model is None
+            or model.profile != profile
+            or (reuse is not None and reuse.embedding_profile == profile)
+        ):
+            return False
+        if mode == "auto":
+            if not allow_embedding:
+                return False
+            mode = "hybrid"
+        if mode != "hybrid":
+            return False
+        return self._can_open_prefetch_transaction()
+
+    def _can_open_prefetch_transaction(self) -> bool:
+        database = self.application.database
+        shared_lock = getattr(database, "_shared_connection_lock", None)
+        return shared_lock is None or not shared_lock.locked()
+
+    async def _prefetch_lexical(
+        self,
+        query: str,
+        *,
+        kind: str | None,
+        tag_filter: TagFilter | None,
+        admission: AdmissionFloor | None,
+        limit: int,
+        context,
+    ) -> _AtomicLexicalPrefetch:
+        application = self.application
+        async with self._read(context) as connection:
+            filters = await application.security.filters(connection, self.scope_id, context, tags=tag_filter)
+            request = AtomicMemorySearchRequest(
+                query,
+                replace(filters, kind=kind),
+                mode="fts",
+                limit=limit,
+                admission=admission,
+            )
+            channels = await application.index.search(connection, self.scope_id, request)
+            token = await application.index.snapshot_token(connection, self.scope_id)
+        return _AtomicLexicalPrefetch(
+            channels=channels,
+            token=token,
+            query=query,
+            kind=kind,
+            admission=admission,
+            limit=limit,
+        )
 
     async def _validate_search_hits(self, connection, hits, *, verify_vectors) -> tuple[AtomicMemory, ...]:
         """Verify only returned candidates against one bounded authority snapshot.

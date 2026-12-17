@@ -146,6 +146,8 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
     alone can hide missed multilingual outliers. Calibrate it for the deployment.
     """
 
+    speculative_fts = True
+
     def __init__(self, profile: EmbeddingProfile | None = None, *, ef_search: int = 1000) -> None:
         if isinstance(ef_search, bool) or not 1 <= ef_search <= 1000:
             raise AtomicMemoryIndexError("vector-search", "Vector search breadth must be between 1 and 1000")
