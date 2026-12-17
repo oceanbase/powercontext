@@ -85,6 +85,7 @@ from powercontext.builtin.artifacts.topic_memory.relatedness import (
     topic_memory_related_components,
     topic_memory_vector_centroid,
 )
+from powercontext.builtin.artifacts.topic_memory.retention import expand_unchanged_references
 from powercontext.builtin.artifacts.topic_memory.search import bounded_topic_memory_query
 from powercontext.builtin.inference import (
     EmbeddingModel,
@@ -213,6 +214,13 @@ TopicMemoryCommitAuthorizer = Callable[
     [AsyncConnection, str, Sequence["PreparedTopicMemoryOperation"]], Awaitable[None]
 ]
 TopicMemoryCommitHook = Callable[[AsyncConnection], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannedDrafts:
+    proposals: tuple[TopicMemoryProposal, ...]
+    # Only the Planner can distinguish a new subject from an update to a shared hit.
+    independent_of: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -784,14 +792,23 @@ class TopicMemoryProcessor:
         )
         drafts = await self._direct_drafts(global_input, candidates)
         if drafts is None:
-            proposals = await self._plan(
+            planned = await self._plan(
                 probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
             )
         else:
             eligible = {item.evidence_id for item in evidence}
             grounded = tuple(bind_evidence(item, eligible) for item in drafts)
-            proposals = self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
-        return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
+            planned = _PlannedDrafts(
+                self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
+            )
+        return await self._coordinate(
+            scope_id,
+            planned.proposals,
+            candidates,
+            evidence,
+            internal_ids=internal_ids,
+            independent_of=planned.independent_of,
+        )
 
     async def _direct_drafts(
         self,
@@ -1114,7 +1131,7 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         *,
         internal_ids: set[str] | None = None,
-    ) -> tuple[TopicMemoryProposal, ...]:
+    ) -> _PlannedDrafts:
         known_ids = set() if internal_ids is None else internal_ids
         known_ids.update(item.probe_id for item in probes)
         if len(probes) == 1 and not probes[0].candidate_ids:
@@ -1144,9 +1161,21 @@ class TopicMemoryProcessor:
                 )
             )
         known_ids.update(item.work_id for item in work)
-        paired = await self._batch_updates(work)
+        separate = any(item.create_separately for item in items)
+        paired = await self._batch_updates(work, separate=separate)
         if paired is not None:
-            return self._validate_proposals(paired, evidence, candidates, internal_ids=known_ids)
+            validated = self._validate_proposals(paired, evidence, candidates, internal_ids=known_ids)
+            independent_of = None
+            # A NOOP, other candidates or a probe without the shared hit needs ordinary coordination.
+            if (
+                separate
+                and len(validated) == 2
+                and len(candidates) == 1
+                and tuple(slot.candidate_id for slot in planner_history) == tuple(candidates)
+                and all(probe.candidate_ids == tuple(candidates) for probe in probes)
+            ):
+                independent_of = next(iter(candidates))
+            return _PlannedDrafts(validated, independent_of)
 
         proposals: list[TopicMemoryProposal] = []
         for index, evolve_input in enumerate(work, start=1):
@@ -1206,19 +1235,21 @@ class TopicMemoryProcessor:
             proposal = output.normalized_proposal(evolve_input)
             if proposal is not None:
                 proposals.append(proposal)
-        return self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
+        return _PlannedDrafts(self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids))
 
-    async def _batch_updates(self, work: Sequence[TopicMemoryEvolveInput]) -> tuple[TopicMemoryProposal, ...] | None:
+    async def _batch_updates(
+        self, work: Sequence[TopicMemoryEvolveInput], *, separate: bool
+    ) -> tuple[TopicMemoryProposal, ...] | None:
         """Return None only on preflight fallback. Two explicit NOOPs return an empty tuple."""
         updater = self._stages.batch_updater
         output_limit = self._stages.batch_update_output_limit
         if updater is None or output_limit is None or len(work) != 2:
             return None
         first, second = work
+        targets = {item.historical.candidate_id if item.historical else None for item in work}
         if (
-            first.historical is None
-            or second.historical is None
-            or first.historical.candidate_id == second.historical.candidate_id
+            len(targets) != 2
+            or (None in targets and not separate)
             or not {e.evidence_id for e in first.evidence}.isdisjoint(e.evidence_id for e in second.evidence)
         ):
             return None
@@ -1241,6 +1272,7 @@ class TopicMemoryProcessor:
         evidence: tuple[TopicMemoryEvidence, ...],
         *,
         internal_ids: Iterable[str] = (),
+        independent_of: str | None = None,
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
         known_ids = set(internal_ids)
         known_ids.update(item.proposal_id for item in proposals if item.proposal_id is not None)
@@ -1259,7 +1291,9 @@ class TopicMemoryProcessor:
             numbered.append(proposal.model_copy(update={"proposal_id": proposal_id}))
         proposals = tuple(numbered)
         if all(item.candidate_id is not None for item in proposals):
-            return self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids), candidates
+            return self._validate_proposals(
+                proposals, evidence, candidates, internal_ids=known_ids, final=True
+            ), candidates
         related_scores: dict[str, float] = {}
         discovered: dict[tuple[str, int], tuple[float, ArtifactRef]] = {}
         searches: list[tuple[TopicMemorySearchHit, ...]] = []
@@ -1327,6 +1361,14 @@ class TopicMemoryProcessor:
                 related_scores[candidate_id] = max(related_scores.get(candidate_id, 0.0), score)
             if proposal.candidate_id is not None:
                 scored[proposal.candidate_id] = float("inf")
+            elif (
+                independent_of is not None
+                and scored.keys() == {independent_of}
+                and _distinct_subject(proposal.content, candidates[independent_of].topic.content, proposals)
+            ):
+                # Ignore only the same exact revision the Planner has already separated.
+                # Direct similarity between drafts can still connect them below.
+                scored.clear()
             secondary_candidates.append(frozenset(scored))
         components = topic_memory_related_components(
             proposals,
@@ -1372,6 +1414,7 @@ class TopicMemoryProcessor:
             evidence,
             candidates,
             internal_ids=known_ids,
+            final=True,
         )
         return validated, candidates
 
@@ -1492,15 +1535,16 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         *,
         internal_ids: Iterable[str] = (),
+        final: bool = False,
     ) -> tuple[TopicMemoryProposal, ...]:
         if len(proposals) > MAX_TOPIC_MEMORY_STAGE_ITEMS:
             raise TopicMemoryGenerationError("proposal_limit")
         if not proposals:
             return ()
-        allowed = {item.evidence_id for item in evidence}
+        sources = {item.evidence_id: item.content for item in evidence}
         selected = {item.candidate_id for item in proposals}
         admission = TopicMemoryContentAdmission(
-            {item.evidence_id: item.content for item in evidence},
+            sources,
             {key: value.topic.content for key, value in candidates.items() if key in selected},
             internal_ids=(
                 *internal_ids,
@@ -1509,8 +1553,9 @@ class TopicMemoryProcessor:
             ),
         )
         targets: set[str] = set()
+        validated: list[TopicMemoryProposal] = []
         for proposal in proposals:
-            if not proposal.evidence_ids or not set(proposal.evidence_ids) <= allowed:
+            if not proposal.evidence_ids or not set(proposal.evidence_ids) <= sources.keys():
                 raise TopicMemoryGenerationError("invalid_evidence")
             if proposal.candidate_id is not None:
                 if proposal.candidate_id not in candidates or proposal.candidate_id in targets:
@@ -1519,7 +1564,24 @@ class TopicMemoryProcessor:
             rejection = admission.rejection(proposal.content, proposal.evidence_ids, proposal.candidate_id)
             if rejection is not None:
                 raise TopicMemoryGenerationError(rejection)
-        return proposals
+            # Only the built-in pipeline installs a batch updater. Preserve custom prompt output.
+            if final and self._stages.batch_updater is not None and proposal.candidate_id is not None:
+                expanded = expand_unchanged_references(
+                    proposal.content,
+                    candidates[proposal.candidate_id].topic.content,
+                    tuple(sources[key] for key in proposal.evidence_ids),
+                )
+                if (
+                    expanded is not proposal.content
+                    and (
+                        self._embedding_model is None
+                        or _fits_embedding_cost(proposal.content, expanded, self._stages.estimator)
+                    )
+                    and admission.rejection(expanded, proposal.evidence_ids, proposal.candidate_id) is None
+                ):
+                    proposal = proposal.model_copy(update={"content": expanded})
+            validated.append(proposal)
+        return tuple(validated)
 
     def _usage(self, purpose: ModelUsagePurpose, *, embedding: bool = False):
         reporter = self._usage_reporter
@@ -1531,6 +1593,28 @@ class TopicMemoryProcessor:
             generation_purpose=None if embedding else purpose,
             embedding_purpose=purpose if embedding else None,
         )
+
+
+def _fits_embedding_cost(original: TopicMemoryContent, expanded: TopicMemoryContent, estimator: TokenEstimator) -> bool:
+    before = _topic_embedding_texts(original)
+    after = _topic_embedding_texts(expanded)
+    return len(after) <= len(before) and sum(map(estimator.estimate, after)) <= sum(map(estimator.estimate, before))
+
+
+def _distinct_subject(
+    created: TopicMemoryContent, historical: TopicMemoryContent, proposals: tuple[TopicMemoryProposal, ...]
+) -> bool:
+    title = created.title.casefold().strip()
+    for other in (historical, *(p.content for p in proposals if p.candidate_id is not None)):
+        other_title = other.title.casefold().strip()
+        if (
+            title in other_title
+            or other_title in title
+            or created.summary == other.summary
+            or created.detail == other.detail
+        ):
+            return False
+    return True
 
 
 async def _project_window(

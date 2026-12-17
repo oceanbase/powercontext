@@ -87,9 +87,9 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "3c42e01b79ee85d6e9a17fea2d79ce5ffa360b5c596b46b36edb7b4c11473305"),
+        ("coding", "auto", "d387565957646ab1f4783978b814186f8eab2be9b2c6d291abdb264e6e96125c"),
         ("coding", "custom", "2d69441ca2ae3c52b177b13e730eb6049eea4c12e43ad6845cd7ccca3b5dac93"),
-        ("conversation", "auto", "b6c12d09f348f22261c1259255ee773405bfbb9238e662f159618bc550f76444"),
+        ("conversation", "auto", "a7ed3fe7f40f23c051b8f97f8418521b0f1a8b19593250735f0280b3643b1cac"),
         ("conversation", "custom", "626582467026fc3529db6691ed6f49036038ccf3a44dd84c4226dcc8aad0de7e"),
     ],
 )

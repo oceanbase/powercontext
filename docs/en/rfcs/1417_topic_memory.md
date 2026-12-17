@@ -363,8 +363,18 @@ Each Work Item loads its own Source content and at most one complete historical 
 fits, the Item Evolver can produce final content or return NOOP. The server binds the selected target. The model
 can omit it, and the server rejects explicit conflicts.
 
+Built-in Evolve prompts ask for current names, responsibilities, values and constraints in the summary and
+the changes in the detail. When every stage uses built-in prompts, the server can resolve explicit references
+in bound updates after reconciliation. For example, when both the source and draft say the chair is unchanged
+and the same Topic unambiguously names Wu Gang as chair, the server can substitute the actual name.
+This applies only to recognized Chinese references to chairs, owners and timeout durations. Name recognition
+covers two or three Chinese characters beginning with one of a subset of common surnames. The server keeps
+the draft if evidence is missing or conflicting, the text would grow, estimated embedding costs would increase,
+or the replacement fails content admission. This step makes no model calls and does not infer omitted fields.
+
 After combining Work Items for the same target, the server can generate two independent bodies in one Evolve
-request if exactly two Work Items remain, updating different historical Topics with disjoint evidence ID sets.
+request if exactly two Work Items remain with disjoint evidence ID sets. They may update two different historical
+Topics, or update one and create another that the Planner explicitly marked with `create_separately=true`.
 All stages must use built-in prompts. Both items' full Source content, historical bodies, prompt, schema, and
 estimated output must fit the Evolve budget. Otherwise the server processes items individually from the start.
 
@@ -420,6 +430,13 @@ The Planner should eliminate obvious duplication first; related-group reconcilia
 combine multiple CREATEs from the current wave into one CREATE, or fold multiple CREATEs from the current wave into one
 UPDATE of the same historical Topic. It must not merge two existing historical Artifact identities. If there is no
 CREATE, the second retrieval and reconciliation are skipped.
+
+When a single Evolve produces a valid update and an independent create, the new draft still goes through
+a second retrieval. The server can reuse the Planner's separation only when all probes and the Planner saw
+a single common historical target and the second retrieval finds only that exact revision. Reconciliation
+still applies if the new title equals, contains or is contained in either the historical or updated title,
+or if either the summary or detail matches. Direct similarity checks between drafts remain in effect.
+Other candidates or revisions go through normal grouping and reconciliation.
 
 The server assigns temporary IDs to new drafts. A group cannot return more results than it received. The model
 may omit new draft IDs. Each bound update must survive exactly once, identified by its proposal ID or historical
@@ -486,7 +503,7 @@ Admission inspects only the current bounded proposals, Window evidence and selec
 Evidence normalization is shared within a validation batch. Topic content and persistence schemas are unchanged.
 
 All seven built-in stage prompts include concrete-content guidance, evidence boundaries and stage-specific empty
-output rules. The `builtin_version` is `v4` for Probe, Planner and Reconcile and `v3` for the other stages.
+output rules. The `builtin_version` is `v4` for Probe, Planner, Evolve and Reconcile and `v3` for the other stages.
 The `definition_version` is `v3` for Planner and `v2` for the other stages.
 Custom invariants retain the same content requirements, and custom
 examples use the runtime admission policy. Auto compilation and other Artifact families remain unchanged. All token

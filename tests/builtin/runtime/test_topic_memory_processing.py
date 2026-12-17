@@ -1631,7 +1631,7 @@ def test_planner_combines_only_updates_to_the_same_selected_target(hits, targets
             for index in range(1, len(hits) + 1)
         )
 
-        assert await processor._plan(probes, (), evidence, history) == ()
+        assert (await processor._plan(probes, (), evidence, history)).proposals == ()
         assert (
             tuple(
                 (
@@ -1723,7 +1723,7 @@ def test_planned_pair_keeps_each_update_bound_to_its_own_history_and_evidence(ca
                 await processor._plan(probes, (), evidence, history)
             return
 
-        proposals = await processor._plan(probes, (), evidence, history)
+        proposals = (await processor._plan(probes, (), evidence, history)).proposals
         expected = [
             ("travel", ("e1",), "train topic"),
             ("stay", ("e1", "e2") if case == "shared" else ("e2",), "hotel topic"),
@@ -1779,15 +1779,13 @@ def test_planner_uses_unbound_components_when_preview_cannot_fit(shared) -> None
             for index in range(1, 4)
         )
 
-        assert (
-            await processor._plan(
-                probes,
-                (),
-                evidence,
-                cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
-            )
-            == ()
+        planned = await processor._plan(
+            probes,
+            (),
+            evidence,
+            cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
         )
+        assert planned.proposals == ()
         assert stages.planner.inputs == []
         evolve_input = cast(TopicMemoryEvolveInput, stages.evolver.inputs[0])
         assert evolve_input.historical is None
@@ -1845,7 +1843,7 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
             for index in range(1, 21)
         )
 
-        assert await processor._plan(probes, history, evidence, {}) == ()
+        assert (await processor._plan(probes, history, evidence, {})).proposals == ()
 
         planner_input = cast(TopicMemoryPlannerInput, stages.planner.inputs[0])
         assert stages.fits(planner_input, "planner")
@@ -1854,6 +1852,140 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
         assert all(
             max(len(item.title), len(item.summary), len(item.snippet or "")) <= 512 for item in planner_input.historical
         )
+
+    asyncio.run(scenario())
+
+
+def _contest_draft(case: str, old: TopicMemoryContent) -> TopicMemoryContent:
+    contest = TopicMemoryContent(title="摄影比赛", summary="奖品为银杏杯。", detail="摄影比赛唯一奖品是银杏杯。")
+    if case == "same-title":
+        contest = contest.model_copy(update={"title": old.title})
+    if case == "similar":
+        contest = TopicMemoryContent(
+            title="周四活动", summary="南湖例会周四举行。主持人不变。", detail="南湖例会改到周四举行。主持人不变。"
+        )
+    return contest
+
+
+@pytest.mark.parametrize(
+    "case", ["independent", "new-hit", "same-title", "similar", "update-noop", "unmarked", "budget"]
+)
+def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation(case: str) -> None:
+    from dataclasses import replace
+
+    async def scenario() -> None:
+        manager, profile, sources, _ = await _repositories()
+        old = TopicMemoryContent(title="南湖例会", summary="主持人吴刚。", detail="南湖例会在周一举行。主持人吴刚。")
+        updated = TopicMemoryContent(
+            title="南湖例会", summary="南湖例会改到周四。主持人不变。", detail="南湖例会在周四举行。主持人不变。"
+        )
+        contest = _contest_draft(case, old)
+        stored = {}
+        for key, content in (("meeting", old), ("contest", contest)):
+            topic = TopicMemory(artifact_id=key, revision=1, content=content)
+            stored[key] = PublishedTopicMemory(
+                topic=topic,
+                published_at=datetime(2026, 1, 1, tzinfo=UTC),
+                is_current=True,
+                current_artifact=topic.as_ref(),
+            )
+
+        class Topics:
+            searches = 0
+
+            async def search(self, _connection, _scope_id, _query, **_kwargs):
+                self.searches += 1
+                keys = ["meeting"]
+                if self.searches == 2 and case == "unmarked":
+                    keys = []
+                if self.searches == 3 and case == "new-hit":
+                    keys.append("contest")
+                return TopicMemorySearchResult(
+                    mode="fts",
+                    hits=tuple(
+                        TopicMemorySearchHit(
+                            artifact_ref=stored[key].topic.as_ref(),
+                            title=stored[key].topic.content.title,
+                            summary=stored[key].topic.content.summary,
+                            score=99,
+                            matched_by=("topic_fts",),
+                        )
+                        for key in keys
+                    ),
+                )
+
+            async def get_exact_many(self, _connection, _scope_id, refs):
+                return tuple(stored[ref.artifact_id] for ref in refs)
+
+        evidence = (
+            TopicMemoryEvidence(evidence_id="e1", source_type="note", content="南湖例会改到周四。主持人保持不变。"),
+            TopicMemoryEvidence(evidence_id="e2", source_type="note", content=contest.detail),
+        )
+        probe = TopicMemoryProbeOutput(
+            probes=tuple(TopicMemoryProbe(query=item.content, evidence_ids=(item.evidence_id,)) for item in evidence)
+        )
+        plan = TopicMemoryPlannerOutput(
+            items=(
+                TopicMemoryPlanItem(probe_ids=("probe-0002",), create_separately=case != "unmarked"),
+                TopicMemoryPlanItem(probe_ids=("probe-0001",), candidate_id="candidate-0001"),
+            )
+        )
+        new = TopicMemoryProposal(content=contest)
+        update = None if case == "update-noop" else TopicMemoryProposal(content=updated)
+        batch = TopicMemoryBatchUpdateOutput(
+            results=(
+                TopicMemoryUpdateResult(work_id="work-0002", proposal=update),
+                TopicMemoryUpdateResult(work_id="work-0001", proposal=new),
+            )
+        )
+        single = case in ("budget", "unmarked")
+        reconciled = (
+            [TopicMemoryProposal(content=updated, evidence_ids=("e1",), candidate_id="candidate-0001")]
+            if update
+            else []
+        )
+        if case not in ("same-title", "similar"):
+            reconciled.append(
+                TopicMemoryProposal(
+                    content=contest, evidence_ids=("e2",), candidate_id="candidate-0002" if case == "new-hit" else None
+                )
+            )
+        stages = replace(
+            _stages(
+                probe=probe,
+                global_output=None,
+                planner=plan,
+                evolve=(TopicMemoryEvolveOutput(proposal=new), TopicMemoryEvolveOutput(proposal=update))
+                if single
+                else None,
+                reconcile=None if case == "independent" else (TopicMemoryReconcileOutput(proposals=tuple(reconciled)),),
+            ),
+            stage_input_tokens_limits={"global": 1},
+            batch_updater=_QueueGenerator() if single else _QueueGenerator(batch),
+            batch_update_output_limit=1 if case == "budget" else 4096,
+        )
+        topics = Topics()
+        processor = TopicMemoryProcessor(
+            database=profile.database,
+            sources=sources,
+            topics=cast(Any, topics),
+            stages=stages,
+            publisher=cast(Any, None),
+        )
+        try:
+            proposals, _ = await processor._generate("scope-a", evidence)
+            assert topics.searches == 3
+            assert bool(stages.reconciler.inputs) == (case != "independent")
+            expected = {p.candidate_id: p.evidence_ids for p in reconciled}
+            assert {p.candidate_id: p.evidence_ids for p in proposals} == expected
+            if update:
+                meeting = next(p for p in proposals if p.candidate_id == "candidate-0001")
+                assert "主持人吴刚" in meeting.content.summary and "主持人吴刚" in meeting.content.detail
+            if case == "new-hit":
+                group = cast(TopicMemoryReconcileInput, stages.reconciler.inputs[0])
+                assert {slot.candidate_id for slot in group.historical} == {"candidate-0001", "candidate-0002"}
+        finally:
+            await manager.__aexit__(None, None, None)
 
     asyncio.run(scenario())
 

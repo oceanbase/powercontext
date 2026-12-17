@@ -434,7 +434,7 @@ class TopicMemoryEvolveOutput(_TopicMemoryStageModel):
 
 
 class TopicMemoryBatchUpdateInput(_TopicMemoryStageModel):
-    """Two independent planned updates. Each retains its own evidence and complete history."""
+    """Two independent work items, each with its own evidence and optional history."""
 
     items: tuple[TopicMemoryEvolveInput, ...] = Field(min_length=2, max_length=2)
 
@@ -635,22 +635,21 @@ supporting evidence_ids, even when only one source supports it. Omit evidence_id
 )
 TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Revise two independent Topics in the original language. For each work_id return exactly one result.
-Use ONLY that item's historical Topic and evidence. Do not mix sources or facts across items.
-Return proposal=null for no durable change. Otherwise put title, summary and detail inside proposal.content
-and citations in proposal.evidence_ids. Write a self-contained replacement retaining all still-valid
-facts, especially names and responsibilities when unchanged. Include key facts in the summary. Preserve uncertainty.
-Omit candidate_id and proposal_id. Cite that item's supporting evidence_ids, required if it has multiple sources.
+    + """Write two independent Topics in their original language. For each work_id use ONLY its evidence and
+history. If historical is null create a new Topic. Otherwise revise the complete Topic retaining all valid facts.
+State current names, roles, values and constraints in summary instead of "unchanged". Put changes in detail.
+Preserve uncertainty. Return one result per work_id with proposal.content and proposal.evidence_ids or explicit
+proposal=null for no durable change. Cite supporting evidence_ids, required for multiple sources per item.
+Omit candidate_id and proposal_id.
 """
 )
 TOPIC_MEMORY_EVOLVE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Create or revise one concrete Topic using the
-supplied evidence or temporary Topics. Return proposal=null when there is no durable addition or correction.
-Omit proposal_id and candidate_id. The work item fixes the target. If the input contains multiple distinct
-evidence IDs, include the supporting evidence_ids. Only omit evidence_ids if the entire input has a single ID.
-An update is a complete rewrite: retain still-valid historical facts, and express corrections and uncertainty
-faithfully. A request to inspect or verify does not imply that verification happened or that it succeeded.
+    + """Create or revise one Topic from evidence or temporary Topics. Return proposal=null for no durable addition
+or correction. The target is fixed. Omit proposal_id and candidate_id. Cite supporting evidence_ids, required for
+multiple distinct IDs. Rewrite the whole Topic retaining all valid facts. State current names, roles, values and
+constraints in summary instead of "unchanged". Put changes in detail. Preserve uncertainty. A request to verify
+does not imply completion or success.
 """
 )
 TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS = (

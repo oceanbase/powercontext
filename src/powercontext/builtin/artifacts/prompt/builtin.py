@@ -312,7 +312,7 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
             f"Preserve historical updates and never merge two distinct historical identities. {citations}"
         ),
     }
-    revised = {"probe", "planner", "reconcile"}
+    revised = {"probe", "planner", "evolve", "reconcile"}
     return tuple(
         PromptDefinition(
             key=cast(PromptKey, f"topic_memory.{name}"),
