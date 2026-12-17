@@ -219,6 +219,8 @@ For recall queries over 8,192 Unicode characters, the Gateway keeps the first 4,
 
 On managed routes, concurrent user requests in one Gateway process share a single context preparation when the Scope, conversation identity, history through the last user message, code injection setting and preparation budget (`max_bytes`) match. For example, a large tool definition can leave less room for recall. The Gateway prepares a separate result for a request with a larger recall budget. Each request still has its own Core checks before sending and releasing, and its own model call. If initial preparation fails, waiting requests proceed to the checks without injection and a later request can try again.
 
+A client can shorten or omit `tools` when it sends a tool result. The Gateway uses the tool call ID to find the original result, including an empty result, and checks the full continuation against its current limits. If several budgets were used for the same turn and the call ID cannot identify a single result, the Gateway skips replay. Core still enforces required memory.
+
 The gateway identifies the conversation from the first of these request headers with a valid value:
 
 | Header | Sent by | Conversation |

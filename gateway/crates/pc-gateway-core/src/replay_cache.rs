@@ -185,6 +185,8 @@ impl Drop for ReplayBranch<'_> {
 /// 条目总上限与每个会话的锚点上限：超出后按写入顺序淘汰最旧的条目。
 const MAX_ENTRIES: usize = 1024;
 const MAX_ANCHORS_PER_CONVERSATION: usize = 8;
+// At most 1 KiB of tool fingerprints per cached managed result.
+const MAX_MANAGED_TOOL_IDS: usize = 128;
 /// 单个准备结果的最长保留时间；复用绑定更早到期时以绑定为准。
 pub(crate) const MAX_REPLAY_MS: u64 = 5 * 60 * 1000;
 // Preserve only the turn key after expiry, under the same replay entry limits.
@@ -202,6 +204,14 @@ pub(crate) struct PreparedBlock {
     pub rewritten_query: Option<String>,
 }
 
+// Bind tool continuations to the released preparation, including an empty
+// result. Keep only bounded call fingerprints alongside the turn cache entry.
+struct ManagedRelease {
+    user: u64,
+    budget: u32,
+    tools: VecDeque<u64>,
+}
+
 struct Entry {
     scope_id: String,
     conversation_id: String,
@@ -211,6 +221,7 @@ struct Entry {
     expires_ms: u64,
     stored_at: Instant,
     admitted: bool,
+    managed: Option<ManagedRelease>,
     pending: HashSet<Option<u64>>,
     omitted_model: Option<u64>,
 }
@@ -394,6 +405,77 @@ impl ReplayCache {
         }
     }
 
+    pub(crate) fn record_release(
+        &self,
+        scope: &str,
+        id: &str,
+        key: (u64, u32),
+        binding: Option<&str>,
+        tools: Vec<Option<u64>>,
+    ) {
+        let mut entries = lock(&self.entries);
+        let Some(entry) = Self::lookup(
+            &mut entries,
+            scope,
+            id,
+            fingerprint(key),
+            crate::executor::now_ms(),
+        ) else {
+            return;
+        };
+        // A concurrent refresh or a request-local omission must not associate
+        // these tool calls with a different cached result.
+        if entry.recovery_marker() || entry.prepared.as_ref().map(|p| p.binding.as_str()) != binding
+        {
+            return;
+        }
+        let released = entry.managed.get_or_insert_with(|| ManagedRelease {
+            user: key.0,
+            budget: key.1,
+            tools: VecDeque::new(),
+        });
+        for tool in tools.into_iter().flatten() {
+            if released.tools.contains(&tool) {
+                continue;
+            }
+            if released.tools.len() == MAX_MANAGED_TOOL_IDS {
+                released.tools.pop_front();
+            }
+            released.tools.push_back(tool);
+        }
+    }
+
+    pub(crate) fn continuation_budget(
+        &self,
+        scope: &str,
+        id: &str,
+        user: u64,
+        parent: Option<u64>,
+    ) -> Option<u32> {
+        let mut entries = lock(&self.entries);
+        let now = Instant::now();
+        let now_ms = crate::executor::now_ms();
+        entries.retain_mut(|entry| entry.retain(now_ms, now));
+        let mut candidates = entries
+            .iter()
+            .filter(|e| e.scope_id == scope && e.conversation_id == id)
+            .filter_map(|e| e.managed.as_ref())
+            .filter(|r| r.user == user);
+        // When several budgets were released, only the actual tool call
+        // identifies the right one. Never guess from today's available bytes.
+        if let Some(tool) = parent {
+            let mut matched = candidates.clone().filter(|r| r.tools.contains(&tool));
+            if let Some(release) = matched.next() {
+                return matched.next().is_none().then_some(release.budget);
+            }
+        }
+        // Some protocols omit tool IDs. Fall back to a unique result only
+        // if neither side can contradict that association.
+        let only = candidates.next()?;
+        (candidates.next().is_none() && (parent.is_none() || only.tools.is_empty()))
+            .then_some(only.budget)
+    }
+
     pub(crate) async fn managed_prepare(
         &self,
         scope: &str,
@@ -552,6 +634,7 @@ impl ReplayCache {
         prepared: Option<PreparedBlock>,
         expires_ms: u64,
     ) -> &'a mut Entry {
+        let mut managed = None;
         if let Some(index) = entries.iter().position(|e| {
             e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
         }) {
@@ -559,7 +642,7 @@ impl ReplayCache {
             if !current.recovery_marker() && !current.needs_renewal(crate::executor::now_ms()) {
                 return &mut entries[index];
             }
-            entries.remove(index);
+            managed = entries.remove(index).and_then(|entry| entry.managed);
         }
         let same_conversation =
             |e: &Entry| e.scope_id == scope_id && e.conversation_id == conversation_id;
@@ -579,6 +662,7 @@ impl ReplayCache {
             expires_ms,
             stored_at: Instant::now(),
             admitted: false,
+            managed,
             pending: HashSet::new(),
             omitted_model: None,
         });

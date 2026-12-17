@@ -5146,6 +5146,131 @@ async fn managed_user_preparations_share_only_the_same_byte_budget() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn managed_continuations_follow_the_released_tool_across_budget_changes() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        for empty in [false, true] {
+            let request = |step, large_tools| {
+                let mut call = tool_loop_call("hello", step, responses);
+                if large_tools {
+                    let description = "d".repeat(9400);
+                    call.request.tools = vec![if responses {
+                        serde_json::json!({"type":"function","name":"run","description":description})
+                    } else {
+                        serde_json::json!({"type":"function","function":{"name":"run","description":description}})
+                    }];
+                }
+                call
+            };
+            let response = |id| {
+                if responses {
+                    responses_output(serde_json::json!([{
+                        "type":"function_call", "call_id":id, "name":"run", "arguments":"{}"
+                    }]))
+                } else {
+                    delivered(serde_json::json!({"choices":[{
+                        "finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+                        "tool_calls":[{"id":id,"type":"function","function":{"name":"run","arguments":"{}"}}]}
+                    }]}))
+                }
+            };
+            let (executor, _, transport, gate) = harness(
+                allow_runs(7),
+                vec![
+                    response("call_0"),
+                    raw_response(),
+                    response("call_1"),
+                    raw_response(),
+                    raw_response(),
+                    response("call_0"),
+                    raw_response(),
+                ],
+                2,
+            );
+            let executor = executor.with_input_limit(12000);
+            gate.prepare_queue.lock().unwrap().extend([
+                Ok(if empty {
+                    empty_recall()
+                } else {
+                    reuse_result("narrow-memory")
+                }),
+                Ok(renewed_recall("wide-memory")),
+            ]);
+            // The first result drops tools. A second user request under the
+            // same anchor then prepares with the larger budget. Both branches
+            // must still use their own result, even with the budgets reversed.
+            for c in [
+                request(0, true),
+                request(1, false),
+                request(0, false),
+                request(1, false),
+                request(2, true),
+                // Both budgets now return the same tool ID. Guessing would
+                // leak one branch's recall into the other.
+                request(0, false),
+                request(1, false),
+            ] {
+                let result = executor
+                    .run(request_control(), c, &renderer, &NoopEvidenceSink)
+                    .await;
+                assert!(matches!(result, ManagedOutcome::Released { .. }));
+            }
+            let checked = sends(&gate);
+            assert_eq!(transport.sends.lock().unwrap().len(), 7);
+            assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+            for i in [1, 3] {
+                assert_eq!(checked[i].0.contains("narrow-memory"), !empty);
+                assert!(!checked[i].0.contains("wide-memory"));
+                assert_eq!(checked[i].1.len(), usize::from(!empty));
+                if !empty {
+                    assert_eq!(checked[i].1[0].binding, checked[0].1[0].binding);
+                }
+            }
+            assert!(checked[4].0.contains("wide-memory"));
+            assert_eq!(checked[4].1[0].binding, checked[2].1[0].binding);
+            assert!(checked[6].1.is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_after_dropping_tools_respects_the_original_preparation_budget() {
+    use pc_gateway_protocol::OpenAiChatRenderer;
+
+    let (executor, _, _, gate) =
+        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    let executor = executor.with_input_limit(12_000);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("old-memory")),
+        Ok(renewed_recall("recovered-memory")),
+    ]);
+    let run = |c| executor.run(request_control(), c, &OpenAiChatRenderer, &NoopEvidenceSink);
+    let mut first = tool_loop_call("hello", 0, false);
+    first.request.tools = vec![serde_json::json!({
+        "type":"function", "function":{"name":"run","description":"d".repeat(9400)}
+    })];
+    assert!(matches!(run(first).await, ManagedOutcome::Released { .. }));
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    for step in [1, 2] {
+        assert!(matches!(
+            run(tool_loop_call("hello", step, false)).await,
+            ManagedOutcome::Released { .. }
+        ));
+    }
+    let limits = gate.prepare_limits.lock().unwrap();
+    assert_eq!(limits.len(), 2);
+    assert!(limits[0] < 8192);
+    assert_eq!(limits[1], limits[0]);
+    assert!(sends(&gate)[1..]
+        .iter()
+        .all(|(body, _)| body.contains("recovered-memory") && !body.contains("old-memory")));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_large_tool_output_cannot_limit_recovery_for_a_smaller_sibling() {
     let (executor, renderer, _, gate) =
         harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);

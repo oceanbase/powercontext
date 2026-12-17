@@ -691,35 +691,32 @@ where
         let independent = self.independent();
         let mut original = None;
         let mut turn_budget = 8192;
+        let mut managed_key = None;
         let replay = turn
             .filter(|_| call.inject_context)
             .and_then(|(id, anchor)| {
                 if independent {
                     return Some((id, anchor));
                 }
-                // Tool definitions and other top-level fields can change the recall
-                // budget without changing the message anchor. Exclude later tool
-                // outputs when identifying the original turn, never when checking it.
-                let end = last_user_index(&call.request)? + 1;
-                if kind == TurnKind::UserTurn || end == call.request.messages.len() {
+                let user = fingerprint((anchor, call.include_code, conversation.is_some()));
+                turn_budget = if kind == TurnKind::UserTurn {
+                    // Only initial requests share by rendered budget. A tool result can
+                    // legitimately change or omit the original tool definitions.
                     let rendered = renderer.render(&call.request, None);
-                    turn_budget = rendered.as_ref().map_or(0, |p| self.prepare_budget(p));
+                    let budget = rendered.as_ref().map_or(0, |p| self.prepare_budget(p));
                     original = Some(rendered);
+                    budget
                 } else {
-                    let tail = call.request.messages.split_off(end);
-                    let prefix = renderer.render(&call.request, None);
-                    call.request.messages.extend(tail);
-                    turn_budget = self.prepare_budget(&prefix.ok()?);
-                }
-                Some((
-                    id,
-                    fingerprint((
-                        anchor,
-                        call.include_code,
-                        conversation.is_some(),
-                        turn_budget,
-                    )),
-                ))
+                    self.replays.continuation_budget(
+                        &call.scope_id,
+                        id,
+                        user,
+                        crate::transcript::parent_tool(&pristine_request),
+                    )?
+                };
+                let key = (user, turn_budget);
+                managed_key = Some((id, key));
+                Some((id, fingerprint(key)))
             });
         let mut refreshed = false;
         let optional_recall =
@@ -1350,6 +1347,30 @@ where
                         if let Err(stop) = execution.checkpoint() {
                             return stop;
                         }
+                        if let Some((id, key)) =
+                            managed_key.filter(|_| (200..300).contains(&raw.status))
+                        {
+                            // A withheld response cannot establish a tool branch.
+                            let mut tools = recording.take_stream_tools();
+                            if tools.is_empty() {
+                                let output = recording
+                                    .take_stream_projection()
+                                    .unwrap_or_else(|| raw.body.clone());
+                                tools = crate::transcript::response_state(
+                                    &output,
+                                    list_key,
+                                    requested_choices.unwrap_or(1),
+                                )
+                                .tools;
+                            }
+                            self.replays.record_release(
+                                &call.scope_id,
+                                id,
+                                key,
+                                call.prepared_contexts.last().map(|c| c.binding.as_str()),
+                                tools,
+                            );
+                        }
                         recording.authorized();
                         ManagedOutcome::Released {
                             binding: result.binding,
@@ -1477,7 +1498,9 @@ where
                     else {
                         return None;
                     };
-                    max_bytes = self.prepare_budget(base);
+                    // A wider continuation must not publish a larger result under
+                    // the original budget. A smaller result stays request-local.
+                    max_bytes = self.prepare_budget(base).min(policy.turn_budget);
                     if max_bytes < 512 {
                         policy.record_query(RecallQueryPath::Bypass);
                         self.turn_counters.record_skipped_prepare();
