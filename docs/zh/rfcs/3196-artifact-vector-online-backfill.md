@@ -290,13 +290,13 @@ Backfill Manager 对每个已注册支持向量的 family 执行以下初始化�
 - 等待模型期间不持有数据库连接、事务或 head 锁。
 - `cursor_json` 随写回分片按扫描顺序提交。即使模型请求乱序完成，游标也不能越过尚未提交的分片。跳过须记录原因（revision 变更、不可召回、向量已完整）。模型失败或非法输入不得记为跳过。
 
-历史补算使用独立于在线 `embedding_batch_size` 的配置。
+补算与正常写入共用 `embedding_batch_size`（默认 10）、`embedding_input_tokens_per_text_limit` 和
+`embedding_input_tokens_per_batch_limit`，使用同一估算器和分批逻辑。未配置 token 上限时，PC 仅按条数分批。
+单条输入超过已配置的单条或每批 token 上限时，补算失败，不截断正文或重新分块。以下配置只控制后台补算。
 
 | 配置项 | 默认值 | 含义 |
 | --- | --- | --- |
 | `batch_size` | `20` | 每页扫描的 Artifact head 数 |
-| `request_max_items` | `10` | 每次补算请求的最大输入条数，独立于在线批量大小 |
-| `request_max_tokens` | `8192` | 每次模型请求的最大估算输入 token 数（未显式设置时受模型声明的 `embedding_input_tokens_per_batch_limit` 限制） |
 | `concurrency` | `1` | 补算模型请求的最大并发数（`1` 为串行，`> 1` 使用有界流水线） |
 | `requests_per_second` | `1` | 模型请求的最大发起速率 |
 | `commit_max_vectors` | `5`（SQLite）/ `20`（seekDB、OceanBase） | 每次写回事务提交的最大向量数（超出上限的单个 Topic 仍原子提交） |
@@ -403,7 +403,8 @@ Topic Memory 的上述规则仅控制历史候选搜索，不停用 embedding �
 补算 694 条历史向量（512 条 Atomic、16 个 Topic、166 个 chunk）。含 SQLite 专项对照在内，8,832 次业务操作全部成功，
 1,152 次在线写入均通过内容、revision 和向量核对。
 
-下表列出默认配置下从 HTTP 可用到两个 family 均就绪的耗时，以及混合负载（40 秒，13.5 QPS）下
+测试时每页扫描 20 个 head，每次请求最多 10 条输入、估算 8192 个 token。
+下表列出从 HTTP 可用到两个 family 均就绪的耗时，以及混合负载（40 秒，13.5 QPS）下
 **P95 相对同轮无补算基线的变化**。SQLite 和 seekDB 各测 1 轮，OceanBase 各项取 3 轮中位数。修订含预读。
 
 | 后端 | 就绪耗时（秒） | Atomic FTS | Topic FTS | Atomic 新建 | Atomic 修订 |
@@ -419,11 +420,8 @@ SQLite 专项对照将两组的 `auto` 检索统一为全文检索。新建和�
 
 三种后端均以 `concurrency=1`、`requests_per_second=1` 限制补算与在线请求的资源争用。SQLite 将 `commit_max_vectors` 设为 5，
 提交后暂停 30 毫秒，为在线写入留出获取写锁的机会。seekDB 和 OceanBase 将该上限设为 20，提交后暂停 10 毫秒。
-写回不合并模型批次，因此在默认 `request_max_items=10` 下，这两个后端的普通 Atomic 分片最多写回 10 条。
+写回不合并模型批次，因此在默认 `embedding_batch_size=10` 下，这两个后端的普通 Atomic 分片最多写回 10 条。
 本次测试无法判断将上限从 10 提高到 20 是否有收益。
-
-每页扫描 20 个 head，单次请求最多 10 条输入、估算 8192 个 token。若模型每次最多接收少于 10 条输入，须显式调低
-`request_max_items`。模型声明的每批 token 上限会限制 `request_max_tokens` 的自动值，显式配置超过该上限时会被拒绝。
 
 实现验收时需实测并报告：不同输入长度下模型耗时中位数与 P95、每秒写入向量数、限流/重试次数、补算对在线查询延迟的影响，
 以及最终全量核验的耗时与资源占用。

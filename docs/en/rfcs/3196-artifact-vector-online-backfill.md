@@ -346,13 +346,14 @@ registered vector-capable family:
   must never advance past an uncommitted slice. Record skip reasons (revision changed, ineligible, already complete).
   Model failures and invalid inputs must never be counted as skips.
 
-Historical backfill uses controls independent of the online `embedding_batch_size`.
+Backfill and normal writes share `embedding_batch_size` (default 10), `embedding_input_tokens_per_text_limit` and
+`embedding_input_tokens_per_batch_limit`, using the same estimator and batching logic. Without token limits, PC batches by item count alone.
+If one input exceeds a configured per-text or per-batch token limit, backfill fails without truncating content or
+creating new chunks. The following settings apply only to backfill.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `batch_size` | `20` | Artifact heads per scan page |
-| `request_max_items` | `10` | Maximum items per backfill request, independent of online batch size |
-| `request_max_tokens` | `8192` | Maximum estimated input tokens per model request (capped by the model's declared `embedding_input_tokens_per_batch_limit` when unset) |
 | `concurrency` | `1` | Maximum concurrent backfill model requests (`1` runs serially, `> 1` uses a bounded pipeline) |
 | `requests_per_second` | `1` | Maximum model request start rate |
 | `commit_max_vectors` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum vectors per writeback transaction (an oversized Topic still commits atomically) |
@@ -495,7 +496,8 @@ On 2026-12-15, a single Server with one Scope ran in Docker on a shared host, us
 Including the separate SQLite comparison, all 8,832 operations succeeded and all 1,152 online writes
 passed content, revision, and vector checks.
 
-The table shows time from HTTP availability until both families were ready with default settings and the
+The benchmark scanned 20 heads per page and capped requests at 10 inputs and 8192 estimated tokens.
+The table shows time from HTTP availability until both families were ready and the
 **change in P95 relative to the paired baseline without backfill** under mixed traffic (40 seconds at 13.5 QPS).
 SQLite and seekDB each had one pair. OceanBase values are per-column medians across three pairs.
 Revisions include the initial read.
@@ -517,12 +519,8 @@ first write statement did not overlap a backfill write lock.
 All three backends use `concurrency=1` and `requests_per_second=1` to limit contention with live traffic.
 SQLite sets `commit_max_vectors` to 5 and pauses for 30 ms after commit to let online writers acquire the lock.
 seekDB and OceanBase set the cap to 20 and pause for 10 ms after commit. Writeback never combines model batches,
-so the default `request_max_items=10` limits ordinary Atomic slices on these two backends to 10 vectors. These runs
+so the default `embedding_batch_size=10` limits ordinary Atomic slices on these two backends to 10 vectors. These runs
 did not establish a benefit of a cap of 20 over 10.
-
-Each page scans 20 heads. Each request allows up to 10 inputs and an estimated 8192 tokens. If the model accepts
-fewer than 10 inputs per request, lower `request_max_items` explicitly. The model's declared per-batch token limit
-caps the automatic `request_max_tokens` value. Configuration rejects an explicit value above that limit.
 
 Implementation acceptance must measure and report median/P95 model latency by input length, vectors written per second,
 rate-limit/retry counts, impact on online query latency, and final verification duration and resource cost.
