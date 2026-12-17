@@ -1363,18 +1363,22 @@ def test_migration_racing_an_approval_keeps_the_attested_owner(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("store", ["local", "external"])
 @pytest.mark.parametrize(("migration_owner", "retry_status"), [(AGENT, 200), (ADMIN, 409)])
 def test_approval_retry_after_migrating_an_ownerless_result_accepts_only_the_attested_owner(
-    tmp_path: Path, migration_owner: PrincipalRef, retry_status: int
+    tmp_path: Path, store: str, migration_owner: PrincipalRef, retry_status: int
 ) -> None:
     """An approval committed while Access was disabled has no result owner until migration records one."""
 
     async def scenario() -> None:
         database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ownerless-approval.db'}")
+        access_database = (
+            None if store == "local" else SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ownerless-access.db'}")
+        )
         bootstrap = create_server_app(settings=_settings(database, "disabled"))
         async with bootstrap.router.lifespan_context(bootstrap):
             pass
-        async with _enforced_server(database, tmp_path) as (client, _):
+        async with _enforced_server(database, tmp_path, access_database=access_database) as (client, _):
             scope, candidate = await _agent_experience_candidate(client)
         approve = {
             "scope_id": scope,
@@ -1388,7 +1392,7 @@ def test_approval_retry_after_migrating_an_ownerless_result_accepts_only_the_att
         ):
             result = checked(await client.post("/v1/candidates/approve", json=approve), 200)["result_artifact"]
         resource = ResourceRef.artifact(scope, family=result["family"], artifact_id=result["artifact_id"])
-        async with _enforced_server(database, tmp_path) as (client, access):
+        async with _enforced_server(database, tmp_path, access_database=access_database) as (client, access):
             assert await access.artifact_owner(resource) is None
             applied = checked(
                 await client.post(
@@ -1405,6 +1409,89 @@ def test_approval_retry_after_migrating_an_ownerless_result_accepts_only_the_att
                 assert retry.json()["error"]["code"] == "artifact-owner"
             relation = await access.artifact_owner(resource)
             assert relation is not None and relation.owner == migration_owner
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["relationship", "audit"])
+def test_external_approval_retry_replays_intent_without_duplicate_owner_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Replaying a persisted external approval owner intent must not append a second owner audit."""
+
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'external-approval-audit.db'}")
+        access_database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'external-approval-access.db'}")
+        bootstrap = create_server_app(settings=_settings(database, "disabled"))
+        async with bootstrap.router.lifespan_context(bootstrap):
+            pass
+        async with _enforced_server(database, tmp_path, access_database=access_database) as (client, access):
+            scope, candidate = await _agent_experience_candidate(client)
+            approve = {
+                "scope_id": scope,
+                "candidate_id": candidate["candidate_id"],
+                "expected_version": candidate["version"],
+            }
+            if failure == "relationship":
+                relationships = access.relationships
+                assert relationships is not None
+                original_relation = relationships.establish_artifact_owner
+
+                async def fail_relation(relation):
+                    if relation.idempotency_key.startswith("candidate-artifact-owner"):
+                        raise AccessUnavailableError("owner_store_unavailable")
+                    return await original_relation(relation)
+
+                patch_target, patch_attr, patch_value = relationships, "establish_artifact_owner", fail_relation
+            else:
+                original_audit = access.audit.append_audit_once
+
+                async def fail_audit(event):
+                    if event.reason_code == "artifact-owner-established":
+                        raise AccessUnavailableError("audit_store_unavailable")
+                    return await original_audit(event)
+
+                patch_target, patch_attr, patch_value = access.audit, "append_audit_once", fail_audit
+
+            with monkeypatch.context() as patch:
+                patch.setattr(patch_target, patch_attr, patch_value)
+                failed = await client.post(
+                    "/v1/candidates/approve",
+                    json=approve,
+                    headers={"X-PowerContext-Request-ID": "original-approval-request"},
+                )
+                assert failed.status_code == 503, failed.text
+                original_request_id = failed.headers["X-PowerContext-Request-ID"]
+
+            retried = checked(
+                await client.post(
+                    "/v1/candidates/approve",
+                    json=approve,
+                    headers={"X-PowerContext-Request-ID": "retry-approval-request"},
+                ),
+                200,
+            )
+            result = retried["result_artifact"]
+            resource = ResourceRef.artifact(scope, family=result["family"], artifact_id=result["artifact_id"])
+            relation = await access.artifact_owner(resource)
+            assert relation is not None and relation.owner == AGENT
+            audit = await access.audit.list_audit(resource=resource, limit=100)
+            owners = [event for event in audit if event.reason_code == "artifact-owner-established"]
+            assert len(owners) == 1
+            assert owners[0].principal == AGENT
+            assert owners[0].request_id == original_request_id
+
+            repeated = checked(
+                await client.post(
+                    "/v1/candidates/approve",
+                    json=approve,
+                    headers={"X-PowerContext-Request-ID": "repeat-approval-request"},
+                ),
+                200,
+            )
+            assert repeated["result_artifact"] == result
+            after = await access.audit.list_audit(resource=resource, limit=100)
+            assert [event for event in after if event.reason_code == "artifact-owner-established"] == owners
 
     asyncio.run(scenario())
 

@@ -191,6 +191,7 @@ from powercontext.builtin.authz.models import (
     HandoffReceiptIdentity,
 )
 from powercontext.builtin.authz.owner_recovery import (
+    OwnerRecovery,
     flush_owner_writes,
     owner_recovery_available,
     owner_recovery_session,
@@ -6217,6 +6218,7 @@ async def approve_candidate(
             attestation,
             result,
             owner_committed=owner_committed,
+            owner_recovery=http_request.app.state.owner_recovery,
             idempotency_key=owner_key,
             context=context,
         )
@@ -6229,6 +6231,7 @@ async def _complete_approval_result_owner(
     result: ReviewedCandidate,
     *,
     owner_committed: bool,
+    owner_recovery: OwnerRecovery | None = None,
     idempotency_key: str,
     context: AccessAuditContext,
 ) -> None:
@@ -6240,6 +6243,18 @@ async def _complete_approval_result_owner(
     await flush_owner_writes(artifact=resource)
     if owner_committed:
         return
+    if owner_recovery is not None and owner_recovery.access is access:
+        # A persisted recovery intent already owns delivery and idempotent audit for this result.
+        delivered = await owner_recovery.delivered_artifact_owner(resource)
+        if delivered is not None:
+            if delivered.owner != attestation.proposed_owner:
+                raise AccessConflictError("artifact-owner")
+            existing = await access.artifact_owner(resource)
+            if existing is None:
+                raise AccessUnavailableError("artifact_owner_pending")
+            if existing.owner != attestation.proposed_owner:
+                raise AccessConflictError("artifact-owner")
+            return
     # The approval committed without running this attempt's owner hook: complete the
     # idempotent owner write and audit, accepting an owner already recorded by migration.
     try:
