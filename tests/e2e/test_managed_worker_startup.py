@@ -49,6 +49,7 @@ from powercontext.server.factory import create_server_app
 from powercontext.server.settings import ServerSettings
 from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding, profile
 from tests.e2e.server_storage import prepare_server_database
+from tests.processing_claims import claim_intent
 
 
 @contextmanager
@@ -108,17 +109,17 @@ def test_spawned_worker_completes_with_unregistered_intent(tmp_path, family, dre
         intents = ArtifactProcessingIntentRepository()
         async with open_builtin_contexts(config) as contexts:
             async with contexts.database.transaction() as connection:
-                term = await contexts.repositories.processing_leases.start_single_process_term(connection, "holder")
                 accepted = await intents.request(connection, "scope", binding)
                 # A domain-wide scan rejects this unrelated row even when Atomic verification is skipped.
                 await intents.request(connection, "scope", "unregistered-binding")
+                # The Worker commits under the claim that the consuming node took for it.
+                await claim_intent(connection, "scope", binding, "managed-worker")
             assignment = ArtifactProcessingWorkAssignment(
                 binding_name=binding,
                 artifact_family=family,
                 scope_id="scope",
                 worker_id="managed-worker",
                 claimed_request_generation=accepted.requested_generation,
-                fence=term.fence("single-process"),
             )
             launcher = SpawnArtifactProcessingWorkerLauncher(entrypoint)
             handle = await launcher.start(assignment)

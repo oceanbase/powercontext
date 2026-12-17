@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add durable vector backfill progress."""
+"""Add processing intent claims and reports, plus backfill state for vector storage."""
 
 from alembic import context
 

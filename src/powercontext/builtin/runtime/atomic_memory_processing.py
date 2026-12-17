@@ -408,12 +408,12 @@ class AtomicMemorySourceWindowProcessor:
 
     @staticmethod
     async def _lock_publication(connection, scope_id: str, processing: ScopeInvocation | None) -> None:
-        if processing is None:
-            await lock_source_head(connection, scope_id)
-            return
-        await processing.leases.lock_source_window(connection, processing.assignment.fence, scope_id)
-        # Revalidate the term after waiting for the journal, then lock the intent.
-        await processing.guard(connection)
+        # Every Atomic write uses journal -> heads. Source capture's journal
+        # reservation prevents the exact window changing under validation.
+        await lock_source_head(connection, scope_id)
+        if processing is not None:
+            # Validate the claim after waiting for the journal; this locks the intent.
+            await processing.guard(connection)
 
     async def _publish(
         self,

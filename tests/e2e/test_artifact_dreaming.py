@@ -2747,7 +2747,10 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
     from sqlalchemy import update
 
     from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
-    from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkerOutcome
+    from powercontext.builtin.runtime.processing_contracts import (
+        ArtifactProcessingWorkerCompletion,
+        ArtifactProcessingWorkerOutcome,
+    )
     from tests.e2e.dream_support import Controller, Handle
 
     class LateGenerator(Generator):
@@ -2841,10 +2844,10 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
                             await asyncio.sleep(0.02)
                     assert run.status == "succeeded"
                     assert run.attempt_count == run.usage.model_calls == 2
-                    await asyncio.wait_for(delayed.cancel_received.wait(), timeout=10)
-                    await asyncio.wait_for(original_controller.termination_interrupted.wait(), timeout=10)
+                    # The superseded node does not cancel its Worker: the model request is still
+                    # outstanding, and the claim it ran under was cleared by the new term.
                     assert not worker.done()
-                    assert not delayed.returned.is_set()
+                    assert not delayed.returned.is_set() and not delayed.cancel_received.is_set()
                     delayed.release.set()
                     with suppress(asyncio.CancelledError):
                         await asyncio.wait_for(worker, timeout=10)
@@ -2852,10 +2855,11 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
                     assert all(
                         handle.task.done() and not handle.task.cancelled() for handle in original_controller.handles
                     )
-                    assert all(
-                        handle.task.result().outcome is ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST
-                        for handle in original_controller.handles
-                    )
+                    # The successor already handled the request, so the late commit finds nothing left
+                    # to do and changes nothing.
+                    assert [handle.task.result() for handle in original_controller.handles] == [
+                        ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.SUCCEEDED)
+                    ]
                     assert await recovered.dream.for_scope(scope).get(GetDreamRunRequest(run_id=run.run_id)) == run
                     candidates = await recovered.review.for_scope(scope).list(ListCandidatesRequest())
                     assert len(candidates.candidates) == 1

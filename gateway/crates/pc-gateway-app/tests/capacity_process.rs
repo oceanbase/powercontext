@@ -426,6 +426,13 @@ async fn capability_contract_and_positive_integer_capacity_are_required() {
     let mut wrong_version = capabilities(json!(1024));
     wrong_version["context_protection"]["check_versions"] = json!(["future.v2"]);
     invalid.push(wrong_version);
+    let mut contradictory = capabilities(json!(1024));
+    contradictory["context_protection"]["check_versions"] = json!([
+        "powercontext.context-check.v1",
+        "powercontext.gateway-independent.v1"
+    ]);
+    contradictory["context_protection"]["enforcing"] = json!(true);
+    invalid.push(contradictory);
     let mut wrong_payload = capabilities(json!(1024));
     wrong_payload["context_protection"]["payload_versions"] = json!([]);
     invalid.push(wrong_payload);

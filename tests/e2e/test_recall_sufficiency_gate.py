@@ -23,6 +23,7 @@ re-admits, which is exactly the behaviour the gate exists to drive.
 from __future__ import annotations
 
 import asyncio
+import gc
 import math
 import sqlite3
 import time
@@ -1649,6 +1650,10 @@ def test_default_recorder_write_contention_is_bounded_and_does_not_break_later_o
             # The budget includes checkout and SQLite setup, so observe the entire
             # accounting attempt even when it expires before the repository runs.
             started = time.monotonic()
+            # A loaded CI runner can spend more than a second in a generation-2 collection. Keep
+            # that unrelated pause out of the measurement so the bound covers the write itself.
+            was_enabled = gc.isenabled()
+            gc.disable()
             try:
                 with monkeypatch.context() as checkout_patch:
                     if expire_at_checkout:
@@ -1666,7 +1671,10 @@ def test_default_recorder_write_contention_is_bounded_and_does_not_break_later_o
                 failures.append(error)
                 raise
             finally:
-                elapsed.append(time.monotonic() - started)
+                finished = time.monotonic()
+                if was_enabled:
+                    gc.enable()
+                elapsed.append(finished - started)
                 writer.rollback()
 
     monkeypatch.setattr(RelationalScopedStatistics, "record_recall_effort", contended_write)

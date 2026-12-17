@@ -140,6 +140,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerInitializerPreparation,
 )
 from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
+from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import (
     canonical_processing_manifest,
     dream_operations,
@@ -1191,6 +1192,21 @@ def _topic_memory_provider_available(config: BuiltinConfig) -> bool:
     return True
 
 
+# The implementations that runtime.artifact_processing_queue can select.
+_PROCESSING_QUEUES = {"memory": InMemoryArtifactProcessingQueue}
+
+
+def artifact_processing_queue_options(runtime: RuntimeConfig) -> dict[str, Any]:
+    """The queue settings of one new Supervisor, the same for built-in and plugin-only Supervisors."""
+
+    return {
+        "queue": _PROCESSING_QUEUES[runtime.artifact_processing_queue](),
+        "queue_limit": runtime.artifact_processing_queue_limit,
+        "scan_interval_seconds": runtime.artifact_processing_scan_interval_seconds,
+        "pop_interval_seconds": runtime.artifact_processing_pop_interval_seconds,
+    }
+
+
 @asynccontextmanager
 async def _open_artifact_processing_supervisor(
     config: BuiltinConfig,
@@ -1223,6 +1239,7 @@ async def _open_artifact_processing_supervisor(
                     lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
                     leases=contexts.repositories.processing_leases,
                     binding_states=contexts.repositories.processing_binding_states,
+                    **artifact_processing_queue_options(config.runtime),
                     tracing=tracing,
                     processing_observer=processing_observer,
                 )

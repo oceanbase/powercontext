@@ -39,6 +39,7 @@ _PLUGIN_SETTINGS_PATH = Path(__file__).with_name("powercontext.json")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _HOOK_HOST_TIMEOUT_SECONDS = 12.0
 PRE_TOOL_USE_HOST_TIMEOUT_SECONDS = 8.0
+_PRE_TOOL_USE_REQUEST_TIMEOUT_SECONDS = 3.0
 _HOOK_STARTUP_AND_OUTPUT_MARGIN_SECONDS = 2.0
 
 
@@ -174,14 +175,20 @@ class AntigravityPluginSettings:
             flush_max_calls=_environment_int("POWERCONTEXT_ANTIGRAVITY_FLUSH_MAX_CALLS", default=4),
         )
 
-    def scope_binding_settings(self) -> ScopeBindingSettings:
-        """Return Scope client configuration."""
+    def scope_binding_settings(self, *, pre_tool_use: bool = False) -> ScopeBindingSettings:
+        """Return Scope client settings.
 
+        With ``pre_tool_use``, cap each request at 3 s to leave time for one retry under the default HTTP budget.
+        """
+
+        timeout = self.request_timeout_seconds
+        if pre_tool_use:
+            timeout = min(timeout, _PRE_TOOL_USE_REQUEST_TIMEOUT_SECONDS)
         return ScopeBindingSettings(
             server_url=self.server_url,
             authorization=self.authorization,
             scope_id=self.scope_id,
-            request_timeout_seconds=self.request_timeout_seconds,
+            request_timeout_seconds=timeout,
         )
 
     def prompt_settings(self) -> PromptSettings:
