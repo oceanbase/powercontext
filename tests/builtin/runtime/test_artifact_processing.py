@@ -27,6 +27,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, suppress
 from contextvars import ContextVar
 from dataclasses import replace
+from multiprocessing.connection import wait as wait_for_processes
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock
@@ -531,6 +532,43 @@ def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path, monkeypatch
                 async with profile.database.transaction() as connection:
                     intent = await ArtifactProcessingIntentRepository().load(connection, "scope-a", BINDING)
                 assert intent is not None and intent.requested_generation > intent.handled_generation
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX waitpid/result-publication boundary")
+def test_active_children_can_collect_a_worker_exit_during_wait(monkeypatch) -> None:
+    async def scenario() -> None:
+        handle = await SpawnArtifactProcessingWorkerLauncher(_spawn_success).start(_reuse_assignment())
+        process = cast(Any, handle)._process
+        child_pid = process.pid
+        waitpid = os.waitpid
+        reaped = threading.Event()
+        publish = threading.Event()
+
+        def delay_status(pid, options):
+            result = waitpid(pid, options)
+            if pid == child_pid and result[0] == child_pid:
+                reaped.set()
+                assert publish.wait(SPAWN_TEST_TIMEOUT_SECONDS)
+            return result
+
+        try:
+            assert await asyncio.to_thread(wait_for_processes, [process.sentinel], SPAWN_COMPLETION_TIMEOUT_SECONDS)
+            monkeypatch.setattr(os, "waitpid", delay_status)
+            # Starting another process runs this same cleanup in its launch thread.
+            scan = asyncio.create_task(asyncio.to_thread(multiprocessing.active_children))
+            try:
+                assert await asyncio.to_thread(reaped.wait, SPAWN_TEST_TIMEOUT_SECONDS)
+                waiter = asyncio.create_task(handle.wait())
+                await asyncio.wait((waiter,), timeout=0.1)
+            finally:
+                publish.set()
+                await scan
+            assert await asyncio.wait_for(waiter, SPAWN_TEST_TIMEOUT_SECONDS) == ArtifactProcessingWorkerCompletion()
+            _assert_child_reaped(child_pid)
+        finally:
+            await handle.terminate()
 
     asyncio.run(scenario())
 
@@ -1224,6 +1262,44 @@ def _flush_on_exit(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProc
     if marker.name == "conflict":
         return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
     return _report_assignment(assignment)
+
+
+def _coordinated_flush(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    marker = Path(assignment.scope_id)
+
+    def flush() -> None:
+        marker.with_suffix(".ready").touch()
+        deadline = time.monotonic() + SPAWN_TEST_TIMEOUT_SECONDS
+        while len(list(marker.parent.glob("*.ready"))) < 2:
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.01)
+        marker.touch()
+
+    atexit.register(flush)
+    return _report_assignment(assignment)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
+def test_idle_workers_can_flush_together_before_any_worker_is_terminated(tmp_path) -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(_coordinated_flush, reuse=True)
+        markers = (tmp_path / "first", tmp_path / "second")
+        workers = []
+        try:
+            for path in markers:
+                workers.append(await launcher.start(replace(_reuse_assignment(), scope_id=str(path))))
+            results = await asyncio.gather(*(worker.wait() for worker in workers))
+            await launcher.drain_idle()
+            assert all(path.is_file() for path in markers)
+            for result in results:
+                _assert_child_reaped(result.held_count)
+        finally:
+            for worker in workers:
+                await worker.terminate()
+            await launcher.drain_idle()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")

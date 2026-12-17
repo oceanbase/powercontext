@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import socket
 import struct
 import sys
+import threading
 import time
 import traceback as traceback_module
 from collections import deque
@@ -301,8 +303,25 @@ class _OwnedSpawnPopen(SpawnPopen):
 
     def __new__(cls, process_obj: BaseProcess) -> _OwnedSpawnPopen:
         popen = object.__new__(cls)
+        if sys.platform != "win32":
+            popen._waitpid_lock = threading.Lock()
         _spawn_start_owners[id(process_obj)].popen = popen
         return popen
+
+    if sys.platform != "win32":
+        _waitpid_lock: threading.Lock
+
+        @override
+        def poll(self, flag: int = os.WNOHANG) -> int | None:
+            # A concurrent Process.start() can collect this child's status
+            # before our join thread publishes it, or vice versa. Serialize
+            # waitpid through publication, but never stall a nonblocking scan.
+            if not self._waitpid_lock.acquire(blocking=not (flag & os.WNOHANG)):
+                return self.returncode
+            try:
+                return super().poll(flag)
+            finally:
+                self._waitpid_lock.release()
 
 
 class _OwnedSpawnProcess(SpawnProcess):
@@ -442,6 +461,10 @@ class SpawnArtifactProcessingWorkerLauncher:
         return None
 
     async def drain_idle(self) -> None:
+        # Let all idle interpreters flush together. Join one at a time to
+        # preserve each child's grace period without a thread per idle child.
+        for handle in self._idle:
+            handle.request_retirement()
         while self._idle:
             await _complete_cleanup(asyncio.create_task(self._idle.pop().retire()))
 
@@ -649,10 +672,12 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         self._wrapper_type = wrapper_type
         self._jobs = jobs
         self._assignment = assignment
+        self._retiring = False
 
     def available(self, assignment: ArtifactProcessingWorkAssignment, wrapper_type: type) -> bool:
         return (
-            self._wrapper_type is wrapper_type
+            not self._retiring
+            and self._wrapper_type is wrapper_type
             and self._key == (assignment.binding_name, assignment.artifact_family, assignment.fence)
             and self._process.is_alive()
         )
@@ -665,11 +690,16 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         await loop.sock_sendall(self._receiver, payload)
         self._assignment = assignment
 
-    async def retire(self) -> None:
-        # EOF releases a worker waiting for another assignment. Give normal
-        # interpreter shutdown (including telemetry flush) a bounded head start.
+    def request_retirement(self) -> None:
+        if self._retiring:
+            return
+        self._retiring = True
+        # EOF releases the child waiting for its next assignment.
         with suppress(OSError):
             self._receiver.shutdown(socket.SHUT_WR)
+
+    async def retire(self) -> None:
+        self.request_retirement()
         with suppress(TimeoutError):
             async with asyncio.timeout(_SPAWN_SIGTERM_GRACE_SECONDS):
                 await asyncio.shield(self._start_join())
