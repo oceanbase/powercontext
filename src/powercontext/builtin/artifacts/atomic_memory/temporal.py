@@ -189,13 +189,13 @@ def _evidence_strings(values: Iterable[JsonValue], depth: int = 0) -> Iterator[s
     for value in values:
         for text in _walk_strings(value):
             yield text
-            if depth >= _JSON_DECODE_DEPTH or text[:1] not in "{[\"":
+            if depth >= _JSON_DECODE_DEPTH or not text.lstrip().startswith(("{", "[", '"')):
                 continue
             # boundary: evidence strings are usually plain prose; only a parseable JSON carrier decodes.
             try:
                 decoded = json.loads(text)
-            except ValueError:
-                decoded = None
+            except (ValueError, RecursionError):
+                continue
             if isinstance(decoded, (dict, list, str)):
                 yield from _evidence_strings((decoded,), depth + 1)
 
@@ -221,9 +221,13 @@ def _text_has_calendar_date(text: str) -> bool:
             return True
     if any(_valid_date(int(match[1]), int(match[2]), int(match[3])) for match in _CJK_DATE.finditer(text)):
         return True
-    if any(_valid_date(int(match[3]), _MONTH_NUMBERS[match[1].lower()], int(match[2])) for match in _ENG_MDY.finditer(text)):
+    if any(
+        _valid_date(int(match[3]), _MONTH_NUMBERS[match[1].lower()], int(match[2])) for match in _ENG_MDY.finditer(text)
+    ):
         return True
-    return any(_valid_date(int(match[3]), _MONTH_NUMBERS[match[2].lower()], int(match[1])) for match in _ENG_DMY.finditer(text))
+    return any(
+        _valid_date(int(match[3]), _MONTH_NUMBERS[match[2].lower()], int(match[1])) for match in _ENG_DMY.finditer(text)
+    )
 
 
 def evidence_supplies_calendar_date(values: Iterable[JsonValue]) -> bool:

@@ -119,23 +119,24 @@ async def _texts(memory) -> set[str]:
     return {item.artifact.content.text for item in (await memory.list(limit=100)).items}
 
 
-def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path) -> None:
+@pytest.mark.parametrize("date_suffix", ["", " since 2026-05-01"])
+def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path, date_suffix: str) -> None:
     conversation = _Conversation(
         _facts("rollout budget"),
-        {"operations": [_write("create", BUDGET_100)]},
+        {"operations": [_write("create", BUDGET_100 + date_suffix)]},
         _facts("rollout budget payments"),
-        lambda shown: {"operations": [_write("revise", BUDGET_200, shown["existing_memories"][0]["id"])]},
+        lambda shown: {"operations": [_write("revise", BUDGET_200 + date_suffix, shown["existing_memories"][0]["id"])]},
     )
 
     async def scenario(contexts, memory) -> None:
-        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100 + date_suffix, {})
         assert (await contexts.process_memory(SCOPE, 1)).processed
         (created,) = (await memory.list()).items
         await contexts.records.capture_source(SCOPE, "content", "second", BUDGET_200, {})
         result = await contexts.process_memory(SCOPE, 1)
         assert result.current_cursor == 2
         (revised,) = (await memory.list()).items
-        assert revised.artifact.content.text == BUDGET_200
+        assert revised.artifact.content.text == BUDGET_200 + date_suffix
         assert revised.ref.artifact_id == created.ref.artifact_id and revised.ref.revision > created.ref.revision
         assert {ref.source_id for ref in revised.artifact.lineage.sources} == {"second"}
         first, second, third, fourth = conversation.turns
@@ -144,7 +145,7 @@ def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path) 
         assert first.instructions == second.instructions == third.instructions
         assert json.loads(second.message.split("\n", 1)[0]) == {"existing_memories": []}
         assert [item["text"] for item in json.loads(fourth.message.split("\n", 1)[0])["existing_memories"]] == [
-            BUDGET_100
+            BUDGET_100 + date_suffix
         ]
 
     _run(tmp_path, conversation, scenario)

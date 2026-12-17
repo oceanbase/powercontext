@@ -375,7 +375,9 @@ def apply_one_pass_recheck(
             reason=operation.reason,
         )
         try:
-            result.apply(key, related, output)
+            result.apply(
+                key, related, output, revised_texts=tuple(result.items[target].content.text for target in resolved)
+            )
         except RedundantAtomicMemoryRevisionError as error:
             # The revision was not written, so the memory keeps only the evidence it was created from.
             result.items[key] = created_item
@@ -387,7 +389,7 @@ def apply_one_pass_recheck(
 
 def _apply(workset, key, related, output: AtomicMemoryReconciliationOutput) -> None:
     try:
-        workset.apply(key, related, output)
+        workset.apply(key, related, output, revised_texts=tuple(item.content.text for item in related))
     except RedundantAtomicMemoryRevisionError as error:
         workset.recover_redundant_revision(key, related, error)
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
+from itertools import chain
 from typing import Any, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -292,9 +293,11 @@ class AtomicMemoryWindowWorkset:
         proposal_key: str,
         related: tuple[AtomicMemoryWorkingItem, ...],
         output: AtomicMemoryReconciliationOutput,
+        *,
+        revised_texts: tuple[str, ...] = (),
     ) -> str:
         request = self.request(proposal_key, related)
-        validate_reconciliation_decision(request, output)
+        validate_reconciliation_decision(request, output, revised_texts=revised_texts)
         key = self.resolve(proposal_key)
         proposal = self.items[key]
         supplied = {item.key: item for item in related}
@@ -417,7 +420,10 @@ def validate_reconciliation_output(
 
 
 def validate_reconciliation_decision(
-    request: AtomicMemoryReconciliationInput, output: AtomicMemoryReconciliationOutput
+    request: AtomicMemoryReconciliationInput,
+    output: AtomicMemoryReconciliationOutput,
+    *,
+    revised_texts: tuple[str, ...] = (),
 ) -> None:
     """Also enforce identity retention and reject revisions that can keep unchanged facts through ``noop``.
 
@@ -454,25 +460,19 @@ def validate_reconciliation_decision(
     ):
         _invalid("final text must retain explicit time qualifiers from the selected evidence")
     if output.content is not None:
-        # Cited evidence grounds dates, and so does the evidence of the memories the write consumes: their
-        # facts are the write's own basis even where evidence_ids cite only the new Sources.
-        target_evidence_ids = {identifier for item in targets for identifier in item.evidence_ids}
-        grounding = tuple(
-            evidence
+        cited_values = (
+            value
             for evidence in request.evidence
-            if evidence.evidence_id in output.evidence_ids or evidence.evidence_id in target_evidence_ids
+            if evidence.evidence_id in output.evidence_ids
+            for value in (
+                (evidence.content, evidence.source_metadata)
+                if isinstance(evidence, AtomicMemoryEvidence)
+                else (evidence.content.text,)
+            )
         )
         check_grounded_time_literals(
             output.content.text,
-            (
-                value
-                for evidence in grounding
-                for value in (
-                    (evidence.content, evidence.source_metadata)
-                    if isinstance(evidence, AtomicMemoryEvidence)
-                    else (evidence.content.text,)
-                )
-            ),
+            chain(cited_values, revised_texts),
             "atomic-memory-reconcile",
             output,
         )

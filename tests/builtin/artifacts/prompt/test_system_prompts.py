@@ -93,8 +93,7 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
         ("conversation", "custom", "1f97dccdab95de8ef161e52b0d2b38377d2c83a9fb22cd2649b270e1859a1675"),
     ],
 )
-def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
-    # Captured on upstream 74d6f331 before deployment guidance was introduced.
+def test_unassigned_prompt_bytes_match_baseline(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
     content = PromptContent(
         schema_version="powercontext.prompt.v1",
         mode=mode,
