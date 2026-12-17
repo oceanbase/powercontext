@@ -1,0 +1,150 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Exhausted correction of fabricated ISO dates degrades instead of stalling the window."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+
+from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    AtomicMemoryCandidate,
+    AtomicMemoryExtractionInput,
+    AtomicMemoryExtractionOutput,
+    AtomicMemoryGenerationPipeline,
+)
+from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
+    AtomicMemoryReconciliationContent,
+    AtomicMemoryReconciliationInput,
+    AtomicMemoryReconciliationOutput,
+)
+from powercontext.builtin.inference import GenerationResult, character_token_estimator
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
+from tests.e2e.dream_support import memory_source_text
+
+SCOPE = "project"
+GROUNDED = "Rollout budget for the payments service is 100 requests per second."
+FABRICATED_SOURCE = "Compare recent sessions for regressions."
+FABRICATED_DATE = "2025-07-29 04:23:41 UTC"
+OWNER = "Rollout owner for the payments service is the platform team."
+
+
+class _DatingExtractor:
+    def __init__(self, *, fabricate: bool = True) -> None:
+        self.fabricate = fabricate
+
+    async def generate(self, request: AtomicMemoryExtractionInput, /):
+        return GenerationResult(
+            output=AtomicMemoryExtractionOutput(
+                candidates=tuple(
+                    AtomicMemoryCandidate(
+                        kind="fact",
+                        text=f"Pending since {FABRICATED_DATE}: {text}" if self.fabricate else text,
+                        evidence_ids=(item.evidence_id,),
+                        description="Extracted fixture fact",
+                    )
+                    for item in request.evidence
+                    if (text := memory_source_text(item)) is not None
+                )
+            )
+        )
+
+
+class _FabricatedCreateReconciler:
+    async def generate(self, request: AtomicMemoryReconciliationInput, /):
+        return GenerationResult(
+            output=AtomicMemoryReconciliationOutput(
+                action="create",
+                compared_ids=tuple(item.item_id for item in request.related),
+                content=AtomicMemoryReconciliationContent(
+                    kind=request.proposal.kind,
+                    text=f"{request.proposal.text} Pending since {FABRICATED_DATE}.",
+                    description="Reconciled fixture fact",
+                ),
+                evidence_ids=request.proposal.evidence_ids,
+                reason="Retain the proposal facts.",
+            )
+        )
+
+
+def _pipeline(extractor, reconciler) -> AtomicMemoryGenerationPipeline:
+    return AtomicMemoryGenerationPipeline(extractor=extractor, reconciler=reconciler, estimator=character_token_estimator())
+
+
+def _config(tmp_path: Path) -> BuiltinConfig:
+    return BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ungrounded.db'}"),
+        runtime=RuntimeConfig(atomic_memory_related_mode="fts"),
+    )
+
+
+def test_extraction_exhaustion_drops_only_fabricated_candidates_and_advances(tmp_path: Path, caplog) -> None:
+    pipeline = _pipeline(_DatingExtractor(), _FabricatedCreateReconciler())
+
+    async def scenario() -> None:
+        async with open_builtin_contexts(_config(tmp_path), candidate_pipeline=pipeline) as contexts:
+            await contexts.get(SCOPE)
+            memory = contexts.atomic_memory.for_scope(SCOPE)
+            await contexts.records.capture_source(SCOPE, "content", "dated", f"shipped 2026-03-04: {GROUNDED}", {})
+            await contexts.records.capture_source(SCOPE, "content", "dateless", FABRICATED_SOURCE, {})
+            with caplog.at_level(logging.WARNING):
+                result = await contexts.process_memory(SCOPE, 2)
+            assert result.processed and result.current_cursor == 2
+            (published,) = (await memory.list()).items
+            assert published.artifact.content.text.startswith(f"Pending since {FABRICATED_DATE}:")
+            assert FABRICATED_SOURCE not in published.artifact.content.text
+            events = [record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.ungrounded_time"]
+            assert events and events[0].outcome == "dropped" and events[0].dropped_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_extraction_exhaustion_with_only_fabricated_candidates_advances_the_cursor(tmp_path: Path) -> None:
+    pipeline = _pipeline(_DatingExtractor(), _FabricatedCreateReconciler())
+
+    async def scenario() -> None:
+        async with open_builtin_contexts(_config(tmp_path), candidate_pipeline=pipeline) as contexts:
+            await contexts.get(SCOPE)
+            memory = contexts.atomic_memory.for_scope(SCOPE)
+            last = await contexts.records.capture_source(SCOPE, "content", "dateless", FABRICATED_SOURCE, {})
+            result = await contexts.process_memory(SCOPE, 1)
+            assert result.processed and result.current_cursor == last.position
+            assert not (await memory.list()).items
+
+    asyncio.run(scenario())
+
+
+def test_reconciliation_exhaustion_keeps_the_proposal_without_the_rejected_text(tmp_path: Path, caplog) -> None:
+    pipeline = _pipeline(_DatingExtractor(fabricate=False), _FabricatedCreateReconciler())
+
+    async def scenario() -> None:
+        async with open_builtin_contexts(_config(tmp_path), candidate_pipeline=pipeline) as contexts:
+            await contexts.get(SCOPE)
+            memory = contexts.atomic_memory.for_scope(SCOPE)
+            await contexts.records.create_atomic_memories(SCOPE, ({"kind": "fact", "text": OWNER},))
+            await contexts.process_memory(SCOPE, 1)
+            await contexts.records.capture_source(SCOPE, "content", "budget", GROUNDED, {})
+            with caplog.at_level(logging.WARNING):
+                result = await contexts.process_memory(SCOPE, 1)
+            assert result.processed and result.current_cursor == 2
+            texts = {item.artifact.content.text for item in (await memory.list()).items}
+            assert GROUNDED in texts and OWNER in texts
+            assert not any(FABRICATED_DATE in text for text in texts)
+            events = [record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.ungrounded_time"]
+            assert events and events[0].outcome == "recovered"
+
+    asyncio.run(scenario())

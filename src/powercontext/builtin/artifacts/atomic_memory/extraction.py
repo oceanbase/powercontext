@@ -32,7 +32,11 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
     prefix_handle,
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
-from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
+from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    check_grounded_time_literals,
+    preserves_time_literals,
+    source_time_literals,
+)
 from powercontext.builtin.artifacts.generation import require_candidate_citations
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
@@ -296,6 +300,13 @@ def validated_candidates(value: AtomicMemoryExtractionInput, raw: object) -> tup
                     failure_location="atomic-memory-extract",
                 ),
             )
+        cited = tuple(supplied[identifier] for identifier in candidate.evidence_ids)
+        check_grounded_time_literals(
+            candidate.text,
+            (value for item in cited for value in (item.content, item.source_metadata)),
+            "atomic-memory-extract",
+            output,
+        )
         candidates.append(candidate)
     return tuple(candidates)
 
