@@ -12,25 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use pc_gateway_protocol::{CanonicalRequest, Role};
+use crate::{CanonicalMessage, CanonicalRequest, Role};
 use serde_json::Value;
 
 /// The current prompt is the latest user message other than a standalone harness reminder.
-pub(crate) fn last_user_index(request: &CanonicalRequest) -> Option<usize> {
+pub fn last_user_index(request: &CanonicalRequest) -> Option<usize> {
     request
         .messages
         .iter()
         .rposition(|message| message.role == Role::User && !is_reminder_only(&message.content))
 }
 
-pub(crate) fn is_text_part(part: &Value) -> bool {
+pub(crate) fn is_host_reminder(message: &CanonicalMessage) -> bool {
+    message.role == Role::User && is_reminder_only(&message.content)
+}
+
+pub fn is_text_part(part: &Value) -> bool {
     matches!(
         part.get("type").and_then(Value::as_str),
         Some("text" | "input_text")
     )
 }
 
-pub(crate) fn text_part(part: &Value) -> Option<&str> {
+pub fn text_part(part: &Value) -> Option<&str> {
     if is_text_part(part) {
         part.get("text").and_then(Value::as_str)
     } else {

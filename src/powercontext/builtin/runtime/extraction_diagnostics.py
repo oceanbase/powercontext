@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 from powercontext.builtin.runtime.models import (
     ExtractionBackground,
@@ -29,6 +29,17 @@ from powercontext.builtin.runtime.processing_contracts import processing_error_c
 
 if TYPE_CHECKING:
     from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingSupervisors
+
+_PUBLIC_STAGES = frozenset(get_args(ExtractionFailure.model_fields["stage"].annotation))
+
+
+def _public_stage(stage: str) -> str:
+    """Report finer Worker attempt boundaries, such as authorization or completion, as the Worker stage.
+
+    The supervisor keeps those boundaries for per-Scope diagnostics. The public stage names where the
+    failure was observed, and the failure code still carries the specific category.
+    """
+    return stage if stage in _PUBLIC_STAGES else "worker"
 
 
 class ExtractionDiagnostics:
@@ -66,7 +77,7 @@ class ExtractionDiagnostics:
             if last_failure is None or worker_error_at > last_failure.occurred_at:
                 last_failure = ExtractionFailure.model_validate({
                     "code": worker["last_error"],
-                    "stage": worker["last_error_stage"],
+                    "stage": _public_stage(str(worker["last_error_stage"])),
                     "occurred_at": worker_error_at,
                 })
         if worker.get("last_success_at"):

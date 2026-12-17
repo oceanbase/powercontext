@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any, Protocol
 from urllib.error import HTTPError
 from urllib.request import Request
@@ -57,6 +57,14 @@ class ScopeBindingSettings:
     request_timeout_seconds: float
 
 
+class _IncompleteErrorResponse(ScopeBindingUnavailableError):
+    """The body failed in transit. Keep the HTTP status for retry decisions only."""
+
+    def __init__(self, response_status: int) -> None:
+        super().__init__()
+        self.response_status = response_status
+
+
 class _Response(Protocol):
     def read(self, amount: int = -1, /) -> bytes: ...
 
@@ -69,22 +77,39 @@ def resolve_scope_id(
     settings: ScopeBindingSettings,
     deadline: float,
     persist_session: bool = False,
+    retry_transient: bool = False,
 ) -> str:
     """Resolve explicit, session, workspace, then server-default binding.
 
     With ``persist_session``, the resolved Scope is then bound to the session, unless the settings name a Scope.
+    With ``retry_transient``, retry the lookup once on a transport failure or HTTP 502, 503 or 504.
     """
 
-    response = _request_json(
-        "/v1/scope-bindings/resolve",
-        {
-            "explicit_scope_id": settings.scope_id,
-            "binding_keys": binding_keys(host, cwd, session_id=session_id, deadline=deadline),
-        },
-        host=host,
-        settings=settings,
-        deadline=deadline,
-    )
+    payload = {
+        "explicit_scope_id": settings.scope_id,
+        "binding_keys": binding_keys(host, cwd, session_id=session_id, deadline=deadline),
+    }
+
+    def lookup() -> Mapping[str, object]:
+        return _request_json("/v1/scope-bindings/resolve", payload, host=host, settings=settings, deadline=deadline)
+
+    try:
+        response = lookup()
+    except (ScopeBindingUnavailableError, ScopeBindingStatusError) as error:
+        # Only repeat the read, with the original keys and deadline. Never replay the Session binding below.
+        status = error.response_status if isinstance(error, _IncompleteErrorResponse) else error.status
+        if not retry_transient or status not in {None, 502, 503, 504}:
+            raise
+        backoff = 0.3
+        min_retry_budget = 0.5
+        if deadline - monotonic() <= backoff + min_retry_budget:
+            raise
+        sleep(backoff)
+        # Scheduling delays can consume the time reserved for the lookup.
+        if deadline - monotonic() <= min_retry_budget:
+            raise
+        response = lookup()
+
     scope_id = response.get("scope_id")
     if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
         raise ScopeBindingError
@@ -217,7 +242,12 @@ def _request_json(
             raise ScopeBindingRejectedError from error
         if error.code == 503:
             raise ScopeBindingUnavailableError(503) from error
-        raise ScopeBindingStatusError(error.code, path, read_error_code(error, deadline=request_deadline)) from error
+        try:
+            code = read_error_code(error, deadline=request_deadline)
+        except ScopeBindingUnavailableError as failure:
+            # A truncated error body must not turn a known 4xx into a retryable connection failure.
+            raise _IncompleteErrorResponse(error.code) from failure
+        raise ScopeBindingStatusError(error.code, path, code) from error
     except (OSError, TimeoutError, HTTPException) as error:
         # http.client reports a truncated or malformed response as HTTPException, not OSError.
         raise ScopeBindingUnavailableError from error

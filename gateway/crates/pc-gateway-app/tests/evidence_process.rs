@@ -211,6 +211,9 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
                 if record["event"] == "attempt" {
                     attempts.push(evidence["request_body_bytes"].as_u64().unwrap() as usize);
                     assert_eq!(evidence["http_status"], 200);
+                    assert_eq!(evidence["transport"]["protocol"], "http");
+                    assert_eq!(evidence["transport"]["stage"], "complete");
+                    assert!(evidence["transport"].get("failure").is_none());
                     assert!(
                         evidence["response_complete_ms"].as_u64().unwrap()
                             >= evidence["response_first_byte_ms"].as_u64().unwrap()

@@ -177,11 +177,12 @@ powercontext observability check --exercise
 
 - **总量**：全局总量由 Prometheus 根据抓取样本估算计数器增量。Session 总量统计匹配的 Loki 证据。一次尝试和它所属的调用可以落在不同时间范围。
 - **阶段**：两个视图都区分传输交接、重试、收到 HTTP 响应头和发送前拦截。**Upstream HTTP status** 把 HTTP 429 和其他 4xx 分开显示。
-- **体积与延迟**：请求体大小以交给 HTTP 客户端的字节数为准。排查延迟时，比较收到第一个非空 HTTP 响应体分块的耗时，以及读完响应体的耗时。全局视图的体积与延迟图显示分位数。Session 视图显示逐次尝试，每张图或表最多 1,000 条记录。
+- 在 **Attempt details** 中，**Transport** 显示 HTTP、WS full（全量）或 WS delta（增量）。**Stage** 显示最后观测到的阶段，**Detail** 显示故障或回退 HTTP 的原因。**Write done** 记录本地 WebSocket 写入完成时间，写完不能证明模型已经收到请求。
+- 请求大小按交给传输层的 HTTP 正文或序列化后的 WebSocket 消息计量，不含头部和帧开销。**First chunk** 可以是 HTTP 正文块或转换后的 WebSocket 事件。全局延迟图显示分位数，完成时间仅统计 HTTP 正文。Session 图还显示 WebSocket 事件流完成时间，每张图或表最多显示 1,000 条记录。
 
 请求缓存命中率用缓存读取大于零的响应数，除以缓存读取已知的响应数。输入复用率在输入和缓存读取都已知的响应中，用缓存读取 Token 总和除以输入 Token 总和。比较比率时，同时看 **Cache observations in range** 和 **Input reuse sample in range**。
 
-- Token 覆盖统计基于完整适配器响应。明确报告的零仍显示为零。
+- 标记为 `missing_terminal` 的流不参与缓存比率计算。Token 总量和覆盖统计包含完整响应，以及至少报告过一项计数的中断尝试。明确报告的零仍显示为零。
 - 某个 Token 方向没有报告值，或比率没有可用分母时，不显示数值。
 
 两张 Token 趋势图的单位都是 Token 每秒：
