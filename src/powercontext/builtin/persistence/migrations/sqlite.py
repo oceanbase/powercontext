@@ -157,6 +157,10 @@ class SQLiteMigrationRunner:
         self.database = database.expanduser().resolve()
         self.bundle = bundle
         self.sources = MigrationSources(bundle, source_bundles)
+        # Resolve SQLite vector layouts before even an empty-target plan.
+        # A missing extension must fail before creating storage or evidence.
+        for candidate in (bundle, *source_bundles):
+            _ = candidate.fingerprints
         self.configuration = json.loads(json.dumps(configuration or {}))
         self.configuration_digest = digest(self.configuration)
         self.backup_provider = backup_provider or SQLiteBackupProvider(self.database)

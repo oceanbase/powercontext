@@ -35,6 +35,7 @@ from sqlalchemy import Boolean, and_, case, delete, exists, func, insert, inspec
 from sqlalchemy.dialects.mysql import TINYINT
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Connection, Inspector
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -163,7 +164,7 @@ async def plan_processing_migration(
         legacy_wave_count=await _count_if_present(connection, WAVES),
         conservative_automatic_bindings=_automatic_bindings(manifest),
         unsupported_schema=(
-            *await _schema_issues(connection, repairable=False),
+            *await connection.run_sync(lambda sync: _schema_issues(inspect(sync), repairable=False)),
             *await _foreign_intent_columns(connection),
         ),
     )
@@ -200,7 +201,7 @@ async def bootstrap_processing_schema(
     for table in (HEADS, SOURCES_TABLE, ARTIFACTS_TABLE, CURSORS, PENDING, WAVES, LEASES, STATES, INTENTS):
         if await _count_if_present(connection, table):
             raise ProcessingSchemaNotReadyError(reason="Existing processing data requires offline processing migration")
-    problems = await _schema_issues(connection)
+    problems = await connection.run_sync(lambda sync: _schema_issues(inspect(sync)))
     if problems:
         raise ProcessingSchemaNotReadyError(reason="; ".join(problems))
     await _phase(connection, "complete")
@@ -245,12 +246,19 @@ async def assert_processing_schema_ready(
         raise ProcessingSchemaNotReadyError(
             reason="Processing configuration differs from the completed maintenance manifest"
         )
-    if not set(_STATE_COLUMNS) <= (await _columns(connection, STATES.name)).keys():
+    await connection.run_sync(_assert_processing_layout)
+
+
+def _assert_processing_layout(connection: Connection) -> None:
+    # Keep reflection local to this read. The next admission must see any
+    # intervening DDL, even on a reused connection.
+    inspector = inspect(connection)
+    if not set(_STATE_COLUMNS) <= _table_columns(inspector, STATES.name).keys():
         raise ProcessingSchemaNotReadyError(reason="Processing scan schema is incomplete")
-    problems = await _schema_issues(connection)
+    problems = _schema_issues(inspector)
     if problems:
         raise ProcessingSchemaNotReadyError(reason="; ".join(problems))
-    if await _intent_upgrade_pending(connection):
+    if _missing_intent_indexes(inspector):
         raise ProcessingSchemaNotReadyError(
             reason="Processing intent markers are not indexed; complete offline plan/apply/verify first"
         )
@@ -285,7 +293,7 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
     # This migration creates its missing tables and adds the scan state columns. Any other difference
     # in a table that already exists would only surface at verification, after Leases were invalidated
     # and the phase advanced, so it is refused before the first write of every step.
-    unsupported = await _schema_issues(connection, repairable=False)
+    unsupported = await connection.run_sync(lambda sync: _schema_issues(inspect(sync), repairable=False))
     if add_intent_columns:
         unsupported.extend(await _foreign_intent_columns(connection))
     if unsupported:
@@ -350,7 +358,7 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
                 # Names/definitions are fixed constants, never user SQL.
                 await connection.exec_driver_sql(f"ALTER TABLE {STATES.name} ADD COLUMN {name} {definition}")
                 return ProcessingMigrationProgress(phase="schema")
-        problems = await _schema_issues(connection)
+        problems = await connection.run_sync(lambda sync: _schema_issues(inspect(sync)))
         if problems:
             raise ProcessingSchemaNotReadyError(reason="; ".join(problems))
         await _phase(connection, "invalidate")
@@ -433,7 +441,7 @@ async def verify_processing_migration(  # noqa: C901 - independent persisted inv
         if not await _has_table(connection, table.name):
             issues.append("missing " + table.name)
     if not issues:
-        issues.extend(await _schema_issues(connection))
+        issues.extend(await connection.run_sync(lambda sync: _schema_issues(inspect(sync))))
     if not issues and intent_markers and await _intent_upgrade_pending(connection):
         issues.append("intent markers are not indexed")
     if issues:
@@ -662,13 +670,16 @@ async def _marker(connection: AsyncConnection, *, for_update: bool = False) -> M
 
 
 async def _columns(connection: AsyncConnection, table_name: str) -> dict[str, dict[str, Any]]:
-    if not await _has_table(connection, table_name):
+    return await connection.run_sync(lambda sync: _table_columns(inspect(sync), table_name))
+
+
+def _table_columns(inspector: Inspector, table_name: str) -> dict[str, dict[str, Any]]:
+    if not inspector.has_table(table_name):
         return {}
-    columns = await connection.run_sync(lambda sync: inspect(sync).get_columns(table_name))
-    return {str(column["name"]): dict(column) for column in columns}
+    return {str(column["name"]): dict(column) for column in inspector.get_columns(table_name)}
 
 
-async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True) -> list[str]:  # noqa: C901 - DDL postconditions
+def _schema_issues(inspector: Inspector, *, repairable: bool = True) -> list[str]:  # noqa: C901 - DDL postconditions
     """Validate existing DDL, not merely the presence of an earlier ADD COLUMN.
 
     With ``repairable=False``, leave out what the migration brings itself: a
@@ -678,7 +689,7 @@ async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True
 
     problems: list[str] = []
     for table in (*_NEW_TABLES, STATES):
-        columns = await _columns(connection, table.name)
+        columns = _table_columns(inspector, table.name)
         if not columns and not repairable:
             continue
         for expected in table.columns:
@@ -692,7 +703,7 @@ async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True
                 problems.append(f"missing {table.name}.{expected.name}")
                 continue
             mysql_boolean = (
-                connection.dialect.name == "mysql"
+                inspector.dialect.name == "mysql"
                 and isinstance(expected.type, Boolean)
                 and isinstance(actual["type"], TINYINT)
                 and getattr(actual["type"], "display_width", None) in {None, 1}
@@ -706,11 +717,11 @@ async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True
                 if actual_default != str(getattr(expected.server_default, "arg", None)):
                     problems.append(f"incompatible default for {table.name}.{expected.name}")
         if columns:
-            primary = await connection.run_sync(lambda sync, owned=table: inspect(sync).get_pk_constraint(owned.name))
+            primary = inspector.get_pk_constraint(table.name)
             if tuple(primary.get("constrained_columns") or ()) != tuple(column.name for column in table.primary_key):
                 problems.append(f"incompatible primary key for {table.name}")
-    if not problems and (repairable or await _has_table(connection, INTENTS.name)):
-        unique = await connection.run_sync(lambda sync: inspect(sync).get_unique_constraints(INTENTS.name))
+    if not problems and (repairable or inspector.has_table(INTENTS.name)):
+        unique = inspector.get_unique_constraints(INTENTS.name)
         if not any(tuple(item.get("column_names") or ()) == ("pending_sequence",) for item in unique):
             problems.append("intent pending sequence is not unique")
     return problems
@@ -726,8 +737,11 @@ async def _intent_upgrade_pending(connection: AsyncConnection) -> bool:
         return False
     if await _missing_intent_columns(connection):
         return True
-    indexes = await connection.run_sync(lambda sync: inspect(sync).get_indexes(INTENTS.name))
-    return not set(_INTENT_INDEXES) <= {index["name"] for index in indexes}
+    return await connection.run_sync(lambda sync: _missing_intent_indexes(inspect(sync)))
+
+
+def _missing_intent_indexes(inspector: Inspector) -> bool:
+    return not set(_INTENT_INDEXES) <= {index["name"] for index in inspector.get_indexes(INTENTS.name)}
 
 
 async def _foreign_intent_columns(connection: AsyncConnection) -> list[str]:

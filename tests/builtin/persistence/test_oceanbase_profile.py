@@ -49,8 +49,9 @@ VALID_URL = "mysql+aoceanbase://root%40tenant:secret@127.0.0.1:2881/powercontext
 
 async def _skip_dream_preflight(
     _engine: AsyncEngine, *, _archive_recovery: bool = False, _spawned_worker: bool = False
-) -> None:
+) -> frozenset[tuple[str, str]]:
     """These profile unit tests use engine doubles; read-only preflight has integration coverage."""
+    return frozenset()
 
 
 class _Result:
@@ -282,7 +283,10 @@ def test_classify_compatibility_matrix(row, version, expected) -> None:
     assert oceanbase_profile_module.classify_compatibility(row, version) == expected
 
 
-def test_profile_rejects_legacy_identity_column_collation(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("confirmed", [frozenset(), frozenset({("pc_sources", "source_type")})])
+def test_profile_rejects_legacy_identity_column_collation(
+    monkeypatch: pytest.MonkeyPatch, confirmed: frozenset[tuple[str, str]]
+) -> None:
     async def scenario() -> None:
         extension_table = Table(
             "owned_extensions",
@@ -309,7 +313,7 @@ def test_profile_rejects_legacy_identity_column_collation(monkeypatch: pytest.Mo
             created = True
 
         monkeypatch.setattr(oceanbase_profile_module, "create_tables", create_no_tables)
-        monkeypatch.setattr(oceanbase_profile_module, "assert_dream_schema_ready", _skip_dream_preflight)
+        monkeypatch.setattr(oceanbase_profile_module, "assert_dream_schema_ready", AsyncMock(return_value=confirmed))
         # Migration acceptance tests exercise schema readiness with real database connections.
         monkeypatch.setattr(oceanbase_profile_module, "prepare_topic_memory_recovery_schema", AsyncMock())
         with pytest.raises(IncompatibleOceanBaseSchemaError, match="utf8mb4_general_ci") as caught:

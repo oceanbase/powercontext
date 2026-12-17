@@ -15,53 +15,88 @@
 """Full Server bootstrap and read-only admission for versioned storage."""
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from sqlalchemy import inspect
 from sqlalchemy.engine import make_url
 
-from .bundle import sqlite_inventory
+from powercontext.builtin.persistence.tables import MYSQL_IDENTITY_COLLATION
+
+from .bundle import MigrationBundle, sqlite_inventory
 from .models import MigrationError, digest
 
 
-def check_server_schema(connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False):
-    bundle = check_server_layout(connection)
+def check_server_schema(
+    connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False
+) -> frozenset[tuple[str, str]]:
+    bundle, binary_columns = check_server_layout(connection, _spawned_worker=_spawned_worker)
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
+    _check_server_data(connection, bundle, archive_recovery=_archive_recovery, spawned_worker=_spawned_worker)
+    return binary_columns
+
+
+def _check_server_data(connection, bundle, *, archive_recovery=False, spawned_worker=False):
+    """Use the layout verified on this connection in the same read snapshot."""
     pending_restore = connection.exec_driver_sql(
         "SELECT 1 FROM pc_portable_restore_receipts WHERE projections_ready = false LIMIT 1"
     ).first()
     if pending_restore is not None:
-        if _archive_recovery and not _spawned_worker:
+        if archive_recovery and not spawned_worker:
             # Only the explicit archive restore path may open an incomplete
             # projection set. Its registered schema is still checked above.
             return
         from powercontext.builtin.portability import BundleRecoveryRequiredError
 
         raise BundleRecoveryRequiredError()
+    if spawned_worker:
+        return
     backend = "sqlite" if connection.dialect.name == "sqlite" else "seekdb"
     configuration = (
         {"embedding_profile": bundle.vector_profile.profile.model_dump(mode="json")}
         if bundle.vector_profile is not None
         else {}
     )
-    if _spawned_worker:
-        return
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
-def check_server_layout(connection):
-    """Validate the exact managed layout before a registered domain repair."""
+@lru_cache(maxsize=1)
+def _oceanbase_worker_layout(profile_json: str | None):
+    """Compile only the expected layout from installed resources, never a live inventory."""
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+
+    from .deployment import server_bundle
+    from .mysql_schema import MySQLSchema
+
+    profile = None if profile_json is None else EmbeddingProfile.model_validate_json(profile_json)
+    return MySQLSchema(server_bundle(embedding_profile=profile))
+
+
+def check_server_layout(
+    connection, *, _spawned_worker: bool = False
+) -> tuple[MigrationBundle, frozenset[tuple[str, str]]]:
+    """Validate the managed layout and identify binary columns in this live inventory."""
     from .deployment import server_bundle
     from .mysql_schema import MySQLSchema, mysql_inventory
     from .vector_profile import load_sqlite_vector_extension, read_embedding_profile
 
-    bundle = server_bundle(embedding_profile=read_embedding_profile(connection))
+    profile = read_embedding_profile(connection)
+    worker_layout = None
+    if _spawned_worker and connection.engine.url.drivername == "mysql+aoceanbase":
+        worker_layout = _oceanbase_worker_layout(None if profile is None else profile.model_dump_json())
+        bundle = worker_layout.bundle
+        # Reused children must still notice installed resource changes between
+        # assignments. Revision, live DDL and restore state are read each time.
+        bundle.assert_unchanged()
+    else:
+        bundle = server_bundle(embedding_profile=profile)
     if connection.dialect.name == "sqlite" and bundle.vector_profile is not None:
         load_sqlite_vector_extension(connection)
     revisions = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all()
     if revisions != [bundle.head]:
         raise MigrationError("migration_required", "The full Server revision chain is incomplete.")
+    binary_columns: frozenset[tuple[str, str]] = frozenset()
     if connection.dialect.name == "sqlite":
         inventory = sqlite_inventory(connection)
         for name in bundle.retained_objects:
@@ -88,9 +123,17 @@ def check_server_layout(connection):
         embedded_code = connection.engine.url.drivername == "mysql+aseekdb" and any(
             name.startswith("pc_code_") for name in inventory["tables"]
         )
-        schema = MySQLSchema(bundle, embedded_code=embedded_code)
+        schema = worker_layout if worker_layout is not None else MySQLSchema(bundle, embedded_code=embedded_code)
         schema.verify(inventory, bundle.head)
-    return bundle
+        # Use only the actual SHOW CREATE definitions. An expected layout,
+        # or the mere existence of a managed revision, cannot establish this.
+        binary_columns = frozenset(
+            (table_name, column_name)
+            for table_name, table in inventory["tables"].items()
+            for column_name, definition in table["columns"].items()
+            if definition["collation"] == MYSQL_IDENTITY_COLLATION
+        )
+    return bundle, binary_columns
 
 
 def _check_sqlite_startup_history(connection, bundle):
@@ -147,11 +190,11 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
                 raise MigrationError(
                     "migration_required", "Initialize the remote database with an explicit db-migrate job."
                 )
-            bundle = check_server_layout(connection)
+            bundle, _ = check_server_layout(connection)
             stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
             if stored != profile:
                 raise MigrationError("embedding_profile_mismatch", "Server configuration differs from managed storage.")
-            check_server_schema(connection)
+            _check_server_data(connection, bundle)
 
         MaintenanceConnections(database).run(verify)
         return

@@ -377,31 +377,29 @@ class MySQLSchema:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
                 if atomic_name in state["tables"]:
                     columns = state["tables"][atomic_name]["columns"]
-                    state["tables"][atomic_name] = copy.deepcopy(atomic)
-                    # Retain columns introduced after the frozen vector profile
-                    # while preserving its released vector and charset metadata.
-                    state["tables"][atomic_name]["columns"].update({
-                        name: copy.deepcopy(column) for name, column in columns.items() if name not in atomic["columns"]
-                    })
+                    # The vector definition owns overlapping columns. Give each
+                    # prefix its own map for columns added by later revisions.
+                    extra = {key: column for key, column in columns.items() if key not in atomic["columns"]}
+                    state["tables"][atomic_name] = {**atomic, "columns": {**atomic["columns"], **extra}}
                 if revision != source:
-                    state["tables"].update(copy.deepcopy(tables))
+                    state["tables"].update(tables)
         self._statements[source] = tuple(
             definitions[atomic_name] if sql.startswith(f"CREATE TABLE `{atomic_name}` (") else sql
             for sql in self._statements[source]
         )
         source_state = self._schemas[source]
         for name, table in tables.items():
-            source_state["tables"][name] = copy.deepcopy(table)
-            self._prefixes[source].append(copy.deepcopy(source_state))
+            source_state["tables"][name] = table
+            self._prefixes[source].append(_layout_snapshot(source_state))
             self._statements[source] += (definitions[name],)
         declaration_sql = profile.layout["mysql_profile_table"]
         declaration_name, declaration = _parse_table(declaration_sql)
-        self._schemas[target]["tables"][declaration_name] = copy.deepcopy(declaration)
-        self._prefixes[target].append(copy.deepcopy(self._schemas[target]))
+        self._schemas[target]["tables"][declaration_name] = declaration
+        self._prefixes[target].append(_layout_snapshot(self._schemas[target]))
         self._statements[target] += (declaration_sql,)
         for revision in later:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
-                state["tables"][declaration_name] = copy.deepcopy(declaration)
+                state["tables"][declaration_name] = declaration
         self.affected_objects = tuple(dict.fromkeys([*self.affected_objects, *tables, declaration_name]))
 
     def _matches(self, inventory: dict[str, Any], expected: dict[str, Any]) -> bool:
@@ -479,18 +477,20 @@ class MySQLSchema:
                 return MySQLRecovery(target, self._statements[target][position:])
         raise MigrationError("incompatible_schema", "Actual MySQL schema is not a controlled next-revision DDL state.")
 
-    def validate_data(self, connection: Connection, revision: str) -> None:
+    def validate_data(self, connection: Connection, revision: str, *, inventory: dict[str, Any] | None = None) -> None:
         """Check stored CHECK/FK invariants before adoption or version advance.
 
         Enabling foreign_key_checks does not validate existing rows. The queries
         return at most one existence marker, never application payloads. They
         can scan tables and belong inside the offline maintenance window.
+        Reuse a checked inventory only within one inspection, never across
+        DDL, domain work or a transaction boundary.
         """
         expected = self._schemas.get(revision)
         if expected is None:
             raise MigrationError("incompatible_schema", "Cannot validate data for an unknown MySQL revision.")
         if self.bundle.readiness_scope == "server":
-            expected = _business_inventory(mysql_inventory(connection))
+            expected = _business_inventory(inventory if inventory is not None else mysql_inventory(connection))
         for name, table in expected["tables"].items():
             for check in table["checks"].values():
                 expression = _expression_sql(check["expression"])
@@ -541,7 +541,7 @@ def _business_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
         {"tables": {_CONTROL_TABLE: expected}, "views": [], "triggers": []},
     ):
         raise MigrationError("incompatible_schema", "The migration version table has an unsupported definition.")
-    business = copy.deepcopy(inventory)
+    business = {**inventory, "tables": inventory["tables"].copy()}
     del business["tables"][_CONTROL_TABLE]
     return business
 
@@ -727,10 +727,12 @@ def _column(tokens: list[str], defaults: dict[str, str | None]) -> dict[str, Any
         "collation": None,
         "extra": [],
     }
-    if kind in {"varchar", "char", "mediumtext", "text"}:
+    _column_modifiers(tokens, position, column)
+    # An explicit CHARACTER SET without COLLATE selects that charset's
+    # default collation, even when the table uses a binary collation.
+    if kind in {"varchar", "char", "mediumtext", "text"} and not column["charset"] and not column["collation"]:
         column["charset"] = defaults["charset"]
         column["collation"] = defaults["collation"]
-    _column_modifiers(tokens, position, column)
     if column["collation"] and not column["charset"]:
         column["charset"] = column["collation"].split("_", 1)[0]
     return column

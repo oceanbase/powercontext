@@ -229,6 +229,28 @@ def test_registered_ddl_preserves_literals_and_nondefault_options(server_schema:
     )
 
 
+def test_explicit_column_charset_does_not_inherit_table_binary_collation(server_schema: MySQLSchema) -> None:
+    """OceanBase can show CHARACTER SET alone for a non-binary column in a binary table."""
+    revision = server_schema.bundle.head
+    inventory = server_schema.required(revision)
+    name = "pc_artifact_processing_leases"
+
+    def verify(declaration: str) -> None:
+        ddl = (
+            f"CREATE TABLE {name} (holder_id VARCHAR(36) {declaration} NOT NULL) "
+            "DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin"
+        )
+        observed = mysql_inventory(cast(Connection, _ReflectedDatabase({name: ddl})))
+        inventory["tables"][name]["columns"]["holder_id"] = observed["tables"][name]["columns"]["holder_id"]
+        server_schema.verify(inventory, revision)
+
+    verify("")
+    verify("COLLATE utf8mb4_bin")
+    verify("CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        verify("CHARACTER SET utf8mb4")
+
+
 @pytest.mark.parametrize("table_charset", ["gbk", "utf8mb4"])
 def test_registered_additions_preserve_declared_encodings(table_charset: str) -> None:
     """Model inheritance to check emitted SQL; native tests cover execution/recovery."""

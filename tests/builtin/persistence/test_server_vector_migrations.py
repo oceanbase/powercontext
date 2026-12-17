@@ -77,6 +77,19 @@ def apply(runner):
     return runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
 
 
+def test_vector_plan_requires_sqlite_extension_before_creating_a_database(tmp_path, monkeypatch):
+    def unavailable():
+        raise FileNotFoundError("sqlite-vec")
+
+    monkeypatch.setattr("powercontext.builtin.persistence.sqlite.profile.sqlite_vec_loadable_path", unavailable)
+    database = tmp_path / "new.db"
+    embedding = profile(37)
+    with pytest.raises(FileNotFoundError, match="sqlite-vec"):
+        bundle = server_bundle(embedding_profile=embedding)
+        SQLiteMigrationRunner(database, bundle, configuration=configuration(embedding)).plan()
+    assert not database.exists()
+
+
 def source(database, embedding):
     bundle = server_bundle()
     frozen = json.loads((bundle.directory / "profiles/vector.json").read_text())

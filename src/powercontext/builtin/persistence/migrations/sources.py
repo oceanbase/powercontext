@@ -86,7 +86,7 @@ class MigrationSources:
             return fingerprint in bundle.baselines
         schema = MySQLSchema(bundle, embedded_code=embedded_code)
         try:
-            return schema.identify(inventory) in bundle.baselines.values()
+            return schema.identify(inventory) in bundle.baseline_revisions
         except MigrationError as error:
             if error.code != "incompatible_schema":
                 raise

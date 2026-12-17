@@ -20,6 +20,7 @@ import hashlib
 import json
 import re
 import threading
+from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -100,10 +101,6 @@ class MigrationBundle:
             ServerVectorProfile(self.snapshot_directory, embedding_profile) if embedding_profile is not None else None
         )
         if self.vector_profile is not None:
-            layouts = self.vector_profile.sqlite_layouts(self.snapshot_directory)
-            manifest["sqlite_fingerprints"] = {revision: [digest(rows)] for revision, rows in layouts.items()}
-            source_revision = manifest.get("source_revision", "s1300")
-            manifest["sqlite_baselines"] = {digest(layouts[source_revision]): source_revision}
             manifest["affected_objects"] = list(
                 dict.fromkeys([
                     *manifest["affected_objects"],
@@ -132,12 +129,17 @@ class MigrationBundle:
             self.retained_revisions.values()
         ) <= set(self.revisions):
             raise MigrationError("invalid_bundle", "Retained objects must declare their introducing revision.")
-        self.fingerprints: dict[str, list[str]] = manifest["sqlite_fingerprints"]
-        self.baselines: dict[str, str] = manifest["sqlite_baselines"]
-        if set(self.fingerprints) != set(self.revisions) or not set(self.baselines.values()) <= set(self.revisions):
+        self._fingerprints: dict[str, list[str]] = manifest["sqlite_fingerprints"]
+        self._baselines: dict[str, str] = manifest["sqlite_baselines"]
+        if set(self._fingerprints) != set(self.revisions) or not set(self._baselines.values()) <= set(self.revisions):
             raise MigrationError("invalid_bundle", "Schema inventory does not cover the revision chain.")
-        if any(fingerprint not in self.fingerprints[revision] for fingerprint, revision in self.baselines.items()):
+        if any(fingerprint not in self._fingerprints[revision] for fingerprint, revision in self._baselines.items()):
             raise MigrationError("invalid_bundle", "A baseline does not match its declared revision.")
+        self.baseline_revisions = (
+            frozenset(self._baselines.values())
+            if self.vector_profile is None
+            else frozenset({self.vector_profile.source_revision})
+        )
         self.resources = {name: hashlib.sha256(content).hexdigest() for name, content in resources.items()}
         self.domains = DomainRegistry(manifest, self.revisions, self.snapshot_directory, self.resources)
         self.checksums = {}
@@ -154,6 +156,24 @@ class MigrationBundle:
                 inputs["server_vector_profile"] = self.vector_profile.checksum
             self.checksums[item.revision] = digest(inputs)
         self.checksum = digest(self.resources)
+
+    @cached_property
+    def fingerprints(self) -> dict[str, list[str]]:
+        # Only SQLite needs to replay the full revision chain in a reference
+        # database. Native admission checks the same snapshot's MySQL layouts.
+        if self.vector_profile is None:
+            return self._fingerprints
+        layouts = self.vector_profile.sqlite_layouts(self.snapshot_directory)
+        if set(layouts) != set(self.revisions):
+            raise MigrationError("invalid_bundle", "Schema inventory does not cover the revision chain.")
+        return {revision: [digest(rows)] for revision, rows in layouts.items()}
+
+    @cached_property
+    def baselines(self) -> dict[str, str]:
+        if self.vector_profile is None:
+            return self._baselines
+        source = self.vector_profile.source_revision
+        return {self.fingerprints[source][0]: source}
 
     def _mysql_wrappers(self, manifest: dict[str, Any], resources: dict[str, bytes]) -> dict[str, str]:
         wrappers = manifest.get("mysql_wrappers", {})

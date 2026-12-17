@@ -1580,4 +1580,10 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
         )
     assert _apply(runner, policy="manual").changed
     assert runner.verify().state == "ready"
+    if interrupted and isinstance(backend.config, OceanBaseConfig):
+        # Successful recovery consumes the acknowledgement for that run.
+        with pytest.raises(MigrationError) as stale:
+            _apply(runner, policy="manual")
+        assert stale.value.code == "stale_ack"
+        runner = _full_server_runner(backend)
     assert not _apply(runner, policy="manual").changed
