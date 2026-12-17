@@ -727,8 +727,7 @@ async def open_builtin_runtime(  # noqa: C901
         )
         readiness = contexts.vector_readiness.snapshot
         if (
-            _run_vector_backfill
-            and configured_embedding is not None
+            configured_embedding is not None
             and not _archive_recovery
             and (readiness.atomic_memory.pending or readiness.topic_memory.pending)
         ):
@@ -752,7 +751,10 @@ async def open_builtin_runtime(  # noqa: C901
                 usage_reporter=contexts.model_usage_reporter,
                 token_estimator=token_estimator or resolve_token_estimator(config.inference.embedding_budget.estimator),
             )
-            await resources.enter_async_context(backfill.running())
+            if _run_vector_backfill:
+                await resources.enter_async_context(backfill.running())
+            else:
+                await backfill.prepare(read_only=True)
         contexts.experience_auto_approve_scopes = config.runtime.experience_auto_approve_scopes
         contexts.skill_auto_approve_scopes = config.runtime.skill_auto_approve_scopes
         contexts.approval_security = auto_approval_security

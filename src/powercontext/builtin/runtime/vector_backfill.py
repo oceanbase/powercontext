@@ -138,8 +138,8 @@ class VectorBackfillManager:
         # Empty stores and verification-only restarts need no background client.
         return self._model_factory()
 
-    async def prepare(self) -> None:
-        """Admit persistent progress and inspect new families before serving requests."""
+    async def prepare(self, *, read_only: bool = False) -> None:
+        """Inspect new families. Only the Server may record progress or retry a failure."""
         for family in VECTOR_FAMILIES:
             async with self.database.transaction(consistent_snapshot=True) as connection:
                 state = await self.repository.get(connection, family)
@@ -153,11 +153,14 @@ class VectorBackfillManager:
                     status="running" if missing else "completed",
                     verified_at=None if missing else datetime.now(UTC),
                 )
+                if read_only:
+                    self.readiness.publish(state)
+                    continue
                 async with self.database.transaction() as connection:
                     await self.repository.create(connection, state)
                 if state.status == "completed":
                     _log_progress(family, "vector_backfill.completed")
-            elif state.status == "failed":
+            elif state.status == "failed" and not read_only:
                 state = state.model_copy(update={"status": "running", "last_error_code": None})
                 async with self.database.transaction() as connection:
                     await self.repository.save(connection, state)

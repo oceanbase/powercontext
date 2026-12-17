@@ -146,6 +146,7 @@ def test_standalone_runtime_does_not_start_backfill_during_export_or_maintenance
             async with open_builtin_runtime(config, embedding_model=model, dispatch_processing=dispatch) as runtime:
                 states = (await runtime.capabilities()).vector_backfill
                 assert states is not None and states["atomic-memory"]["status"] == "running"
+                assert states["topic-memory"]["status"] == "ready"
 
     asyncio.run(open_offline())
     assert not model.calls
