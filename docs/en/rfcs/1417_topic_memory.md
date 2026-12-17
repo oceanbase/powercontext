@@ -333,6 +333,14 @@ following rules:
 - an UpdateWorkItem binds exactly one target ArtifactRef held by the server;
 - a CreateWorkItem binds no historical target.
 
+The server prefers the full Global request when it fits. If it exceeds the estimated budget, all stages use built-in
+prompts, and at least two Probes cover all evidence without matching any historical candidates, the server tries Global
+without the retrieval hints, retaining every original Source and evidence ID. If this still exceeds the Global budget,
+the server measures the batch creation prompt and schema separately. A single request can generate zero to twenty
+new drafts within the Evolve input, output, and request limits. The server may infer a sole source. With multiple
+sources, every draft must cite its own evidence. An explicit empty list means NOOP. If batch creation also exceeds
+the input budget, the server uses the original planning flow. An ambiguous Global result goes directly to planning.
+
 For a single Probe without candidates, the server builds an unbound Work Item and skips the planning model.
 If the planning input itself exceeds the budget, the server groups overlapping matches within the stage limits
 and leaves the groups unbound for the second retrieval of new drafts.
@@ -370,6 +378,10 @@ start an unlimited reduction loop. This does not guarantee semantic summary qual
 arbitrarily large input within the Worker timeout.
 
 ## Second retrieval and related-group reconciliation
+
+After content admission and before the second retrieval, the server deduplicates CREATE drafts without historical
+targets. It keeps the first draft only when the title, summary, and detail match exactly and the evidence ID sets
+are identical. All internal draft IDs remain subject to content admission checks. Bound updates are excluded.
 
 Before publication, CREATE content produced by any path searches historical Topics a second time using the complete
 `title + summary + detail`. This second retrieval compensates for historical Topics that a Probe failed to recall.

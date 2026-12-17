@@ -51,6 +51,8 @@ from powercontext.builtin.artifacts.topic_memory.admission import TopicMemoryCon
 from powercontext.builtin.artifacts.topic_memory.generation import (
     MAX_TOPIC_MEMORY_STAGE_ITEMS,
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
+    TopicMemoryBatchCreateInput,
+    TopicMemoryBatchCreateOutput,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
@@ -228,6 +230,7 @@ class TopicMemoryStageSet:
     max_requests: int = 2
     transcript_reserve: int | None = None
     stage_input_tokens_limits: Mapping[str, int] = field(default_factory=dict)
+    batch_creator: StructuredGenerator[TopicMemoryBatchCreateInput, TopicMemoryBatchCreateOutput] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -525,6 +528,9 @@ class TopicMemoryProcessor:
             global_evolver=_ReservedTopicMemoryGenerator(stages.global_evolver, self._reserve_stage, "global"),
             planner=_ReservedTopicMemoryGenerator(stages.planner, self._reserve_stage, "planner"),
             evolver=_ReservedTopicMemoryGenerator(stages.evolver, self._reserve_stage, "evolve"),
+            batch_creator=None
+            if stages.batch_creator is None
+            else _ReservedTopicMemoryGenerator(stages.batch_creator, self._reserve_stage, "batch_create"),
             temporary=_ReservedTopicMemoryGenerator(stages.temporary, self._reserve_stage, "temporary"),
             reconciler=_ReservedTopicMemoryGenerator(stages.reconciler, self._reserve_stage, "reconcile"),
             reducer=None
@@ -769,16 +775,46 @@ class TopicMemoryProcessor:
             probes=probe_candidates,
             historical=tuple(_historical_slot(key, value) for key, value in candidates.items()),
         )
-        if self._stages.fits(global_input, "global"):
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                global_output = (await self._stages.global_evolver.generate(global_input)).output
-            if not global_output.ambiguous and self._global_targets_bind(global_output.proposals, candidates):
-                eligible = {item.evidence_id for item in evidence}
-                drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
-                proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
-                return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
-        proposals = await self._plan(probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids)
+        drafts = await self._direct_drafts(global_input, candidates)
+        if drafts is None:
+            proposals = await self._plan(
+                probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
+            )
+        else:
+            eligible = {item.evidence_id for item in evidence}
+            grounded = tuple(bind_evidence(item, eligible) for item in drafts)
+            proposals = self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
         return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
+
+    async def _direct_drafts(
+        self,
+        value: TopicMemoryGlobalInput,
+        candidates: Mapping[str, PublishedTopicMemory],
+    ) -> tuple[TopicMemoryProposal, ...] | None:
+        """Return None only when planning is needed. An explicit empty output is a NOOP."""
+        if not self._stages.fits(value, "global"):
+            creator = self._stages.batch_creator
+            if creator is None or candidates or len(value.probes) < 2:
+                return None
+            # Never expose material outside the work that would have gone to Evolve.
+            covered = {eid for probe in value.probes for eid in probe.evidence_ids}
+            if covered != {item.evidence_id for item in value.evidence}:
+                return None
+            # With no history the search queries are redundant. Prefer the existing Global
+            # contract if the full original evidence fits without them.
+            value = value.model_copy(update={"probes": ()})
+            if not self._stages.fits(value, "global"):
+                batch = TopicMemoryBatchCreateInput(evidence=value.evidence)
+                if not self._stages.fits(batch, "batch_create"):
+                    return None
+                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                    return (await creator.generate(batch)).output.proposals
+
+        with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+            output = (await self._stages.global_evolver.generate(value)).output
+        if output.ambiguous or not self._global_targets_bind(output.proposals, candidates):
+            return None
+        return output.proposals
 
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
         batches = self._evidence_batches(evidence, "probe")
@@ -1170,11 +1206,20 @@ class TopicMemoryProcessor:
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
         known_ids = set(internal_ids)
         known_ids.update(item.proposal_id for item in proposals if item.proposal_id is not None)
-        proposals = tuple(
-            proposal.model_copy(update={"proposal_id": f"proposal-{index:04d}"})
-            for index, proposal in enumerate(proposals, start=1)
-        )
-        known_ids.update(item.proposal_id for item in proposals if item.proposal_id is not None)
+        # Retain every admitted draft's routing IDs, even when its duplicate needs no second search.
+        original_count = len(proposals)
+        numbered: list[TopicMemoryProposal] = []
+        seen_creates: set[tuple[str, str, str, frozenset[str]]] = set()
+        for index, proposal in enumerate(proposals, start=1):
+            proposal_id = f"proposal-{index:04d}"
+            known_ids.add(proposal_id)
+            if proposal.candidate_id is None:
+                create_key = proposal.create_key()
+                if create_key in seen_creates:
+                    continue
+                seen_creates.add(create_key)
+            numbered.append(proposal.model_copy(update={"proposal_id": proposal_id}))
+        proposals = tuple(numbered)
         if all(item.candidate_id is not None for item in proposals):
             return self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids), candidates
         related_scores: dict[str, float] = {}
@@ -1281,7 +1326,7 @@ class TopicMemoryProcessor:
             for item in output.normalized_proposals(reconcile_input):
                 if item.proposal_id is None:
                     # Allocate outside the original range, including IDs of other components.
-                    proposal_id = f"proposal-{len(proposals) + len(coordinated) + 1:04d}"
+                    proposal_id = f"proposal-{original_count + len(coordinated) + 1:04d}"
                     item = item.model_copy(update={"proposal_id": proposal_id})
                 coordinated.append(item)
         validated = self._validate_proposals(
@@ -1897,6 +1942,7 @@ async def _topic_memory_processor(
     from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.artifacts.topic_memory.generation import (
+        TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS,
         TOPIC_MEMORY_EVOLVE_INSTRUCTIONS,
         TOPIC_MEMORY_GLOBAL_INSTRUCTIONS,
         TOPIC_MEMORY_PLANNER_INSTRUCTIONS,
@@ -1951,7 +1997,11 @@ async def _topic_memory_processor(
             name: str,
             stage_name: str,
         ):
-            prompt_key = f"topic_memory.{stage_name}"
+            # Batch creation is a built-in-only Evolve variant. Account for its own
+            # schema, but share the Evolve operation's provider and request limits.
+            batch = stage_name == "batch_create"
+            operation = "evolve" if batch else stage_name
+            prompt_key = f"topic_memory.{operation}"
             stage_allowance = inference.generation_budget(prompt_key)
             try:
                 stage_budget = narrow_stage_budget(budget, stage_allowance)
@@ -1966,7 +2016,7 @@ async def _topic_memory_processor(
                 output_tokens_limit=stage_budget.output_tokens_limit,
                 allow_continuations=False,
             )
-            selection = current_prompt(prompt_key)
+            selection = None if batch else current_prompt(prompt_key)
             if selection is not None and selection.artifact is not None:
                 prompt_refs[stage_name] = selection.artifact
             selected_instructions = instructions if selection is None else selection.compiled_instructions
@@ -1980,10 +2030,10 @@ async def _topic_memory_processor(
                 limits=stage_limits,
                 model_settings=settings,
                 name=name,
-                prompt_key=prompt_key,
+                prompt_key=None if batch else prompt_key,
                 budget=stage_allowance,
                 operation=prompt_key,
-                stage=stage_name,
+                stage=operation,
             )
             bounded = BudgetedTopicMemoryGenerator(
                 raw,
@@ -1993,7 +2043,23 @@ async def _topic_memory_processor(
             )
             return UsageReportingStructuredGenerator(bounded)
 
+        # A customized stage may rely on the full routing input or demonstrations.
+        use_builtin_batch = all(
+            (prompt := current_prompt(key)) is not None
+            and prompt.selection == "built_in"
+            and prompt.system_prompt_id is None
+            for key in prompt_keys
+        )
         stages = TopicMemoryStageSet(
+            batch_creator=stage(
+                TopicMemoryBatchCreateInput,
+                TopicMemoryBatchCreateOutput,
+                TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS,
+                "topic_batch_create",
+                "batch_create",
+            )
+            if use_builtin_batch
+            else None,
             probe=stage(
                 TopicMemoryProbeInput,
                 TopicMemoryProbeOutput,

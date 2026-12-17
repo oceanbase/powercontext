@@ -272,6 +272,10 @@ class TopicMemoryProposal(_TopicMemoryStageModel):
     def unique_evidence(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(dict.fromkeys(value))
 
+    def create_key(self) -> tuple[str, str, str, frozenset[str]]:
+        """Compare unbound drafts exactly, ignoring routing IDs and citation order."""
+        return self.content.title, self.content.summary, self.content.detail, frozenset(self.evidence_ids)
+
 
 _Grounded = TypeVar("_Grounded", TopicMemoryProbe, TopicMemoryProposal)
 
@@ -351,6 +355,18 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
             else TopicMemoryPlanItem(candidate_id=item.candidate_id, probe_ids=tuple(updates[item.candidate_id]))
             for item in items
         )
+
+
+class TopicMemoryBatchCreateInput(_TopicMemoryStageModel):
+    """Original, fully covered evidence for new Topics without historical targets."""
+
+    evidence: tuple[TopicMemoryEvidence, ...] = Field(min_length=1)
+
+
+class TopicMemoryBatchCreateOutput(_TopicMemoryStageModel):
+    """A single Evolve request may produce several unrelated drafts or an explicit NOOP."""
+
+    proposals: tuple[TopicMemoryProposal, ...] = Field(max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
 
 
 class TopicMemoryEvolveInput(_TopicMemoryStageModel):
@@ -498,8 +514,7 @@ class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
                 selected.add(target)
             proposal = value.bind_result_evidence(item, target, evidence)
             if target is None:
-                content = proposal.content
-                key = (content.title, content.summary, content.detail, frozenset(proposal.evidence_ids))
+                key = proposal.create_key()
                 if key in creates:
                     continue
                 creates.add(key)
@@ -547,6 +562,15 @@ TOPIC_MEMORY_PLANNER_INSTRUCTIONS = (
 different candidates even if search results overlap. Route each correction to the specific Topic containing
 the old fact, not a related overview. Group all changes to that Topic together across sources.
 If a probe lists a chosen candidate, assign it to that or another matching update. Plan only, no Topic bodies.
+"""
+)
+TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS = (
+    TOPIC_MEMORY_CONTENT_INSTRUCTIONS
+    + """Write zero to 20 new Topics from the supplied evidence. Return proposals=[] for no durable facts.
+Group facts about the same subject across sources. Keep unrelated subjects separate even within one source.
+Keep facts in their original language. Do not infer a recurring schedule or completion from a plan.
+Omit candidate_id and proposal_id. If the input contains multiple sources, EVERY Topic must cite the exact
+supporting evidence_ids, even when only one source supports it. Omit evidence_ids only for single-source input.
 """
 )
 TOPIC_MEMORY_EVOLVE_INSTRUCTIONS = (
@@ -682,6 +706,7 @@ def validate_topic_memory_stage_capacity(
 
 __all__ = [
     "MAX_TOPIC_MEMORY_STAGE_ITEMS",
+    "TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS",
     "TOPIC_MEMORY_CONTENT_INSTRUCTIONS",
     "TOPIC_MEMORY_EVOLVE_INSTRUCTIONS",
     "TOPIC_MEMORY_GLOBAL_INSTRUCTIONS",
@@ -691,6 +716,8 @@ __all__ = [
     "TOPIC_MEMORY_REDUCTION_INSTRUCTIONS",
     "TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS",
     "BudgetedTopicMemoryGenerator",
+    "TopicMemoryBatchCreateInput",
+    "TopicMemoryBatchCreateOutput",
     "TopicMemoryEvidence",
     "TopicMemoryEvolveInput",
     "TopicMemoryEvolveOutput",
