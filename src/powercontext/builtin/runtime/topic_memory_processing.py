@@ -51,6 +51,10 @@ from powercontext.builtin.artifacts.topic_memory.admission import TopicMemoryCon
 from powercontext.builtin.artifacts.topic_memory.generation import (
     MAX_TOPIC_MEMORY_STAGE_ITEMS,
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
+    CompactDraft,
+    CompactTopicMemoryBatchUpdateOutput,
+    CompactTopicMemoryEvolveOutput,
+    CompactTopicMemoryGlobalOutput,
     TopicMemoryBatchCreateInput,
     TopicMemoryBatchCreateOutput,
     TopicMemoryBatchUpdateInput,
@@ -78,6 +82,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
     bind_evidence,
+    topic_memory_input_json,
     topic_memory_stage_fixed_prompt,
 )
 from powercontext.builtin.artifacts.topic_memory.relatedness import (
@@ -219,7 +224,7 @@ TopicMemoryCommitHook = Callable[[AsyncConnection], Awaitable[None]]
 @dataclass(frozen=True, slots=True)
 class _PlannedDrafts:
     proposals: tuple[TopicMemoryProposal, ...]
-    # Only Planner can explicitly separate a new subject from a shared retrieval hit.
+    # An explicit routing decision about a single shared retrieval hit.
     independent_of: str | None = None
 
 
@@ -228,9 +233,11 @@ class TopicMemoryStageSet:
     """Injected stage ports; arbitrary generator instances remain process-local."""
 
     probe: StructuredGenerator[TopicMemoryProbeInput, TopicMemoryProbeOutput]
-    global_evolver: StructuredGenerator[TopicMemoryGlobalInput, TopicMemoryGlobalOutput]
+    global_evolver: StructuredGenerator[
+        TopicMemoryGlobalInput, TopicMemoryGlobalOutput | CompactTopicMemoryGlobalOutput
+    ]
     planner: StructuredGenerator[TopicMemoryPlannerInput, TopicMemoryPlannerOutput]
-    evolver: StructuredGenerator[TopicMemoryEvolveInput, TopicMemoryEvolveOutput]
+    evolver: StructuredGenerator[TopicMemoryEvolveInput, TopicMemoryEvolveOutput | CompactTopicMemoryEvolveOutput]
     temporary: StructuredGenerator[TopicMemoryTemporaryInput, TopicMemoryTemporaryOutput]
     reconciler: StructuredGenerator[TopicMemoryReconcileInput, TopicMemoryReconcileOutput]
     estimator: TokenEstimator
@@ -241,8 +248,14 @@ class TopicMemoryStageSet:
     transcript_reserve: int | None = None
     stage_input_tokens_limits: Mapping[str, int] = field(default_factory=dict)
     batch_creator: StructuredGenerator[TopicMemoryBatchCreateInput, TopicMemoryBatchCreateOutput] | None = None
-    batch_updater: StructuredGenerator[TopicMemoryBatchUpdateInput, TopicMemoryBatchUpdateOutput] | None = None
+    batch_updater: (
+        StructuredGenerator[
+            TopicMemoryBatchUpdateInput, TopicMemoryBatchUpdateOutput | CompactTopicMemoryBatchUpdateOutput
+        ]
+        | None
+    ) = None
     batch_update_output_limit: int | None = None
+    compact_stages: frozenset[str] = frozenset()
     embedding_batch_size: int = 1
     embedding_budget: EmbeddingBudget | None = None
 
@@ -260,10 +273,14 @@ class TopicMemoryStageSet:
 
         return min(self.input_tokens_limit, self.stage_input_tokens_limits.get(stage, self.input_tokens_limit))
 
-    def fits(self, value: BaseModel, stage: str = "") -> bool:
+    def estimate(self, value: BaseModel, stage: str) -> int:
         fixed = self.fixed_prompts.get(stage, stage)
-        estimated = self.estimator.estimate(f"{fixed}\n{value.model_dump_json(exclude_none=False)}")
-        return estimated <= self.input_limit(stage)
+        return self.estimator.estimate(
+            f"{fixed}\n{topic_memory_input_json(value, compact=stage in self.compact_stages)}"
+        )
+
+    def fits(self, value: BaseModel, stage: str = "") -> bool:
+        return self.estimate(value, stage) <= self.input_limit(stage)
 
 
 class TopicMemoryWorkerSpec(BaseModel):
@@ -669,10 +686,6 @@ class TopicMemoryProcessor:
         capacity = limit + reserve
         await self._reserve(requests=self._stages.max_requests, tokens=self._stages.max_requests * capacity)
 
-    def _estimate_stage_input(self, value: BaseModel, stage: str) -> int:
-        fixed = self._stages.fixed_prompts.get(stage, stage)
-        return self._stages.estimator.estimate(f"{fixed}\n{value.model_dump_json(exclude_none=False)}")
-
     def _token_estimator_id(self) -> str | None:
         try:
             return self._stages.estimator.profile.estimator_id
@@ -688,7 +701,7 @@ class TopicMemoryProcessor:
         code: str = "input_budget_exceeded",
     ) -> TopicMemoryGenerationError:
         try:
-            estimate = self._estimate_stage_input(value, stage)
+            estimate = self._stages.estimate(value, stage)
         except Exception:
             estimate = None
         return attach_diagnostics(
@@ -792,16 +805,10 @@ class TopicMemoryProcessor:
             probes=probe_candidates,
             historical=tuple(_historical_slot(key, value) for key, value in candidates.items()),
         )
-        drafts = await self._direct_drafts(global_input, candidates)
-        if drafts is None:
+        planned = await self._direct_drafts(global_input, candidates, internal_ids)
+        if planned is None:
             planned = await self._plan(
                 probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
-            )
-        else:
-            eligible = {item.evidence_id for item in evidence}
-            grounded = tuple(bind_evidence(item, eligible) for item in drafts)
-            planned = _PlannedDrafts(
-                self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
             )
         return await self._coordinate(
             scope_id,
@@ -816,7 +823,8 @@ class TopicMemoryProcessor:
         self,
         value: TopicMemoryGlobalInput,
         candidates: Mapping[str, PublishedTopicMemory],
-    ) -> tuple[TopicMemoryProposal, ...] | None:
+        internal_ids: set[str],
+    ) -> _PlannedDrafts | None:
         """Return None only when planning is needed. An explicit empty output is a NOOP."""
         if not self._stages.fits(value, "global"):
             creator = self._stages.batch_creator
@@ -834,13 +842,37 @@ class TopicMemoryProcessor:
                 if not self._stages.fits(batch, "batch_create"):
                     return None
                 with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                    return (await creator.generate(batch)).output.proposals
+                    drafts = (await creator.generate(batch)).output.proposals
+                return _PlannedDrafts(self._ground_drafts(drafts, value.evidence, candidates, internal_ids))
 
         with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
             output = (await self._stages.global_evolver.generate(value)).output
         if output.ambiguous or not self._global_targets_bind(output.proposals, candidates):
             return None
-        return output.proposals
+        if isinstance(output, CompactTopicMemoryGlobalOutput):
+            history = {h.candidate_id: h for h in value.historical}
+            drafts = tuple(
+                item.expand(history[item.candidate_id] if item.candidate_id else None) for item in output.proposals
+            )
+            separate = self._stages.batch_updater is not None and all(
+                item.create_separately == (item.candidate_id is None) for item in output.proposals
+            )
+        else:
+            drafts = output.proposals
+            separate = False
+        validated = self._ground_drafts(drafts, value.evidence, candidates, internal_ids)
+        return _PlannedDrafts(validated, _shared_hit(validated, value.probes, candidates) if separate else None)
+
+    def _ground_drafts(
+        self,
+        drafts: tuple[TopicMemoryProposal, ...],
+        evidence: tuple[TopicMemoryEvidence, ...],
+        candidates: Mapping[str, PublishedTopicMemory],
+        internal_ids: set[str],
+    ) -> tuple[TopicMemoryProposal, ...]:
+        eligible = {item.evidence_id for item in evidence}
+        grounded = tuple(bind_evidence(item, eligible) for item in drafts)
+        return self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
 
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
         batches = self._evidence_batches(evidence, "probe")
@@ -906,7 +938,7 @@ class TopicMemoryProcessor:
                 # Keep live intermediates within the shared working ceiling. The
                 # optional reducer's allowance only bounds requests we need to send.
                 fits = (
-                    self._estimate_stage_input(self._reduction_input(items, temporary=temporary), "reduce")
+                    self._stages.estimate(self._reduction_input(items, temporary=temporary), "reduce")
                     <= self._stages.input_tokens_limit
                 )
                 if temporary:
@@ -1016,7 +1048,7 @@ class TopicMemoryProcessor:
 
     @staticmethod
     def _global_targets_bind(
-        proposals: tuple[TopicMemoryProposal, ...],
+        proposals: tuple[TopicMemoryProposal | CompactDraft, ...],
         candidates: Mapping[str, PublishedTopicMemory],
     ) -> bool:
         targets = [proposal.candidate_id for proposal in proposals if proposal.candidate_id is not None]
@@ -1167,17 +1199,10 @@ class TopicMemoryProcessor:
         paired = await self._batch_updates(work, separate=separate)
         if paired is not None:
             validated = self._validate_proposals(paired, evidence, candidates, internal_ids=known_ids)
-            independent_of = None
-            # A NOOP, other candidates or a probe without the shared hit needs ordinary coordination.
-            if (
-                separate
-                and len(validated) == 2
-                and len(candidates) == 1
-                and tuple(slot.candidate_id for slot in planner_history) == tuple(candidates)
-                and all(probe.candidate_ids == tuple(candidates) for probe in probes)
-            ):
-                independent_of = next(iter(candidates))
-            return _PlannedDrafts(validated, independent_of)
+            shared = None
+            if separate and tuple(slot.candidate_id for slot in planner_history) == tuple(candidates):
+                shared = _shared_hit(validated, probes, candidates)
+            return _PlannedDrafts(validated, shared)
 
         proposals: list[TopicMemoryProposal] = []
         for index, evolve_input in enumerate(work, start=1):
@@ -1376,7 +1401,7 @@ class TopicMemoryProcessor:
                 and scored.keys() == {independent_of}
                 and not _repeats_topic_field(proposal.content, candidates[independent_of].topic.content, proposals)
             ):
-                # Planner explicitly separated this pair. Keep all direct similarity checks.
+                # The routing stage explicitly separated this pair. Keep all direct similarity checks.
                 scored.clear()
             secondary_candidates.append(frozenset(scored))
         components = topic_memory_related_components(
@@ -1599,6 +1624,27 @@ class TopicMemoryProcessor:
             generation_purpose=None if embedding else purpose,
             embedding_purpose=purpose if embedding else None,
         )
+
+
+def _shared_hit(
+    proposals: tuple[TopicMemoryProposal, ...],
+    probes: tuple[TopicMemoryProbeCandidates, ...],
+    candidates: Mapping[str, PublishedTopicMemory],
+) -> str | None:
+    """Reuse an explicit split only for a grounded update and an independent create."""
+    if len(proposals) != 2 or len(candidates) != 1 or not probes:
+        return None
+    target = next(iter(candidates))
+    first, second = proposals
+    if (
+        {first.candidate_id, second.candidate_id} == {target, None}
+        and first.evidence_ids
+        and second.evidence_ids
+        and set(first.evidence_ids).isdisjoint(second.evidence_ids)
+        and all(probe.candidate_ids == (target,) for probe in probes)
+    ):
+        return target
+    return None
 
 
 def _repeats_topic_field(
@@ -2138,6 +2184,9 @@ async def _topic_memory_processor(
             selection = None if batch else current_prompt(prompt_key)
             if selection is not None and selection.artifact is not None:
                 prompt_refs[stage_name] = selection.artifact
+            compact = stage_name in compact_stages
+            if compact and not batch:
+                output_type = contexts.prompts.registry.get(prompt_key).builtin_output_type or output_type
             selected_instructions = instructions if selection is None else selection.compiled_instructions
             fixed_prompt = topic_memory_stage_fixed_prompt(selected_instructions, input_type, output_type)
             fixed_prompts[stage_name] = fixed_prompt
@@ -2150,6 +2199,7 @@ async def _topic_memory_processor(
                 model_settings=settings,
                 name=name,
                 prompt_key=None if batch else prompt_key,
+                input_renderer=topic_memory_input_json if compact else None,
                 budget=stage_allowance,
                 operation=prompt_key,
                 stage=operation,
@@ -2159,17 +2209,22 @@ async def _topic_memory_processor(
                 estimator=contexts.token_estimator,
                 budget=stage_budget,
                 fixed_prompt=fixed_prompt,
+                compact=compact,
             )
             return UsageReportingStructuredGenerator(bounded)
 
         # A customized stage may rely on the full routing input or demonstrations.
-        use_builtin_batch = all(
-            (prompt := current_prompt(key)) is not None
+        builtin_stages = {
+            name
+            for name in _TOPIC_STAGES
+            if (prompt := current_prompt(f"topic_memory.{name}")) is not None
             and prompt.selection == "built_in"
             and prompt.system_prompt_id is None
-            for key in prompt_keys
-        )
+        }
+        use_builtin_batch = len(builtin_stages) == len(_TOPIC_STAGES)
+        compact_stages = frozenset(builtin_stages.intersection({"global", "evolve"}) | {"batch_update"})
         stages = TopicMemoryStageSet(
+            compact_stages=compact_stages,
             batch_creator=stage(
                 TopicMemoryBatchCreateInput,
                 TopicMemoryBatchCreateOutput,
@@ -2181,7 +2236,7 @@ async def _topic_memory_processor(
             else None,
             batch_updater=stage(
                 TopicMemoryBatchUpdateInput,
-                TopicMemoryBatchUpdateOutput,
+                CompactTopicMemoryBatchUpdateOutput,
                 TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS,
                 "topic_batch_update",
                 "batch_update",

@@ -23,8 +23,15 @@ from math import floor
 from typing import Generic, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
-from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
+from powercontext.builtin.artifacts.topic_memory.models import (
+    MAX_TOPIC_MEMORY_SUMMARY_LENGTH,
+    TopicMemoryContent,
+    TopicMemoryDetail,
+    TopicMemorySummary,
+    TopicMemoryTitle,
+)
 from powercontext.builtin.inference import GenerationResult, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
 from powercontext.builtin.processing_diagnostics import (
@@ -170,14 +177,16 @@ class BudgetedTopicMemoryGenerator(Generic[InputT, OutputT]):
         estimator: TokenEstimator,
         budget: TopicMemoryStageBudget,
         fixed_prompt: str,
+        compact: bool = False,
     ) -> None:
         self._delegate = delegate
         self._estimator = estimator
         self._budget = budget
         self._fixed_prompt = fixed_prompt
+        self._compact = compact
 
     async def generate(self, value: InputT, /) -> GenerationResult[OutputT]:
-        request = f"{self._fixed_prompt}\n{value.model_dump_json(exclude_none=False)}"
+        request = f"{self._fixed_prompt}\n{topic_memory_input_json(value, compact=self._compact)}"
         estimate = self._estimator.estimate(request)
         if estimate > self._budget.input_tokens_limit:
             raise attach_diagnostics(
@@ -450,14 +459,140 @@ class TopicMemoryBatchUpdateOutput(_TopicMemoryStageModel):
     results: tuple[TopicMemoryUpdateResult, ...] = Field(min_length=2, max_length=2)
 
     def normalized_proposals(self, value: TopicMemoryBatchUpdateInput) -> tuple[TopicMemoryProposal, ...]:
-        by_work = {result.work_id: result for result in self.results}
-        if len(by_work) != len(value.items) or by_work.keys() != {work.work_id for work in value.items}:
+        return _normalize_update_results(self.results, value)
+
+
+def topic_memory_input_json(value: BaseModel, *, compact: bool = True) -> str:
+    """Use the same bytes for fitting, reservation and provider input. Keep full histories in memory."""
+    if not compact:
+        return value.model_dump_json()
+    if isinstance(value, TopicMemoryGlobalInput):
+        shared = {i: {"detail"} for i, h in enumerate(value.historical) if h.summary == h.detail}
+        empty = {i: {"keywords"} for i, probe in enumerate(value.probes) if not probe.keywords}
+        return value.model_dump_json(exclude={"historical": shared, "probes": empty})
+    if isinstance(value, TopicMemoryEvolveInput) and (h := value.historical) and h.summary == h.detail:
+        return value.model_dump_json(exclude={"historical": {"detail"}})
+    if isinstance(value, TopicMemoryBatchUpdateInput):
+        items = {
+            i: {"historical": {"detail"}}
+            for i, work in enumerate(value.items)
+            if (h := work.historical) and h.summary == h.detail
+        }
+        return value.model_dump_json(exclude={"items": items})
+    return value.model_dump_json()
+
+
+class _CompactContent(_TopicMemoryStageModel):
+    title: TopicMemoryTitle | None = None
+    summary: TopicMemorySummary
+    detail: TopicMemoryDetail | None = None
+    edit: tuple[str, ...] = ()
+
+    @field_validator("title", "summary", "detail")
+    @classmethod
+    def reject_blank(cls, value: str | None) -> str | None:
+        return None if value is None else TopicMemoryContent.reject_blank_sections(value)
+
+    @field_validator("edit", mode="before")
+    @classmethod
+    def optional_edit(cls, value: object) -> tuple[str, ...]:
+        # An unusable optimization hint must not invalidate a complete replacement.
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            old, new = value
+            if isinstance(old, str) and isinstance(new, str) and old.strip() and new.strip():
+                return old, new
+        return ()
+
+    def expand(self, history: TopicMemoryHistoricalSlot | None) -> TopicMemoryContent:
+        title = self.title if self.title is not None else history.title if history else None
+        if title is None or (history and history.summary != history.detail and self.detail is None):
             raise TopicMemoryGenerationError("invalid_work_item")
-        return tuple(
-            proposal
-            for work in value.items
-            if (proposal := by_work[work.work_id].normalized_proposal(work)) is not None
+        detail = self.summary if self.detail is None else self.detail
+        full = TopicMemoryContent(title=title, summary=self.summary, detail=detail)
+        if (
+            not self.edit
+            or history is None
+            or history.summary != history.detail
+            or detail != self.summary
+            or title != history.title
+        ):
+            return full
+        old, new = self.edit
+        body = history.summary
+        start = body.find(old)
+        if start < 0 or start != body.rfind(old) or old == new:
+            return full
+        # A bare substring can silently change a value or its polarity. Only preserve
+        # other lines when the entire edited line agrees with the standalone fallback.
+        left = body.rfind("\n", 0, start) + 1
+        right = body.find("\n", start + len(old))
+        if right < 0:
+            right = len(body)
+        if body[left:start] + new + body[start + len(old) : right] != self.summary:
+            return full
+        edited = body[:left] + self.summary + body[right:]
+        if len(edited) > MAX_TOPIC_MEMORY_SUMMARY_LENGTH:
+            return full
+        return TopicMemoryContent(title=title, summary=edited, detail=edited)
+
+
+class CompactDraft(_TopicMemoryStageModel):
+    candidate_id: str | None = Field(default=None, min_length=1, max_length=64)
+    evidence_ids: tuple[str, ...] = ()
+    proposal_id: SkipJsonSchema[str | None] = Field(default=None, min_length=1, max_length=64)
+    create_separately: StrictBool = False
+    content: _CompactContent
+
+    @field_validator("create_separately", mode="before")
+    @classmethod
+    def explicit_separation(cls, value: object) -> bool:
+        return value is True
+
+    def expand(self, history: TopicMemoryHistoricalSlot | None) -> TopicMemoryProposal:
+        return TopicMemoryProposal(
+            candidate_id=self.candidate_id,
+            evidence_ids=self.evidence_ids,
+            proposal_id=self.proposal_id,
+            content=self.content.expand(history),
         )
+
+
+class CompactTopicMemoryGlobalOutput(_TopicMemoryStageModel):
+    proposals: tuple[CompactDraft, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
+    ambiguous: bool = False
+
+
+class CompactTopicMemoryEvolveOutput(_TopicMemoryStageModel):
+    proposal: CompactDraft | None = None
+
+    def normalized_proposal(self, value: TopicMemoryEvolveInput) -> TopicMemoryProposal | None:
+        if self.proposal is None:
+            return None
+        return TopicMemoryEvolveOutput(proposal=self.proposal.expand(value.historical)).normalized_proposal(value)
+
+
+class _CompactUpdateResult(CompactTopicMemoryEvolveOutput):
+    work_id: str = Field(min_length=1, max_length=64)
+    proposal: CompactDraft | None
+
+
+class CompactTopicMemoryBatchUpdateOutput(_TopicMemoryStageModel):
+    results: tuple[_CompactUpdateResult, ...] = Field(min_length=2, max_length=2)
+
+    def normalized_proposals(self, value: TopicMemoryBatchUpdateInput) -> tuple[TopicMemoryProposal, ...]:
+        return _normalize_update_results(self.results, value)
+
+
+def _normalize_update_results(
+    results: tuple[TopicMemoryUpdateResult | _CompactUpdateResult, ...],
+    value: TopicMemoryBatchUpdateInput,
+) -> tuple[TopicMemoryProposal, ...]:
+    by_work = {result.work_id: result for result in results}
+    if len(by_work) != len(value.items) or by_work.keys() != {work.work_id for work in value.items}:
+        raise TopicMemoryGenerationError("invalid_work_item")
+    return tuple(
+        proposal for work in value.items if (proposal := by_work[work.work_id].normalized_proposal(work)) is not None
+    )
 
 
 class TopicMemoryTemporaryInput(_TopicMemoryStageModel):
@@ -601,20 +736,32 @@ _TOPIC_OWNERSHIP = """Group changes to one subject together. Keep independent su
 share context. Correct each Topic that states the same stale fact or is explicitly targeted. Leave a Topic
 unchanged if it merely mentions the subject without stating the affected fact.
 """
-_CURRENT_FACTS = """For each update, start with the full historical Topic and edit only what the evidence changes.
-The result replaces the original. Carry forward concrete values for every unaffected fact, including those
-left implicit or described as unchanged. Keep the summary concise and the detail self-contained.
+_COMPACT_WRITE = """Keep the language. Title new Topics, omit unchanged titles. Missing detail means same as summary.
+Return full current text once as summary, both fields if history includes detail. Copy unchanged values verbatim.
+For one local correction also give edit=[unique old span,replacement]. Summary must stand alone without edit.
 """
 TOPIC_MEMORY_GLOBAL_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + _TOPIC_OWNERSHIP
-    + _CURRENT_FACTS
-    + """Return only changed Topics. Cover every durable change without broadening existing Topics. Return a separate
-proposal with candidate_id=null for each independent new subject, even when retrieval matched history.
-Use each candidate_id at most once. Omit proposal_id. With multiple sources EVERY proposal must cite its
-supporting evidence_ids. Return proposals=[] for no durable change, ambiguous=true if planning is needed.
-A request to verify does not imply completion or success.
+    + """Route by subject first. Group related fields, split independently changing subjects even under one parent.
+Update all Topics stating the affected fact or explicitly targeted, never mere mentions. Checking is not success.
+Give candidate_id (once per target), supporting evidence_ids, then content. For each independent new subject
+give a separate proposal with candidate_id=null and create_separately=true even if all probes matched history.
+Return changes only, proposals=[] for none, ambiguous=true if planning is needed.
 """
+    + _COMPACT_WRITE
+)
+TOPIC_MEMORY_EVOLVE_INSTRUCTIONS = (
+    TOPIC_MEMORY_CONTENT_INSTRUCTIONS
+    + """Write one Topic. Omit candidate_id. Cite evidence_ids. Return proposal=null for no durable change.
+"""
+    + _COMPACT_WRITE
+)
+TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS = (
+    TOPIC_MEMORY_CONTENT_INSTRUCTIONS
+    + """Use only each work_id's own evidence and history. Create when historical is null.
+One result per work_id. Omit candidate_id. Cite evidence_ids. Use proposal=null for no change.
+"""
+    + _COMPACT_WRITE
 )
 TOPIC_MEMORY_PLANNER_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
@@ -633,23 +780,6 @@ Group facts about the same subject across sources. Keep unrelated subjects separ
 Keep facts in their original language. Preserve the distinction between intentions and observed outcomes.
 Omit candidate_id and proposal_id. If the input contains multiple sources, EVERY Topic must cite the exact
 supporting evidence_ids, even when only one source supports it. Omit evidence_ids only for single-source input.
-"""
-)
-TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS = (
-    TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + _CURRENT_FACTS
-    + """Write two independent Topics in their original language. Use ONLY the evidence and history of each work_id.
-Create when historical is null, otherwise write a full replacement. Return one result per work_id with
-proposal.content and proposal.evidence_ids or explicit proposal=null for no durable change. Cite supporting
-evidence_ids, required for multiple sources per item. Omit candidate_id and proposal_id.
-"""
-)
-TOPIC_MEMORY_EVOLVE_INSTRUCTIONS = (
-    TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + _CURRENT_FACTS
-    + """Write one complete Topic from evidence or temporary Topics. Return proposal=null for no durable change.
-The target is fixed. Omit proposal_id and candidate_id. Cite supporting evidence_ids, required for multiple
-distinct IDs. A request to verify does not imply completion or success.
 """
 )
 TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS = (
@@ -712,7 +842,7 @@ def _topic_memory_minimum_stage_requests() -> tuple[str, ...]:
         (
             TOPIC_MEMORY_GLOBAL_INSTRUCTIONS,
             TopicMemoryGlobalInput,
-            TopicMemoryGlobalOutput,
+            CompactTopicMemoryGlobalOutput,
             TopicMemoryGlobalInput(evidence=(evidence,), probes=(probe,)),
         ),
         (
@@ -724,7 +854,7 @@ def _topic_memory_minimum_stage_requests() -> tuple[str, ...]:
         (
             TOPIC_MEMORY_EVOLVE_INSTRUCTIONS,
             TopicMemoryEvolveInput,
-            TopicMemoryEvolveOutput,
+            CompactTopicMemoryEvolveOutput,
             TopicMemoryEvolveInput(work_id="w", evidence=(evidence,)),
         ),
         (
@@ -748,7 +878,7 @@ def _topic_memory_minimum_stage_requests() -> tuple[str, ...]:
     )
     return tuple(
         f"{topic_memory_stage_fixed_prompt(instructions, input_type, output_type)}\n"
-        f"{minimum_input.model_dump_json(exclude_none=False)}"
+        f"{topic_memory_input_json(minimum_input)}"
         for instructions, input_type, output_type, minimum_input in contracts
     )
 
@@ -788,6 +918,10 @@ __all__ = [
     "TOPIC_MEMORY_REDUCTION_INSTRUCTIONS",
     "TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS",
     "BudgetedTopicMemoryGenerator",
+    "CompactDraft",
+    "CompactTopicMemoryBatchUpdateOutput",
+    "CompactTopicMemoryEvolveOutput",
+    "CompactTopicMemoryGlobalOutput",
     "TopicMemoryBatchCreateInput",
     "TopicMemoryBatchCreateOutput",
     "TopicMemoryBatchUpdateInput",
@@ -817,6 +951,7 @@ __all__ = [
     "TopicMemoryTemporaryOutput",
     "TopicMemoryUpdateResult",
     "bind_evidence",
+    "topic_memory_input_json",
     "topic_memory_stage_budget",
     "topic_memory_stage_fixed_prompt",
     "validate_topic_memory_stage_capacity",

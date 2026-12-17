@@ -73,6 +73,8 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_RECONCILE_INSTRUCTIONS,
     TOPIC_MEMORY_REDUCTION_INSTRUCTIONS,
     TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS,
+    CompactTopicMemoryEvolveOutput,
+    CompactTopicMemoryGlobalOutput,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
     TopicMemoryGlobalInput,
@@ -312,13 +314,15 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
             f"Preserve historical updates and never merge two distinct historical identities. {citations}"
         ),
     }
-    versions = {"probe": 5, "global": 5, "planner": 6, "evolve": 6, "reconcile": 4}
+    versions = {"probe": 5, "global": 6, "planner": 6, "evolve": 7, "reconcile": 4}
+    builtin_outputs = {"global": CompactTopicMemoryGlobalOutput, "evolve": CompactTopicMemoryEvolveOutput}
     return tuple(
         PromptDefinition(
             key=cast(PromptKey, f"topic_memory.{name}"),
             definition_version=f"powercontext.prompt.topic_memory.{name}.v{3 if name == 'planner' else 2}",
             input_type=input_type,
             output_type=output_type,
+            builtin_output_type=builtin_outputs.get(name),
             builtin_version=f"powercontext.topic_memory.{name}.v{versions.get(name, 3)}",
             invariant_instructions=(
                 _COMMON_INVARIANTS

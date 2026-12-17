@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from pydantic import ValidationError
@@ -23,11 +24,16 @@ from powercontext.builtin.artifacts.search import lexical_query_words
 from powercontext.builtin.artifacts.topic_memory import TopicMemoryContent
 from powercontext.builtin.artifacts.topic_memory.generation import (
     BudgetedTopicMemoryGenerator,
+    CompactTopicMemoryBatchUpdateOutput,
+    CompactTopicMemoryEvolveOutput,
+    CompactTopicMemoryGlobalOutput,
+    TopicMemoryBatchUpdateInput,
     TopicMemoryBatchUpdateOutput,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
     TopicMemoryGenerationError,
+    TopicMemoryGlobalInput,
     TopicMemoryGlobalOutput,
     TopicMemoryHistoricalSlot,
     TopicMemoryPlanItem,
@@ -42,6 +48,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryReductionInput,
     TopicMemoryReductionOutput,
     TopicMemoryTemporaryOutput,
+    topic_memory_input_json,
     topic_memory_stage_budget,
     validate_topic_memory_stage_capacity,
 )
@@ -157,6 +164,95 @@ def test_evolve_cannot_override_the_target_of_a_work_item() -> None:
     conflict = TopicMemoryEvolveOutput(proposal=TopicMemoryProposal(candidate_id="other", content=content))
     with pytest.raises(TopicMemoryGenerationError, match="invalid_work_item"):
         conflict.normalized_proposal(request)
+
+
+def test_compact_history_round_trip_keeps_distinct_detail_and_binds_by_work_id() -> None:
+    plain = TopicMemoryHistoricalSlot(candidate_id="a", title="Track A", summary="Mono.\nRaw.", detail="Mono.\nRaw.")
+    rich = TopicMemoryHistoricalSlot(candidate_id="b", title="Track B", summary="Mono.", detail="Mono. Live mix.")
+    works = tuple(
+        TopicMemoryEvolveInput(
+            work_id=key,
+            historical=h,
+            evidence=(TopicMemoryEvidence(evidence_id=key, source_type="note", content="Stereo."),),
+        )
+        for key, h in (("left", plain), ("right", rich))
+    )
+    batch = TopicMemoryBatchUpdateInput(items=works)
+    request = TopicMemoryGlobalInput(evidence=tuple(w.evidence[0] for w in works), probes=(), historical=(plain, rich))
+    expected = [plain.model_dump(exclude={"detail"}), rich.model_dump()]
+    assert json.loads(topic_memory_input_json(request))["historical"] == expected
+    assert [w["historical"] for w in json.loads(topic_memory_input_json(batch))["items"]] == expected
+    assert [json.loads(topic_memory_input_json(w))["historical"] for w in works] == expected
+    assert topic_memory_input_json(request, compact=False) == request.model_dump_json()
+    assert plain.detail == plain.summary
+
+    output = CompactTopicMemoryBatchUpdateOutput.model_validate({
+        "results": [
+            {
+                "work_id": "right",
+                "proposal": {
+                    "content": {"summary": "Stereo.", "detail": "Stereo. Live mix.", "edit": ["Mono", "Stereo"]}
+                },
+            },
+            {"work_id": "left", "proposal": {"content": {"summary": "Stereo.", "edit": ["Mono", "Stereo"]}}},
+        ]
+    })
+    assert output.normalized_proposals(batch) == (
+        TopicMemoryProposal(
+            candidate_id="a",
+            evidence_ids=("left",),
+            content=TopicMemoryContent(title="Track A", summary="Stereo.\nRaw.", detail="Stereo.\nRaw."),
+        ),
+        TopicMemoryProposal(
+            candidate_id="b",
+            evidence_ids=("right",),
+            content=TopicMemoryContent(title="Track B", summary="Stereo.", detail="Stereo. Live mix."),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "edit", "replacement"),
+    [
+        ("ABC. DEF.", ["Z", "X"], "XBC."),
+        ("AAA. DEF.", ["AA", "X"], "XA."),
+        ("ABC. DEF.", ["A", "X"], "XBC. GHI."),
+        ("ABC. DEF.", ["A", "X"], "DEF."),
+        ("ABC. DEF.", {"A": "X"}, "XBC."),
+        ("ABC. DEF.", ["A", ""], "BC."),
+        ("150 days. Export compressed.", ["50", "20"], "20 days."),
+        ("Do not use Atlas. Archive weekly.", ["use Atlas", "Use Raven"], "Use Raven."),
+        ("A\n" + "B" * 7998, ["A", "XX"], "XX"),
+    ],
+)
+def test_unusable_edit_keeps_the_complete_same_response(body: str, edit: object, replacement: str) -> None:
+    work = TopicMemoryEvolveInput(
+        work_id="w",
+        historical=TopicMemoryHistoricalSlot(candidate_id="c", title="T", summary=body, detail=body),
+        evidence=(TopicMemoryEvidence(evidence_id="e", source_type="note", content=replacement),),
+    )
+    output = CompactTopicMemoryEvolveOutput.model_validate({
+        "proposal": {"content": {"summary": replacement, "edit": edit}}
+    })
+    assert output.normalized_proposal(work) == TopicMemoryProposal(
+        candidate_id="c",
+        evidence_ids=("e",),
+        content=TopicMemoryContent(title="T", summary=replacement, detail=replacement),
+    )
+
+
+def test_compact_drafts_cannot_infer_new_titles_or_collapse_distinct_detail() -> None:
+    draft = {"proposals": [{"evidence_ids": ["e"], "content": {"summary": "Current."}}]}
+    compact = CompactTopicMemoryGlobalOutput.model_validate(draft).proposals[0]
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_work_item"):
+        compact.expand(None)
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_work_item"):
+        compact.expand(TopicMemoryHistoricalSlot(candidate_id="c", title="T", summary="A", detail="AB"))
+    with pytest.raises(ValidationError):
+        TopicMemoryGlobalOutput.model_validate(draft)
+    assert compact.expand(TopicMemoryHistoricalSlot(candidate_id="c", title="T", summary="A", detail="A")).content == (
+        TopicMemoryContent(title="T", summary="Current.", detail="Current.")
+    )
 
 
 def test_batch_update_requires_two_explicit_results_even_for_noops() -> None:

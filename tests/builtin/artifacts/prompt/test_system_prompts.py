@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from hashlib import sha256
 from typing import Literal
 
@@ -87,9 +88,9 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "47d72c86bfce1f4b1deab0c0c02e1bb199e0a8ae46d8cbed61534d4024e7bc39"),
+        ("coding", "auto", "c4954f78eb20e1ba5552c957068c2548da902898f7b568e4a7d7eb2ffbad97b0"),
         ("coding", "custom", "2d69441ca2ae3c52b177b13e730eb6049eea4c12e43ad6845cd7ccca3b5dac93"),
-        ("conversation", "auto", "88daf17bad357620a917f080c2a3c02d0b23944ae97ad3a17e90e3e66265f63c"),
+        ("conversation", "auto", "dfc9d83834627c78244202021395de71486c1505699154a7b1bcc749bdc728d2"),
         ("conversation", "custom", "626582467026fc3529db6691ed6f49036038ccf3a44dd84c4226dcc8aad0de7e"),
     ],
 )
@@ -115,6 +116,20 @@ def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["aut
         )
     fingerprints = {key: sha256(value.encode("utf-8")).hexdigest() for key, value in instructions.items()}
     assert sha256(json.dumps(fingerprints, sort_keys=True).encode("utf-8")).hexdigest() == expected
+
+
+@pytest.mark.parametrize("key", ["topic_memory.global", "topic_memory.evolve"])
+def test_topic_prompt_digest_uses_the_provider_schema_only_for_builtin_requests(key: str) -> None:
+    definition = _registry().get(key)
+    full = replace(definition, builtin_output_type=None)
+    assert definition.resolve("s", None).compiled_digest != full.resolve("s", None).compiled_digest
+    custom = _prompt("custom", key)
+    assert definition.resolve("s", custom).compiled_digest == full.resolve("s", custom).compiled_digest
+    entries = {ENTRY: SystemPromptEntry(version=1, keys={definition.key: "Prefer concise summaries."})}
+    deployment = definition.resolve("s", None, assignment=ENTRY, system_prompts=entries)
+    assert (
+        deployment.compiled_digest == full.resolve("s", None, assignment=ENTRY, system_prompts=entries).compiled_digest
+    )
 
 
 def test_omitted_key_keeps_builtin_but_missing_assignment_fails() -> None:

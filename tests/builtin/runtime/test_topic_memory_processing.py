@@ -52,6 +52,7 @@ from powercontext.builtin.artifacts.topic_memory import (
 )
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
+    CompactTopicMemoryGlobalOutput,
     TopicMemoryBatchCreateOutput,
     TopicMemoryBatchUpdateOutput,
     TopicMemoryEvidence,
@@ -1943,10 +1944,44 @@ def _separate_draft(case: str, old: TopicMemoryContent) -> TopicMemoryContent:
     return other
 
 
+def _global_separation(
+    case: str, updated: TopicMemoryContent, other: TopicMemoryContent
+) -> CompactTopicMemoryGlobalOutput:
+    create = {
+        "candidate_id": None,
+        "evidence_ids": ["e1", "e2"] if case == "overlap" else ["e2"],
+        "create_separately": case not in ("unmarked", "wrong-marker"),
+        "content": other.model_dump(),
+    }
+    update = {
+        "candidate_id": "candidate-0001",
+        "evidence_ids": ["e1"],
+        "create_separately": case in ("wrong-marker", "both-marked"),
+        "content": updated.model_dump(exclude={"title"}),
+    }
+    return CompactTopicMemoryGlobalOutput.model_validate({
+        "proposals": [create] if case == "update-noop" else [create, update]
+    })
+
+
 @pytest.mark.parametrize(
-    "case", ["independent", "new-hit", "same-title", "similar", "update-noop", "unmarked", "budget"]
+    ("stage", "case"),
+    [
+        (stage, case)
+        for stage in ("planner", "global")
+        for case in ("independent", "new-hit", "same-title", "similar", "update-noop", "unmarked")
+    ]
+    + [
+        ("planner", "budget"),
+        ("global", "probe-miss"),
+        ("global", "overlap"),
+        ("global", "other-candidate"),
+        ("global", "new-revision"),
+        ("global", "wrong-marker"),
+        ("global", "both-marked"),
+    ],
 )
-def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation(case: str) -> None:
+def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation(stage: str, case: str) -> None:
     from dataclasses import replace
 
     async def scenario() -> None:
@@ -1962,9 +1997,9 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
         )
         other = _separate_draft(case, old)
         stored = {}
-        for key, content in (("meeting", old), ("other", other)):
-            topic = TopicMemory(artifact_id=key, revision=1, content=content)
-            stored[key] = PublishedTopicMemory(
+        for key, revision, content in (("meeting", 1, old), ("meeting", 2, old), ("other", 1, other)):
+            topic = TopicMemory(artifact_id=key, revision=revision, content=content)
+            stored[key, revision] = PublishedTopicMemory(
                 topic=topic,
                 published_at=datetime(2026, 1, 1, tzinfo=UTC),
                 is_current=True,
@@ -1976,11 +2011,14 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
 
             async def search(self, _connection, _scope_id, _query, **_kwargs):
                 self.searches += 1
-                keys = ["meeting"]
-                if self.searches == 2 and case == "unmarked":
+                keys = [("meeting", 1), ("other", 1)] if case == "other-candidate" else [("meeting", 1)]
+                if self.searches == 2 and (case == "probe-miss" or (stage == "planner" and case == "unmarked")):
                     keys = []
-                if self.searches == 3 and case == "new-hit":
-                    keys.append("other")
+                if self.searches == 3:
+                    keys = {
+                        "new-hit": [("meeting", 1), ("other", 1)],
+                        "new-revision": [("meeting", 2)],
+                    }.get(case, [("meeting", 1)])
                 return TopicMemorySearchResult(
                     mode="fts",
                     hits=tuple(
@@ -1996,7 +2034,7 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
                 )
 
             async def get_exact_many(self, _connection, _scope_id, refs):
-                return tuple(stored[ref.artifact_id] for ref in refs)
+                return tuple(stored[ref.artifact_id, ref.revision] for ref in refs)
 
         evidence = (
             TopicMemoryEvidence(evidence_id="e1", source_type="note", content="南湖例会改到周四。主持人保持不变。"),
@@ -2035,17 +2073,21 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
                     content=other, evidence_ids=("e2",), candidate_id="candidate-0002" if case == "new-hit" else None
                 )
             )
+        # A newer revision on the second search forms a component with only the new draft.
+        group_output = TopicMemoryReconcileOutput(
+            proposals=tuple(reconciled[1:] if case == "new-revision" else reconciled)
+        )
         stages = replace(
             _stages(
                 probe=probe,
-                global_output=None,
-                planner=plan,
+                global_output=_global_separation(case, updated, other) if stage == "global" else None,
+                planner=plan if stage == "planner" else None,
                 evolve=(TopicMemoryEvolveOutput(proposal=new), TopicMemoryEvolveOutput(proposal=update))
                 if single
                 else None,
-                reconcile=None if case == "independent" else (TopicMemoryReconcileOutput(proposals=tuple(reconciled)),),
+                reconcile=None if case == "independent" else (group_output,),
             ),
-            stage_input_tokens_limits={"global": 1},
+            stage_input_tokens_limits={"global": 1} if stage == "planner" else {},
             batch_updater=_QueueGenerator() if single else _QueueGenerator(batch),
             batch_update_output_limit=1 if case == "budget" else 4096,
         )
@@ -2066,9 +2108,10 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
             if update:
                 meeting = next(p for p in proposals if p.candidate_id == "candidate-0001")
                 assert meeting.content == updated
-            if case == "new-hit":
+            if case in ("new-hit", "new-revision"):
                 group = cast(TopicMemoryReconcileInput, stages.reconciler.inputs[0])
-                assert {slot.candidate_id for slot in group.historical} == {"candidate-0001", "candidate-0002"}
+                ids = {"candidate-0002"} if case == "new-revision" else {"candidate-0001", "candidate-0002"}
+                assert {slot.candidate_id for slot in group.historical} == ids
         finally:
             await manager.__aexit__(None, None, None)
 

@@ -309,6 +309,9 @@ all original Source Window content
 
 If the total fits within the context budget and the server can bind outputs to operation targets deterministically, it
 skips the Work Planner and lets the Global Topic Evolver produce the final content directly.
+In one response, built-in Global identifies each subject's target and supporting evidence before its content.
+It can mark an independent new subject with `create_separately=true` even if all Probes matched history.
+The server does not infer a split from the number of Probes or Sources.
 
 The Global Evolver is an optimization path, not a correctness mechanism. If one output could correspond to multiple
 UPDATEs, cannot be bound to one historical Topic, or remains target-ambiguous after structural validation, the server
@@ -364,9 +367,18 @@ Each Work Item loads its own Source content and at most one complete historical 
 fits, the Item Evolver can produce final content or return NOOP. The server binds the selected target. The model
 can omit it, and the server rejects explicit conflicts.
 
-The built-in Global, Evolve and batch update prompts ask the model to keep facts that remain valid, incorporate
-corrections and preserve uncertainty. Each body must be understandable on its own. The server checks
-the proposed content and evidence bindings without rewriting the body or filling in facts from history.
+Built-in Global, Evolve and batch updates send identical historical summary and detail once. The model
+returns complete current text in the original language, preserving uncertainty and unchanged values.
+An omitted detail repeats the summary. If history has distinct detail, both sections remain required.
+Updates can inherit an unchanged title from the exact target. Creates must supply a title. A stage with
+Scope or deployment guidance keeps its full format.
+
+For one local correction to a shared body, the model can also supply `edit=[old, new]` alongside the
+standalone replacement. The server can preserve other lines only if the title stays the same, the old
+span occurs exactly once, the entire affected line after substitution matches the supplied text exactly
+and the result fits the summary limit. Otherwise it uses the supplied replacement from the same response.
+The hint cannot select a target or supply a missing body. The server checks the expanded content and
+evidence bindings before publication. Stored and retrieved Topics always have all three fields.
 
 After combining Work Items for the same target, the server can generate two independent bodies in one Evolve
 request if exactly two Work Items remain with disjoint evidence ID sets. They may update two different historical
@@ -427,12 +439,13 @@ combine multiple CREATEs from the current wave into one CREATE, or fold multiple
 UPDATE of the same historical Topic. It must not merge two existing historical Artifact identities. If there is no
 CREATE, the second retrieval and reconciliation are skipped.
 
-When the Planner explicitly requests a separate create and a batch produces both that draft and an update,
-the server still runs the second retrieval. It can reuse the Planner's decision only if all Probes and the
-Planner saw the same single historical target and the second retrieval finds only that exact revision.
+In the built-in pipeline, Global or the Planner can explicitly separate one create from one update.
+Reusing that decision requires two drafts with nonempty disjoint citations from Global or a paired update.
+Every Probe and the routing stage must have seen the same single historical target. The server still searches
+again for the create. It can disregard the shared hit only if that exact revision is the only match.
 If the new draft matches either the historical or updated Topic in title (ignoring case and surrounding
 whitespace), summary or detail, the server retains the match for reconciliation. Direct similarity checks
-between drafts still apply. Global results follow the usual grouping and reconciliation rules.
+between drafts still apply. Other cases follow the usual grouping and reconciliation rules.
 
 In the built-in pipeline, the server can include document vectors for an update in the second retrieval's
 embedding batch if that update shares no evidence with any new draft. The deduplicated texts must fit one
@@ -504,11 +517,12 @@ Admission inspects only the current bounded proposals, Window evidence and selec
 Evidence normalization is shared within a validation batch. Topic content and persistence schemas are unchanged.
 
 All seven built-in stage prompts include concrete-content guidance, evidence boundaries and stage-specific empty
-output rules. The `builtin_version` is `v6` for Planner and Evolve, `v5` for Probe and Global,
+output rules. The `builtin_version` is `v7` for Evolve, `v6` for Global and Planner, `v5` for Probe,
 `v4` for Reconcile, and `v3` for the other stages.
 The `definition_version` is `v3` for Planner and `v2` for the other stages.
 Custom invariants retain the same content requirements, and custom
-examples use the runtime admission policy. Auto compilation and other Artifact families remain unchanged. All token
+examples use the runtime admission policy. The compiled digest uses the selected output schema.
+Other Artifact families remain unchanged. All token
 budgets account for the actual selected instructions and schemas. Direct generic writes and stored historical revisions
 retain their existing contracts; automatic historical repair is outside this processing operation.
 
