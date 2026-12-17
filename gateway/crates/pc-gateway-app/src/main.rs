@@ -245,6 +245,7 @@ async fn main() {
             core_link.clone(),
             config.default_scope.clone(),
             target_posture,
+            subscription_kind == Some(pc_gateway_auth::Subscription::Claude),
         )
         .await
         {

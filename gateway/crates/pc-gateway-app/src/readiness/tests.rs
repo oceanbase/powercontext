@@ -575,7 +575,11 @@ async fn readiness_tracks_required_target_binding_across_refreshes() {
 #[tokio::test(start_paused = true)]
 async fn snapshot_ttl_includes_refresh_budget_margin() {
     let (sender, receiver) = watch::channel::<(Instant, Diagnostic)>((Instant::now(), Ok(Ok(()))));
-    let readiness = Readiness(ReadinessState::Monitoring(receiver));
+    let (_, terminal) = watch::channel(None);
+    let readiness = Readiness(ReadinessState::Monitoring {
+        diagnostic: receiver,
+        terminal,
+    });
 
     advance(Duration::from_secs(40)).await;
     assert_eq!(readiness.response().status(), StatusCode::OK);
@@ -586,4 +590,74 @@ async fn snapshot_ttl_includes_refresh_budget_margin() {
         StatusCode::SERVICE_UNAVAILABLE
     );
     drop(sender);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_failure_after_startup_grace_requires_restart() {
+    let (mut core, link) = Core::listen().await;
+    let startup = tokio::spawn(Readiness::start_recovering(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Compatible,
+        false,
+    ));
+    let capabilities = core.start_round().await;
+    advance(STARTUP_GRACE).await;
+    settle(|| startup.is_finished().then_some(())).await;
+    let (snapshot, readiness, refresh, _) = startup.await.unwrap().unwrap();
+    assert!(snapshot.is_none());
+
+    capabilities.respond(
+        StatusCode::FORBIDDEN,
+        json!({"error": "synthetic-private-value"}),
+    );
+    wait_for_report(
+        &readiness,
+        &(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "status": "not_ready", "reason": "core_permission_denied",
+                "restart_required": true, "default_scope": {"status": "not_checked"}
+            }),
+        ),
+    )
+    .await;
+    refresh.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_failure_in_recovery_remains_restart_required() {
+    let (mut core, link) = Core::listen().await;
+    let startup = tokio::spawn(Readiness::start_recovering(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Compatible,
+        false,
+    ));
+    let initial = core.start_round().await;
+    initial.respond(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({"error": "synthetic-private-value"}),
+    );
+    settle(|| startup.is_finished().then_some(())).await;
+    let (snapshot, readiness, refresh, _) = startup.await.unwrap().unwrap();
+    assert!(snapshot.is_none());
+
+    advance(Duration::from_millis(250)).await;
+    core.start_round().await.respond(
+        StatusCode::FORBIDDEN,
+        json!({"error": "synthetic-private-value"}),
+    );
+    wait_for_report(
+        &readiness,
+        &(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "status": "not_ready", "reason": "core_permission_denied",
+                "restart_required": true, "default_scope": {"status": "not_checked"}
+            }),
+        ),
+    )
+    .await;
+    refresh.abort();
 }

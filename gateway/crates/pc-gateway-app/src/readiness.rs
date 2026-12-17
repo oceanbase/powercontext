@@ -43,7 +43,10 @@ pub struct Readiness(ReadinessState);
 enum ReadinessState {
     Disabled,
     StartupFailed(ProbeFailure),
-    Monitoring(watch::Receiver<(Instant, Diagnostic)>),
+    Monitoring {
+        diagnostic: watch::Receiver<(Instant, Diagnostic)>,
+        terminal: watch::Receiver<Option<ProbeFailure>>,
+    },
 }
 
 impl Readiness {
@@ -61,6 +64,7 @@ impl Readiness {
         match probe(&link, &scope, None, target_posture, started).await {
             Ok((startup, default_scope)) => {
                 let (sender, receiver) = watch::channel((Instant::now(), Ok(default_scope)));
+                let (_, terminal_receiver) = watch::channel(None);
                 let identity = startup.identity.clone();
                 let task = tokio::spawn(async move {
                     let mut started = started;
@@ -76,7 +80,14 @@ impl Readiness {
                         }
                     }
                 });
-                Ok((startup, Self(ReadinessState::Monitoring(receiver)), task))
+                Ok((
+                    startup,
+                    Self(ReadinessState::Monitoring {
+                        diagnostic: receiver,
+                        terminal: terminal_receiver,
+                    }),
+                    task,
+                ))
             }
             Err(reason) => Err(reason),
         }
@@ -93,6 +104,7 @@ impl Readiness {
         link: CoreLink,
         scope: String,
         target_posture: TargetPosture,
+        wait_for_discovery: bool,
     ) -> Result<
         (
             Option<CoreSnapshot>,
@@ -108,7 +120,7 @@ impl Readiness {
         let mut initial = Box::pin(async move {
             probe(&probe_link, &probe_scope, None, target_posture, started).await
         });
-        let first = if target_posture == TargetPosture::Bound {
+        let first = if wait_for_discovery || target_posture == TargetPosture::Bound {
             Some(initial.as_mut().await)
         } else {
             tokio::select! {
@@ -120,6 +132,7 @@ impl Readiness {
             Some(Ok((snapshot, default_scope))) => {
                 let (snapshot_sender, snapshot_receiver) = watch::channel(Some(snapshot.clone()));
                 let (sender, receiver) = watch::channel((Instant::now(), Ok(default_scope)));
+                let (_, terminal_receiver) = watch::channel(None);
                 let identity = snapshot.identity.clone();
                 let task = tokio::spawn(refresh_loop(
                     link,
@@ -132,7 +145,10 @@ impl Readiness {
                 ));
                 Ok((
                     Some(snapshot),
-                    Self(ReadinessState::Monitoring(receiver)),
+                    Self(ReadinessState::Monitoring {
+                        diagnostic: receiver,
+                        terminal: terminal_receiver,
+                    }),
                     task,
                     snapshot_receiver,
                 ))
@@ -141,16 +157,21 @@ impl Readiness {
                 let (snapshot_sender, snapshot_receiver) = watch::channel(None);
                 let (sender, receiver) =
                     watch::channel((Instant::now(), Err(ProbeFailure::Unavailable)));
+                let (terminal_sender, terminal_receiver) = watch::channel(None);
                 let task = tokio::spawn(recovery_loop(
                     link,
                     scope,
                     target_posture,
                     sender,
+                    terminal_sender,
                     snapshot_sender,
                 ));
                 Ok((
                     None,
-                    Self(ReadinessState::Monitoring(receiver)),
+                    Self(ReadinessState::Monitoring {
+                        diagnostic: receiver,
+                        terminal: terminal_receiver,
+                    }),
                     task,
                     snapshot_receiver,
                 ))
@@ -160,6 +181,7 @@ impl Readiness {
                 let (snapshot_sender, snapshot_receiver) = watch::channel(None);
                 let (sender, receiver) =
                     watch::channel((Instant::now(), Err(ProbeFailure::Unavailable)));
+                let (terminal_sender, terminal_receiver) = watch::channel(None);
                 let task = tokio::spawn(async move {
                     match initial.await {
                         Ok((snapshot, default_scope)) => {
@@ -180,17 +202,28 @@ impl Readiness {
                             .await;
                         }
                         Err(ProbeFailure::Unavailable) => {
-                            recovery_loop(link, scope, target_posture, sender, snapshot_sender)
-                                .await;
+                            recovery_loop(
+                                link,
+                                scope,
+                                target_posture,
+                                sender,
+                                terminal_sender,
+                                snapshot_sender,
+                            )
+                            .await;
                         }
                         Err(reason) => {
+                            let _ = terminal_sender.send(Some(reason));
                             let _ = sender.send((Instant::now(), Err(reason)));
                         }
                     }
                 });
                 Ok((
                     None,
-                    Self(ReadinessState::Monitoring(receiver)),
+                    Self(ReadinessState::Monitoring {
+                        diagnostic: receiver,
+                        terminal: terminal_receiver,
+                    }),
                     task,
                     snapshot_receiver,
                 ))
@@ -206,22 +239,31 @@ impl Readiness {
         let (status, body) = match &self.0 {
             ReadinessState::Disabled => not_ready("model_disabled", true),
             ReadinessState::StartupFailed(reason) => not_ready(reason.code(), true),
-            ReadinessState::Monitoring(receiver) => {
-                let (completed, diagnostic) = *receiver.borrow();
-                match diagnostic {
-                    _ if completed.elapsed() >= SNAPSHOT_TTL => {
-                        not_ready(ProbeFailure::Unavailable.code(), false)
-                    }
-                    Err(reason) => not_ready(reason.code(), false),
-                    Ok(default_scope) => {
-                        let scope = match default_scope {
-                            Ok(()) => json!({"status": "ready"}),
-                            Err(reason) => json!({"status": "not_ready", "reason": reason.code()}),
-                        };
-                        (
-                            StatusCode::OK,
-                            json!({"status": "ready", "restart_required": false, "default_scope": scope}),
-                        )
+            ReadinessState::Monitoring {
+                diagnostic,
+                terminal,
+            } => {
+                if let Some(reason) = *terminal.borrow() {
+                    not_ready(reason.code(), true)
+                } else {
+                    let (completed, diagnostic) = *diagnostic.borrow();
+                    match diagnostic {
+                        _ if completed.elapsed() >= SNAPSHOT_TTL => {
+                            not_ready(ProbeFailure::Unavailable.code(), false)
+                        }
+                        Err(reason) => not_ready(reason.code(), false),
+                        Ok(default_scope) => {
+                            let scope = match default_scope {
+                                Ok(()) => json!({"status": "ready"}),
+                                Err(reason) => {
+                                    json!({"status": "not_ready", "reason": reason.code()})
+                                }
+                            };
+                            (
+                                StatusCode::OK,
+                                json!({"status": "ready", "restart_required": false, "default_scope": scope}),
+                            )
+                        }
                     }
                 }
             }
@@ -259,6 +301,7 @@ async fn recovery_loop(
     scope: String,
     target_posture: TargetPosture,
     sender: watch::Sender<(Instant, Diagnostic)>,
+    terminal_sender: watch::Sender<Option<ProbeFailure>>,
     snapshot_sender: watch::Sender<Option<CoreSnapshot>>,
 ) {
     let mut delay = Duration::from_millis(250);
@@ -285,15 +328,26 @@ async fn recovery_loop(
                 return;
             }
             Err(reason) => {
+                let terminal = terminal_failure(&Err(reason));
+                if let Some(reason) = terminal {
+                    let _ = terminal_sender.send(Some(reason));
+                }
                 if sender.send((Instant::now(), Err(reason))).is_err() {
                     return;
                 }
-                if !matches!(reason, ProbeFailure::Unavailable) {
+                if terminal.is_some() || !matches!(reason, ProbeFailure::Unavailable) {
                     return;
                 }
                 delay = (delay * 2).min(Duration::from_secs(15));
             }
         }
+    }
+}
+
+fn terminal_failure(diagnostic: &Diagnostic) -> Option<ProbeFailure> {
+    match diagnostic {
+        Err(reason) if !matches!(reason, ProbeFailure::Unavailable) => Some(*reason),
+        _ => None,
     }
 }
 
