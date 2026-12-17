@@ -98,7 +98,7 @@ _PROCESSING_INSTRUMENTS = (
     ("supervisor_alive", "Whether the owning supervisor task is running.", False),
     ("leader", "Whether this process holds the supervisor fence.", False),
     ("degraded", "Whether discovery is degraded.", False),
-    ("blocked", "Locally retained invocations blocked by domain policy.", False),
+    ("blocked", "Scopes blocked by domain policy that the Leader's latest scan found waiting for a recheck.", False),
     (
         "discovered_timestamp_seconds",
         "Unix time of the latest successful discovery pass; zero means unobserved.",
@@ -117,8 +117,8 @@ _PROCESSING_INSTRUMENTS = (
     ("max_workers", "Configured Worker capacity for this Artifact Family.", False),
     ("available_workers", "Available Worker slots for this Artifact Family.", False),
     ("used_workers", "Worker slots currently in use for this Artifact Family.", False),
-    ("ready", "Scope invocations in this Artifact Family's bounded ready queue.", False),
-    ("retry_wait", "Scope invocations retained in this Artifact Family's bounded retry cache.", False),
+    ("ready", "Scopes in this Artifact Family's processing queue, as the Leader last counted them.", False),
+    ("retry_wait", "Failed Scopes that the Leader's latest scan found waiting for their retry backoff.", False),
     (
         "unacknowledged_requests",
         "Snapshot of Scopes with unacknowledged requests at the latest background pending observation.",
