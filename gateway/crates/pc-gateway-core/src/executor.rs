@@ -172,6 +172,7 @@ impl ManagedOutcome {
 struct RecallPolicy<'a> {
     // Reuse the original rendering if preparation is skipped or yields no context.
     original: Option<Result<RenderedPayload, RenderError>>,
+    turn_budget: u32,
     kind: TurnKind,
     reprepare: bool,
     rewritten_query: Option<String>,
@@ -505,6 +506,16 @@ where
             .min(pc_gateway_types::CONTEXT_CHECK_INPUT_LIMIT)
     }
 
+    // The two separating newlines cost four bytes after JSON escaping. The
+    // complete request and check envelope are still measured after injection.
+    fn prepare_budget(&self, rendered: &RenderedPayload) -> u32 {
+        self.managed_input_limit()
+            .min(self.check_request_bytes)
+            .saturating_sub(rendered.bytes.len())
+            .saturating_sub(4)
+            .min(8192) as u32
+    }
+
     /// 一段沉淀 Source 的估算 token 上限，取自 Core 生效的 Atomic Memory 输入上限（见
     /// [`crate::source_token_limit`]）。
     pub fn with_source_token_limit(mut self, limit: usize) -> Self {
@@ -678,23 +689,46 @@ where
             Some((id, anchor))
         });
         let independent = self.independent();
-        let replay = turn.filter(|_| call.inject_context).map(|(id, anchor)| {
-            // A Core identity is fixed per executor. Partition managed preparation
-            // by the remaining recall option and explicit vs fallback identity.
-            let anchor = if independent {
-                anchor
-            } else {
-                fingerprint((anchor, call.include_code, conversation.is_some()))
-            };
-            (id, anchor)
-        });
+        let mut original = None;
+        let mut turn_budget = 8192;
+        let replay = turn
+            .filter(|_| call.inject_context)
+            .and_then(|(id, anchor)| {
+                if independent {
+                    return Some((id, anchor));
+                }
+                // Tool definitions and other top-level fields can change the recall
+                // budget without changing the message anchor. Exclude later tool
+                // outputs when identifying the original turn, never when checking it.
+                let end = last_user_index(&call.request)? + 1;
+                if kind == TurnKind::UserTurn || end == call.request.messages.len() {
+                    let rendered = renderer.render(&call.request, None);
+                    turn_budget = rendered.as_ref().map_or(0, |p| self.prepare_budget(p));
+                    original = Some(rendered);
+                } else {
+                    let tail = call.request.messages.split_off(end);
+                    let prefix = renderer.render(&call.request, None);
+                    call.request.messages.extend(tail);
+                    turn_budget = self.prepare_budget(&prefix.ok()?);
+                }
+                Some((
+                    id,
+                    fingerprint((
+                        anchor,
+                        call.include_code,
+                        conversation.is_some(),
+                        turn_budget,
+                    )),
+                ))
+            });
         let mut refreshed = false;
         let optional_recall =
             !independent && call.inject_context && call.prepared_contexts.is_empty();
         let mut without_recall = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
-            original: None,
+            original,
+            turn_budget,
             kind,
             reprepare: false,
             rewritten_query: None,
@@ -1400,11 +1434,16 @@ where
                         leader = Some(guard);
                         None
                     }
-                    ManagedPrepare::Failed => {
+                    ManagedPrepare::Fallback => {
+                        if let Some(old) = renewal_fallback() {
+                            policy.record_query(RecallQueryPath::Replay);
+                            recording.sink().record_prepare(PrepareResult::Replay);
+                            return Some(old);
+                        }
                         policy.record_query(RecallQueryPath::Bypass);
                         recording.prepare_failed();
                         recording.sink().record_prepare(PrepareResult::Failed);
-                        return renewal_fallback();
+                        return None;
                     }
                 }
             }
@@ -1438,22 +1477,14 @@ where
                     else {
                         return None;
                     };
-                    // Two escaped newlines separate user text and the block.
-                    // JSON escaping and changes of content shape are checked again
-                    // after injection. Never shorten a byte-bound Core result.
-                    let room = self
-                        .managed_input_limit()
-                        .min(self.check_request_bytes)
-                        .saturating_sub(base.bytes.len())
-                        .saturating_sub(4);
-                    if room < 512 {
+                    max_bytes = self.prepare_budget(base);
+                    if max_bytes < 512 {
                         policy.record_query(RecallQueryPath::Bypass);
                         self.turn_counters.record_skipped_prepare();
                         recording.prepare_skipped();
                         recording.sink().record_prepare(PrepareResult::Skipped);
                         return None;
                     }
-                    max_bytes = room.min(max_bytes as usize) as u32;
                 }
                 let Some(original) = last_user_text(&call.request) else {
                     policy.record_query(RecallQueryPath::Bypass);
@@ -1504,20 +1535,40 @@ where
                             None if self.independent() => (None, None),
                             None => {
                                 if let Some(guard) = &mut leader {
-                                    guard.failed = execution.checkpoint().is_ok();
-                                    if guard.failed {
+                                    guard.fallback = execution.checkpoint().is_ok();
+                                    if guard.fallback {
                                         return renewal_fallback();
                                     }
                                 }
                                 return None;
                             }
                         };
+                        if let Some(guard) = &mut leader {
+                            if continuation_only {
+                                // An empty result can be a degraded search. A different
+                                // block cannot renew the bytes already seen by the model.
+                                let previous = renewal_fallback();
+                                if prepared.is_none()
+                                    || previous.as_ref().is_some_and(|old| {
+                                        prepared.as_ref().is_some_and(|new| old.block != new.block)
+                                    })
+                                {
+                                    guard.fallback = true;
+                                    return previous;
+                                }
+                            }
+                        }
                         if let Some(block) = &mut prepared {
                             block.rewritten_query = policy.rewritten_query.clone();
                         }
                         (prepared, expires_at)
                     }
                 };
+                // A large tool result can constrain recovery more than the
+                // original turn. Do not publish that result to roomier siblings.
+                if max_bytes < policy.turn_budget {
+                    return prepared;
+                }
                 match replay {
                     Some((conversation, anchor)) => {
                         let now = now_ms();

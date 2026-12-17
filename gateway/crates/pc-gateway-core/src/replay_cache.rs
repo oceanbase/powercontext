@@ -255,7 +255,7 @@ pub(crate) enum ManagedPrepare<'a> {
     Replay(Option<PreparedBlock>),
     Leader(Preparation<'a>, Option<String>),
     Miss,
-    Failed,
+    Fallback,
 }
 
 /// Only the owner of a cold prepare holds this guard. Dropping it on cancellation
@@ -263,14 +263,14 @@ pub(crate) enum ManagedPrepare<'a> {
 pub(crate) struct Preparation<'a> {
     cache: &'a ReplayCache,
     key: TurnKey,
-    pub failed: bool,
+    pub fallback: bool,
 }
 
 impl Drop for Preparation<'_> {
     fn drop(&mut self) {
         let signal = lock(&self.cache.preparing).remove(&self.key);
-        if self.failed {
-            // Share a completed failure only with calls already waiting. A later
+        if self.fallback {
+            // Only current waiters share the decision to keep the old entry. A later
             // request can try again without a negative cache entry.
             if let Some(signal) = signal {
                 let _ = signal.send(());
@@ -431,7 +431,7 @@ impl ReplayCache {
                         Preparation {
                             cache: self,
                             key,
-                            failed: false,
+                            fallback: false,
                         },
                         query,
                     );
@@ -440,7 +440,7 @@ impl ReplayCache {
             // Success and cancellation both close the channel. Never retain a
             // snapshot here: expiry and refresh still govern the replay lookup.
             if waiting.changed().await.is_ok() {
-                return ManagedPrepare::Failed;
+                return ManagedPrepare::Fallback;
             }
         }
     }
