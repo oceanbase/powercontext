@@ -178,6 +178,20 @@ pub struct ContextProtectionLimits {
 }
 
 impl ContextProtectionCapabilities {
+    /// An explicit deployment decision, distinct from an advisory/non-enforcing check.
+    pub fn supports_independent(&self) -> bool {
+        !self.enforcing
+            && !self
+                .check_versions
+                .iter()
+                .any(|v| v == "powercontext.context-target.v1")
+            && self.input_payload_limit().is_some()
+            && self
+                .check_versions
+                .iter()
+                .any(|v| v == "powercontext.gateway-independent.v1")
+    }
+
     /// Confirm the v1 contracts and intersect the advertised input capacity with
     /// the current parser ceiling. An absent/invalid advertisement is not usable.
     pub fn input_payload_limit(&self) -> Option<usize> {

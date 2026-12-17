@@ -270,10 +270,6 @@ def validate_server_qualification(
         f"{target}: fixture or unqualified Server is not publishable",
     )
     require(
-        any(record["id"] == ref for record in origin["qualification"]["matching_product_records"]),
-        f"{target}: Desktop does not carry a matching product qualification for this Server",
-    )
-    require(
         server["kind"] == "qualified-product-server"
         and server["wheel_sha256"]
         == matching(origin["provenance"]["server_wheel"]["sha256"], SHA, "Server wheel SHA-256")

@@ -27,8 +27,9 @@ powercontext server processing-migrate --action plan --env-file .env
 ```
 
 A database written by an earlier release can lack intent columns of this release. The plan lists them in
-`missing_intent_columns` and reports `required: true`. `apply` adds them, derives their values from the existing
-counters and indexes them before any other step, so with an unchanged configuration no Lease is invalidated.
+`missing_intent_columns` and reports `required: true`. `apply` adds them, derives the request and dirty markers from
+the existing counters and indexes them before any other step; the claim and report columns start empty. With an
+unchanged configuration no Lease is invalidated.
 While it does so the migration phase is `intent_columns:` followed by the phase it returns to. If `apply` is
 interrupted in that phase, the plan reports `required: true`, `verify` reports `intent marker backfill is not complete`
 and the Server refuses to start until `apply` is run again and completes the step.
