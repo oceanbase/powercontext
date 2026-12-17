@@ -162,6 +162,40 @@ def test_backfilled_profile_compares_the_previous_revision_without_replaying_its
     asyncio.run(run())
 
 
+def test_profile_keeps_comparison_times_across_an_unrelated_update():
+    class ProfileWithPet(_Profile):
+        async def generate(self, value):
+            await super().generate(value)
+            text = self.inputs[-1][0]["content"]
+            if "cat" in text:
+                return f"{value.previous_content}Lin has a cat."
+            if value.shared_sources.older_recording_ids:
+                return None
+            return text
+
+    async def run():
+        generator = ProfileWithPet()
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=generator) as runtime:
+            assert runtime.profiles is not None and runtime.source_sharing is not None
+            origin, user = await _scopes(runtime)
+            await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            group = runtime.sources.for_scope(origin)
+            for name, text in (("50", "Lin has a cat."), ("51", "Monday delivery."), ("52", "Friday delivery.")):
+                await group.capture(CaptureSource(source_id=name, content=text, metadata={}))
+            for name in ("52", "50", "51"):
+                await runtime.source_sharing.share(origin, "content", name, [{"scope_id": user}])
+                result = await runtime.profiles.flush(user)
+            request = generator.requests[-1]
+            assert "Friday" in request["previous_content"] and "cat" in request["previous_content"]
+            assert {s["origin_source_id"] for s in request["shared_sources"]["previous_content_sources"]} == {
+                "52",
+                "50",
+            }
+            assert (result.status, result.current_cursor) == ("noop", 3)
+
+    asyncio.run(run())
+
+
 def test_profile_rechecks_previous_shared_times_at_approval_and_omits_purged_inputs():
     class ChangingProfile(_Profile):
         async def generate(self, value):

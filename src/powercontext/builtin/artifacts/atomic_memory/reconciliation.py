@@ -34,7 +34,7 @@ from powercontext.builtin.artifacts.atomic_memory.temporal import (
     source_time_literals,
     text_time_literals,
 )
-from powercontext.builtin.artifacts.generation import SourceGuide, shared_evidence_guide
+from powercontext.builtin.artifacts.generation import SourceGuide, recorded_before, shared_evidence_guide
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.inference import InvalidInferenceOutputError
 from powercontext.builtin.processing_diagnostics import (
@@ -44,6 +44,11 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
 )
 from powercontext.sources import SourceRef
+
+SHARED_TIME_RULES = """For shared Sources, shared_sources overrides journal_position and new-input tie breaks.
+An existing memory's older_recording_ids list incoming evidence recorded earlier than that memory's supporting
+Sources. If only those IDs contradict the same fact, choose noop and keep the existing memory unless the evidence
+states a later effective or event time. Never infer recency from delivery order."""
 
 RECONCILIATION_DEFAULT_GUIDANCE = """When new or corrected facts change the same enduring fact (same entity, attribute and applicability), prefer revising
 a supplied existing identity over creating an independent memory, including when values have different effective dates.
@@ -104,6 +109,7 @@ class AtomicMemoryComparisonItem(BaseModel):
     description: str | None = None
     original_refs: tuple[AtomicMemoryRead, ...]
     evidence_ids: tuple[str, ...]
+    older_recording_ids: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class AtomicMemoryArtifactEvidence(BaseModel):
@@ -131,6 +137,7 @@ class AtomicMemoryReconciliationInput(BaseModel):
     shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
     proposal: AtomicMemoryComparisonItem
     related: tuple[AtomicMemoryComparisonItem, ...]
+    backfill_rule: SkipJsonSchema[str | None] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AtomicMemoryReconciliationContent(BaseModel):
@@ -212,7 +219,29 @@ class AtomicMemoryWorkingItem:
         words = analyze_text(f"{self.content.kind}\n{self.content.text}").split()
         return frozenset(words), len(words)
 
-    def comparison(self) -> AtomicMemoryComparisonItem:
+    @cached_property
+    def source_chronology(self) -> tuple[dict[str, str | int | None], ...]:
+        return tuple(
+            timing
+            for item in self.evidence
+            if isinstance(item, AtomicMemoryArtifactEvidence)
+            for timing in item.source_chronology
+        )
+
+    def older_recording_ids(self, sources: Iterable[AtomicMemoryReconciliationEvidence]) -> tuple[str, ...]:
+        """Compare only against this memory, never the most recent date of the whole recall batch."""
+        prior = self.source_chronology
+        if not prior:
+            return ()
+        return tuple(
+            source.evidence_id
+            for source in sources
+            if isinstance(source, AtomicMemoryEvidence)
+            and source.recording is not None
+            and all(recorded_before(source.recording, timing) for timing in prior)
+        )
+
+    def comparison(self, sources: Iterable[AtomicMemoryReconciliationEvidence]) -> AtomicMemoryComparisonItem:
         return AtomicMemoryComparisonItem(
             item_id=self.key,
             kind=self.content.kind,
@@ -220,6 +249,7 @@ class AtomicMemoryWorkingItem:
             description=self.content.description,
             original_refs=self.origins,
             evidence_ids=tuple(item.evidence_id for item in self.evidence),
+            older_recording_ids=self.older_recording_ids(sources),
         )
 
 
@@ -293,8 +323,12 @@ class AtomicMemoryWindowWorkset:
     ) -> AtomicMemoryReconciliationInput:
         proposal = self.items[self.resolve(proposal_key)]
         evidence = unique_evidence(item for value in (proposal, *related) for item in value.evidence)
+        comparisons = tuple(item.comparison(evidence) for item in related)
         return AtomicMemoryReconciliationInput(
-            proposal=proposal.comparison(), related=tuple(item.comparison() for item in related), evidence=evidence
+            proposal=proposal.comparison(evidence),
+            related=comparisons,
+            evidence=evidence,
+            backfill_rule=SHARED_TIME_RULES if any(item.older_recording_ids for item in comparisons) else None,
         )
 
     def apply(

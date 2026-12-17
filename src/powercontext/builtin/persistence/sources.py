@@ -583,7 +583,7 @@ class SourceRepository:
         return dependencies
 
     async def shared_lineage(
-        self, connection: AsyncConnection, scope_id: str, refs: Sequence[ArtifactRef], /
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[ArtifactRef], /, *, limit: int | None = None
     ) -> dict[tuple[str, str, int], tuple[StoredSource, ...]]:
         """Resolve current, readable shared evidence for the exact revisions being compared."""
         lineage = ARTIFACT_LINEAGE_SOURCES_TABLE.c
@@ -609,7 +609,8 @@ class SourceRepository:
                     tuple_(*identity).in_(keys[offset : offset + _BOUND_KEYS_PER_STATEMENT]),
                     source.origin_scope_id.is_not(None),
                 )
-                .order_by(*identity, lineage.ordinal)
+                .order_by(lineage.family, lineage.artifact_id, lineage.revision.desc(), lineage.ordinal)
+                .limit(limit)
             )
             for row in (await connection.execute(query)).mappings():
                 key = (row["family"], row["artifact_id"], row["revision"])

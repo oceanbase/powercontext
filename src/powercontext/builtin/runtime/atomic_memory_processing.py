@@ -60,6 +60,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
+    SHARED_TIME_RULES,
     AtomicMemoryArtifactEvidence,
     AtomicMemoryReconciliationOutput,
     AtomicMemoryRevisionIdentityError,
@@ -742,6 +743,7 @@ class AtomicMemorySourceWindowProcessor:
         extraction_rules = (
             pipeline.extraction_instructions if extraction_prompt is None else extraction_prompt.compiled_instructions
         )
+        extraction_rules += f"\n{SHARED_TIME_RULES}" if extraction_input.shared_sources is not None else ""
         # Apply deployment rules and Scope guidance within the one-pass conversation's own reply contract.
         reconciliation_system_prompt = (
             None if reconciliation_prompt is None else reconciliation_prompt.system_prompt_instructions
@@ -844,7 +846,9 @@ class AtomicMemorySourceWindowProcessor:
             for key in await recall(entry.query):
                 if len(shown) < ONE_PASS_MAX_MEMORIES and key not in shown.values():
                     shown[f"M{len(shown) + 1}"] = key
-        message = render_existing_memories({label: workset.items[key] for label, key in shown.items()})
+        message = render_existing_memories(
+            {label: workset.items[key] for label, key in shown.items()}, extraction_input.evidence
+        )
         if not conversation.fits(message, entries):
             _log_one_pass(
                 "fallback", conversation, "operations_input_over_budget", conversation.estimate(message, entries)
@@ -921,6 +925,7 @@ class AtomicMemorySourceWindowProcessor:
                         label: {memory: workset.items[workset.resolve(item)] for memory, item in unseen[label].items()}
                         for label in batch
                     },
+                    extraction_input.evidence,
                 )
                 if conversation.fits(message, operations) or len(batch) == 1:
                     break

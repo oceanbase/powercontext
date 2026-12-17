@@ -33,7 +33,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
-from powercontext.builtin.artifacts.generation import SourceGuide, shared_evidence_guide
+from powercontext.builtin.artifacts.generation import SourceGuide, shared_evidence_guide, source_chronology
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -144,6 +144,7 @@ class AtomicMemoryEvidence(BaseModel):
     source_metadata: JsonValue
     via_artifact: ArtifactRef | None = None
     is_reference: SkipJsonSchema[bool] = Field(default=False, exclude=True)
+    recording: SkipJsonSchema[dict[str, str | int | None] | None] = Field(default=None, exclude=True)
 
 
 class AtomicMemoryExtractionInput(BaseModel):
@@ -419,6 +420,7 @@ async def project_atomic_memory_evidence(
         source_metadata=_compact_source_metadata(value, body=body, body_from_text_projection=body_from_text_projection),
         via_artifact=via_artifact,
         is_reference=stored.origin_ref is not None,
+        recording=source_chronology(stored) if stored.origin_ref is not None else None,
     )
 
 

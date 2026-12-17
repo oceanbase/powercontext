@@ -31,8 +31,8 @@ from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor, _R
 from tests.e2e.test_atomic_memory_one_pass import _Conversation, _facts, _write
 from tests.e2e.test_source_sharing_processing import _scopes
 
-_NEW = "Lin prefers Friday delivery."
-_OLD = "Lin prefers Monday delivery."
+_FRIDAY = "Lin prefers Friday delivery."
+_MONDAY = "Lin prefers Monday delivery."
 
 
 def _keep_existing(request):
@@ -48,14 +48,19 @@ def _keep_existing(request):
 
 
 @pytest.mark.parametrize("mode", ["one_pass", "recheck", "per_candidate"])
-def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_body(mode):
+@pytest.mark.parametrize("backfill", [True, False], ids=["older", "newer"])
+def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_body(mode, backfill):
     comparisons = []
 
     def existing(shown):
         entry = shown["recheck"][0] if mode == "recheck" else shown
         (memory,) = entry["existing_memories"]
         comparisons.append(memory)
-        operation = {"action": "noop", "target_ids": [memory["id"]], "reason": "Keep current preference."}
+        operation = (
+            {"action": "noop", "target_ids": [memory["id"]], "reason": "Keep current preference."}
+            if memory.get("older_recording_ids")
+            else _write("revise", _MONDAY, memory["id"])
+        )
         return {"operations": [{**operation, "id": entry.get("id")}]}
 
     class Reconciler(_RevisionReconciler):
@@ -63,12 +68,16 @@ def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_bod
             if not request.related:
                 return await super().generate(request)
             (published,) = [item for item in request.model_dump(mode="json")["evidence"] if "artifact_ref" in item]
-            comparisons.append(published)
-            return _keep_existing(request)
+            comparisons.append({**published, **request.related[0].model_dump(mode="json")})
+            if request.related[0].older_recording_ids:
+                assert request.backfill_rule
+                return _keep_existing(request)
+            assert request.backfill_rule is None
+            return await super().generate(request)
 
     async def run():
-        backfill = (
-            (_facts("unrelated topic"), {"operations": [_write("create", _OLD)]}, existing)
+        turns = (
+            (_facts("unrelated topic"), {"operations": [_write("create", _MONDAY)]}, existing)
             if mode == "recheck"
             else (_facts("Lin delivery"), existing)
         )
@@ -76,7 +85,7 @@ def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_bod
             extractor=_RevisionExtractor(),
             reconciler=Reconciler(),
             estimator=character_token_estimator(),
-            conversation=_Conversation(_facts("Lin delivery"), {"operations": [_write("create", _NEW)]}, *backfill),
+            conversation=_Conversation(_facts("Lin delivery"), {"operations": [_write("create", _FRIDAY)]}, *turns),
         )
         config = BuiltinConfig(
             database=SQLiteConfig(),
@@ -88,27 +97,31 @@ def test_backfilled_memory_receives_prior_origin_order_without_replaying_the_bod
         async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
             origin, user = await _scopes(runtime)
             group = runtime.sources.for_scope(origin)
-            await group.capture(CaptureSource(source_id="51", content=_OLD, metadata={}))
+            if backfill:
+                await group.capture(CaptureSource(source_id="51", content=_MONDAY, metadata={}))
             await group.capture(
                 CaptureSource(
                     source_id="52",
-                    content=_NEW + "\nOther group discussion.",
+                    content=_FRIDAY + "\nOther group discussion.",
                     metadata={"private_note": "unrelated metadata"},
                 )
             )
+            if not backfill:
+                await group.capture(CaptureSource(source_id="53", content=_MONDAY, metadata={}))
             assert runtime.atomic_memory is not None and runtime.source_sharing is not None
             memory = runtime.atomic_memory.for_scope(user)
-            for cursor, name in enumerate(("52", "51"), 1):
+            for cursor, name in enumerate(("52", "51" if backfill else "53"), 1):
                 await runtime.source_sharing.share(origin, "content", name, [{"scope_id": user}])
                 assert (await memory.flush()).current_cursor == cursor
             (record,) = (await memory.list()).items
-            assert record.artifact.content.text == _NEW
+            assert record.artifact.content.text == (_FRIDAY if backfill else _MONDAY)
             (previous,) = comparisons
             (order,) = previous["source_chronology"]
             assert order["origin_scope_id"] == origin
             assert order["origin_source_id"] == "52"
-            assert order["origin_journal_position"] == 2
+            assert order["origin_journal_position"] == (2 if backfill else 1)
             assert order["origin_saved_at"]
+            assert previous.get("older_recording_ids", []) == (["source:2"] if backfill else [])
             assert "Other group discussion." not in json.dumps(previous)
             assert "unrelated metadata" not in json.dumps(previous)
 
@@ -144,7 +157,7 @@ def test_purged_chronology_invalidates_decision_but_keeps_published_memory(retry
             origin, user = await _scopes(runtime)
             assert runtime.atomic_memory is not None and runtime.source_sharing is not None
             memory = runtime.atomic_memory.for_scope(user)
-            for cursor, (name, text) in enumerate((("52", _NEW), ("53", _OLD)), 1):
+            for cursor, (name, text) in enumerate((("52", _FRIDAY), ("53", _MONDAY)), 1):
                 await runtime.sources.for_scope(origin).capture(
                     CaptureSource(source_id=name, content=text, metadata={})
                 )
@@ -152,6 +165,6 @@ def test_purged_chronology_invalidates_decision_but_keeps_published_memory(retry
                 assert (await memory.flush()).current_cursor == cursor
             assert prior_times == [True, False]
             (record,) = (await memory.list()).items
-            assert record.artifact.content.text == _NEW
+            assert record.artifact.content.text == _FRIDAY
 
     asyncio.run(run())
