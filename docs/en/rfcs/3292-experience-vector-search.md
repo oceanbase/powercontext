@@ -198,9 +198,11 @@ The service accepts requests without waiting for the model to process the backlo
 
 **Filling a gap.** The worker scans by Scope and Experience ID. It skips a pair when both vectors match the current
 revision, inputs and model configuration. If either is missing, the worker computes both. A conflicting revision,
-input or profile, or corrupt data, raises an error. Backfill uses
-separate request and commit limits and holds no database transaction while
-waiting for the model.
+input or profile, or corrupt data, raises an error.
+
+Backfill and normal writes share `inference.embedding_batch_size` and any configured token limits per input and per batch.
+Operators can configure concurrent requests, requests per second and vectors per transaction separately for backfill.
+The worker holds no database transaction while waiting for the model.
 
 **Protecting concurrent writes.** Suppose computation starts for revision 3 and a user publishes revision 4 before
 the model responds. The worker locks the current record in the write transaction, rechecks its revision, governance
