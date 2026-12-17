@@ -358,9 +358,9 @@ jobs:
           cache-bin: false
           cache-on-failure: true
 
-      - name: Run the ZCode service chain with native Hook deadlines
+      - name: Run deadline-sensitive end-to-end tests serially
         if: matrix.suite == 'e2e' && matrix.shard-index == 0
-        # Preserve the real Hook deadlines without competing with xdist workers.
+        # Preserve native Hook and Server startup deadlines without competing with xdist workers.
         run: |
           PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
             make e2e-test-serial PYTEST_ARGS="-p pytest_ci_diagnostics -o faulthandler_timeout=600 --junitxml=$RUNNER_TEMP/pytest-diagnostics/serial.xml"
@@ -629,6 +629,25 @@ jobs:
       - name: Test code indexing with embedded seekdb
         if: matrix.migration-shard == 0
         run: make code-seekdb-test
+
+      - name: Test Scope selection with embedded seekdb without skips
+        if: matrix.migration-shard == 0
+        env:
+          POWERCONTEXT_TEST_MIGRATION_SEEKDB: "1"
+        run: |
+          uv run --locked --extra seekdb --extra code python -m pytest \
+            tests/builtin/test_scope_application.py -k seekdb -q -rs \
+            --junitxml="$RUNNER_TEMP/scope-seekdb.xml"
+          uv run --locked --extra seekdb --extra code python - <<'PYCODE'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "scope-seekdb.xml"
+          cases = list(ElementTree.parse(report).getroot().iter("testcase"))
+          if not cases or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("Real seekDB Scope tests must execute without skips.")
+          PYCODE
 
       - name: Test database bootstrap with embedded seekdb without skips
         if: matrix.migration-shard == 0
@@ -1049,7 +1068,7 @@ jobs:
           cache-dependency-path: .artifacts/dify-daemon/go.sum
 
       - name: Set up Node for host compatibility probes
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .mise.toml
           package-manager-cache: false
@@ -1942,16 +1961,17 @@ jobs:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
     runs-on: powercontext-ci-standard
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 1
           persist-credentials: false
       - uses: ./.github/actions/setup-python-env
         id: python-env
         with:
           python-version: '3.12'
-          sync-args: '--extra knowledge-base --group knowledge-base-tests'
+          sync-args: '--extra knowledge-base --extra knowledge-base-formats --group knowledge-base-tests'
           save-cache: 'false'
       - name: Save plugin Python downloads
         if: steps.python-env.outputs.cache-hit != 'true'
@@ -1959,7 +1979,7 @@ jobs:
         with:
           path: ${{ steps.python-env.outputs.cache-path }}
           key: ${{ steps.python-env.outputs.cache-key }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
@@ -1979,13 +1999,14 @@ jobs:
         run: |
           npm run build --prefix plugins/knowledge-base/frontend
           git diff --exit-code -- plugins/knowledge-base/ui
+          rm -rf plugins/knowledge-base/frontend/node_modules
       - name: Check plugin types with its optional dependencies
         run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
       - name: Set up browser for plugin navigation regressions
         uses: ./.github/actions/setup-playwright
       - name: Exercise Server, Worker, revision lifecycle and real OCR
         run: |
-          uv run --no-sync pytest --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \
+          uv run --no-sync pytest -n auto --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \
             tests/knowledge_base tests/e2e/test_knowledge_base*.py tests/e2e/test_plugin_pages.py
       - name: Upload browser failure diagnostics
         if: failure()

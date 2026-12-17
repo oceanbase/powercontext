@@ -51,6 +51,8 @@ processors:
     error_mode: ignore
     log_statements:
     - context: log
+      conditions:
+      - 'resource.attributes["service.name"] != "powercontext-gateway" or scope.name != "pc-gateway-evidence"'
       statements:
       - keep_keys(body, ["event", "operation", "unit", "outcome", "duration_ms", "error_code",
         "error_category", "trace_id", "span_id", "request_id", "service_name", "service_version", "service_role",

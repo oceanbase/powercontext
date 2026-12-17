@@ -299,5 +299,5 @@ def test_background_supervisor_fault_blocks_runtime_and_server_readiness(tmp_pat
         stopped.set()
 
     monkeypatch.setattr(cli, "open_builtin_runtime", background_runtime)
-    monkeypatch.setattr(cli, "serve_background_metrics", serve)
+    monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", serve)
     asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))

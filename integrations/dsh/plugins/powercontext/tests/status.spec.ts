@@ -85,6 +85,7 @@ async function fixture(handler: (path: string, init: RequestInit) => Response | 
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   peers.createUserMessage.mockReset().mockImplementation(value => value)
@@ -184,14 +185,33 @@ describe('registered /pc automatic status', () => {
   })
 
   it('distinguishes pre-start cancellation and an in-flight automatic deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    // Keep request and automatic deadlines on the same controlled clock.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(new DOMException('Deadline exceeded', 'TimeoutError')), ms)
+      return controller.signal
+    })
     const h = await fixture()
     await h.run({ signal: AbortSignal.abort() })
     expect(h.requests).toEqual([])
     expect((await h.status()).automatic.stages.capture).toMatchObject({ state: 'skipped', code: 'cancelled' })
-    const slow = await fixture((path, init) => path === PREPARE ? waitForAbort(init.signal!) : success(path),
-      { timeoutMs: 20, requestTimeoutMs: 100 })
-    await slow.run()
-    expect((await slow.status()).automatic.stages).toMatchObject({ prepare: { state: 'unavailable', code: 'request_timeout' },
+    let markPreparing!: () => void
+    const preparing = new Promise<void>(resolve => { markPreparing = resolve })
+    const slow = await fixture((path, init) => {
+      if (path !== PREPARE) return success(path)
+      markPreparing()
+      return waitForAbort(init.signal!)
+    }, { timeoutMs: 20, requestTimeoutMs: 100 })
+    const pending = slow.run()
+    // Scope resolution runs Git. Advance time only once Prepare is in flight.
+    await Promise.race([preparing, pending])
+    expect(slow.requests).toEqual([SCOPE, PREPARE])
+    await vi.advanceTimersByTimeAsync(20)
+    await pending
+    expect(slow.requests).toEqual([SCOPE, PREPARE])
+    expect((await slow.status()).automatic.stages).toMatchObject({ scope: { state: 'resolved' },
+      prepare: { state: 'unavailable', code: 'request_timeout' },
       capture: { state: 'skipped', code: 'deadline_exceeded' }, injection: { state: 'skipped', code: 'deadline_exceeded' } })
   })
 

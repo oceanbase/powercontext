@@ -199,7 +199,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node for npm trusted publishing
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -375,3 +375,20 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  publish-docker:
+    needs: [resolve-release, release-verify, gateway-release-verify]
+    if: >-
+      github.repository == 'oceanbase/powercontext' &&
+      needs.resolve-release.outputs.prerelease == 'false' &&
+      inputs.skip_upgrade_acceptance != true
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-docker.yml
+    secrets: inherit
+    with:
+      release_tag: ${{ needs.resolve-release.outputs.tag }}
+      source_revision: ${{ needs.resolve-release.outputs.source_sha }}
+      publish: true
+      latest: false

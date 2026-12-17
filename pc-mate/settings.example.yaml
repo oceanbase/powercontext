@@ -128,15 +128,21 @@ feishu:
   chats:
     - chatId: oc_xxxxxxxxxxxxxxxx
       name: community
+  # Allow mentions from any member of any group the bot has joined. Unlisted members can
+  # only request answers; this option requires observe or response mode, not auto mode.
+  allGroupMembers: false
+  # After a mention in a topic, handle later participant replies without another mention.
+  # Requires Feishu's im:message.group_msg permission; follow-ups are answer-only.
+  topicFollowups: false
   directMessages: true
   botId: ""
   appId: ""
   botName: ""                # bot display name; used only when the event source drops `mentions`,
                              # and only for an exact `@<botName>` mention
-  # Filter Feishu senders by open_id. Populate this list to limit response mode
-  # to those users. An empty list disables this filter and triage.allowCommunity
-  # governs eligible unlisted traffic. A listed sender who addresses the bot
-  # can make an explicit request.
+  # Listed open_id values may make explicit requests, including code changes. Unless
+  # allGroupMembers is enabled, this list also filters incoming Feishu senders.
+  # An empty list disables the sender filter and triage.allowCommunity governs
+  # eligible unlisted traffic.
   allowed: []
   # Who may resolve a case or approve a public write. With a non-empty allowed
   # list, include maintainers there so their commands can reach the bot.

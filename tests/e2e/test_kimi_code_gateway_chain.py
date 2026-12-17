@@ -443,8 +443,11 @@ def test_a_session_that_ran_with_prompt_recall_cannot_move_behind_the_gateway(ki
     rejected = kimi_gateway.run("Repeat the heron release color.", "-S", session, "-m", "fixture", check=False)
     assert FINAL_ANSWER not in rejected.stdout
     assert len(kimi_gateway.model.requests) == sent
-    assert [status for status, _ in kimi_gateway.recorder.statuses] == [503]
-    assert b"gate_paused" in kimi_gateway.recorder.statuses[0][1]
+    assert [status for status, _ in kimi_gateway.recorder.statuses] == [400]
+    body = json.loads(kimi_gateway.recorder.statuses[0][1])
+    assert body["decision"] == "gate_rejected", body
+    assert body["code"] == "invalid_request", body
+    assert body["reason_codes"] == ["context-binding-required"], body
     # A new session behind the gateway works.
     prompt = "Repeat the heron release color."
     kimi_gateway.run(prompt)
