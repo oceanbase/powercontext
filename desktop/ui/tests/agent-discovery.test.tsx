@@ -160,6 +160,17 @@ test("configuration, plugin enablement and a stopped service are independent", (
     view({ pluginEnabled: null, diagnosticCode: "mcp_only" }),
   );
   expect(screen.getByText(/MCP only · Usage unconfirmed/)).toBeTruthy();
+  rerender(
+    view({
+      integrationStatus: "needs_repair",
+      diagnosticCode: "insecure_endpoint",
+      configuredEndpoint: null,
+    }),
+  );
+  expect(
+    screen.getByText(/Use HTTPS or review the connection settings/),
+  ).toBeTruthy();
+  expect(screen.queryByText(/Cannot read configuration/)).toBeNull();
   rerender(view({ hostId: "minimax", pluginEnabled: null }));
   expect(screen.getByText(/Configured · Usage unconfirmed/)).toBeTruthy();
   expect(screen.queryByText(/Enabled ·/)).toBeNull();

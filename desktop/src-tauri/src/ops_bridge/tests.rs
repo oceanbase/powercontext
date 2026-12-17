@@ -1760,6 +1760,30 @@ fn discovery_rejects_untrusted_or_incomplete_frames() {
 }
 
 #[test]
+fn discovery_preserves_actionable_diagnostics_without_exposing_a_target() {
+    for code in [
+        "insecure_endpoint",
+        "multiple_plugin_versions",
+        "plugin_state_unknown",
+        "unsupported_record_version",
+        "unsupported_transport",
+    ] {
+        let mut frame = discovery_fixture("https://service.example");
+        let host = &mut frame["hosts"][0];
+        host["configured_endpoint"] = Value::Null;
+        host["instance_ref"] = Value::Null;
+        host["plugin_enabled"] = Value::Null;
+        host["integration_status"] = json!("needs_repair");
+        host["diagnostic_code"] = json!(code);
+        host["supported_actions"] = json!([]);
+        let reply = wire::agent_discovery(&frame, 0).unwrap();
+        let card = &reply.hosts[0];
+        assert_eq!(json!(card.diagnostic_code), code);
+        assert!(card.configured_endpoint.is_none() && card.supported_actions.is_empty());
+    }
+}
+
+#[test]
 fn discovery_correlates_complete_bases_without_selecting_credentials() {
     use crate::connections::profiles::{Authentication, CredentialState, ProfileView};
     let profile = |id: &str, endpoint: &str| ProfileView {
@@ -2005,6 +2029,17 @@ async fn packaged_discovery_verifies_in_place_without_provisioning_a_server_copy
     assert!(read().await.unwrap().hosts.is_empty());
     assert!(fixture.support.join("reads").is_file());
     assert!(!fixture.support.join("bundles").exists());
-    fs::write(source.join("entry.py"), b"tampered").unwrap();
+    // A repeated read must check contents, even when size and mtime match.
+    let entry = source.join("entry.py");
+    let modified = entry.metadata().unwrap().modified().unwrap();
+    let mut contents = fs::read(&entry).unwrap();
+    contents[0] ^= 1;
+    fs::write(&entry, contents).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&entry)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     assert_eq!(read().await.unwrap_err(), OpsBridgeError::IntegrityFailure);
 }

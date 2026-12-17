@@ -23,6 +23,11 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
 };
 mod security;
 
@@ -552,85 +557,10 @@ fn verify_bundle(root: &Path, pin: &str) -> Result<PathBuf, Error> {
     }
     let mut actual = BTreeSet::new();
     inventory(root, root, &mut actual)?;
-    let expected = m
-        .files_sha256
-        .keys()
-        .cloned()
-        .chain(["bundle.json".into()])
-        .collect::<BTreeSet<_>>();
-    if actual != expected {
+    if !actual.remove("bundle.json") || !actual.iter().eq(m.files_sha256.keys()) {
         return Err(Error::IntegrityFailure);
     }
-    let mut bytes = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    for (name, digest) in &m.files_sha256 {
-        relative(name)?;
-        if !is_digest(digest) {
-            return Err(Error::IntegrityFailure);
-        }
-        let path = root.join(name);
-        let meta = fs::symlink_metadata(&path).map_err(|_| Error::Unavailable)?;
-        let resolved = if meta.file_type().is_symlink() {
-            // The original builder inventories file aliases by their dereferenced content.
-            // Allow only runtime-local relative aliases to a separately inventoried regular file.
-            if !name.starts_with("runtime/")
-                || fs::read_link(&path)
-                    .map_err(|_| Error::IntegrityFailure)?
-                    .is_absolute()
-            {
-                return Err(Error::IntegrityFailure);
-            }
-            let resolved = path.canonicalize().map_err(|_| Error::IntegrityFailure)?;
-            let runtime = root.join("runtime");
-            if !resolved.starts_with(&runtime) || !resolved.is_file() {
-                return Err(Error::IntegrityFailure);
-            }
-            let dest = resolved
-                .strip_prefix(root)
-                .map_err(|_| Error::IntegrityFailure)?
-                .to_str()
-                .ok_or(Error::IntegrityFailure)?
-                .replace('\\', "/");
-            if m.files_sha256.get(&dest) != Some(digest) {
-                return Err(Error::IntegrityFailure);
-            }
-            no_links(&resolved)?;
-            resolved
-        } else {
-            no_links(&path)?;
-            path
-        };
-        let mut file = fs::File::open(&resolved).map_err(|_| Error::Unavailable)?;
-        let meta = file.metadata().map_err(|_| Error::Unavailable)?;
-        if !meta.is_file() || meta.len() > MAX_BUNDLE_BYTES {
-            return Err(Error::IntegrityFailure);
-        }
-        bytes = bytes
-            .checked_add(meta.len())
-            .filter(|b| *b <= MAX_BUNDLE_BYTES)
-            .ok_or(Error::IntegrityFailure)?;
-        let mut hasher = Sha256::new();
-        let mut size = 0u64;
-        loop {
-            let n = file
-                .read(&mut buffer)
-                .map_err(|_| Error::IntegrityFailure)?;
-            if n == 0 {
-                break;
-            }
-            size += n as u64;
-            if size > meta.len() {
-                return Err(Error::IntegrityFailure);
-            }
-            hasher.update(&buffer[..n]);
-        }
-        if size != meta.len() || format!("{:x}", hasher.finalize()) != *digest {
-            return Err(Error::IntegrityFailure);
-        }
-    }
-    if bytes != m.installed_bytes {
-        return Err(Error::IntegrityFailure);
-    }
+    verify_files(root, &m)?;
     let executable = root.join(relative(&m.python_relative)?);
     #[cfg(unix)]
     {
@@ -647,6 +577,138 @@ fn verify_bundle(root: &Path, pin: &str) -> Result<PathBuf, Error> {
     }
     Ok(executable)
 }
+
+// Share the work queue only within this launch. Re-read every byte even if a
+// previous invocation verified the same pin, sizes and modification times.
+fn verify_files(root: &Path, manifest: &Manifest) -> Result<(), Error> {
+    let remaining = AtomicU64::new(manifest.installed_bytes);
+    let files = Mutex::new(manifest.files_sha256.iter());
+    let verify = || -> Result<(), Error> {
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let next = files.lock().map_err(|_| Error::Storage)?.next();
+            let Some((name, digest)) = next else {
+                return Ok(());
+            };
+            verify_file(root, manifest, name, digest, &remaining, &mut buffer)?;
+        }
+    };
+
+    // Limit file I/O contention when two discovery requests run together.
+    // A small bundle does not need extra workers.
+    let workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4)
+        .min(manifest.files_sha256.len().div_ceil(1024));
+    thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for _ in 1..workers {
+            let Ok(worker) = thread::Builder::new().spawn_scoped(scope, verify) else {
+                break;
+            };
+            threads.push(worker);
+        }
+        let mut result = verify();
+        for worker in threads {
+            result = result.and(worker.join().unwrap_or(Err(Error::Storage)));
+        }
+        result
+    })?;
+    if remaining.into_inner() != 0 {
+        return Err(Error::IntegrityFailure);
+    }
+    Ok(())
+}
+
+fn verify_file(
+    root: &Path,
+    m: &Manifest,
+    name: &str,
+    digest: &str,
+    remaining: &AtomicU64,
+    buffer: &mut [u8],
+) -> Result<(), Error> {
+    relative(name)?;
+    if !is_digest(digest) {
+        return Err(Error::IntegrityFailure);
+    }
+    let path = root.join(name);
+    let meta = fs::symlink_metadata(&path).map_err(|_| Error::Unavailable)?;
+    let resolved = if meta.file_type().is_symlink() {
+        // The original builder inventories file aliases by their dereferenced content.
+        // Allow only runtime-local relative aliases to a separately inventoried regular file.
+        if !name.starts_with("runtime/")
+            || fs::read_link(&path)
+                .map_err(|_| Error::IntegrityFailure)?
+                .is_absolute()
+        {
+            return Err(Error::IntegrityFailure);
+        }
+        let resolved = path.canonicalize().map_err(|_| Error::IntegrityFailure)?;
+        let runtime = root.join("runtime");
+        if !resolved.starts_with(&runtime) || !resolved.is_file() {
+            return Err(Error::IntegrityFailure);
+        }
+        let dest = resolved
+            .strip_prefix(root)
+            .map_err(|_| Error::IntegrityFailure)?
+            .to_str()
+            .ok_or(Error::IntegrityFailure)?
+            .replace('\\', "/");
+        if m.files_sha256.get(&dest).map(String::as_str) != Some(digest) {
+            return Err(Error::IntegrityFailure);
+        }
+        resolved
+    } else {
+        path
+    };
+    #[cfg(target_os = "macos")]
+    let mut file = {
+        // Reject links in every path component at open time. Walking all
+        // ancestors again for each package file is expensive on macOS.
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+            .open(&resolved)
+            .map_err(|error| match error.raw_os_error() {
+                Some(libc::ELOOP) => Error::IntegrityFailure,
+                _ => Error::Unavailable,
+            })?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut file = {
+        no_links(&resolved)?;
+        fs::File::open(&resolved).map_err(|_| Error::Unavailable)?
+    };
+    let meta = file.metadata().map_err(|_| Error::Unavailable)?;
+    if !meta.is_file() || meta.len() > MAX_BUNDLE_BYTES {
+        return Err(Error::IntegrityFailure);
+    }
+    remaining
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+            total.checked_sub(meta.len())
+        })
+        .map_err(|_| Error::IntegrityFailure)?;
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        let n = file.read(buffer).map_err(|_| Error::IntegrityFailure)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        if size > meta.len() {
+            return Err(Error::IntegrityFailure);
+        }
+        hasher.update(&buffer[..n]);
+    }
+    if size != meta.len() || format!("{:x}", hasher.finalize()) != digest {
+        return Err(Error::IntegrityFailure);
+    }
+    Ok(())
+}
+
 fn inventory(root: &Path, path: &Path, files: &mut BTreeSet<String>) -> Result<(), Error> {
     if path.components().count() - root.components().count() > 32 {
         return Err(Error::IntegrityFailure);

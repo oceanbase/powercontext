@@ -124,6 +124,11 @@ agent_enum!(AgentDiagnostic {
     ExternalOwnership,
     TargetConflict,
     McpOnly,
+    InsecureEndpoint,
+    MultiplePluginVersions,
+    PluginStateUnknown,
+    UnsupportedRecordVersion,
+    UnsupportedTransport,
     UnsupportedOnPlatform
 });
 agent_enum!(AgentAction { Verify });
