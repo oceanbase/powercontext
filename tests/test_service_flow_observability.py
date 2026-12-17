@@ -281,9 +281,10 @@ def failure_block_recovery(tmp_path, caplog):
                     await _wait(lambda: supervisor.family_status["memory"]["blocked"] == 1)
                     assert block_checks == 1
                     blocked = await observation()
-                    # A newer request has the block checked again at once.
+                    # The block recheck interval ends; the newer request is dispatched and checked again.
                     policy_blocked = False
                     await _request(profile.database, "memory-source-window", "blocked", dirty=False)
+                    await _elapse(profile.database, "memory-source-window", "blocked", 3600)
                     await _wait(lambda: len(launcher.assignments) == 2)
                     running = await observation()
                     release_recovery.set()
