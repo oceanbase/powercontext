@@ -196,6 +196,8 @@ Suppose the group journal reaches 110. Lin's subscription has examined through 1
 | Departure revokes the original grant, or the grant expires | Stop even while draining | References relying on this grant become immediately unreadable. No further processing or approval of old candidates |
 | The group purges only M1 | Distribute other messages as usual | M1 references become unreadable for everyone |
 
+Revocation immediately affects reference reads and processing. Subscription GET reports the worker's last check. If the watermark has caught up with the origin, the worker detects revocation when new records are waiting for distribution. It then records `blocked_reason=authority_revoked` and sets `blocked_position` to the position after the watermark. If the origin stays idle, the termination reason may remain empty indefinitely. An empty reason does not establish that the grant is valid.
+
 After a new grant, explicitly resubscribe from the head at that time. Reauthorization or a share retry cannot revive old references. Committed Artifacts have independent lifecycles. Removal of derived personal data requires separate action.
 
 ## HTTP operations
@@ -242,7 +244,9 @@ Evidence capture, [batch verification](https://github.com/oceanbase/powercontext
 
 ## Retention, migration, and recovery
 
-As long as another Scope holds a reference, retain the originating Scope and original record or tombstone. Physical deletion returns `source_in_use`. Administrative cleanup of a consumer first removes its subscriptions, local references, evidence, and processing progress without deleting originating bodies. Physical deletion remains blocked if the Scope also owns referenced originals or still has associated subscriptions. The first release adds no Scope deletion or individual reference removal operation.
+The first release clears bodies only through purge, retaining the original identity and tombstone. It provides no operation to physically delete an original, delete a Scope, or remove an individual reference.
+
+Any future physical deletion operation must reject deletion with `source_in_use` while an original or tombstone is still referenced, or while the Scope being deleted owns referenced originals or has associated subscriptions. Cleanup of a consuming Scope must first handle its subscriptions, references, evidence, and processing progress while retaining originals in other Scopes.
 
 Existing `pc_sources` rows have null origin columns and `origin_key`. Existing bodies, SourceRefs, journal positions, and historical evidence remain unchanged. At implementation, follow the [migration guide](../docs/operate/database-migrations.md) and fold changes into unpublished cumulative revision `000`. Update SQL, snapshots, native recovery layouts, and registrations together. Upgrade all read, write, evidence, and recovery paths before enabling sharing. Once references or tombstones exist, neither mix old readers nor downgrade directly.
 
@@ -259,7 +263,7 @@ Existing `pc_sources` rows have null origin columns and `origin_key`. Existing b
 | Context and time | Missing context never expands access. Backfilled history never overrides newer facts. Exclude structured Work records |
 | Purge and review | Cover revocation between model turns, purge during generation, approval attempts after purge of an uncited input and restart, pending candidates with and without cursor advancement, and original identity replay |
 | Batch verification | Two revisions cite the same material in different orders. After purging one item, verification and rebuild preserve each revision’s citation order and remaining evidence |
-| Recovery and compatibility | Existing data remains readable. Origins in use cannot be deleted. Restore evidence, authorization dependencies, and both kinds of progress. Reject missing dependencies early |
+| Recovery and compatibility | Existing data remains readable. Purge retains tombstones and reference identities. Restore evidence, authorization dependencies, and both kinds of progress. Reject missing dependencies early |
 | Real execution | Validate long identities, indexes, and concurrent lock order on supported databases. Use real workers and models for independent generation, restart recovery, and per-consumer usage |
 
 # Drawbacks
