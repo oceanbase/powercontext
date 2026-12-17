@@ -28,8 +28,10 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import insert
 
+from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.tables import MODEL_USAGE_DAILY_TABLE
+from powercontext.server.authentication import AuthenticationRequest, AuthenticationResult
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
 from powercontext.server.dashboard.navigation import collection_return
@@ -60,6 +62,16 @@ def dashboard(tmp_path: Path):
     with TestClient(app) as client:
         client.headers["Authorization"] = f"Bearer {token}"
         yield client
+
+
+def authenticate_as(patch: pytest.MonkeyPatch, app, principal: PrincipalRef) -> None:
+    authenticate = app.state.authentication_provider.authenticate
+
+    async def identify(request: AuthenticationRequest) -> AuthenticationResult:
+        await authenticate(request)
+        return AuthenticationResult(principal)
+
+    patch.setattr(app.state.authentication_provider, "authenticate", identify)
 
 
 def test_dashboard_assets_revalidate_after_an_update(dashboard: TestClient) -> None:

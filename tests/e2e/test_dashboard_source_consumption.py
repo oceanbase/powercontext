@@ -49,7 +49,7 @@ from powercontext.server.dashboard.preferences import CATALOGS
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import AccessControlConfig, DashboardConfig, McpConfig, ServerSettings
 from powercontext.sources import SourceRef
-from tests.test_dashboard import create_scope
+from tests.test_dashboard import authenticate_as, create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_scope_selection import _grant, _revoke
 
@@ -320,14 +320,13 @@ def test_exact_artifact_share_does_not_grant_scope_progress_and_revocation_appli
         },
         "artifact.viewer",
     )
-    authentication = cast(FastAPI, dashboard.app).state.authentication_provider
     params = {"scope": scope, "artifact": created["artifact_id"], "revision": 1}
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", PrincipalRef(**reader))
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
         assert "data-source-consumption" in dashboard.get("/dashboard/notes", params=params).text
     _revoke(dashboard, scope_grant)
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", PrincipalRef(**reader))
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
         shared = dashboard.get("/dashboard/notes", params=params)
         assert shared.status_code == 200
         assert "Shared exact content" in shared.text

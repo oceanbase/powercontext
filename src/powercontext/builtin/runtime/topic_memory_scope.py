@@ -72,15 +72,11 @@ async def topic_memory_processing_block(
     Worker. A finished target must still be allowed to retire its intent.
     """
     if dream_enabled:
-        from powercontext.builtin.dream.bindings import operations_for_binding
         from powercontext.builtin.persistence.dream import DreamRepository
 
         # Exact Dream requests have their own evidence and budget; an exhausted
         # automatic Source window must not prevent their Worker from starting.
-        pending = await DreamRepository().next_pending(
-            connection, scope_id, operations_for_binding(binding_name), binding=binding_name
-        )
-        if pending is not None:
+        if await DreamRepository().has_pending(connection, scope_id, binding_name):
             return None
     block = await observe_topic_memory_block(connection, scope_id, binding_name, worker_stopped=True)
     if block is None:

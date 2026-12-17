@@ -54,6 +54,7 @@ from powercontext.server.dashboard.prompts_editor import (
     submit,
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
+from powercontext.server.dashboard.scopes import browse_scopes
 from powercontext.server.dashboard.session import login_response, same_origin
 
 ROOT = Path(__file__).parent
@@ -469,35 +470,10 @@ async def scope_options(
 ) -> JSONResponse:
     """Page the public Scope discovery surface using the browser's dashboard credentials."""
 
-    params = {"limit": "25"}
-    if query:
-        params.update(query=query, query_field="title")
-    if cursor is not None:
-        params["cursor"] = cursor
     api = DashboardAPI(request)
     try:
-        result = await api.read("/v1/scopes?" + urlencode(params))
-        items = result["items"]
-        navigation = {}
-        if api.builtin is not None:
-            identities = tuple(item["scope_id"] for item in items) + (() if current is None else (current,))
-            navigation = await api.builtin.scopes.navigation(identities)
-        for item in items:
-            item["display_title"] = navigation.get(item["scope_id"], {}).get("display_title", item["title"])
-        selected = navigation.get(current)
-        parent = None if selected is None else navigation.get(selected["parent_scope_id"])
-        return JSONResponse(
-            {
-                "items": [
-                    {key: item[key] for key in ("scope_id", "title", "display_title", "parent_scope_id")}
-                    for item in items
-                ],
-                "next_cursor": result["next_cursor"],
-                "current": selected,
-                "parent": parent,
-            },
-            headers={"Cache-Control": "no-store"},
-        )
+        result = await browse_scopes(api, query=query, cursor=cursor, current=current)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except ReadError as error:
         return JSONResponse(
             {"error": {"code": error.code}}, status_code=error.status, headers={"Cache-Control": "no-store"}

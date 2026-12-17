@@ -29,6 +29,7 @@ from sqlalchemy import (
     Column,
     Integer,
     MetaData,
+    Select,
     String,
     Table,
     Text,
@@ -391,6 +392,23 @@ class RelationalAccessRepository:
         async with self._database.connection(self._bound_connection) as connection:
             row = await _binding_by_id(connection, binding_id)
         return None if row is None else _decode_binding(row)
+
+    async def active_scope_bindings(
+        self, subject: PrincipalRef, scopes: Select[tuple[str]]
+    ) -> tuple[AccessBinding, ...]:
+        binding = ACCESS_BINDINGS_TABLE.c
+        statement = (
+            select(ACCESS_BINDINGS_TABLE)
+            .where(
+                binding.scope_id.in_(scopes),
+                binding.subject_id == subject.id,
+                binding.subject_type == subject.type,
+                binding.state == AccessBindingState.ACTIVE.value,
+            )
+            .order_by(binding.binding_id)
+        )
+        async with self._database.connection(self._bound_connection) as connection:
+            return tuple(_decode_binding(row) for row in (await connection.execute(statement)).mappings())
 
     async def list_bindings(self, request: BindingSearchRequest, /) -> tuple[AccessBinding, ...]:
         statement = select(ACCESS_BINDINGS_TABLE).where(*_boundary_predicates(request.management_resource))
@@ -1394,6 +1412,23 @@ def _creation_hash(binding: AccessBinding) -> str:
             binding.reason or "",
             "" if binding.expires_at is None else _timestamp(binding.expires_at),
         ))
+    )
+
+
+def select_direct_scope_grants(
+    subject: PrincipalRef,
+    roles: Sequence[AccessRole],
+    *,
+    at: datetime,
+) -> Select[tuple[str]]:
+    binding = ACCESS_BINDINGS_TABLE.c
+    return select(binding.scope_id).where(
+        binding.resource_type == AccessResourceType.SCOPE.value,
+        binding.subject_type == subject.type,
+        binding.subject_id == subject.id,
+        binding.role.in_(tuple(role.value for role in roles)),
+        binding.state == AccessBindingState.ACTIVE.value,
+        or_(binding.expires_at.is_(None), binding.expires_at > _timestamp(at)),
     )
 
 

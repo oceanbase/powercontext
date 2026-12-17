@@ -79,6 +79,7 @@ powercontext archive restore ./backups/payments.pcb --yes
 | 归档保留 | 不随归档迁移（非可移植状态） |
 | --- | --- |
 | Scope identity、层级、context/external reference 与创建 identity | Scope access binding 与宿主本地默认选择 |
+| 用于校验目标的受管 Scope 归属 | 组织成员资格、团队归属、项目参与关系和邀请 |
 | Source journal head、Source record 与引用的远程 Source Definition manifest | 搜索投影（projection）与索引 |
 | 已接受的 Memory evidence：逐 Source 的 declaration binding、引用 Definition manifest 及精确 revision 的 evidence snapshot | 目标环境当前 registry 声明（不覆盖已保存快照） |
 | Artifact Revision 及其时间戳、actor、回滚元数据；稳定句柄、lineage、跨 Scope 发布来源与 head | Source cursor 与 scheduler 状态 |
@@ -94,6 +95,11 @@ powercontext archive restore ./backups/payments.pcb --yes
 - **Atomic Memory 历史**：归档保留迁移后的 Atomic Memory identity、不可变 revision 与 lineage；已退出公共读路径的旧 entry 表及离线 collection archive 不属于可移植状态，如需保留请使用部署原生备份。
 
 ## 幂等性、冲突处理与中断恢复
+
+受组织管理的 Scope 使用 `scope_organization_owner` 记录保存 `scope_id`、`org_id`、`owner_kind` 和
+`owner_id`。个人 Scope 使用原始 `member_id` 作为归属对象 ID。dry-run 和实际恢复都要求目标数据库已保存同一
+组织下的相同 Scope 归属。归属缺失或不一致会在恢复写入前被拒绝。成员资格和 Access 权限以目标库为准。
+恢复整个组织目录时，使用原生数据库备份。
 
 - **幂等与严格冲突保护**：重复恢复同一归档时，完全一致的记录计入 `already_present`；若同一不可变 identity 对应不同 payload，恢复立即回滚事务并以退出码 `3` 退出，绝不静默覆盖。解决冲突或换用干净目标后重试即可。
 - **维护模式限制**：`restore` 以维护模式打开 Runtime，不预先创建默认 Scope（使含规范默认 Scope 的归档可在干净库中还原原始 identity 与创建幂等键，后续启动自动复用），且不启动后台 Artifact 处理 supervisor。

@@ -24,6 +24,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 from uuid import uuid4
@@ -120,6 +121,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.builtin.runtime.processing_execution import require_unmanaged_scope
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -1822,7 +1824,7 @@ async def _run_topic_memory_worker(
             return await processor.process(assignment)
 
     async with _open_topic_memory_contexts(spec.config) as (contexts, embedding):
-        if await _process_topic_dream_if_pending(spec, assignment, operations, contexts):
+        if await _process_topic_dream_if_pending(spec, assignment, contexts):
             return ArtifactProcessingWorkerCompletion()
         budget = _topic_memory_worker_budget(spec.config.inference)
         async with _topic_memory_processor(spec, assignment.scope_id, contexts, embedding, budget) as processor:
@@ -1832,7 +1834,6 @@ async def _run_topic_memory_worker(
 async def _process_topic_dream_if_pending(
     spec: TopicMemoryWorkerSpec,
     assignment: ArtifactProcessingWorkAssignment,
-    operations: tuple[str, ...],
     contexts: RelationalContexts,
 ) -> bool:
     """Dispatch explicit Dream work without consuming the Topic Source cursor."""
@@ -1840,14 +1841,13 @@ async def _process_topic_dream_if_pending(
     from powercontext.builtin.persistence.dream import DreamRepository
 
     async with contexts.database.transaction() as connection:
-        record = await DreamRepository().next_pending(
+        pending = await DreamRepository().has_pending(
             connection,
             assignment.scope_id,
-            operations,
+            assignment.binding_name,
             through_generation=assignment.claimed_request_generation,
-            binding=assignment.binding_name,
         )
-    if record is None:
+    if not pending:
         return False
 
     from powercontext.builtin.runtime.composition import _dream_generator
@@ -1856,7 +1856,9 @@ async def _process_topic_dream_if_pending(
     observation = worker_observability.get()
     instrumentation = None if observation is None else observation.instrumentation
     async with AsyncExitStack() as resources:
-        generator = await _dream_generator(spec.config.inference, record.run.budget, resources, instrumentation)
+        generator_factory = partial(
+            _dream_generator, spec.config.inference, resources=resources, instrumentation=instrumentation
+        )
         security = None
         if spec.worker_security is not None:
             from powercontext.builtin.authz.worker import open_worker_security
@@ -1873,11 +1875,15 @@ async def _process_topic_dream_if_pending(
                     contexts,
                     assignment,
                     config=spec.config,
-                    generator=generator,
+                    generator_factory=generator_factory,
                     security=security,
                 )
             finally:
                 await contexts.flush_model_usage()
+
+
+async def _authorize_unmanaged_topic(connection: AsyncConnection, scope_id: str, _operations: Sequence[Any]) -> None:
+    await require_unmanaged_scope(connection, scope_id)
 
 
 def _topic_memory_worker_budget(inference: InferenceConfig) -> TopicMemoryStageBudget:
@@ -1996,6 +2002,20 @@ async def _topic_memory_processor(
             stream_idle_timeout_seconds=inference.generation_stream_idle_timeout_seconds,
             protection=inference.protection,
         )
+        security = None
+        if spec.worker_security is not None:
+            # Runtime-only SDK workers do not require the optional Server adapter.
+            from powercontext.builtin.authz.worker import open_worker_security
+
+            security = await resources.enter_async_context(
+                open_worker_security(spec.worker_security, contexts.database)
+            )
+        if security is None:
+            async with contexts.database.transaction() as connection:
+                await require_unmanaged_scope(connection, scope_id)
+        else:
+            await security.authorize_scope(scope_id)
+
         prompt_keys = tuple(f"topic_memory.{stage_name}" for stage_name in _TOPIC_STAGES)
         await resources.enter_async_context(contexts.prompts.snapshot(scope_id, prompt_keys))
         for key in prompt_keys:
@@ -2114,17 +2134,7 @@ async def _topic_memory_processor(
 
         from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor
 
-        security = None
-        if spec.worker_security is not None:
-            # Runtime-only SDK workers do not require the optional Server adapter.
-            from powercontext.builtin.authz.worker import open_worker_security
-
-            security = await resources.enter_async_context(
-                open_worker_security(spec.worker_security, contexts.database)
-            )
-        if security is not None:
-            await security.authorize_scope(scope_id)
-        commit_authorizer = None if security is None else security.topic_commit
+        commit_authorizer = _authorize_unmanaged_topic if security is None else security.topic_commit
         publisher = TopicMemoryAtomicPublisher(
             contexts.database,
             contexts.repositories.sources,
