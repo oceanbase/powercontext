@@ -2,6 +2,7 @@
 title: Antigravity
 description: Install the PowerContext Antigravity plugin and configure recall, prompt capture, scope-bound MCP tools, and authentication.
 status: community
+icon: antigravity
 ---
 
 # Antigravity
