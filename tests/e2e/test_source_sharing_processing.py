@@ -388,7 +388,6 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
     from dataclasses import replace
 
     from powercontext.builtin.persistence.cursors import SourceCursorRepository
-    from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
     from powercontext.builtin.runtime.composition import open_builtin_contexts
     from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryAtomicPublisher, TopicMemoryProcessor
     from tests.builtin.plugins.test_plugin_writer import REPORTS
@@ -401,6 +400,7 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
         _stages,
     )
     from tests.plugin_support import current, invoke, write_plugin
+    from tests.processing_claims import hold_claim
 
     async def run():
         config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'sources.db'}"))
@@ -418,9 +418,9 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
             database = contexts.database
             await invoke(database, directory, user)
             assert (await current(database, "reports", user, "summary")).content.content == {"count": 1}
-            leases = ArtifactProcessingLeaseRepository()
+            assignment = replace(_assignment(through=2), scope_id=user)
             async with database.transaction() as connection:
-                term = await leases.start_single_process_term(connection, "test-owner")
+                await hold_claim(connection, user, assignment.binding_name, assignment.worker_id)
             sources = contexts.repositories.sources
             topics = contexts.repositories.topic_memories
             stages = _stages(
@@ -434,9 +434,8 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(database, sources, topics),
             )
-            assignment = replace(_assignment(term.fence("single-process"), through=2), scope_id=user)
             assert (await processor.process(assignment)).outcome.value == "succeeded"
             assert (len(stages.probe.inputs) > 1) == fragmented
             parts = []

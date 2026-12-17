@@ -208,15 +208,25 @@ def _scopes(connection: Connection) -> None:
     finish(ensure_scope_search_schema(pinned(connection)))
 
 
-_PROCESSING_MARKERS = ("is_requested", "is_dirty")
+# Columns of the latest revision that the converter's current code expects on the intents table:
+# name -> (SQLite definition, native definition). Native DDL is verified against the definition the
+# server reports back, so the native form is spelled exactly as it is reported.
+_LATEST_INTENT_COLUMNS = {
+    "is_requested": ("BOOLEAN NOT NULL DEFAULT 0", "TINYINT(1) NOT NULL DEFAULT '0'"),
+    "is_dirty": ("BOOLEAN NOT NULL DEFAULT 0", "TINYINT(1) NOT NULL DEFAULT '0'"),
+    "claim_token": ("VARCHAR(36)", "VARCHAR(36) NULL"),
+    "claim_expires_at": ("DATETIME", "DATETIME(6) NULL"),
+    "last_report": ("BLOB", "MEDIUMBLOB NULL"),
+    "report_generation": ("BIGINT NOT NULL DEFAULT 0", "BIGINT NOT NULL DEFAULT '0'"),
+}
 
 
 def _refuse_foreign_markers(connection: Connection, owned: Collection[str] = ()) -> None:
-    """Refuse a source whose intents table has a marker column that this conversion did not add.
+    """Refuse a source whose intents table has a column that the conversion adds but did not add itself.
 
-    The conversion adds the intent markers that only the latest revision introduces and drops them
-    again. A column of that name which it did not add holds someone else's data, so the upgrade
-    stops here, before the conversion changes anything.
+    The conversion adds the intent columns that only the latest revision introduces (the markers and
+    the claim columns) and drops them again. A column of that name which it did not add holds someone
+    else's data, so the upgrade stops here, before the conversion changes anything.
     """
 
     inspector = inspect(connection)
@@ -224,11 +234,11 @@ def _refuse_foreign_markers(connection: Connection, owned: Collection[str] = ())
         return
     # SQLite and the native backends both match column names without regard to case.
     present = {c["name"].lower() for c in inspector.get_columns("pc_artifact_processing_intents")}
-    for marker in _PROCESSING_MARKERS:
-        if marker in present and marker not in owned:
+    for name in _LATEST_INTENT_COLUMNS:
+        if name in present and name not in owned:
             raise MigrationError(
                 "data_conversion_required",
-                f"pc_artifact_processing_intents.{marker} already exists and the upgrade adds a column of that name.",
+                f"pc_artifact_processing_intents.{name} already exists and the upgrade adds a column of that name.",
             )
 
 
@@ -251,7 +261,7 @@ def _processing(  # noqa: C901 -- Recover the temporary column before completing
     complete = bool(
         connection.exec_driver_sql("SELECT 1 FROM pc_artifact_processing_schema WHERE phase='complete' LIMIT 1").first()
     )
-    # The marker columns this conversion added. Only these are dropped again.
+    # The intent columns this conversion added. Only these are dropped again.
     owned = set(temporary_markers)
     if complete and not temporary_counter and not owned:
         return
@@ -281,20 +291,18 @@ def _processing(  # noqa: C901 -- Recover the temporary column before completing
             connection.exec_driver_sql(
                 "ALTER TABLE pc_artifact_processing_intents ADD COLUMN consecutive_dream_attempts INTEGER NOT NULL DEFAULT 0"
             )
-        # The converter also writes the intent markers that only the latest revision introduces.
+        # The converter also expects the intent columns that only the latest revision introduces.
+        # That revision recomputes the markers from the counters and starts the others empty.
         # Ownership is journaled before ADD and cleared only after DROP, as for the counter.
         present = {c["name"] for c in inspect(connection).get_columns("pc_artifact_processing_intents")}
-        owned.update(_PROCESSING_MARKERS)
+        owned.update(_LATEST_INTENT_COLUMNS)
         if record_markers is not None:
-            record_markers(_PROCESSING_MARKERS)
-        # Native DDL is verified against the definition the server reports back.
-        definition = (
-            "TINYINT(1) NOT NULL DEFAULT '0'" if connection.dialect.name == "mysql" else "BOOLEAN NOT NULL DEFAULT 0"
-        )
-        for marker in _PROCESSING_MARKERS:
-            if marker not in present:
+            record_markers(tuple(_LATEST_INTENT_COLUMNS))
+        native = connection.dialect.name == "mysql"
+        for name, definitions in _LATEST_INTENT_COLUMNS.items():
+            if name not in present:
                 connection.exec_driver_sql(
-                    f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {marker} {definition}"
+                    f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {name} {definitions[native]}"
                 )
         while True:
             progress = finish(
@@ -309,9 +317,9 @@ def _processing(  # noqa: C901 -- Recover the temporary column before completing
             if progress.complete:
                 break
     present = {c["name"] for c in inspect(connection).get_columns("pc_artifact_processing_intents")}
-    for marker in _PROCESSING_MARKERS:
-        if marker in owned and marker in present:
-            connection.exec_driver_sql(f"ALTER TABLE pc_artifact_processing_intents DROP COLUMN {marker}")
+    for name in _LATEST_INTENT_COLUMNS:
+        if name in owned and name in present:
+            connection.exec_driver_sql(f"ALTER TABLE pc_artifact_processing_intents DROP COLUMN {name}")
     if owned and record_markers is not None:
         record_markers(())
     if temporary_counter:

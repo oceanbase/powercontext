@@ -63,7 +63,7 @@ from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import (
     BuiltinRuntime,
 )
-from powercontext.builtin.runtime.composition import open_builtin_runtime
+from powercontext.builtin.runtime.composition import artifact_processing_queue_options, open_builtin_runtime
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.context_bindings import BindingCodec
 from powercontext.builtin.runtime.context_check import (
@@ -390,6 +390,7 @@ def create_server_app(  # noqa: C901
                     rescan_seconds=resolved.plugins_rescan_seconds,
                     tag_max_per_artifact=resolved.runtime.tag_max_per_artifact,
                     tag_max_query_labels=resolved.runtime.tag_max_query_labels,
+                    supervisor_options=partial(artifact_processing_queue_options, config.runtime),
                     # Host processes authorize callers in every role that serves requests.
                     host_security_builder=lambda: build_host_security(
                         resolved,

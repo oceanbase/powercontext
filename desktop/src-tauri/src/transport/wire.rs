@@ -1732,7 +1732,7 @@ pub struct GetStatsRequest {
     #[ts(optional)]
     #[serde(rename = "period", skip_serializing_if = "Option::is_none")]
     pub period: Option<StatsPeriod>,
-    /// Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
+    /// Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history.
     #[ts(optional)]
     #[serde(rename = "include_processing", skip_serializing_if = "Option::is_none")]
     pub include_processing: Option<bool>,
@@ -2369,7 +2369,7 @@ impl std::fmt::Display for PreparedContextSchema {
     }
 }
 
-/// ProcessingObservation : Durable invocation counters plus an optional local scheduler sample. Acknowledgement is not artifact creation. Missing local coverage does not imply stopped work.
+/// ProcessingObservation : Durable invocation counters plus the scheduling state read from the Scope's processing intent, which only a process that runs background processing reports. Acknowledgement is not artifact creation. A missing scheduling state does not imply stopped work.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessingObservation {
@@ -2409,7 +2409,7 @@ pub struct ProcessingObservation {
     #[ts(optional)]
     #[serde(rename = "clean_generation", skip_serializing_if = "Option::is_none")]
     pub clean_generation: Option<i64>,
-    /// Local lower bound, not the durable age of all pending work.
+    /// When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2474,7 +2474,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub block_code: Option<Option<String>>,
-    /// Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message.
+    /// Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2494,7 +2494,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_error_stage: Option<Option<String>>,
-    /// UTC time the local supervisor observed this failure, not the child event time or a durable history.
+    /// UTC database time at which the failure was reported, not the child event time or a durable history.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2504,7 +2504,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_error_at: Option<Option<String>>,
-    /// Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label.
+    /// Existing execution identity of the invocation that reported the failure. Not a metric label.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2514,7 +2514,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_error_worker_id: Option<Option<String>>,
-    /// Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation.
+    /// Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2527,7 +2527,7 @@ pub struct ProcessingObservation {
 }
 
 impl ProcessingObservation {
-    /// Durable invocation counters plus an optional local scheduler sample. Acknowledgement is not artifact creation. Missing local coverage does not imply stopped work.
+    /// Durable invocation counters plus the scheduling state read from the Scope's processing intent, which only a process that runs background processing reports. Acknowledgement is not artifact creation. A missing scheduling state does not imply stopped work.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         binding: String,
