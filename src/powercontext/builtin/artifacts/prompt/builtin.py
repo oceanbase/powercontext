@@ -73,8 +73,6 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_RECONCILE_INSTRUCTIONS,
     TOPIC_MEMORY_REDUCTION_INSTRUCTIONS,
     TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS,
-    CompactTopicMemoryEvolveOutput,
-    CompactTopicMemoryGlobalOutput,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
     TopicMemoryGlobalInput,
@@ -298,15 +296,15 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
         "planner": (
             "Partition every supplied probe exactly once into work items. "
             "Choose only a candidate_id listed by every probe in its item. Overlapping matches may update "
-            "different candidates. A probe matching a selected update needs an update target unless explicitly "
-            "marked create_separately for a new subject with disjoint evidence. "
-            "Optional also_update_id must be another shared candidate requiring the same correction."
+            "different candidates. For a separate create matching a selected update, omit candidate_id "
+            "and set create_separately=true."
         ),
         "evolve": f"Omit proposal_id and candidate_id. The work item fixes the historical target. {citations}",
         "temporary": f"Never target history. Omit candidate_id and proposal_id. {citations}",
         "reduce": (
             "Consolidate every supplied input. Return only the matching output kind. "
-            "Omit covered_indices and all IDs. The server binds the exact union of the supplied evidence_ids."
+            "Include each zero-based input position once in covered_indices. Omit IDs. "
+            "The server binds the union of the supplied evidence_ids."
         ),
         "reconcile": (
             "Return each bound proposal_id once without its candidate_id. Omit proposal_id for new proposals. "
@@ -314,16 +312,13 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
             f"Preserve historical updates and never merge two distinct historical identities. {citations}"
         ),
     }
-    versions = {"probe": 5, "global": 6, "planner": 6, "evolve": 7, "reconcile": 4}
-    builtin_outputs = {"global": CompactTopicMemoryGlobalOutput, "evolve": CompactTopicMemoryEvolveOutput}
     return tuple(
         PromptDefinition(
             key=cast(PromptKey, f"topic_memory.{name}"),
-            definition_version=f"powercontext.prompt.topic_memory.{name}.v{3 if name == 'planner' else 2}",
+            definition_version=f"powercontext.prompt.topic_memory.{name}.v2",
             input_type=input_type,
             output_type=output_type,
-            builtin_output_type=builtin_outputs.get(name),
-            builtin_version=f"powercontext.topic_memory.{name}.v{versions.get(name, 3)}",
+            builtin_version=f"powercontext.topic_memory.{name}.v3",
             invariant_instructions=(
                 _COMMON_INVARIANTS
                 + "\n"

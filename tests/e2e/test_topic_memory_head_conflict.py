@@ -71,8 +71,7 @@ class _Handler(BaseHTTPRequestHandler):
         prompt = json.dumps(request["messages"])
         # Lineage-only system Sources from the manual writes share the journal, so cite what was supplied.
         evidence = sorted(set(re.findall(r"evidence-\d{4}", prompt)))
-        # Only Global receives the retrieved manual Topic. Its binding survives prompt wording changes.
-        if "candidate-0001" in prompt:
+        if "Evolve the whole Window" in prompt:
             provider.global_calls += 1
             if provider.global_calls <= _REPLACES:
                 # The Worker already read the head; this replace makes its publication stale.

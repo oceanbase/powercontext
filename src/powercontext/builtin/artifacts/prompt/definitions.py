@@ -62,8 +62,6 @@ class PromptDefinition:
     noop_field: Literal["candidates", "proposal", "content"] | None = None
     deployment_configurable: bool = False
     deployment_invariants: str | None = None
-    # Private provider format. Scope demonstrations and deployment overrides use output_type.
-    builtin_output_type: type[BaseModel] | None = None
 
     def __post_init__(self) -> None:
         versions_and_guidance = (
@@ -138,15 +136,12 @@ class PromptDefinition:
             )
         else:
             compiled = self.default_instructions if base is None else base
-        output = self.output_type
-        if content is None and base is None and self.builtin_output_type is not None:
-            output = self.builtin_output_type
         digest_payload: dict[str, object] = {
             "compiler_version": PROMPT_COMPILER_VERSION,
             "definition_version": self.definition_version,
             "builtin_version": self.builtin_version,
             "input_schema": self.input_type.model_json_schema(),
-            "output_schema": output.model_json_schema(),
+            "output_schema": self.output_type.model_json_schema(),
             "instructions": compiled,
         }
         if system_prompt_id is not None:

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import replace
 from hashlib import sha256
 from typing import Literal
 
@@ -88,10 +87,10 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "c4954f78eb20e1ba5552c957068c2548da902898f7b568e4a7d7eb2ffbad97b0"),
-        ("coding", "custom", "2d69441ca2ae3c52b177b13e730eb6049eea4c12e43ad6845cd7ccca3b5dac93"),
-        ("conversation", "auto", "dfc9d83834627c78244202021395de71486c1505699154a7b1bcc749bdc728d2"),
-        ("conversation", "custom", "626582467026fc3529db6691ed6f49036038ccf3a44dd84c4226dcc8aad0de7e"),
+        ("coding", "auto", "5f296a08a5b8611824a9e3b21b704f4a4af33c293faca17a9094ddf28d71170b"),
+        ("coding", "custom", "d6148b18bcb1f199e95e99e149188b527f4e12b4933134898d2a354783ccefe2"),
+        ("conversation", "auto", "a13a02a2078249b2c28d52404b953520af984e2679f4e07f1383abac6598af26"),
+        ("conversation", "custom", "81eeabe1dc83f5ddd30d93964b5a7127932156a978fbce0143195c6c0751f657"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
@@ -116,20 +115,6 @@ def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["aut
         )
     fingerprints = {key: sha256(value.encode("utf-8")).hexdigest() for key, value in instructions.items()}
     assert sha256(json.dumps(fingerprints, sort_keys=True).encode("utf-8")).hexdigest() == expected
-
-
-@pytest.mark.parametrize("key", ["topic_memory.global", "topic_memory.evolve"])
-def test_topic_prompt_digest_uses_the_provider_schema_only_for_builtin_requests(key: str) -> None:
-    definition = _registry().get(key)
-    full = replace(definition, builtin_output_type=None)
-    assert definition.resolve("s", None).compiled_digest != full.resolve("s", None).compiled_digest
-    custom = _prompt("custom", key)
-    assert definition.resolve("s", custom).compiled_digest == full.resolve("s", custom).compiled_digest
-    entries = {ENTRY: SystemPromptEntry(version=1, keys={definition.key: "Prefer concise summaries."})}
-    deployment = definition.resolve("s", None, assignment=ENTRY, system_prompts=entries)
-    assert (
-        deployment.compiled_digest == full.resolve("s", None, assignment=ENTRY, system_prompts=entries).compiled_digest
-    )
 
 
 def test_omitted_key_keeps_builtin_but_missing_assignment_fails() -> None:

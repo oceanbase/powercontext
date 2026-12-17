@@ -268,9 +268,7 @@ def test_exhaustion_names_a_recoverable_rejection_only_when_the_final_attempt_hi
 
             def unplanned():
                 return _stages(
-                    probe=TopicMemoryProbeOutput(
-                        probes=(*probe.probes, TopicMemoryProbe(query="deployment", evidence_ids=("evidence-0001",)))
-                    ),
+                    probe=probe,
                     global_output=TopicMemoryGlobalOutput(ambiguous=True),
                     planner=TopicMemoryPlannerOutput(items=(TopicMemoryPlanItem(probe_ids=("probe-0002",)),)),
                 )
@@ -553,72 +551,6 @@ def test_generation_retains_stage_ids_and_merged_inputs(identifier):
                     assert cursor is None
                 else:
                     assert cursor is not None and cursor.cursor.sequence == 1
-        finally:
-            await manager.__aexit__(None, None, None)
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("same_sources", [True, False])
-def test_only_identical_new_drafts_bypass_reconciliation(same_sources):
-    async def scenario():
-        manager, profile, sources, topics = await _repositories()
-        try:
-            async with profile.database.transaction() as connection:
-                stored = []
-                for name in ("audit", "dashboard"):
-                    stored.append(
-                        await sources.add(
-                            connection,
-                            "scope-a",
-                            NoteSource(
-                                name=name,
-                                materialization=SourceMaterialization.CAPTURED,
-                                body=f"The {name} confirms that the Zircon import succeeded.",
-                            ),
-                        )
-                    )
-                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
-
-            content = TopicMemoryContent(
-                title="Zircon import",
-                summary="Zircon import succeeded.",
-                detail="The Zircon import completed successfully.",
-            )
-            citations = ("evidence-0001", "evidence-0002")
-            first = TopicMemoryProposal(content=content, evidence_ids=citations if same_sources else citations[:1])
-            second = TopicMemoryProposal(
-                content=content,
-                proposal_id="another-draft",
-                evidence_ids=citations[::-1] if same_sources else citations[1:],
-            )
-            combined = content.model_copy(update={"detail": "Both the audit and dashboard confirm the Zircon import."})
-            stages = _stages(
-                probe=TopicMemoryProbeOutput(probes=(TopicMemoryProbe(query="zircon", evidence_ids=citations),)),
-                global_output=TopicMemoryGlobalOutput(proposals=(first, second)),
-                reconcile=None
-                if same_sources
-                else (
-                    TopicMemoryReconcileOutput(
-                        proposals=(TopicMemoryProposal(content=combined, evidence_ids=citations),)
-                    ),
-                ),
-            )
-            processor = TopicMemoryProcessor(
-                database=profile.database,
-                sources=sources,
-                topics=topics,
-                stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
-            )
-            assert (await processor.process(_assignment(through=2))).outcome.value == "succeeded"
-            async with profile.database.transaction() as connection:
-                (head,) = await topics.browse_current(connection, "scope-a", limit=10)
-                published = await topics.get_exact(connection, "scope-a", head.artifact_ref)
-                cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
-            assert published.topic.content == (content if same_sources else combined)
-            assert published.topic.lineage.sources == tuple(item.ref for item in stored)
-            assert cursor is not None and cursor.cursor.sequence == 2
         finally:
             await manager.__aexit__(None, None, None)
 
