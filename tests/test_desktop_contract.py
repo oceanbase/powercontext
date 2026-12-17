@@ -73,6 +73,9 @@ def test_bundled_desktop_contract_declares_required_discovery_operations() -> No
         "remember_memory",
         "search_memory",
         "get_artifact_revision",
+        "replace_artifact",
+        "get_atomic_memory_state",
+        "change_atomic_memory_lifecycle",
     }
     assert required <= set(contract["operations"])
     assert required <= set(contract["discovery"]["operationFeatures"])

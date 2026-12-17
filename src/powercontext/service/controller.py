@@ -310,22 +310,25 @@ class ServiceController:
     def registration_removal_path(self) -> Path:
         return self._adapter.lock_path.with_name(f"{self._adapter.lock_path.name}.registration-removal") / "state.json"
 
-    def _registration_removal(self) -> str | None:
+    def _registration_removal(self) -> tuple[str | None, str | None]:
         path = self.registration_removal_path
         if not path.exists() and not path.is_symlink():
-            return None
+            return None, None
         try:
             record = json.loads(read_protected_file(path).content)
             if (
                 not isinstance(record, dict)
-                or set(record) != {"format_version", "removal_id"}
+                or set(record) - {"configuration_id"} != {"format_version", "removal_id"}
                 or type(record["format_version"]) is not int
                 or record["format_version"] != 1
                 or not isinstance(record["removal_id"], str)
                 or str(UUID(record["removal_id"])) != record["removal_id"]
             ):
                 raise ValueError("invalid registration removal evidence")  # noqa: TRY003, TRY301
-            return record["removal_id"]
+            configuration_id = record.get("configuration_id")
+            if configuration_id is not None and not isinstance(configuration_id, str):
+                raise ValueError("invalid removed configuration identity")  # noqa: TRY003, TRY301
+            return record["removal_id"], configuration_id
         except (OSError, ValueError) as error:
             raise ServiceError("the registration removal evidence cannot be verified") from error  # noqa: TRY003
 
@@ -485,7 +488,7 @@ class ServiceController:
         maintenance = self._maintenance_record()
         status = self._registration_status(support, detail, registration)
         if status.registration is RegistrationState.INSTALLED:
-            status = self._resolve_status(status, loaded, manager, maintenance)
+            status = self._resolve_status(status, registration.definition, loaded, manager, maintenance)
         elif status.registration is RegistrationState.NOT_INSTALLED:
             status = replace(status, manager_ownership=loaded.state)
         return status, self._operation_snapshot(registration, loaded, manager, maintenance)
@@ -497,6 +500,7 @@ class ServiceController:
         manager: ManagerState,
         maintenance: dict[str, object] | None,
     ) -> dict[str, object]:
+        removal_id, configuration_id = self._registration_removal()
         return {
             "identifier": self._adapter.identifier,
             "artifact_path": str(self._adapter.artifact_path),
@@ -512,7 +516,8 @@ class ServiceController:
             "manager": manager.value,
             "maintenance": maintenance,
             "native_command": native_command_evidence(self.native_command_path),
-            "registration_removal": self._registration_removal(),
+            "registration_removal": removal_id,
+            "removed_configuration_id": configuration_id,
         }
 
     def configure(  # noqa: C901
@@ -1008,17 +1013,19 @@ class ServiceController:
         support, support_detail = self._adapter.support()
         if support is SupportState.UNSUPPORTED:
             return self._registration_status(support, support_detail, NativeRegistration(RegistrationState.UNKNOWN))
-        registration = self.registration_status()
-        if registration.registration is not RegistrationState.INSTALLED:
-            return registration
+        registration = self._adapter.inspect()
+        status = self._registration_status(support, support_detail, registration)
+        if status.registration is not RegistrationState.INSTALLED:
+            return status
 
         loaded = self._adapter.loaded_registration()
         manager = self._adapter.manager_state() if loaded.state is ManagerOwnershipState.OWNED else ManagerState.UNKNOWN
-        return self._resolve_status(registration, loaded, manager, self._maintenance_record())
+        return self._resolve_status(status, registration.definition, loaded, manager, self._maintenance_record())
 
     def _resolve_status(
         self,
         registration: ServiceStatus,
+        definition: ServiceDefinition | None,
         loaded: ManagerRegistration,
         manager: ManagerState,
         record: dict[str, object] | None,
@@ -1027,6 +1034,15 @@ class ServiceController:
             manager = ManagerState.INACTIVE
         elif loaded.state is not ManagerOwnershipState.OWNED:
             manager = ManagerState.UNKNOWN
+        elif definition is None or loaded.definition != definition:
+            # A listener at the registered address cannot prove which service the manager loaded.
+            return replace(
+                registration,
+                definition=DefinitionState.STALE,
+                manager=manager,
+                manager_ownership=loaded.state,
+                recovery_action="reconcile the loaded and registered service definitions before connecting",
+            )
         probe = self._probe(registration.endpoint or "")
         liveness = LivenessState.LIVE if probe.state is ProbeState.LIVE else LivenessState.UNREACHABLE
         recovery = _recovery_action(registration.definition, manager, probe, loaded)
@@ -1065,10 +1081,10 @@ class ServiceController:
             # A first install interrupted before registration is retryable, but
             # its recovery must never undo a later CLI or Ops removal.
             try:
-                write_protected_file(
-                    self.registration_removal_path,
-                    json.dumps({"format_version": 1, "removal_id": str(uuid4())}).encode("utf-8"),
-                )
+                definition = registration.definition
+                configuration_id = definition.env_file.fingerprint() if definition and definition.env_file else None
+                removal = {"format_version": 1, "removal_id": str(uuid4()), "configuration_id": configuration_id}
+                write_protected_file(self.registration_removal_path, json.dumps(removal).encode("utf-8"))
             except (OSError, ValueError) as error:
                 raise ServiceError("registration removal intent could not be recorded") from error  # noqa: TRY003
             if (

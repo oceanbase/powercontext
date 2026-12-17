@@ -583,6 +583,36 @@ test("edits a remote connection name, address and credential", async () => {
   expect(screen.queryByText("团队远程服务")).toBeNull();
 });
 
+test("explains why an unverified configuration blocks re-registration", async () => {
+  vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      ...runningManagedService,
+      registration: "not_installed",
+      managerOwnership: "not_loaded",
+      manager: "inactive",
+      liveness: "unknown",
+      configuration: "unknown",
+    },
+  });
+  render(
+    <ServiceAgentWorkspace
+      state={state}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+      onDeployLocal={vi.fn()}
+      onServiceOperation={vi.fn()}
+    />,
+  );
+  const card = within(screen.getByRole("region", { name: "Local service" }));
+  expect(
+    await card.findByText(/cannot verify the last active configuration/i),
+  ).toBeTruthy();
+  expect(card.queryByRole("button", { name: "Register service" })).toBeNull();
+  expect(card.queryByRole("button", { name: "Install service" })).toBeNull();
+});
+
 test.each(["service button", "saved connection menu"])(
   "re-registers an existing installation from the %s",
   async (entry) => {

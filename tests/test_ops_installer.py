@@ -20,6 +20,7 @@ import os
 import socket
 import sys
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -267,6 +268,60 @@ def test_setup_offers_install_connect_or_start_without_changing_service_state(ma
     assert startup["options"] == {}
     assert adapter.manager is ManagerState.INACTIVE
     assert ops.handle(_apply_request(startup, "start"))["outcome"] == "succeeded"
+
+
+@pytest.mark.parametrize("change", ["endpoint", "start_on_login"])
+def test_setup_rejects_mismatched_loaded_definition(managed, change):
+    ops, adapter, _installer = managed
+    install(ops)
+    registered = adapter.definition
+    assert registered is not None
+    adapter.loaded_definition = (
+        replace(registered, endpoint="http://127.0.0.1:1")
+        if change == "endpoint"
+        else replace(registered, start_on_login=not registered.start_on_login)
+    )
+    setup = ops.handle(_request("preflight", operation="install", options={}, setup=True))
+    assert setup.get("error", {}).get("code") == "ownership_conflict", setup
+    components = ops.handle(_request("inspect"))["components"]
+    assert components["definition"] == "stale"
+    assert components["liveness"] != "live"
+
+
+def test_setup_does_not_skip_a_stop_behind_a_missing_reference(managed, monkeypatch):
+    ops, _adapter, _installer = managed
+    install(ops)
+    stop = ops.controller.stop
+
+    def interrupt_after_stop():
+        stop()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(ops.controller, "stop", interrupt_after_stop)
+        with pytest.raises(KeyboardInterrupt):
+            ops.handle(_apply_request(_plan(ops, "stop"), "stop"))
+
+    monkeypatch.setattr("powercontext.ops.runtime.native_process_exited", lambda _pid: True)
+
+    def setup(previous):
+        return ops.handle(_request("preflight", operation="install", options={}, setup=True, operation_id=previous))
+
+    rejected = ops.handle(_apply_request(_plan(ops, "start"), "unrecorded"))
+    assert rejected["error"]["code"] == "outcome_uncertain"
+    missing = setup("unrecorded")
+    assert missing.get("error", {}).get("code") == "operation_missing", missing
+    previous = setup("stop")["previous"]
+    assert previous["execution_state"] == "interrupted"
+    resumed = ops.handle({
+        **_apply_request(_plan(ops, "stop"), "stop"),
+        "action": "resume",
+        "expected_attempt": previous["attempt"],
+    })
+    assert resumed["outcome"] == "succeeded", resumed
+    start = setup("stop")["plan"]
+    assert start["operation"] == "start"
+    assert ops.handle(_apply_request(start, "approved"))["outcome"] == "succeeded"
 
 
 @pytest.mark.parametrize("operation", ["start", "restart", "register", "config_apply", "repair", "install"])
@@ -875,6 +930,43 @@ def test_repair_resume_reconciles_published_identity_after_device_renumbering(ma
     assert result["result"]["components"]["installation_id"] == original["result"]["components"]["installation_id"]
     assert adapter.manager == ManagerState.INACTIVE
     verify(installer.spec, installer.directory)
+
+
+def test_registration_cannot_revert_a_saved_model_after_removal(managed):
+    ops, adapter, _installer = managed
+    install(ops)
+    plan = _plan(
+        ops,
+        "config_apply",
+        generation_model="saved-model",
+        generation_base_url="https://example.invalid/v1",
+        generation_protocol="openai_chat",
+    )
+    result = ops.handle({**_apply_request(plan, "model"), "secrets": {"generation_api_key": "test-key"}})
+    assert result["outcome"] == "succeeded", result
+    assert ops.handle(_request("model_status"))["models"]["generation"]["configured"]
+    revision = Path(adapter.definition.env_file.path)
+    assert ops.handle(_apply_request(_plan(ops, "remove_registration"), "remove"))["outcome"] == "succeeded"
+
+    denied = ops.handle(_request("preflight", operation="register", options={}))
+    assert denied.get("error", {}).get("code") == "configuration_conflict", denied
+    assert ops.handle(_request("inspect"))["components"]["configuration"] == "unknown"
+    assert revision.is_file()
+    assert adapter.definition is None
+
+
+def test_registration_requires_proof_after_legacy_removal(managed):
+    ops, _adapter, _installer = managed
+    install(ops)
+    assert ops.handle(_apply_request(_plan(ops, "remove_registration"), "remove"))["outcome"] == "succeeded"
+    write_protected_file(
+        ops.controller.registration_removal_path,
+        b'{"format_version":1,"removal_id":"c1c62d09-0417-43a6-b43b-00c381c14055"}',
+    )
+
+    assert ops.handle(_request("inspect"))["components"]["configuration"] == "unknown"
+    denied = ops.handle(_request("preflight", operation="register", options={}))
+    assert denied["error"]["code"] == "configuration_conflict"
 
 
 def test_explicit_registration_removal_does_not_reinstall(managed):

@@ -79,6 +79,11 @@ Supported operations are `register`, `start`, `stop`, `restart`, `remove_registr
 Registration includes startup; display the plan's startup effect before approval. Removal unregisters the service and
 preserves configuration and user data. It does not remove Desktop or delete the Server environment.
 
+Removal records a fingerprint of the last registered configuration file's identity. If the original configuration
+cannot be matched to that fingerprint, including when the removal record lacks it, inspection reports the
+configuration as `unknown` and re-registration returns `configuration_conflict`. Saved revisions are preserved.
+Ops does not automatically choose a revision or revert model settings to the initial configuration.
+
 For example, request a stop plan:
 
 ```json
@@ -109,7 +114,11 @@ and `service start` commands cannot finish an Ops configuration switch.
 
 Registration, process state, and readiness are separate facts. A registered process is not proof of a ready Server.
 Startup failure cleanup applies only to the owned target started by the operation. An uncertain stop must remain
-uncertain rather than being reported as stopped.
+uncertain rather than being reported as stopped. Automatic connection requires the definition loaded by the
+service manager to match the registered definition. A live listener at the registered address is insufficient.
+
+If setup preflight returns `operation_missing` for a retained operation ID, check the preceding reference for the
+same target. Reconcile an interrupted stop before approving a new start. Completing the stop does not authorize a start.
 
 Cancellation requests do not immediately terminate a service-management critical section and do not promise rollback.
 An already persisted success or failure is not replaced by a late cancellation. After a lost response or forced exit,

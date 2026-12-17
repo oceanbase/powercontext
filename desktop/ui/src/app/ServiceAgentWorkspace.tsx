@@ -197,7 +197,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { Language } from "./messages";
+import { messages, type Language } from "./messages";
 import { ConnectAgentDialog } from "./Overview";
 import { useConfirmation } from "./useConfirmation";
 import type { LocalServiceAction } from "./LocalServiceDeploymentDialog";
@@ -650,6 +650,7 @@ export function ServiceAgentWorkspace({
   const managedProfile =
     managedService &&
     (needsInstallRecovery(managedService) ||
+      registrationBlocked(managedService) ||
       (managedService.registration === "not_installed" &&
         needsServiceRepair(managedService)))
       ? undefined
@@ -1909,6 +1910,14 @@ function canManageService(service: OpsComponents, current: boolean) {
   );
 }
 
+function registrationBlocked(service: OpsComponents) {
+  return (
+    service.registration === "not_installed" &&
+    service.configuration === "unknown" &&
+    !needsInstallRecovery(service)
+  );
+}
+
 function canRegisterService(service: OpsComponents, current: boolean) {
   return (
     current &&
@@ -2119,8 +2128,16 @@ function ManagedLocalService({
         />
       )}
       {panels}
+      {service && current && registrationBlocked(service) && (
+        <PageFeedback
+          compact
+          kind="warning"
+          title={messages[language].registrationBlocked}
+        />
+      )}
       {(!service ||
         (current &&
+          !registrationBlocked(service) &&
           (needsInstallRecovery(service) ||
             service.registration === "not_installed" ||
             (!needsServiceRepair(service) &&

@@ -51,6 +51,7 @@ from powercontext.service.environment import (
     write_protected_file,
 )
 from powercontext.service.model import (
+    DefinitionState,
     EnvironmentFileIdentity,
     RegistrationState,
     ServiceDefinition,
@@ -194,27 +195,23 @@ class Ops:
             raise OpsError("invalid_request")
         options = protocol.options("install", request["options"])
         if (previous := request.get("operation_id")) is not None:
-            try:
-                record = self._record(previous)
-            except OpsError as error:
-                if error.code != "operation_missing":
-                    raise
-            else:
-                attempt = record["attempts"][-1]
-                result = attempt["result"]
-                # Resume keeps the original port. A new plan can change it only before configuration.
-                if (
-                    result is not None
-                    and result["outcome"] == "cancelled"
-                    and attempt["plan"]["operation"] == "install"
-                    and attempt["installation"]["configuration"] is None
-                    and "http_port" in options
-                    and options["http_port"] != attempt["plan"]["options"].get("http_port", 8000)
-                ):
-                    return self._preflight_setup(options)
-                if result is None or result["outcome"] != "succeeded":
-                    status = self._status(record, observe=False)
-                    return {"outcome": "succeeded", "previous": self._message(request["request_id"], **status)}
+            # An unrecorded approval must not hide an older interrupted operation.
+            record = self._record(previous)
+            attempt = record["attempts"][-1]
+            result = attempt["result"]
+            # Resume keeps the original port. A new plan can change it only before configuration.
+            if (
+                result is not None
+                and result["outcome"] == "cancelled"
+                and attempt["plan"]["operation"] == "install"
+                and attempt["installation"]["configuration"] is None
+                and "http_port" in options
+                and options["http_port"] != attempt["plan"]["options"].get("http_port", 8000)
+            ):
+                return self._preflight_setup(options)
+            if result is None or result["outcome"] != "succeeded":
+                status = self._status(record, observe=False)
+                return {"outcome": "succeeded", "previous": self._message(request["request_id"], **status)}
         return self._preflight_setup(options)
 
     def inspect(self) -> dict[str, Any]:
@@ -223,6 +220,8 @@ class Ops:
         try:
             self._configuration(snapshot)
             configuration = "valid"
+        except OpsError as error:
+            configuration = "unknown" if error.code == "configuration_conflict" else "missing_or_invalid"
         except (OSError, ValueError):
             configuration = "missing_or_invalid"
         components: dict[str, Any] = {
@@ -240,7 +239,9 @@ class Ops:
         }
         if self.installer is not None:
             try:
-                components.update(self.installer.inspect(self, snapshot))
+                components.update(
+                    self.installer.inspect(self, snapshot, configuration_known=configuration != "unknown")
+                )
             except (OSError, ValueError, ServiceError, KeyError, TypeError):
                 components["installation_observation"] = "unknown"
         return components
@@ -253,6 +254,13 @@ class Ops:
     def _configuration(self, snapshot: dict[str, Any]) -> LoadedEnvironmentFile:
         path = self._configuration_path(snapshot)
         loaded = load_protected_environment_file(path)
+        if (
+            snapshot["registration"].get("definition") is None
+            and snapshot["registration_removal"] is not None
+            and snapshot["removed_configuration_id"] != loaded.identity.fingerprint()
+        ):
+            # A valid bootstrap file may predate the configuration that was actually in use.
+            raise OpsError("configuration_conflict")
         from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 
         try:
@@ -291,6 +299,8 @@ class Ops:
         if self.installer.has_installation(self, snapshot):
             if status.registration is not RegistrationState.INSTALLED:
                 raise OpsError("registration_missing")
+            if status.definition is DefinitionState.STALE:
+                raise OpsError("ownership_conflict")
             if status.ok:
                 return {"outcome": "succeeded", "connect": True}
             plan = self.preflight("start", {}, snapshot=snapshot)

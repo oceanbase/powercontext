@@ -98,6 +98,40 @@ async def _wait(predicate):
             await asyncio.sleep(0.01)
 
 
+async def _wait_for_initial_block(database, scope):
+    """Wait for the first flush to persist its block and release the claim."""
+    async with asyncio.timeout(10):
+        while True:
+            async with database.transaction() as connection:
+                row = await ArtifactProcessingIntentRepository().schedule(connection, scope, BINDING)
+            if (
+                row is not None
+                and row.claim_token is None
+                and row.report is not None
+                and row.report.category == "blocked"
+                and row.report.request_generation == row.requested_generation
+            ):
+                return row
+            await asyncio.sleep(0.02)
+
+
+async def _flush_while_blocked(client, database, scope, blocked_schedule):
+    await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
+    if blocked_schedule is None:
+        blocked_schedule = await _wait_for_initial_block(database, scope)
+    for _ in range(3):
+        await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
+        await asyncio.sleep(0.03)
+    # Ordinary flushes leave the block in place across restart until a manual retry or a due recheck.
+    async with database.transaction() as connection:
+        current = await ArtifactProcessingIntentRepository().schedule(connection, scope, BINDING)
+    assert current is not None and current.claim_token is None
+    assert current.requested_generation > blocked_schedule.requested_generation
+    assert current.report == blocked_schedule.report
+    assert current.report_generation == blocked_schedule.report_generation
+    return current
+
+
 async def _snapshot(database, scope):
     async with database.transaction() as connection:
         budget = (await connection.execute(select(BUDGETS))).mappings().one_or_none()
@@ -161,6 +195,7 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
         scope = None
         retained = None
         retained_block = None
+        blocked_schedule = None
         accepted = None
         retry_request = None
         database_config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'terminal.db'}")
@@ -233,25 +268,17 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                     retained = (await _snapshot(database, scope))[0]
                 # Startup readiness may probe the endpoint independently of processing.
                 calls_before_flush = provider.calls
-                await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
-                await _wait(
-                    lambda warnings_before=warnings_before: (
-                        len([r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"])
-                        > warnings_before
-                    )
-                )
-                for _ in range(3):
-                    await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
-                    await asyncio.sleep(0.03)
+                blocked_schedule = await _flush_while_blocked(client, database, scope, blocked_schedule)
                 budget, cursor, pending, intent = await _snapshot(database, scope)
                 assert budget == retained and cursor == 0 and pending.source_through == 2
                 assert intent.handled_generation == 0 and intent.requested_generation > 0
                 assert not launches and provider.calls == calls_before_flush
                 assert supervisor.family_status["topic-memory"]["failed"] == 0
-                assert (
-                    len([r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"])
-                    == warnings_before + 1
-                )
+                # The block is stored with the Scope, so it is reported when it is first found and not
+                # again by later checks or by a restarted process.
+                assert len([
+                    r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"
+                ]) == warnings_before + (1 if retained_block is None else 0)
                 status = await client.get_topic_memory_processing_status(
                     TopicMemoryProcessingStatusRequest(scope_id=scope)
                 )

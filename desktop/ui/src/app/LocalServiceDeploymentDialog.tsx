@@ -43,7 +43,7 @@ import type {
 import { protocolLabel } from "./local-model-messages";
 import { opsApi, subscribeOpsProgress } from "../shared/ops";
 import { ErrorFeedback } from "./ErrorFeedback";
-import type { Language } from "./messages";
+import { messages, type Language } from "./messages";
 
 export type LocalServiceAction =
   | { kind: "setup" }
@@ -140,8 +140,9 @@ const copy = {
     port: "服务端口",
     portConflict: "该端口已被占用。请选择其他端口，或释放该端口后重试。",
     unavailable: "当前版本或系统环境无法使用托管服务。你仍可连接已有服务。",
-    independent:
-      "检测到独立服务或有归属冲突的配置。请使用已有服务的地址建立连接。",
+    independent: "检测到独立服务。请使用已有服务的地址建立连接。",
+    ownershipConflict:
+      "无法确认运行中的服务与注册信息一致。请检查系统服务配置后重试。",
     changed: "本机服务状态已变化。请重新查看计划。",
     target: "服务地址",
     version: "Server 版本",
@@ -238,7 +239,9 @@ const copy = {
     unavailable:
       "Managed service setup is unavailable in this build or system environment. You can connect to an existing service.",
     independent:
-      "An independent service or conflicting configuration was found. Connect using the existing service address.",
+      "An independent service was found. Connect using the existing service address.",
+    ownershipConflict:
+      "Desktop cannot confirm that the running service matches its registration. Check the system service configuration before retrying.",
     changed: "The local service state changed. Review a fresh plan.",
     target: "Service address",
     version: "Server version",
@@ -528,6 +531,27 @@ export function LocalServiceDeploymentDialog({
     return "unresolved";
   }
 
+  async function prepareSetup(reference?: Recovery["reference"]) {
+    const reply = await opsApi.preflight({
+      operation: "install",
+      options: { httpPort: Number(port) },
+      setup: true,
+      previousOperationId: reference?.operationId,
+    });
+    if (!mounted.current) return;
+    if (reference && reply.error === "operation_missing") return "missing";
+    if (reply.previous && reference) {
+      setPhase({
+        kind: "recover",
+        recovery: { reference, reply: reply.previous },
+      });
+    } else if (reply.outcome === "succeeded" && reply.connect) {
+      setPhase({ kind: "connect" });
+    } else {
+      showPlan(reply);
+    }
+  }
+
   async function review() {
     if (preview) {
       onPreviewComplete();
@@ -541,53 +565,46 @@ export function LocalServiceDeploymentDialog({
         fail("unavailable");
         return;
       }
-      const latest = refs.operations
-        .filter((entry) => entry.bindingStatus === "current")
-        .at(-1);
-      const reference =
-        latest?.operation &&
-        latest.options &&
-        (setup
-          ? ["install", "register", "start", "repair"].includes(
-              latest.operation,
+      // Desktop retains approvals before Ops accepts them. Only a missing
+      // record lets us look past a newer reference to an interrupted attempt.
+      for (const entry of [...refs.operations].reverse()) {
+        if (entry.bindingStatus !== "current") continue;
+        const { operationId, operation, options } = entry;
+        if (!operation || !options) break;
+        const reference = { operationId, operation, options };
+        if (setup) {
+          if (
+            !["install", "register", "start", "stop", "repair"].includes(
+              operation,
             )
-          : latest.operation === action.operation ||
-            // Ops keeps these two safety actions available during recovery.
-            !["stop", "remove_registration"].includes(action.operation))
-          ? { ...latest, operation: latest.operation, options: latest.options }
-          : undefined;
-      if (reference && !setup) {
-        const restoreScope = findRestartRecovery(reference.operationId);
+          ) {
+            const status = await opsApi.operationStatus({ operationId });
+            if (!mounted.current) return;
+            if (status.error === "operation_missing") continue;
+            break;
+          }
+          if ((await prepareSetup(reference)) === "missing") continue;
+          return;
+        }
+        // Ops keeps these two safety actions available during recovery.
+        if (
+          operation !== action.operation &&
+          ["stop", "remove_registration"].includes(action.operation)
+        )
+          break;
+        const restoreScope = findRestartRecovery(operationId);
         const result = await checkPrevious(reference, restoreScope);
         if (!mounted.current || result === "unresolved") return;
+        if (result === "missing") continue;
         if (result === "succeeded" && restoreScope) {
           onServiceChanged();
           await completeOperation(restoreScope, differsFromRequest(reference));
           return;
         }
+        break;
       }
-      if (!mounted.current) return;
-      if (!setup) {
-        await prepareRequestedOperation();
-        return;
-      }
-      const reply = await opsApi.preflight({
-        operation: "install",
-        options: { httpPort: Number(port) },
-        setup: true,
-        previousOperationId: reference?.operationId,
-      });
-      if (!mounted.current) return;
-      if (reply.previous && reference) {
-        setPhase({
-          kind: "recover",
-          recovery: { reference, reply: reply.previous },
-        });
-      } else if (reply.outcome === "succeeded" && reply.connect) {
-        setPhase({ kind: "connect" });
-      } else {
-        showPlan(reply);
-      }
+      if (setup) await prepareSetup();
+      else await prepareRequestedOperation();
     } catch (error) {
       if (mounted.current) fail(errorCode(error));
     }
@@ -613,7 +630,11 @@ export function LocalServiceDeploymentDialog({
         const result = await checkPrevious(reference, recovery.restoreScope);
         if (!mounted.current || result === "unresolved") return;
         onServiceChanged();
-        if (result !== "succeeded" && differsFromRequest(reference)) {
+        if (result === "missing") {
+          await review();
+        } else if (setup && reference.operation === "stop") {
+          await prepareSetup();
+        } else if (result !== "succeeded" && differsFromRequest(reference)) {
           await prepareRequestedOperation();
         } else if (
           result === "succeeded" &&
@@ -627,7 +648,7 @@ export function LocalServiceDeploymentDialog({
             differsFromRequest(reference),
           );
         } else {
-          setPhase({ kind: result === "missing" ? "intro" : "connect" });
+          setPhase({ kind: "connect" });
         }
       }
     } catch (error) {
@@ -728,6 +749,7 @@ export function LocalServiceDeploymentDialog({
             restoreScope,
             resume && differsFromRequest(plan),
           );
+        else if (plan.operation === "stop") await prepareSetup();
         else if (visible.current) await verify(generation);
         else setPhase({ kind: "connect" });
       } else if (
@@ -777,7 +799,8 @@ export function LocalServiceDeploymentDialog({
       ? config
       : undefined;
   const operationLabel = modelChange ? t.modelSettings : t.operation[operation];
-  const title = setup ? t.operation.install : operationLabel;
+  const title =
+    setup && operation !== "stop" ? t.operation.install : operationLabel;
   const effect =
     operation === "remove_registration" ||
     (operation === "config_apply" && !modelChange)
@@ -791,16 +814,19 @@ export function LocalServiceDeploymentDialog({
   const failureHint =
     failureCode === "port_conflict"
       ? t.portConflict
-      : failureCode === "unavailable" ||
-          failureCode === "unsupported_platform" ||
-          failureCode === "managed_installation_unavailable"
-        ? t.unavailable
-        : failureCode === "existing_independent" ||
-            failureCode === "ownership_conflict"
-          ? t.independent
-          : failureCode === "stale_approval" || failureCode === "plan_stale"
-            ? t.changed
-            : null;
+      : failureCode === "configuration_conflict" && operation === "register"
+        ? messages[language].registrationBlocked
+        : failureCode === "unavailable" ||
+            failureCode === "unsupported_platform" ||
+            failureCode === "managed_installation_unavailable"
+          ? t.unavailable
+          : failureCode === "ownership_conflict"
+            ? t.ownershipConflict
+            : failureCode === "existing_independent"
+              ? t.independent
+              : failureCode === "stale_approval" || failureCode === "plan_stale"
+                ? t.changed
+                : null;
   const reviewButton =
     phase.kind === "intro" ||
     phase.kind === "operation_error" ||

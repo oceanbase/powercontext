@@ -217,6 +217,68 @@ test("reopening with an interrupted installation reviews and resumes the retaine
   expect(connect).toHaveBeenCalledExactlyOnceWith(7);
 });
 
+test.each([false, true])(
+  "recovers an interrupted Stop from Home before approving Start (missing reference: %s)",
+  async (missing) => {
+    const user = userEvent.setup();
+    const stop = { ...reference, operation: "stop", options: {} };
+    const rejected = { ...stop, operationId: "unrecorded", operation: "start" };
+    mocks.references.mockResolvedValue({
+      bindingAvailable: true,
+      operations: missing ? [stop, rejected] : [stop],
+    });
+    let stopped = false;
+    mocks.preflight.mockImplementation(async (input) => {
+      if (input.previousOperationId === rejected.operationId)
+        return { outcome: "rejected", error: "operation_missing" };
+      if (input.previousOperationId === stop.operationId && !stopped)
+        return {
+          outcome: "succeeded",
+          previous: {
+            operationId: stop.operationId,
+            outcome: "pending",
+            status: {
+              attempt: 1,
+              executionState: "interrupted",
+              recoveryActions: ["preflight"],
+            },
+          },
+        };
+      return {
+        outcome: "succeeded",
+        approval: {
+          ...plan,
+          operation: input.setup ? "start" : input.operation,
+          options: {},
+        },
+      };
+    });
+    mocks.resume.mockImplementation(async () => {
+      stopped = true;
+      return { operationId: stop.operationId, outcome: "succeeded" };
+    });
+    const connect = openDialog();
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Review recovery plan" }),
+    );
+    expect(mocks.preflight).toHaveBeenLastCalledWith({
+      operation: "stop",
+      options: {},
+      resume: { operationId: stop.operationId, expectedAttempt: 1 },
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Stop service" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Start service" }),
+    ).toBeTruthy();
+    expect(mocks.resume).toHaveBeenCalledOnce();
+    expect(mocks.apply).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  },
+);
+
 test.each([
   ["stop", "start", "Stop service", "Start service"],
   [

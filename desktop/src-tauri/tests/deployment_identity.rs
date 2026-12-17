@@ -655,6 +655,15 @@ async fn retry_never_reopens_a_scope_on_a_replacement_service() {
 
 #[tokio::test]
 async fn managed_restart_does_not_restore_pre_restart_readiness() {
+    check_restart_readiness(false).await;
+}
+
+#[tokio::test]
+async fn retry_after_failed_restart_check_does_not_restore_old_readiness() {
+    check_restart_readiness(true).await;
+}
+
+async fn check_restart_readiness(fail_first_check: bool) {
     use powercontext_desktop::transport::wire::ReadinessStatus;
 
     let fixture = Fixture::new(false).await;
@@ -685,9 +694,18 @@ async fn managed_restart_does_not_restore_pre_restart_readiness() {
         ReadinessStatus::NotReady
     );
 
+    if fail_first_check {
+        fixture.state.lock().unwrap().identity_response = Some((502, json!({})));
+        let failed = fixture
+            .manager
+            .retry_connection(active.generation, true)
+            .await;
+        assert_eq!(failed.err().unwrap().code, SafeError::Server);
+        fixture.state.lock().unwrap().identity_response = None;
+    }
     let restored = fixture
         .manager
-        .retry_connection(active.generation, true)
+        .retry_connection(active.generation, !fail_first_check)
         .await
         .unwrap();
     for report in [

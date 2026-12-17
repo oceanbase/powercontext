@@ -43,7 +43,7 @@ def test_http_worker_rejects_placeholder_then_publishes_grounded_revision(tmp_pa
             runtime_composition.ArtifactProcessingSupervisor,
             retry_base_seconds=0.05,
             retry_cap_seconds=0.05,
-            retry_jitter=lambda: 1.0,
+            retry_jitter=lambda *_: 1.0,
         ),
     )
     provider_app = FastAPI()

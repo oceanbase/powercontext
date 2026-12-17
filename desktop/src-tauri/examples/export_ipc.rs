@@ -22,8 +22,8 @@ use powercontext_desktop::{
         },
         profiles::{Authentication, CredentialState, ProfileInput, ProfileView},
         session::{
-            ActiveView, CheckReport, DesktopState, Fact, MemoryContext, RuntimeCapabilities,
-            RuntimeFact, WriteOutcome, WriteRecord, WriteStatus,
+            ActiveView, AtomicMemoryEditOutcome, CheckReport, DesktopState, Fact, MemoryContext,
+            RuntimeCapabilities, RuntimeFact, WriteOutcome, WriteRecord, WriteStatus,
         },
     },
     credentials::{CredentialWriteReceipt, CredentialWriteRequest, StorageChoice},
@@ -141,6 +141,7 @@ fn main() {
         WriteStatus::decl(&config),
         WriteRecord::decl(&config),
         WriteOutcome::decl(&config),
+        AtomicMemoryEditOutcome::decl(&config),
         DesktopState::decl(&config),
         ApiFailure::decl(&config),
         MemorySaveResponse::decl(&config),
@@ -173,7 +174,7 @@ fn main() {
         .join("\n")
         + "\n";
     assert!(
-        !output.contains("?:  |"),
+        !output.contains("?:  |") && !output.contains(":  |"),
         "IPC generation produced an empty TypeScript field type",
     );
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src/generated/ipc.ts");

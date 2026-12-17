@@ -1523,7 +1523,7 @@ export interface paths {
         };
         /**
          * Inspect existing artifact processing evidence
-         * @description Read bounded existing progress, safe blocks and Dream outcomes for one Scope and family without invoking models, readiness probes, processing, retries or business-state writes. Requires Scope read access. Local observations are not remote worker coverage.
+         * @description Read bounded existing progress, safe blocks and Dream outcomes for one Scope and family without invoking models, readiness probes, processing, retries or business-state writes. Requires Scope read access. The executor state is read from the Scope's processing intent and is reported only by a process that runs background processing.
          */
         get: operations["get_artifact_processing_status"];
         put?: never;
@@ -4011,13 +4011,13 @@ export interface components {
             running_seconds: number | null;
             next_check_seconds: number | null;
             retry_failures: number | null;
-            /** @description Known failure category from the last observed failed attempt for this Scope and binding. */
+            /** @description Known failure category of the failure report stored on this Scope and binding's processing intent. */
             last_error_code?: string | null;
             /** @description Safe observation boundary of that failure, when known. */
             last_error_stage?: string | null;
             /**
              * Format: date-time
-             * @description Time of that failed attempt in the current local retry cycle.
+             * @description Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds.
              */
             last_error_at?: string | null;
         };
@@ -4062,7 +4062,7 @@ export interface components {
             read_at: string;
             freshness: components["schemas"]["ArtifactProcessingFreshness"];
         };
-        /** @description Passive evidence for one Scope and family. Consumption, invocation acknowledgement, local execution, blocks and historical Dream outcomes are independent. Idle does not prove publication. Missing execution observations do not prove stopped work. */
+        /** @description Passive evidence for one Scope and family. Consumption, invocation acknowledgement, execution, blocks and historical Dream outcomes are independent. Idle does not prove publication. Missing execution observations do not prove stopped work. */
         ArtifactProcessingStatusResponse: {
             scope_id: string;
             family: string;
@@ -4104,7 +4104,7 @@ export interface components {
         ProcessingState: "idle" | "dirty" | "pending" | "acknowledged" | "queued" | "running" | "retry_wait" | "blocked";
         /** @enum {string} */
         ProcessingReason: "unobserved" | "waiting_schedule" | "waiting_dispatch" | "waiting_capacity" | "executing" | "retry_backoff" | "policy_block" | "idle";
-        /** @description Durable invocation counters plus an optional local scheduler sample. Acknowledgement is not artifact creation. Missing local coverage does not imply stopped work. */
+        /** @description Durable invocation counters plus the scheduling state read from the Scope's processing intent, which only a process that runs background processing reports. Acknowledgement is not artifact creation. A missing scheduling state does not imply stopped work. */
         ProcessingObservation: {
             binding: string;
             family?: string | null;
@@ -4125,7 +4125,7 @@ export interface components {
             clean_generation: number;
             /**
              * Format: date-time
-             * @description Local lower bound, not the durable age of all pending work.
+             * @description When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work.
              */
             pending_since?: string | null;
             running_seconds?: number | null;
@@ -4135,18 +4135,18 @@ export interface components {
             attempt_generation?: number | null;
             retry_failures?: number | null;
             block_code?: string | null;
-            /** @description Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message. */
+            /** @description Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message. */
             last_error_code?: string | null;
             /** @description Owning observation boundary such as authorization, inference, worker, work_admission, or completion. Does not locate an internal domain operation. */
             last_error_stage?: string | null;
             /**
              * Format: date-time
-             * @description UTC time the local supervisor observed this failure, not the child event time or a durable history.
+             * @description UTC database time at which the failure was reported, not the child event time or a durable history.
              */
             last_error_at?: string | null;
-            /** @description Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label. */
+            /** @description Existing execution identity of the invocation that reported the failure. Not a metric label. */
             last_error_worker_id?: string | null;
-            /** @description Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation. */
+            /** @description Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report. */
             last_error_trace_id?: string | null;
         };
         /** @description Retained receipt metadata grouped by integration and current state; package content and receipt identities are excluded. */
@@ -4199,7 +4199,7 @@ export interface components {
             /** @default 30d */
             period: components["schemas"]["StatsPeriod"];
             /**
-             * @description Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
+             * @description Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history.
              * @default false
              */
             include_processing: boolean;
