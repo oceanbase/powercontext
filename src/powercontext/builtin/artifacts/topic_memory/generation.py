@@ -599,29 +599,28 @@ Keep each subject tied to its own sources. Omit keywords.
 Cite supporting evidence_ids. A request to check something is not a finding. Return probes=[] if nothing durable.
 """
 )
+_TOPIC_OWNERSHIP = """Group one event's date, venue, owner and notification channel together. Separate independent
+subjects even within one project. Correct each Topic stating the same stale fact or explicitly targeted.
+Leave overviews that merely list subjects untouched.
+"""
 TOPIC_MEMORY_GLOBAL_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Evolve the whole Window into zero to 20 Topics.
-If the input evidence array has multiple sources, EVERY Topic must include its supporting evidence_ids, even
-when only one source supports it. Omit evidence_ids only for a single-source input. Omit proposal_id.
-Revise at most once per supplied historical candidate_id,
-otherwise leave candidate_id null. Preserve historical facts unless new evidence corrects or qualifies them.
-An update replaces the complete body, so carry forward still-valid information. Do not revise unrelated history.
-Return proposals=[] if there is no durable addition or correction. Return ambiguous=true when bounded work planning
-is needed. Never manufacture an investigation or conclusion from a request to inspect something.
+    + _TOPIC_OWNERSHIP
+    + """Return only changed Topics. Retain valid facts, including names and duties omitted in new evidence.
+Use each candidate_id once at most. Give new subjects separate Topics with candidate_id=null even on a hit.
+Omit proposal_id. With multiple sources EVERY Topic must cite supporting evidence_ids, including single-source
+changes. Return proposals=[] for no durable change, ambiguous=true if planning is needed. A request is no finding.
 """
 )
 TOPIC_MEMORY_PLANNER_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Assign EVERY probe_id exactly once. Group changes to one Topic together. Plan only, no Topic bodies.
-For each changed fact, compare its OLD value with every candidate summary and snippet. Update the specific
-Topic. If a second Topic also states that stale fact about the same subject, you MUST give its also_update_id
-even if other fields differ or the source does not ask for synchronization. Example: if two Topics say the
-same meeting is on Monday and it moves to Friday, update BOTH. A list of subjects without their old values
-must stay untouched. Before using also_update_id, check that both records actually state the same old value
-or the source explicitly targets both. Each target must be listed by every probe
-in its item. Omit also_update_id otherwise. For an unrelated new subject with independent evidence use
-candidate_id=null and create_separately=true even if retrieval found an existing Topic. Never do this for corrections.
+    + _TOPIC_OWNERSHIP
+    + """Use each probe_id in exactly ONE item. Plan only. Compare old values with each summary and snippet.
+Use candidate_id for the specific Topic. If one probe targets two Topics, put both IDs in ONE item using
+also_update_id. This requires the same stale fact or an explicit change to both. If two Topics say the same meeting is
+on Monday and it moves to Friday, update BOTH. Every target must be listed by every probe in its item.
+For an independent new subject with separate evidence use candidate_id=null and create_separately=true
+even if retrieval matched history. Never use this for a correction or another field of the same event.
 """
 )
 TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS = (
@@ -633,23 +632,24 @@ Omit candidate_id and proposal_id. If the input contains multiple sources, EVERY
 supporting evidence_ids, even when only one source supports it. Omit evidence_ids only for single-source input.
 """
 )
+_CURRENT_FACTS = """Keep all valid facts. Include current values and unchanged names and duties in summary even if not
+repeated in new evidence. Keep detail concise and self-contained. Preserve uncertainty. Omit obsolete history.
+"""
 TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Write two independent Topics in their original language. For each work_id use ONLY its evidence and
-history. If historical is null create a new Topic. Otherwise revise the complete Topic retaining all valid facts.
-State current names, roles, values and constraints in summary instead of "unchanged". Put changes in detail.
-Preserve uncertainty. Return one result per work_id with proposal.content and proposal.evidence_ids or explicit
-proposal=null for no durable change. Cite supporting evidence_ids, required for multiple sources per item.
-Omit candidate_id and proposal_id.
+    + _CURRENT_FACTS
+    + """Write two independent Topics in their original language. Use ONLY the evidence and history of each work_id.
+Create when historical is null, otherwise write a full replacement. Return one result per work_id with
+proposal.content and proposal.evidence_ids or explicit proposal=null for no durable change. Cite supporting
+evidence_ids, required for multiple sources per item. Omit candidate_id and proposal_id.
 """
 )
 TOPIC_MEMORY_EVOLVE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Create or revise one Topic from evidence or temporary Topics. Return proposal=null for no durable addition
-or correction. The target is fixed. Omit proposal_id and candidate_id. Cite supporting evidence_ids, required for
-multiple distinct IDs. Rewrite the whole Topic retaining all valid facts. State current names, roles, values and
-constraints in summary instead of "unchanged". Put changes in detail. Preserve uncertainty. A request to verify
-does not imply completion or success.
+    + _CURRENT_FACTS
+    + """Write one complete Topic from evidence or temporary Topics. Return proposal=null for no durable change.
+The target is fixed. Omit proposal_id and candidate_id. Cite supporting evidence_ids, required for multiple
+distinct IDs. A request to verify does not imply completion or success.
 """
 )
 TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS = (

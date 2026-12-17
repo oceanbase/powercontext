@@ -332,6 +332,15 @@ the same subject should remain unchanged. If another Topic explicitly records th
 Source explicitly requests a corresponding change to it, the Planner can name it in the same plan item using
 `also_update_id`.
 
+Built-in Global and Planner group an event's date, venue, owner and notification channel together and keep
+independent subjects within the same project separate. The server can resolve the following cases only when
+all stages use built-in prompts. If two single-source Probes match only the same event and planning creates
+a separate notification channel that names the event in full, the server can group it with the event.
+After validating the entire Global response, the server can leave an overview unchanged if two specific
+updates cite disjoint sources covering the whole window, a third update repeats exactly those citations,
+and the old overview has identical summary and detail listing just the two coordination subjects. This rule
+cannot suppress an update to a concrete old value or an explicit request to synchronize the overview.
+
 The server converts plan items into Work Items under the following rules.
 
 - Each Probe occurs exactly once in the plan. Probes with overlapping matches can explicitly update different Topics.
@@ -363,14 +372,23 @@ Each Work Item loads its own Source content and at most one complete historical 
 fits, the Item Evolver can produce final content or return NOOP. The server binds the selected target. The model
 can omit it, and the server rejects explicit conflicts.
 
-Built-in Evolve prompts ask for current names, responsibilities, values and constraints in the summary and
-the changes in the detail. When every stage uses built-in prompts, the server can resolve explicit references
-in bound updates after reconciliation. For example, when both the source and draft say the chair is unchanged
+Built-in Evolve and batch update prompts request current names, responsibilities and values in the summary,
+concise self-contained detail, preserved uncertainty and no obsolete information. When every stage uses
+built-in prompts, the server can resolve explicit references in bound updates during vector preparation
+and final admission. For example, when both the source and draft say the chair is unchanged
 and the same Topic unambiguously names Wu Gang as chair, the server can substitute the actual name.
 This applies only to recognized Chinese references to chairs, owners and timeout durations. Name recognition
 covers two or three Chinese characters beginning with one of a subset of common surnames. The server keeps
 the draft if evidence is missing or conflicting, the text would grow, estimated embedding costs would increase,
 or the replacement fails content admission. This step makes no model calls and does not infer omitted fields.
+
+A separate single-field rule can reuse the historical body and replace just a confirmed weekday or gate.
+For example, moving a shuttle from the south gate to the north gate preserves the organizer. This applies
+only to short Chinese records with identical summary and detail in the built-in pipeline. A single source and
+both sections of the draft must confirm the same change. Other changes, ambiguity or unsupported wording
+leave the draft intact. The result must pass admission again and stay within the historical embedding text
+estimate, the draft chunk count and the draft's estimated batch count for that Topic. Publication still
+uses the full revision and its evidence bindings.
 
 After combining Work Items for the same target, the server can generate two independent bodies in one Evolve
 request if exactly two Work Items remain with disjoint evidence ID sets. They may update two different historical
@@ -437,6 +455,17 @@ a single common historical target and the second retrieval finds only that exact
 still applies if the new title equals, contains or is contained in either the historical or updated title,
 or if either the summary or detail matches. Direct similarity checks between drafts remain in effect.
 Other candidates or revisions go through normal grouping and reconciliation.
+The same rule can apply to one update and one create from built-in Global when all Probes match only that
+target and the create cites a single source disjoint from the update. The source must explicitly add a
+subject named in the new title and absent from both the historical and updated content.
+If the titles of two short drafts, both sources and the historical title start with the same event name
+and the only shared search terms come from that name, the name alone does not trigger reconciliation.
+This affects only the comparison between drafts. The second retrieval still uses the complete content.
+
+For these independent drafts, the second retrieval can compute update document vectors in the same batch
+when deduplicated texts fit both batch size and token limits. Query vectors are computed separately.
+Document vectors are reused by exact text within the window. Reconciliation changes require fresh vectors
+for changed text. If the batch would exceed the limits, the original flow applies.
 
 The server assigns temporary IDs to new drafts. A group cannot return more results than it received. The model
 may omit new draft IDs. Each bound update must survive exactly once, identified by its proposal ID or historical
@@ -503,7 +532,8 @@ Admission inspects only the current bounded proposals, Window evidence and selec
 Evidence normalization is shared within a validation batch. Topic content and persistence schemas are unchanged.
 
 All seven built-in stage prompts include concrete-content guidance, evidence boundaries and stage-specific empty
-output rules. The `builtin_version` is `v4` for Probe, Planner, Evolve and Reconcile and `v3` for the other stages.
+output rules. The `builtin_version` is `v5` for Planner and Evolve, `v4` for Probe, Global and Reconcile,
+and `v3` for the other stages.
 The `definition_version` is `v3` for Planner and `v2` for the other stages.
 Custom invariants retain the same content requirements, and custom
 examples use the runtime admission policy. Auto compilation and other Artifact families remain unchanged. All token
@@ -515,7 +545,8 @@ quoted templates. Intermediate proposals carry references, not Source evidence. 
 `evolve` example without sufficient explicit evidence or selected history, a template quotation is rejected even
 when it repeats intermediate input. Use concrete explanatory content instead, or supply supporting evidence where
 the stage input permits it. Ordinary business content remains allowed. Saved custom Prompts are checked again when
-resolved; unsupported examples fail with `prompt_definition_incompatible`. Example JSON and stage schemas are unchanged.
+resolved. Unsupported examples fail with `prompt_definition_incompatible`. The outer example format is unchanged.
+Stage inputs and outputs follow the versioned contracts above.
 
 ## Detail chunks and deployment-enabled retrieval channels
 

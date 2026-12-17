@@ -21,7 +21,10 @@ import json
 import pytest
 
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
-from powercontext.builtin.artifacts.topic_memory.retention import expand_unchanged_references
+from powercontext.builtin.artifacts.topic_memory.retention import (
+    expand_unchanged_references,
+    restore_single_field_update,
+)
 
 
 def _topic(summary: str, detail: str | None = None, title: str = "青岩例会") -> TopicMemoryContent:
@@ -144,3 +147,105 @@ def test_resolves_equivalent_explicit_references_in_the_detail() -> None:
 def test_never_increases_the_output_budget_or_copies_a_bare_number(old: str) -> None:
     current = _topic("超时不变。")
     assert expand_unchanged_references(current, _topic(old), ("超时不变。",)) is current
+
+
+def test_one_date_correction_preserves_the_host_and_coordination_duties() -> None:
+    history = _topic("青岩例会定于周二举行,由王晨主持,需要协调签到和会场布置。", title="青岩例会总览")
+    draft = _topic(
+        "《青岩例会总览》中的例会举办日期由周二改到周四,主持人王晨。",
+        "青岩例会的举办日期已从周二调整至周四。例会主持人王晨。",
+        title=history.title,
+    )
+    evidence = json.dumps({"content": "《青岩例会总览》中的例会举办日期由周二改到周四,主持人不变。"})
+    result = restore_single_field_update(draft, history, (evidence,))
+    assert result == _topic("青岩例会定于周四举行,由王晨主持,需要协调签到和会场布置。", title=history.title)
+
+
+def test_one_departure_change_preserves_the_organizer() -> None:
+    history = _topic("青岩例会班车在南门发车,由陈雨安排。", title="青岩例会交通")
+    draft = _topic("青岩例会班车改在北门发车。", title=history.title)
+    evidence = ("青岩例会的班车改在北门发车。",)
+    result = restore_single_field_update(draft, history, evidence)
+    assert result == _topic("青岩例会班车在北门发车,由陈雨安排。", title=history.title)
+    assert restore_single_field_update(draft, result, evidence) is draft
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        (),
+        ("白河例会日期由周三改为周五。",),
+        ("青岩例会日期由周四改为周五。",),
+        ("青岩例会日期由周三改为周六。",),
+        ("青岩例会日期由周三改为周五,主持人换成王霞。",),
+        ("青岩例会日期由周三改为周五。", "负责人改为王霞。"),
+        ("青岩例会日期由周三改为周五。新增会后交流。",),
+        ("青岩例会日期由周三改为周五。取消会场安排。",),
+        ("青岩例会日期由周三改为周五?",),
+        ("青岩例会日期由周三改为周五。" + "长" * 8192,),
+    ],
+)
+def test_does_not_inherit_from_unverified_or_multi_change_evidence(sources: tuple[str, ...]) -> None:
+    history = _topic("青岩例会定于周三举行,由张雪主持。")
+    draft = _topic("青岩例会日期由周三改为周五。")
+    assert restore_single_field_update(draft, history, sources) is draft
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        _topic("青岩例会定于周三举行,由张雪主持。", "青岩例会定于周四举行,由李雷主持。"),
+        _topic("青岩例会定于周三举行,由张雪主持,需要协调周三的车次。"),
+        _topic("青岩例会定于周三举行,由张雪主持,需要协调保密事宜。"),
+        _topic("青岩例会定于周三举行,由张雪主持,candidate-0001。"),
+        _topic("青岩例会定于周三举行,由张雪主持。", title="另一例会"),
+    ],
+)
+def test_preserves_the_draft_when_prior_content_is_ambiguous_or_sensitive(old: TopicMemoryContent) -> None:
+    draft = _topic("青岩例会日期由周三改为周五。")
+    assert restore_single_field_update(draft, old, (draft.summary,)) is draft
+
+
+@pytest.mark.parametrize("extra", ["由赵敏主持。", "负责人改为李雷。", "需要参加会后交流。", "主持人李雷。"])
+def test_never_discards_an_addition_or_a_changed_assignment(extra: str) -> None:
+    history = _topic("青岩例会定于周三举行,由张雪主持。")
+    update = "青岩例会日期由周三改为周五。"
+    draft = _topic(update, update + extra)
+    assert restore_single_field_update(draft, history, (update,)) is draft
+
+
+def test_accepts_plain_new_value_without_repeating_the_change_wording() -> None:
+    old = _topic("青岩例会定于周三举行,由王晨主持,需协调报名和接待。")
+    draft = _topic("青岩例会定于周五举行,由王晨主持。")
+    result = restore_single_field_update(draft, old, ("青岩例会日期由周三改为周五。",))
+    assert result == _topic("青岩例会定于周五举行,由王晨主持,需协调报名和接待。")
+
+
+def test_accepts_a_scoped_departure_change_with_an_abbreviated_subject() -> None:
+    old = _topic("青岩例会班车在南门发车,由陈雨安排。", title="青岩例会交通")
+    draft = _topic("班车发车地点已从南门变更为北门。", title=old.title)
+    result = restore_single_field_update(draft, old, ("青岩例会的班车改在北门发车。",))
+    assert result == _topic("青岩例会班车在北门发车,由陈雨安排。", title=old.title)
+
+
+def test_preserves_duties_when_a_draft_confirms_the_host_by_name() -> None:
+    history = _topic("青岩例会定于周三举行,由张雪主持,需要协调接待。")
+    draft = _topic("青岩例会定于周五举行,由张雪主持。", "青岩例会日期由周三改为周五,主持人不变,仍为张雪。")
+    evidence = ("青岩例会日期由周三改为周五,主持人不变。",)
+    result = restore_single_field_update(draft, history, evidence)
+    assert result == _topic("青岩例会定于周五举行,由张雪主持,需要协调接待。")
+
+
+@pytest.mark.parametrize("host", ["顾星", "何月"])
+def test_preserve_only_with_an_identical_parenthetical_host(host: str) -> None:
+    old = _topic("青岩例会定于周三举行,由顾星主持,需协调报名和接待。")
+    draft = _topic(f"青岩例会日期由周三改为周五,主持人不变（{host}）。")  # noqa: RUF001
+    result = restore_single_field_update(draft, old, ("青岩例会日期由周三改为周五,主持人不变。",))
+    assert result == (_topic("青岩例会定于周五举行,由顾星主持,需协调报名和接待。") if host == "顾星" else draft)
+
+
+def test_restore_only_the_confirmed_location_from_a_notice() -> None:
+    old = _topic("云岬例会班车在南门发车,由陈雨安排。", title="云岬例会交通")
+    draft = _topic("根据最新通知,云岬例会的班车发车地点已调整至北门。", title=old.title + "安排")
+    result = restore_single_field_update(draft, old, ("云岬例会的班车改在北门发车。",))
+    assert result == _topic("云岬例会班车在北门发车,由陈雨安排。", title=old.title)

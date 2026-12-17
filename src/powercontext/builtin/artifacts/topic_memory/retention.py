@@ -45,7 +45,7 @@ _DURATION = r"([0-9]{1,4}(?:毫秒|秒|分钟|ms|s))"
 _REASSIGNED = re.compile("改为|改由|换为|更换|变更为|改任|纠正|更正|取代|代替|调整为")
 
 
-def _source_text(raw: str) -> str:
+def source_text(raw: str) -> str:
     # Only the visible body of a captured source can assert that a field is unchanged.
     if not raw.lstrip().startswith("{"):
         return raw
@@ -183,7 +183,7 @@ def expand_unchanged_references(
         return content
     if not (_REFERENCE.search(content.summary) or _REFERENCE.search(content.detail)):
         return content
-    sources = tuple(_source_text(item) for item in evidence)
+    sources = tuple(source_text(item) for item in evidence)
     if not all(sources) or any(_UNCERTAIN.search(s) for s in (*sections[:4], *sources, content.title)):
         return content
     fields = {_reference(s, historical) for s in sources if "不变" in s}
@@ -196,3 +196,109 @@ def expand_unchanged_references(
         return content
     value = _historical_value(historical, field)
     return _expand_sections(content, field, value) if value else content
+
+
+# Restore only short, declarative records. A revision replaces its whole body,
+# so a substring match somewhere in a narrative is not a safe edit position.
+_DAY = r"周[一二三四五六日天]"
+_GATE = r"[东南西北]门"
+_EVENT = re.compile(
+    rf"(?P<subject>[\u4e00-\u9fff]{{2,24}}?)(?:定于|在)(?P<old>{_DAY}|{_GATE})"
+    r"(?P<action>举行|举办|召开|发车|出发|集合)"
+)
+
+
+def _single_change(title: str, event: re.Match[str], source: str) -> tuple[str, re.Pattern[str]] | None:
+    subject, old, action = event.groups()
+    if old.startswith("周"):
+        if not title.startswith(subject):
+            return None
+        # An abbreviated subject is safe only inside an exact title reference.
+        quoted = f"《{re.escape(title)}》"
+        scope = rf"(?:{subject}|{quoted}中的(?:{subject}|{subject[-2:]}))"
+        change = rf"(?:的)?(?:举办|召开)?(?:日期|时间)(?:已)?(?:由|从){old}(?:改到|改为|调整至)({_DAY})"
+        match = re.fullmatch(scope + change, source)
+        draft = rf"{scope}(?:的)?(?:举办|召开)?(?:日期|时间)"
+        change_prefix = rf"{draft}(?:已)?(?:(?:从|由){old})?(?:改到|改为|调整至|调整为|变更为|改至)"
+        edit = rf"(?:{change_prefix}({_DAY})|{subject}(?:定于|在)({_DAY}){action})"
+    else:
+        # Match the same subject and action on both sides, even when the
+        # correction omits the previous departure point.
+        owner, sep, item = source.partition("的")
+        if sep and (len(owner) < 2 or not title.startswith(owner)):
+            return None
+        if not sep and not title.startswith(subject):
+            return None
+        match = re.fullmatch(rf"{subject}改在({_GATE}){action}", owner + item)
+        vehicle = item.partition("改在")[0] if sep else subject
+        full = rf"{owner}的?{vehicle}" if sep else subject
+        location = rf"(?:{full}|{vehicle}){action}地点(?:已)?(?:(?:从|由){old})?(?:变更为|改为|调整至|改至)"
+        edit = rf"(?:{subject}(?:改)?在({_GATE}){action}|{location}({_GATE}))"
+    if match is None or match[1] == old:
+        return None
+    return match[1], re.compile(edit)
+
+
+def _confirms_change(text: str, title: str, new: str, edit: re.Pattern[str], history: str) -> bool:
+    text = text.removeprefix(f"根据《{title}》，")  # noqa: RUF001
+    text = re.sub(r"^根据最新(?:通知|信息)[，,]", "", text)  # noqa: RUF001
+    clauses = re.split(_BREAK, text.removesuffix("。"))
+    match = edit.fullmatch(clauses[0])
+    if not match or new not in match.groups():
+        return False
+    prior = re.split(_BREAK, history)
+    host = re.fullmatch(rf"由{_NAME}主持", prior[1])
+    for index, clause in enumerate(clauses[1:], start=1):
+        if clause in prior[1:] and clause:
+            continue
+        if not host:
+            return False
+        if re.fullmatch(rf"仍为{host[1]}|仍由{host[1]}主持", clause) and clauses[index - 1].endswith("主持人不变"):
+            continue
+        assignment = re.fullmatch(
+            rf"([\u4e00-\u9fff]{{2}})?主持人(?:(?:保持)?不变(?:（{host[1]}）|\({host[1]}\))?|{host[1]})",  # noqa: RUF001
+            clause,
+        )
+        if not assignment or (assignment[1] and assignment[1] not in title):
+            return False
+    return True
+
+
+def restore_single_field_update(
+    content: TopicMemoryContent, historical: TopicMemoryContent, evidence: tuple[str, ...]
+) -> TopicMemoryContent:
+    """Reapply one verified edit to a prior record, preserving its other facts verbatim."""
+    history = historical.summary
+    if (
+        len(evidence) != 1
+        or history != historical.detail
+        or max(map(len, (history, content.summary, content.detail, evidence[0]))) > 1024
+    ):
+        return content
+    source = source_text(evidence[0])
+    if any(_UNCERTAIN.search(s) for s in (source, history, content.title, content.summary, content.detail)):
+        return content
+    clauses = re.split(_BREAK, history.removesuffix("。"))
+    event = _EVENT.fullmatch(clauses[0])
+    if not event or len(clauses) not in (2, 3) or not re.fullmatch(rf"由{_NAME}(?:主持|负责|安排)", clauses[1]):
+        return content
+    if not re.fullmatch(r"[\u4e00-\u9fff]{2,32}", content.title) or len(re.findall(rf"{_DAY}|{_GATE}", history)) != 1:
+        return content
+    if len(clauses) == 3 and not re.fullmatch(r"需(?:要)?协调[\u4e00-\u9fff]{2,16}", clauses[2]):
+        return content
+    source = source.strip().removesuffix("。")
+    if clauses[1].endswith("主持"):
+        source = re.sub(r"[，,]主持人(?:保持)?不变$", "", source)  # noqa: RUF001
+    # An event may acquire an explicit location title in the draft. Confirm its
+    # exact subject and action before retaining the prior identity and wording.
+    location = event["subject"] + event["action"] + "地点"
+    if content.title not in (historical.title, historical.title + "安排", location, location + "变更"):
+        return content
+    change = _single_change(historical.title, event, source)
+    if change is None:
+        return content
+    new, edit = change
+    if not all(_confirms_change(s, content.title, new, edit, history) for s in (content.summary, content.detail)):
+        return content
+    restored = history.replace(event["old"], new, 1)
+    return historical.model_copy(update={"summary": restored, "detail": restored})

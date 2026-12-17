@@ -80,12 +80,21 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     bind_evidence,
     topic_memory_stage_fixed_prompt,
 )
+from powercontext.builtin.artifacts.topic_memory.ownership import (
+    group_event_fields,
+    independent_create,
+    omit_redundant_overview,
+    shares_only_event_name,
+)
 from powercontext.builtin.artifacts.topic_memory.relatedness import (
     topic_memory_lexical_signature,
     topic_memory_related_components,
     topic_memory_vector_centroid,
 )
-from powercontext.builtin.artifacts.topic_memory.retention import expand_unchanged_references
+from powercontext.builtin.artifacts.topic_memory.retention import (
+    expand_unchanged_references,
+    restore_single_field_update,
+)
 from powercontext.builtin.artifacts.topic_memory.search import bounded_topic_memory_query
 from powercontext.builtin.inference import (
     EmbeddingModel,
@@ -97,6 +106,7 @@ from powercontext.builtin.inference import (
     character_token_estimator,
     embed_unique,
 )
+from powercontext.builtin.inference.budget import EmbeddingBudget, plan_embedding_batches
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -219,7 +229,7 @@ TopicMemoryCommitHook = Callable[[AsyncConnection], Awaitable[None]]
 @dataclass(frozen=True, slots=True)
 class _PlannedDrafts:
     proposals: tuple[TopicMemoryProposal, ...]
-    # Only the Planner can distinguish a new subject from an update to a shared hit.
+    # A shared hit explicitly distinguished by planning or independent source evidence.
     independent_of: str | None = None
 
 
@@ -243,6 +253,8 @@ class TopicMemoryStageSet:
     batch_creator: StructuredGenerator[TopicMemoryBatchCreateInput, TopicMemoryBatchCreateOutput] | None = None
     batch_updater: StructuredGenerator[TopicMemoryBatchUpdateInput, TopicMemoryBatchUpdateOutput] | None = None
     batch_update_output_limit: int | None = None
+    embedding_batch_size: int = 1
+    embedding_budget: EmbeddingBudget | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -798,9 +810,15 @@ class TopicMemoryProcessor:
         else:
             eligible = {item.evidence_id for item in evidence}
             grounded = tuple(bind_evidence(item, eligible) for item in drafts)
-            planned = _PlannedDrafts(
-                self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
-            )
+            validated = self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
+            independent_of = None
+            if self._stages.batch_updater is not None and candidates:
+                sources = {item.evidence_id: item.content for item in evidence}
+                # Check the entire original response before suppressing a redundant update.
+                validated = omit_redundant_overview(validated, sources, candidates)
+                if len(candidates) == 1 and all(p.candidate_ids == tuple(candidates) for p in probe_candidates):
+                    independent_of = independent_create(validated, sources, candidates)
+            planned = _PlannedDrafts(validated, independent_of)
         return await self._coordinate(
             scope_id,
             planned.proposals,
@@ -1148,6 +1166,8 @@ class TopicMemoryProcessor:
                 items = _deterministic_plan(probes)
         probe_map = {probe.probe_id: probe for probe in probes}
         evidence_map = {item.evidence_id: item for item in evidence}
+        if self._stages.batch_updater is not None and any(item.create_separately for item in items):
+            items = group_event_fields(items, probes, evidence_map, candidates)
         work: list[TopicMemoryEvolveInput] = []
         for index, item in enumerate(items, start=1):
             ids = tuple(dict.fromkeys(eid for pid in item.probe_ids for eid in probe_map[pid].evidence_ids))
@@ -1298,12 +1318,16 @@ class TopicMemoryProcessor:
         discovered: dict[tuple[str, int], tuple[float, ArtifactRef]] = {}
         searches: list[tuple[TopicMemorySearchHit, ...]] = []
         vectors: list[tuple[float, ...] | None] = []
+        # Precompute only the final text of a separated update. If coordination still
+        # changes it, the exact-text cache misses and the new projection is computed normally.
+        prefetch: tuple[TopicMemoryContent, ...] = ()
+        if independent_of is not None:
+            proposals = self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids, final=True)
+            if self._document_vectors.get() is not None:
+                prefetch = tuple(p.content for p in proposals if p.candidate_id == independent_of)
         signatures = tuple(topic_memory_lexical_signature(proposal.content) for proposal in proposals)
-        create_vectors = iter(
-            await self._signature_vectors(
-                tuple(proposal.content for proposal in proposals if proposal.candidate_id is None)
-            )
-        )
+        creates_to_search = tuple(p.content for p in proposals if p.candidate_id is None)
+        create_vectors = iter(await self._signature_vectors(creates_to_search, prefetch=prefetch))
         for proposal, signature in zip(proposals, signatures, strict=True):
             if proposal.candidate_id is not None:
                 searches.append(())
@@ -1366,9 +1390,11 @@ class TopicMemoryProcessor:
                 and scored.keys() == {independent_of}
                 and _distinct_subject(proposal.content, candidates[independent_of].topic.content, proposals)
             ):
-                # Ignore only the same exact revision the Planner has already separated.
-                # Direct similarity between drafts can still connect them below.
+                # Only the already separated revision matched. Keep direct similarity checks
+                # unless the only common terms are the event name copied from both sources.
                 scored.clear()
+                if shares_only_event_name(proposals, {e.evidence_id: e.content for e in evidence}, candidates):
+                    signatures = ("", "")
             secondary_candidates.append(frozenset(scored))
         components = topic_memory_related_components(
             proposals,
@@ -1442,12 +1468,29 @@ class TopicMemoryProcessor:
             )
         return result.hits
 
-    async def _signature_vectors(self, contents: tuple[TopicMemoryContent, ...]) -> tuple[EmbeddingVector | None, ...]:
+    async def _signature_vectors(
+        self, contents: tuple[TopicMemoryContent, ...], *, prefetch: tuple[TopicMemoryContent, ...] = ()
+    ) -> tuple[EmbeddingVector | None, ...]:
         model = self._embedding_model
         if model is None:
             return (None,) * len(contents)
         groups = tuple(_topic_embedding_texts(content) for content in contents)
-        embeddings = await self._embed_documents(model, groups, ModelUsagePurpose.TOPIC_MEMORY_RECALL)
+        requested = groups
+        if prefetch:
+            combined = (*groups, *(_topic_embedding_texts(content) for content in prefetch))
+            texts = tuple(dict.fromkeys(text for group in combined for text in group))
+            try:
+                if (
+                    len(plan_embedding_batches(self._stages.embedding_budget, texts, self._stages.embedding_batch_size))
+                    == 1
+                ):
+                    requested = combined
+            except InferenceBudgetExceededError:
+                # A speculative indexing input must not block second-pass retrieval.
+                pass
+        embeddings = (await self._embed_documents(model, requested, ModelUsagePurpose.TOPIC_MEMORY_RECALL))[
+            : len(groups)
+        ]
         return tuple(
             topic_memory_vector_centroid(
                 vectors[0],
@@ -1566,16 +1609,20 @@ class TopicMemoryProcessor:
                 raise TopicMemoryGenerationError(rejection)
             # Only the built-in pipeline installs a batch updater. Preserve custom prompt output.
             if final and self._stages.batch_updater is not None and proposal.candidate_id is not None:
-                expanded = expand_unchanged_references(
-                    proposal.content,
-                    candidates[proposal.candidate_id].topic.content,
-                    tuple(sources[key] for key in proposal.evidence_ids),
-                )
+                prior = candidates[proposal.candidate_id].topic.content
+                cited = tuple(sources[key] for key in proposal.evidence_ids)
+                edited = restore_single_field_update(proposal.content, prior, cited)
+                expanded = expand_unchanged_references(edited, prior, cited)
                 if (
                     expanded is not proposal.content
                     and (
                         self._embedding_model is None
-                        or _fits_embedding_cost(proposal.content, expanded, self._stages.estimator)
+                        or _fits_embedding_cost(
+                            proposal.content,
+                            expanded,
+                            self._stages,
+                            prior=prior if edited is not proposal.content else None,
+                        )
                     )
                     and admission.rejection(expanded, proposal.evidence_ids, proposal.candidate_id) is None
                 ):
@@ -1595,10 +1642,30 @@ class TopicMemoryProcessor:
         )
 
 
-def _fits_embedding_cost(original: TopicMemoryContent, expanded: TopicMemoryContent, estimator: TokenEstimator) -> bool:
+def _fits_embedding_cost(
+    original: TopicMemoryContent,
+    expanded: TopicMemoryContent,
+    stages: TopicMemoryStageSet,
+    *,
+    prior: TopicMemoryContent | None,
+) -> bool:
     before = _topic_embedding_texts(original)
     after = _topic_embedding_texts(expanded)
-    return len(after) <= len(before) and sum(map(estimator.estimate, after)) <= sum(map(estimator.estimate, before))
+    # A verified field edit inherits the old body's size allowance. A short draft
+    # that omitted an assignment must not make that assignment impossible to keep.
+    limit = _topic_embedding_texts(prior) if prior is not None else before
+    if len(after) > len(before) or sum(map(stages.estimator.estimate, after)) > sum(
+        map(stages.estimator.estimate, limit)
+    ):
+        return False
+    if stages.embedding_budget is None:
+        return True
+    try:
+        return len(plan_embedding_batches(stages.embedding_budget, after, stages.embedding_batch_size)) <= len(
+            plan_embedding_batches(stages.embedding_budget, before, stages.embedding_batch_size)
+        )
+    except InferenceBudgetExceededError:
+        return False
 
 
 def _distinct_subject(
@@ -2194,6 +2261,8 @@ async def _topic_memory_processor(
             if use_builtin_batch
             else None,
             batch_update_output_limit=stage_output_limits.get("batch_update"),
+            embedding_batch_size=inference.embedding_batch_size,
+            embedding_budget=inference.embedding_budget,
             probe=stage(
                 TopicMemoryProbeInput,
                 TopicMemoryProbeOutput,

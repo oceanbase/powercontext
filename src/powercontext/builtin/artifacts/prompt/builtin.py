@@ -312,14 +312,14 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
             f"Preserve historical updates and never merge two distinct historical identities. {citations}"
         ),
     }
-    revised = {"probe", "planner", "evolve", "reconcile"}
+    versions = {"probe": 4, "global": 4, "planner": 5, "evolve": 5, "reconcile": 4}
     return tuple(
         PromptDefinition(
             key=cast(PromptKey, f"topic_memory.{name}"),
             definition_version=f"powercontext.prompt.topic_memory.{name}.v{3 if name == 'planner' else 2}",
             input_type=input_type,
             output_type=output_type,
-            builtin_version=f"powercontext.topic_memory.{name}.v{4 if name in revised else 3}",
+            builtin_version=f"powercontext.topic_memory.{name}.v{versions.get(name, 3)}",
             invariant_instructions=(
                 _COMMON_INVARIANTS
                 + "\n"

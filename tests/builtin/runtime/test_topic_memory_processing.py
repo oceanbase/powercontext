@@ -1990,6 +1990,115 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(("batch_size", "token_limit", "expected_calls"), [(10, None, 1), (2, None, 2), (10, 50, 2)])
+def test_global_split_reuses_only_final_document_vectors_within_batch_limits(
+    batch_size: int, token_limit: int | None, expected_calls: int
+) -> None:
+    from dataclasses import replace
+
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+
+    async def scenario() -> None:
+        manager, profile, sources, _ = await _repositories()
+        old = "青岩例会班车在南门发车,由陈雨安排。"
+        history = TopicMemory(
+            artifact_id="bus", revision=2, content=TopicMemoryContent(title="青岩例会交通", summary=old, detail=old)
+        )
+        published = PublishedTopicMemory(
+            topic=history,
+            published_at=datetime(2026, 1, 1, tzinfo=UTC),
+            is_current=True,
+            current_artifact=history.as_ref(),
+        )
+        searches = []
+        documents = []
+
+        class Topics:
+            async def search(self, _connection, _scope_id, _query, **kwargs):
+                searches.append(kwargs["query_vector"])
+                hit = TopicMemorySearchHit(
+                    artifact_ref=history.as_ref(),
+                    title=history.content.title,
+                    summary=old,
+                    score=90,
+                    matched_by=("topic_fts",),
+                )
+                return TopicMemorySearchResult(mode="hybrid", hits=(hit,))
+
+            async def get_exact_many(self, _connection, _scope_id, refs):
+                assert tuple(refs) == (history.as_ref(),)
+                return (published,)
+
+        class Embedding:
+            profile = EmbeddingProfile(profile_id="split", model="fixture", dimension=2)
+
+            async def embed_query(self, texts, /):
+                return EmbeddingResult(vectors=tuple((1.0, 0.0) for _ in texts))
+
+            async def embed(self, texts, /):
+                documents.append(texts)
+                return EmbeddingResult(vectors=tuple((1.0, 0.0) if "班车" in t else (0.0, 1.0) for t in texts))
+
+        evidence = (
+            TopicMemoryEvidence(evidence_id="e1", source_type="note", content="青岩例会的班车改在北门发车。"),
+            TopicMemoryEvidence(evidence_id="e2", source_type="note", content="青岩例会新增一项剪纸比赛,奖品为风铃。"),
+        )
+        probe = TopicMemoryProbeOutput(
+            probes=tuple(TopicMemoryProbe(query=item.content, evidence_ids=(item.evidence_id,)) for item in evidence)
+        )
+        short = "青岩例会班车改在北门发车。"
+        update = TopicMemoryProposal(
+            content=TopicMemoryContent(title=history.content.title, summary=short, detail=short),
+            evidence_ids=("e1",),
+            candidate_id="candidate-0001",
+        )
+        create = TopicMemoryProposal(
+            content=TopicMemoryContent(title="剪纸比赛", summary="奖品为风铃。", detail="剪纸比赛的奖品为风铃。"),
+            evidence_ids=("e2",),
+        )
+        stages = replace(
+            _stages(probe=probe, global_output=TopicMemoryGlobalOutput(proposals=(update, create))),
+            batch_updater=_QueueGenerator(),
+            batch_update_output_limit=4096,
+            embedding_batch_size=batch_size,
+            embedding_budget=EmbeddingBudget(max_input_tokens_per_batch=token_limit),
+        )
+        processor = TopicMemoryProcessor(
+            database=profile.database,
+            sources=sources,
+            topics=cast(Any, Topics()),
+            stages=stages,
+            publisher=cast(Any, None),
+            embedding_model=cast(Any, Embedding()),
+        )
+        token = processor._document_vectors.set({})
+        try:
+            proposals, candidates = await processor._generate("scope-a", evidence)
+            assert candidates["candidate-0001"].topic.as_ref() == history.as_ref()
+            assert [(p.candidate_id, p.evidence_ids) for p in proposals] == [
+                ("candidate-0001", ("e1",)),
+                (None, ("e2",)),
+            ]
+            assert searches == [(1.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+            restored = old.replace("南门", "北门")
+            assert proposals[0].content.summary == proposals[0].content.detail == restored
+            projections = await processor._projections(tuple(p.content for p in proposals))
+            assert len(documents) == expected_calls
+            assert sorted(t for batch in documents for t in batch) == sorted([
+                history.content.title + "\n" + restored,
+                restored,
+                "剪纸比赛\n奖品为风铃。",
+                create.content.detail,
+            ])
+            assert [p.topic_embedding for p in projections] == [(1.0, 0.0), (0.0, 1.0)]
+            assert [p.chunk_embeddings for p in projections] == [((1.0, 0.0),), ((0.0, 1.0),)]
+        finally:
+            processor._document_vectors.reset(token)
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
     async def scenario() -> None:
         manager, profile, sources, _ = await _repositories()
