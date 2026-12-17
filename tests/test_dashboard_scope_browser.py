@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 
 from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
+from tests.test_dashboard_scope_selection import revoke_scope
 
 
 def test_switcher_paginates_roots_and_children_independently(dashboard: TestClient) -> None:
@@ -73,7 +74,8 @@ def scope_page(dashboard: TestClient):
             if "Executable doesn't exist" in str(error):
                 pytest.skip("Install Playwright Chromium or set POWERCONTEXT_TEST_BROWSER_CHANNEL")
             raise
-        page = browser.new_page()
+        context = browser.new_context()
+        page = context.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(error))
 
@@ -86,7 +88,7 @@ def scope_page(dashboard: TestClient):
             headers = {k: v for k, v in response.headers.items() if k not in {"content-length", "content-encoding"}}
             route.fulfill(status=response.status_code, headers=headers, body=response.content)
 
-        page.route("http://testserver/**", serve)
+        context.route("http://testserver/**", serve)
         yield page
         browser.close()
         assert not errors
@@ -174,6 +176,47 @@ def test_pins_and_inline_branches_preserve_the_selected_scope_and_feature(dashbo
     assert "Engineering" not in page.evaluate("JSON.stringify(localStorage)")
     dialog.locator(f'button[data-choose="{start}"]').click()
     page.wait_for_url(re.compile(r"/dashboard/handoff\?.*scope=" + start))
+
+
+def test_pins_from_open_tabs_preserve_each_others_changes(dashboard: TestClient, scope_page):
+    first = create_scope(dashboard, "First")["scope_id"]
+    second = create_scope(dashboard, "Second")["scope_id"]
+    other = scope_page.context.new_page()
+    for page, scope in ((scope_page, first), (other, second)):
+        page.goto(f"http://testserver/dashboard/home?scope={scope}")
+        page.locator(".scope-form [data-pin]").wait_for()
+
+    def reload_pins():
+        other.reload()
+        other.locator(".scope-form [data-pin]").wait_for()
+        return other.locator("[data-scope-pins] [data-pin]").evaluate_all("nodes => nodes.map(n => n.dataset.pin)")
+
+    scope_page.locator(".scope-form [data-pin]").click()
+    other.locator(".scope-form [data-pin]").click()
+    assert reload_pins() == [second, first]
+    scope_page.locator(".scope-form [data-pin]").click()
+    assert reload_pins() == [second]
+
+
+def test_reopening_after_expiry_drops_revoked_ancestors_and_pins(dashboard: TestClient, scope_page):
+    page = scope_page
+    page.clock.install()
+    root = create_scope(dashboard, "Former parent")["scope_id"]
+    child = create_scope(dashboard, "Current", parent=root)["scope_id"]
+    page.goto(f"http://testserver/dashboard/home?scope={child}")
+    page.keyboard.press("Control+k")
+    parent = page.locator(f'wa-tree-item[data-scope-id="{root}"]')
+    parent.locator(":scope > .scope-line [data-pin]").click()
+    page.keyboard.press("Escape")
+    page.locator(f'[data-scope-pins] [data-pin="{root}"]').wait_for()
+
+    revoke_scope(dashboard, root)
+    page.clock.fast_forward(31_000)
+    page.keyboard.press("Control+k")
+    page.locator(f'wa-tree > wa-tree-item[data-scope-id="{child}"]').wait_for(timeout=5000)
+    assert not parent.count()
+    assert not page.locator("[data-scope-pins] [data-pin]").count()
+    assert "Former parent" not in page.locator("[data-scope-trigger]").inner_text()
 
 
 def test_search_appends_results_without_replacing_earlier_choices(dashboard: TestClient, scope_page):

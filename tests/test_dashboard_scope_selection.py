@@ -55,6 +55,12 @@ def _bindings(client: TestClient, resource):
     return result.json()["items"]
 
 
+def revoke_scope(client: TestClient, scope_id: str):
+    for binding in _bindings(client, {"type": "scope", "scope_id": scope_id}):
+        if binding["resource"]["type"] == "scope":
+            _revoke(client, binding)
+
+
 def _revoke_observer(client: TestClient):
     access = cast(FastAPI, client.app).state.access_control
     bindings = _bindings(client, {"type": "server", "deployment_id": access.deployment_id})
@@ -99,7 +105,8 @@ def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(d
         (item,) = response.json()["items"]
         assert item["scope_id"] == child
         assert item["path"] == ["Milestone"] and item["parent_scope_id"] is None
-        assert item["read_only"] and item["kind"] == "independent"
+        assert item["kind"] == "independent"
+        assert "read_only" not in item
         assert dashboard.get(path, params={"query": "Confidential / Milestone"}).json()["items"] == []
         assert dashboard.get(path, params=branch).status_code == 403
         assert dashboard.get(path, params={"locate": hidden}).json()["items"] == []
@@ -196,9 +203,7 @@ def test_default_exact_share_is_independent_of_observer_and_scope_grants(
 @pytest.mark.parametrize("path", ["/dashboard/methods", "/dashboard/notes?q=evidence&mode=text"])
 def test_default_page_requires_scope_access(dashboard: TestClient, path: str) -> None:
     scope = _select_default(dashboard, "Fallback private scope")
-    for binding in _bindings(dashboard, {"type": "scope", "scope_id": scope["scope_id"]}):
-        if binding["resource"]["type"] == "scope":
-            _revoke(dashboard, binding)
+    revoke_scope(dashboard, scope["scope_id"])
     response = dashboard.get(path)
     assert response.status_code == 403, response.text
     assert scope["title"] not in response.text
@@ -209,20 +214,15 @@ def test_tree_finds_readable_siblings_and_promotes_them_after_parent_revocation(
     parent = create_scope(dashboard, "Directory")["scope_id"]
     first, *others = sorted(create_scope(dashboard, f"Sibling {index}", parent)["scope_id"] for index in range(3))
 
-    def revoke(scope_id):
-        for binding in _bindings(dashboard, {"type": "scope", "scope_id": scope_id}):
-            if binding["resource"]["type"] == "scope":
-                _revoke(dashboard, binding)
-
     def entries(**params):
         response = dashboard.get("/dashboard/scope-options", params={"group": "independent", **params})
         assert response.status_code == 200
         return {item["scope_id"]: item for item in response.json()["items"]}
 
-    revoke(first)
+    revoke_scope(dashboard, first)
     assert entries()[parent]["has_children"]
     assert list(entries(branch=parent)) == others
-    revoke(parent)
+    revoke_scope(dashboard, parent)
     roots = entries()
     assert first not in roots and parent not in roots
     assert all(roots[child]["parent_scope_id"] is None for child in others)
@@ -242,9 +242,7 @@ def test_dashboard_discovers_cold_static_scopes_but_respects_revocation(dashboar
 
     assert listed() == [scope.scope_id]
     assert dashboard.get(f"/v1/scopes/{scope.scope_id}").status_code == 200
-    for binding in _bindings(dashboard, {"type": "scope", "scope_id": scope.scope_id}):
-        if binding["resource"]["type"] == "scope":
-            _revoke(dashboard, binding)
+    revoke_scope(dashboard, scope.scope_id)
     assert listed() == []
 
 

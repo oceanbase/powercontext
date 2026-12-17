@@ -26,8 +26,7 @@ export function mountScopeTree(tree, roots, {current, t, options, choose, pin, r
     entry.lazy = !!item.has_children;
     entry.selected = item.scope_id === current;
     entry.setAttribute('aria-keyshortcuts', 'P');
-    const status = [entry.selected && t.scope_current, item.read_only && t.scope_read_only].filter(Boolean);
-    entry.setAttribute('aria-label', [item.title, ...status].join(' · '));
+    entry.setAttribute('aria-label', entry.selected ? item.title + ' · ' + t.scope_current : item.title);
     const line = fillRow(item, 'line');
     line.title = item.display_title;
     if (item.path?.length > 1) {
@@ -63,6 +62,7 @@ export function mountScopeTree(tree, roots, {current, t, options, choose, pin, r
     if (button?.dataset.more) params.cursor = button.dataset.more;
     try {
       const page = await options(params);
+      if (!tree.isConnected) return;
       button?.remove();
       const first = append(parent, page);
       if (parent !== tree && !parent.querySelector('wa-tree-item')) parent.expanded = false;

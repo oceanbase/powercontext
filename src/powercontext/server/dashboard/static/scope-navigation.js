@@ -36,6 +36,7 @@ limitations under the License.
     const dialog = root.querySelector('#scope-switcher');
     const find = selector => dialog.querySelector(selector);
     const input = find('#scope-find');
+    const defaultPlaceholder = input.placeholder;
     const direct = find('[data-scope-direct]');
     const status = find('[data-switch-status]');
     const error = component.querySelector('[data-scope-switch-error]');
@@ -61,35 +62,43 @@ limitations under the License.
       const slot = query.has('locate') ? 'locate' : query.get('group') === 'initial' ? 'initial' : null;
       const url = '/dashboard/scope-options?' + query;
       const cached = reads.get(slot);
-      let page;
       if (cached && cached.url === url && cached.page.storage_key === key && cached.expires > Date.now()) {
-        page = structuredClone(cached.page);
-      } else {
-        const response = await fetch(url, {signal});
-        if (!response.ok) throw new Error('Scope discovery failed');
-        page = await response.json();
-        signal.throwIfAborted();
-        if (page.storage_key !== key) throw new Error('Dashboard identity changed');
-        // Pagination mutates the displayed items and cursor.
-        if (slot) reads.set(slot, {url, page: structuredClone(page), expires: Date.now() + 30_000});
+        return structuredClone(cached.page);
       }
-      for (const item of page.items) catalog.set(item.scope_id, item);
+      const response = await fetch(url, {signal});
+      if (!response.ok) throw new Error('Scope discovery failed');
+      const page = await response.json();
+      signal.throwIfAborted();
+      if (page.storage_key !== key) throw new Error('Dashboard identity changed');
+      // Pagination mutates the displayed items and cursor.
+      if (slot) reads.set(slot, {url, page: structuredClone(page), expires: Date.now() + 30_000});
       return page;
     }
 
     // Persist only IDs. Resolve every label under the current identity before displaying it.
     const storageKey = 'powercontext.scopes.v1.' + key;
-    let saved;
-    try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch { /* Storage may be disabled. */ }
-    const ids = (field, limit) => Array.isArray(saved?.[field])
-      ? [...new Set(saved[field].filter(id => typeof id === 'string' && id && id.length <= 256))].slice(0, limit) : [];
-    let pins = ids('pins', 40);
-    let recent = ids('recent', 6);
+    let pins = [], recent = [];
     const pinned = () => pins.map(id => catalog.get(id)).filter(Boolean);
 
-    function save(interactive) {
-      try { localStorage.setItem(storageKey, JSON.stringify({pins, recent})); }
-      catch { if (interactive) report(t.scope_pin_error); }
+    function savedScopes() {
+      let saved;
+      try { saved = JSON.parse(localStorage.getItem(storageKey)); }
+      catch { return {pins, recent}; }
+      const ids = (field, limit) => Array.isArray(saved?.[field])
+        ? [...new Set(saved[field].filter(id => typeof id === 'string' && id && id.length <= 256))].slice(0, limit) : [];
+      return {pins: ids('pins', 40), recent: ids('recent', 6)};
+    }
+
+    function updateSaved(edit, interactive = false) {
+      function update() {
+        const state = savedScopes();
+        edit(state);
+        pins = state.pins;
+        try { localStorage.setItem(storageKey, JSON.stringify(state)); }
+        catch { if (interactive) report(t.scope_pin_error); }
+      }
+      // Serialize only the read-modify-write, never a network request.
+      return navigator.locks ? navigator.locks.request(storageKey, update) : update();
     }
 
     function title(item) {
@@ -117,7 +126,6 @@ limitations under the License.
       catalog.set(item.scope_id, item);
       const row = find('[data-scope-' + template + ']').content.firstElementChild.cloneNode(true);
       row.querySelector('strong').textContent = item.title;
-      row.querySelector('.scope-read').hidden = !item.read_only;
       const star = row.querySelector('.scope-star');
       star.dataset.pin = item.scope_id;
       paintStar(star);
@@ -161,39 +169,46 @@ limitations under the License.
       root.querySelectorAll('[data-pin]').forEach(paintStar);
     }
 
-    function pin(id) {
-      if (pins.includes(id)) pins = pins.filter(value => value !== id);
-      else {
-        if (pins.length >= 40) return report(t.scope_pin_limit);
-        pins.unshift(id);
-        hub.open = true;
-      }
+    async function pin(id) {
+      // Apply the displayed action to the latest pins without changing this page's project cursor.
+      await updateSaved(saved => {
+        const next = saved.pins.filter(value => value !== id);
+        if (!pins.includes(id)) {
+          if (next.length >= 40) return report(t.scope_pin_limit);
+          next.unshift(id);
+          hub.open = true;
+        }
+        saved.pins = next;
+      }, true);
       paint();
       if (dialog.open && section === 'pins' && !input.value.trim()) {
-        if (pins.length) showList({items: pinned()}, 'pins', hits.scrollTop);
+        if (pinned().length) showList({items: pinned()}, 'pins', hits.scrollTop);
         else browse();
       }
-      save(true);
     }
 
     async function restore() {
-      const shortcuts = [...new Set([current, ...pins, ...recent].filter(Boolean))];
+      const saved = savedScopes();
+      const shortcuts = [...new Set([current, ...saved.pins, ...saved.recent].filter(Boolean))];
       if (!shortcuts.length) return;
       const page = await options(shortcuts.map(id => ['shortcut', id]));
-      const allowed = new Map(page.items.map(item => [item.scope_id, item]));
-      pins = pins.filter(id => allowed.has(id) || !shortcuts.includes(id));
-      recent = recent.filter(id => allowed.get(id)?.kind === 'project' && id !== current);
-      const item = allowed.get(current);
+      for (const item of page.items) catalog.set(item.scope_id, item);
+      const item = catalog.get(current);
+      // Keep IDs added by other tabs while the shortcut request was in flight.
+      await updateSaved(latest => {
+        latest.pins = latest.pins.filter(id => !shortcuts.includes(id) || catalog.has(id));
+        recent = latest.recent.filter(id =>
+          id !== current && (!shortcuts.includes(id) || catalog.get(id)?.kind === 'project'));
+        if (item?.kind === 'project') recent = [current, ...recent].slice(0, 6);
+        latest.recent = recent;
+      });
       if (item) {
         trigger.querySelector('strong').textContent = title(item);
         trigger.title = find('[data-current-path]').textContent = item.display_title;
         const kind = trigger.querySelector('.scope-kind');
         kind.hidden = false;
         kind.textContent = t['scope_' + item.kind];
-        trigger.querySelector('.scope-read').hidden = !item.read_only;
-        if (item.kind === 'project') recent = [current, ...recent].slice(0, 6);
       }
-      save(false);
       paint();
     }
 
@@ -271,18 +286,19 @@ limitations under the License.
       };
     }
 
-    const restored = restore().catch(() => {
+    function restoreFailed() {
       if (signal.aborted) return;
       reads.clear();
       form.querySelector('[data-scope-error]').hidden = false;
-    });
+    }
+    let restored = restore().catch(restoreFailed);
 
     async function loadSections() {
       await restored;
       const page = await options(projectParams('initial'));
       page.primary.sort((a, b) => a.kind.localeCompare(b.kind));
       direct.replaceChildren(...page.primary.map(item => choice(item, 'primary')));
-      if (page.primary.some(item => item.kind === 'team')) input.placeholder = t.scope_find_all;
+      input.placeholder = page.primary.some(item => item.kind === 'team') ? t.scope_find_all : defaultPlaceholder;
       find('[data-section=project]').hidden = !page.items.length;
       find('[data-section=independent]').hidden = !page.roots.items.length;
       return page;
@@ -314,8 +330,9 @@ limitations under the License.
         }
         const id = locate || (!located && kind === 'independent' ? current : null);
         if (!tree) {
+          const element = find('wa-tree');
           tree = import('/dashboard/static/scope-tree.js').then(module => module.mountScopeTree(
-            find('wa-tree'), page.roots, {current, t, options, choose, pin, report, fillRow}
+            element, page.roots, {current, t, options, choose, pin, report, fillRow}
           )).catch(error => { tree = null; throw error; });
         }
         const needsPath = id && !page.roots.items.some(item => item.scope_id === id);
@@ -333,6 +350,19 @@ limitations under the License.
     }
 
     function open(requested) {
+      // The rendered list and expanded branches share the initial read's lifetime.
+      if (initial && reads.get('initial')?.expires <= Date.now()) {
+        reads.clear();
+        initial = tree = null;
+        located = false;
+        projectScroll = 0;
+        direct.replaceChildren();
+        const element = find('wa-tree');
+        element.replaceWith(element.cloneNode(false));
+        catalog.clear();
+        paint();
+        restored = restore().catch(restoreFailed);
+      }
       dialog.showModal();
       browse(requested);
     }

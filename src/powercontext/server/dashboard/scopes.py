@@ -74,7 +74,8 @@ def _read_candidates(access, actor, audit, group, connection):
     return access.direct_scope_read_selection(connection, actor, context=audit)
 
 
-async def _allowed_scope_ids(snapshot, actor, ids, audit, action):
+async def _readable_scope_ids(snapshot, actor, ids, audit):
+    action = AccessAction.SCOPE_READ
     checks = tuple((action, ResourceRef.scope(scope_id)) for scope_id in ids)
     decisions = await snapshot.check_batch(actor, checks, context=audit)
     allowed = {scope_id for scope_id, decision in zip(ids, decisions, strict=True) if decision.allowed}
@@ -96,22 +97,15 @@ def scope_storage_key(request) -> str:
     return sha256(f"{deployment}\0{principal}".encode()).hexdigest()
 
 
-async def _describe_scopes(connection, navigation, ids, access, actor, audit):
+async def _describe_scopes(connection, navigation, ids):
     if not navigation:
         return
     owners = await read_scope_owners(connection, tuple(navigation))
+    shown = set(ids)
     for scope_id, item in navigation.items():
         item["kind"] = owners[scope_id]["owner_kind"] if scope_id in owners else "independent"
-    shown = tuple(dict.fromkeys(key for key in ids if key in navigation))
-    contributors = (
-        await _allowed_scope_ids(access.for_read(connection), actor, shown, audit, AccessAction.SCOPE_CONTRIBUTE)
-        if access is not None
-        else set(shown)
-    )
-    for scope_id in shown:
-        item = navigation[scope_id]
-        item["read_only"] = scope_id not in contributors
-        item["path"] = [part["title"] for part in _branch_path(navigation, item)]
+        if scope_id in shown:
+            item["path"] = [part["title"] for part in _branch_path(navigation, item)]
 
 
 async def _discover(
@@ -226,7 +220,7 @@ async def browse_scopes(
     async def readable(connection, ids):
         if access is None or not ids:
             return set(ids)
-        return await _allowed_scope_ids(access.for_read(connection), actor, ids, audit, AccessAction.SCOPE_READ)
+        return await _readable_scope_ids(access.for_read(connection), actor, ids, audit)
 
     # Resolve only contiguous readable paths. Never use a cached title or a
     # browser-provided parent to label a shortcut or to match an ancestor.
@@ -260,9 +254,7 @@ async def browse_scopes(
             ids = [*item_ids, *(value for value in (current, parent) if value)]
             async with api.builtin.primary_database.transaction(consistent_snapshot=True) as connection:
                 navigation = await navigation_for(tuple(ids), connection)
-                await _describe_scopes(
-                    connection, navigation, tuple(navigation) if locate else ids, access, actor, audit
-                )
+                await _describe_scopes(connection, navigation, navigation if locate else ids)
                 if group == "independent" or locate:
                     item_ids = await _tree_items(
                         connection, navigation, item_ids, readable, parent, locate, candidate_ids(connection)

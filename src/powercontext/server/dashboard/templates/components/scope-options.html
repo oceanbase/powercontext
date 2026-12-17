@@ -21,7 +21,6 @@ limitations under the License.
   <span class="visually-hidden">{{ t.scope_switcher }}</span>
   <span class="scope-kind" hidden></span>
   <strong class="text-truncate">{{ scope_descriptor.title if scope_descriptor else t.scope_enter if global_page else t.scope_none }}</strong>
-  <small class="scope-read badge bg-secondary-lt" hidden>{{ t.scope_read_only }}</small>
   <kbd>Ctrl K</kbd>
 </button>
 {% if scope_descriptor %}<button type="button" class="scope-star" hidden data-pin="{{ scope_descriptor.scope_id }}" aria-label="{{ t.scope_pin }}"></button>{% endif %}
@@ -30,7 +29,7 @@ limitations under the License.
 <script>
   me().run(component => {
     window.mountScopeNavigation(component, {{ scope_storage_key|tojson }}, {
-      {% for name in ['scope_pin','scope_unpin','scope_pin_limit','scope_pin_error','scope_personal','scope_team','scope_project','scope_independent','scope_read_only','scope_current','scope_none','scope_switch_failed','scope_no_match','scope_list_unavailable','scope_more','scope_locate','scope_find_all','parent_scope','loading','retry'] %}
+      {% for name in ['scope_pin','scope_unpin','scope_pin_limit','scope_pin_error','scope_personal','scope_team','scope_project','scope_independent','scope_current','scope_none','scope_switch_failed','scope_no_match','scope_list_unavailable','scope_more','scope_locate','scope_find_all','parent_scope','loading','retry'] %}
       {{ name }}: {{ t[name]|tojson }},
       {% endfor %}
     });
