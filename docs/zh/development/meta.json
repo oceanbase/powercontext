@@ -12,6 +12,7 @@
     "memory-layer",
     "plugin-contract",
     "capture-coverage",
+    "gateway-durable-replay-design",
     "pydantic-ai-inference",
     "inference-budgets",
     "observability",
