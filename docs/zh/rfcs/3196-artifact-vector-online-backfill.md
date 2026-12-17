@@ -428,8 +428,9 @@ SQLite 专项对照将两组的 `auto` 检索统一为全文检索。新建和�
 
 ### 向量补算状态接口
 
-`/v1/capabilities` 新增可选对象字段 `vector_backfill`，以 Artifact family 名称为键。本 RFC 的内置 Server 为
-`atomic-memory` 和 `topic-memory` 均返回条目；字段缺失表示 Runtime 未提供这项状态，不能解释为 `absent`。
+`/v1/capabilities` 的可选字段 `vector_backfill` 是以 Artifact family 名称为键的映射。当前内置 Server 报告
+`atomic-memory` 和 `topic-memory`。客户端须接受新键，不要求任何特定 family 存在。
+字段缺失、值为 `null` 或映射中缺少某个 family 时，该 family 的状态未知。只有显式的 `absent` 表示未配置 embedding。
 每个条目包含以下两个必需字段：
 
 | 字段 | 类型与含义 |
@@ -481,7 +482,7 @@ SQLite 专项对照将两组的 `auto` 检索统一为全文检索。新建和�
 | 核验与断点恢复 | 扫描完必经从 `pc_artifact_heads` 出发的全量核验；提交前后崩溃、乱序完成、失败重启均从连续已提交游标恢复；不得跳过失败分片 |
 | 召回与子进程一致性 | 主进程召回路径零状态表查询；公共自动召回未就绪时走 FTS，显式向量/混合查询返回 503，query embedding 缓存不绕过检查；需要向量召回的子进程每次调用获取当前就绪快照，已开始的调用保持原快照 |
 | 后台处理配置 | 逐项覆盖第 5 节后台处理表；Atomic Memory 的 `auto` 与 `fts` 在允许/禁止 FTS 降级下均使用全文检索继续处理，`vector` 和 `hybrid` 分别验证允许与禁止 FTS 降级的情况；暂缓发生在抽取模型调用前，不消耗模型请求预算、不推进 Source，后续调度就绪后恢复，同步触发采用相同规则；Topic 两条历史候选搜索路径使用 FTS，新内容仍带完整向量发布 |
-| 能力暴露与告警 | `/v1/capabilities` 从内存返回两个 family 的 `vector_backfill` 状态，不查库或调用模型；仅 `failed` 返回错误分类，缺少字段不视为 `absent`；Atomic Memory 的 `search_modes` 与同次快照一致，不受 Topic 就绪提前影响；失败触发脱敏告警日志 |
+| 能力暴露与告警 | `/v1/capabilities` 从内存返回两个 family 的 `vector_backfill` 状态，不查库或调用模型；仅 `failed` 返回错误分类，客户端兼容新增和缺失的 family；Atomic Memory 的 `search_modes` 与同次快照一致，不受 Topic 就绪提前影响；失败触发脱敏告警日志 |
 | 多后端 | SQLite 文件库（sqlite-vec）、真实嵌入式 seekDB、真实 OceanBase 分别验证 DDL、事务、锁等待、映射与回滚 |
 
 验收报告需区分模拟模型、真实模型与真实数据库的验证范围。
