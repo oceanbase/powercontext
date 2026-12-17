@@ -20,7 +20,6 @@ use serde_json::Value;
 use std::{
     io::{Read, Seek, Write},
     process::{Command, Stdio},
-    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 const MAX_OUTPUT: usize = 1024 * 1024;
@@ -70,7 +69,7 @@ pub(super) fn run(
         let mut line = Vec::new();
         let mut total = 0usize;
         loop {
-            if guard.active.closing.load(Ordering::Acquire) {
+            if guard.cancelled() {
                 return Err(Error::ShuttingDown);
             }
             if started.elapsed() >= deadline {
@@ -170,6 +169,24 @@ pub(super) fn run(
         // slot until exit, even after timeout. Closing pipes lets Ops record a
         // progress failure at its next safe boundary; no write is replayed here.
         std::thread::spawn(move || {
+            // Interrupt only a disposable, read-only verifier. On POSIX let
+            // Python unwind its process group guard. On Windows closing the
+            // worker's job handle terminates all assigned host descendants.
+            if guard.verification.is_some() {
+                #[cfg(unix)]
+                {
+                    unsafe {
+                        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+                    }
+                    let grace = Instant::now();
+                    while grace.elapsed() < Duration::from_secs(1)
+                        && matches!(child.try_wait(), Ok(None))
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                let _ = child.kill();
+            }
             let _ = child.wait();
             drop(guard);
         });

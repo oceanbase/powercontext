@@ -27,14 +27,27 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+from collections.abc import Callable
 from contextlib import closing, nullcontext
 from pathlib import Path, PurePosixPath
+from time import monotonic
 from typing import Any, cast
 
 from powercontext.cli.authorization import normalize_authorization, setup_authorization_value
 from powercontext.cli.guidance import SKILL_DIRECTORY, GuidanceError, skill_resources
 from powercontext.cli.installation import SetupError, publish
-from powercontext.client.transport_policy import load_client_settings, normalize_client_url, resolve_client_transport
+from powercontext.cli.minimax_config import (
+    endpoint_url as _endpoint,
+)
+from powercontext.cli.minimax_config import (
+    installation_filename,
+    private_enabled,
+)
+from powercontext.cli.minimax_config import (
+    mcp_entry as _mcp_entry,
+)
+from powercontext.cli.probe_process import PROBE_SECONDS, probe_environment, probe_output
+from powercontext.client.transport_policy import load_client_settings, resolve_client_transport
 from powercontext.paths import powercontext_data_dir
 
 _MANIFEST = ".minimax-plugin/plugin.json"
@@ -60,23 +73,24 @@ def _object(path: Path) -> dict[str, Any]:
     return value
 
 
-def _run(command: str, arguments: list[str], data_dir: Path | None = None, *, home: Path | None = None) -> object:
-    environment = dict(os.environ)
-    if data_dir is not None:
-        environment["MINIMAX_DATA_DIR"] = str(data_dir)
-    if home is not None:
-        environment.update(HOME=str(home), USERPROFILE=str(home))
+def _run(command: str, arguments: list[str], *, home: Path | None = None, deadline: float | None = None) -> object:
+    argv = [command, "plugin", *arguments, "--json"]
     try:
-        result = subprocess.run(  # noqa: S603 - the user selects the native launcher, without a shell.
-            [command, "plugin", *arguments, "--json"],
-            env=environment,
-            cwd=home,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=30,
-            check=False,
-        )
+        if home is not None and deadline is not None:
+            environment = probe_environment(home)
+            environment["MINIMAX_DATA_DIR"] = str(home / "data")
+            result = probe_output(argv, env=environment, cwd=home, deadline=deadline)
+        else:
+            result = subprocess.run(  # noqa: S603 - the user selects the native launcher, without a shell.
+                argv,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+                check=False,
+            )
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError("MiniMax CLI timed out") from error
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise SetupError("MiniMax CLI could not run or timed out; check --minimax-command") from None
     if result.returncode:
@@ -166,43 +180,6 @@ def require_minimax_package(package: Path) -> dict[str, str]:
     return _files(package)
 
 
-def _mcp_entry(config: dict[str, Any], *, required: bool = False) -> dict[str, Any] | None:
-    servers = config.get("mcpServers", {})
-    if not isinstance(servers, dict):
-        raise SetupError("MiniMax mcpServers must be a JSON object")
-    entry = servers.get("powercontext")
-    if entry is None and not required:
-        return None
-    if not isinstance(entry, dict) or entry.get("type") != "streamable-http":
-        raise SetupError("MiniMax powercontext MCP entry must use streamable-http")
-    if not isinstance(entry.get("enabled", True), bool):
-        raise SetupError("MiniMax MCP enabled must be a boolean")
-    _endpoint(entry)
-    headers = entry.get("headers", {})
-    if not isinstance(headers, dict) or any(
-        not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()
-    ):
-        raise SetupError("MiniMax MCP headers must be a string-valued object")
-    if any("${" in value for value in headers.values()):
-        raise SetupError("MiniMax private MCP headers must contain literal values")
-    authorization = [value for key, value in headers.items() if key.lower() == "authorization"]
-    if len(authorization) > 1:
-        raise SetupError("MiniMax MCP has duplicate Authorization headers")
-    if authorization:
-        normalize_authorization(authorization[0])
-    return entry
-
-
-def _endpoint(entry: dict[str, Any]) -> str:
-    value = entry.get("url")
-    if not isinstance(value, str) or "${" in value:
-        raise SetupError("MiniMax MCP URL must be a literal HTTP(S) endpoint")
-    endpoint = normalize_client_url(value)
-    if not endpoint.endswith("/mcp"):
-        raise SetupError("MiniMax powercontext MCP URL must end in /mcp")
-    return endpoint.removesuffix("/mcp")
-
-
 def _verify_discovery(result: object, package: Path) -> None:
     if not isinstance(result, dict) or not isinstance(result.get("installed"), list):
         raise SetupError("MiniMax plugin list returned an unsupported schema")
@@ -232,6 +209,38 @@ def _verify_discovery(result: object, package: Path) -> None:
         raise SetupError("MiniMax did not discover the required Skill and MCP resources")
 
 
+def _snapshot_file(source: Path, target: Path, budget: int, deadline: float) -> int:
+    before = source.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size > budget:
+        raise SetupError("Unsupported MiniMax snapshot file or size")
+    with (
+        open(source, "rb", opener=lambda path, flags: os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))) as reader,
+        target.open("xb") as writer,
+    ):
+        if not os.path.samestat(os.fstat(reader.fileno()), before):
+            raise SetupError("MiniMax snapshot changed during verification")
+        remaining = before.st_size
+        while remaining:
+            if monotonic() >= deadline:
+                raise TimeoutError("MiniMax snapshot timed out")
+            chunk = reader.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                raise SetupError("MiniMax snapshot changed during verification")
+            writer.write(chunk)
+            remaining -= len(chunk)
+    return budget - before.st_size
+
+
+def _state_stamp(path: Path) -> tuple[int, ...] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise SetupError("MiniMax snapshot requires regular state files")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class MiniMaxInstaller:
     def __init__(
         self, *, minimax_data_dir: Path | None = None, minimax_command: Path | None = None, read_only: bool = False
@@ -252,13 +261,12 @@ class MiniMaxInstaller:
         self.command = _command(minimax_command, saved, selected)
         self.data_dir = _data_dir(minimax_data_dir, saved, self.command, read_only=read_only)
         self.plugin = self.data_dir / "plugins/powercontext"
-        identity = hashlib.sha256(str(self.data_dir).encode()).hexdigest()
-        self.record = powercontext_data_dir() / "installations/minimax" / f"{identity}.json"
+        self.record = powercontext_data_dir() / "installations/minimax" / installation_filename(self.data_dir)
 
     def native_entry(self) -> dict[str, Any] | None:
         """Read the private connection, or the bundle when the private entry is disabled."""
         entry = _mcp_entry(_object(self.data_dir / "mcp.json"))
-        if entry is not None and entry.get("enabled", True):
+        if private_enabled(entry):
             return entry
         return _mcp_entry(_object(self.plugin / _MCP))
 
@@ -449,36 +457,72 @@ class MiniMaxInstaller:
             "private_mcp_state": "disabled" if entry.get("enabled") is False else "enabled",
         }
 
-    def _native_snapshot(self):
+    def _snapshot_disabled(self, home: Path, deadline: float) -> bool:
+        database = self.data_dir / "v2/sqlite/runtime-state.sqlite"
+        if any(p.is_symlink() for p in (database.parent.parent, database.parent, database)):
+            raise SetupError("MiniMax snapshot cannot follow database links")
+        snapshot = home / "native-state.sqlite"
+        # Opening the live database, even read-only, can create/update SHM.
+        # Reject a moving pair instead of silently reverting to checkpoint state.
+        files = {suffix: Path(str(database) + suffix) for suffix in ("", "-wal")}
+        before = {suffix: _state_stamp(path) for suffix, path in files.items()}
+        if not any(before.values()):
+            return False
+        budget = 128 * 1024 * 1024
+        for suffix, source in files.items():
+            if before[suffix] is not None:
+                budget = _snapshot_file(source, Path(str(snapshot) + suffix), budget, deadline)
+        if before[""] is None or any(_state_stamp(path) != before[suffix] for suffix, path in files.items()):
+            raise SetupError("MiniMax native state changed during verification")
+        with closing(sqlite3.connect(snapshot, timeout=0)) as database_copy:
+            database_copy.execute("PRAGMA trusted_schema=OFF")
+            database_copy.execute("PRAGMA query_only=ON")
+            database_copy.set_progress_handler(lambda: int(monotonic() >= deadline), 10000)
+            table = database_copy.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='local_runtime_plugin_local_disabled'"
+            ).fetchone()
+            if table is None:
+                raise SetupError("Unsupported MiniMax native state; use a qualified CLI build")
+            disabled = database_copy.execute(
+                "SELECT 1 FROM local_runtime_plugin_local_disabled WHERE canonical_root = ?",
+                (str(self.plugin.resolve()),),
+            ).fetchone()
+        return bool(disabled)
+
+    def _native_snapshot(self, *, revalidate: Callable[[], None] | None = None):
         """Run the native loader against a disposable copy of its local plugin state."""
         assert self.command is not None  # noqa: S101 - verify handles an unavailable launcher.
+        deadline = monotonic() + PROBE_SECONDS
         with tempfile.TemporaryDirectory(prefix="powercontext-minimax-doctor-") as temporary:
             home = Path(temporary)
             data = home / "data"
             plugin = data / "plugins/powercontext"
-            shutil.copytree(self.plugin, plugin)
-            database = self.data_dir / "v2/sqlite/runtime-state.sqlite"
-            if database.is_file():
-                snapshot = home / "native-state.sqlite"
-                # Copy WAL too: opening the real database, even read-only, can create/update SHM.
-                for suffix in ("", "-wal"):
-                    source = Path(str(database) + suffix)
-                    if source.is_file():
-                        shutil.copyfile(source, Path(str(snapshot) + suffix))
-                with closing(sqlite3.connect(snapshot)) as database_copy:
-                    table = database_copy.execute(
-                        "SELECT name FROM sqlite_master WHERE name = 'local_runtime_plugin_local_disabled'"
-                    ).fetchone()
-                    if table is None:
-                        raise SetupError("Unsupported MiniMax native state; use a qualified CLI build")
-                    disabled = database_copy.execute(
-                        "SELECT 1 FROM local_runtime_plugin_local_disabled WHERE canonical_root = ?",
-                        (str(self.plugin.resolve()),),
-                    ).fetchone()
-                if disabled:
-                    # Reproduce only enablement through the native API, never real sessions/providers.
-                    _run(self.command, ["disable", "powercontext@local"], data, home=home)
-            return _run(self.command, ["list", "--marketplace", "local"], data, home=home)
+            if self.data_dir.is_symlink() or self.plugin.parent.is_symlink() or self.plugin.is_symlink():
+                raise SetupError("MiniMax snapshot requires a local plugin")
+            # Do not traverse links or special files while
+            # collecting the package. Validate resources only on the copy.
+            budget = 16 * 1024 * 1024
+            for index, source in enumerate(self.plugin.rglob("*")):
+                if index >= 2048:
+                    raise SetupError("MiniMax snapshot has too many files")
+                target = plugin / source.relative_to(self.plugin)
+                if source.is_symlink():
+                    raise SetupError("MiniMax snapshot cannot contain symbolic links")
+                if source.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    budget = _snapshot_file(source, target, budget, deadline)
+            require_minimax_package(plugin)
+            if revalidate is not None:
+                revalidate()
+            disabled = self._snapshot_disabled(home, deadline)
+            if revalidate is not None:
+                revalidate()
+            if monotonic() >= deadline:
+                raise TimeoutError("MiniMax snapshot timed out")
+            if disabled:
+                # Reproduce only enablement through the native API, never real sessions/providers.
+                _run(self.command, ["disable", "powercontext@local"], home=home, deadline=deadline)
+            return _run(self.command, ["list", "--marketplace", "local"], home=home, deadline=deadline)
 
     def _verify_connections(self):
         private = _mcp_entry(_object(self.data_dir / "mcp.json"))

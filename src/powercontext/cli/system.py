@@ -22,6 +22,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import tomllib
 from contextlib import suppress
 from dataclasses import dataclass
@@ -43,7 +44,8 @@ from typing_extensions import override
 
 from powercontext.cli.dsh_runtime import DshProfile, resolve_dsh_target
 from powercontext.cli.hosts import stdin_is_tty
-from powercontext.cli.installation import SetupError, setup
+from powercontext.cli.installation import SetupError, codex_cache, setup
+from powercontext.cli.probe_process import PROBE_SECONDS, probe_environment, probe_process
 from powercontext.cli.transport import is_remote_http
 from powercontext.client.settings import normalize_server_url
 from powercontext.client.transport_policy import resolve_client_transport
@@ -122,7 +124,6 @@ _CODEX_FULL_MCP_TOOLS = frozenset({
     "search_topic_memory",
     "set_scope_binding",
 })
-_CODEX_APP_SERVER_TIMEOUT_SECONDS = 15.0
 
 setup_app = typer.Typer(
     name="setup",
@@ -444,9 +445,9 @@ def doctor(
 def _codex_plugin_root(marketplace: str, plugin_version: str) -> Path:
     """Return the directory where Codex installed this plugin version."""
 
-    if any(part in {"", ".", ".."} or "/" in part or "\\" in part for part in (marketplace, plugin_version)):
+    if plugin_version in {"", ".", ".."} or "/" in plugin_version or "\\" in plugin_version:
         raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
-    return _codex_home() / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version
+    return _codex_home() / codex_cache(marketplace) / plugin_version
 
 
 def _codex_home() -> Path:
@@ -974,9 +975,9 @@ def _codex_path_executable() -> str | None:
     return None
 
 
-def _codex_command(*arguments: str) -> list[str]:
+def _codex_command(*arguments: str, executable: str | None = None) -> list[str]:
     """Resolve Codex and reject inputs that Windows batch parsing can reinterpret."""
-    executable = _codex_path_executable()
+    executable = executable or _codex_path_executable()
     if executable is None:
         raise SetupError("Codex CLI is not installed or is not on PATH.")  # noqa: TRY003
     command = [executable, *arguments]
@@ -1021,28 +1022,74 @@ def _run_codex_mcp_list() -> list[dict[str, Any]]:
     return cast(list[dict[str, Any]], payload)
 
 
-def _probe_codex_mcp_status(*, authorization: str | None = None) -> dict[str, Any]:  # noqa: C901
-    """Initialize Codex app-server and return its PowerContext MCP status."""
-
-    command = _codex_command("app-server", "--listen", "stdio://")
-    environment = os.environ.copy()
-    if authorization is None:
-        environment.pop("POWERCONTEXT_CODEX_AUTHORIZATION", None)
-    else:
-        environment["POWERCONTEXT_CODEX_AUTHORIZATION"] = authorization
-    try:
-        process = subprocess.Popen(  # noqa: S603 - arguments are fixed and contain no credentials.
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=environment,
+def _probe_codex_mcp_status(
+    *,
+    mcp_url: str,
+    authorization: str | None = None,
+    credential_file: Path | None = None,
+    executable: str | None = None,
+    plugin_version: str | None = None,
+) -> dict[str, Any]:
+    """Project just the selected HTTP integration into a disposable Codex profile."""
+    command = _codex_command("app-server", "--listen", "stdio://", executable=executable)
+    command[0] = os.path.abspath(command[0])
+    deadline = monotonic() + PROBE_SECONDS
+    with tempfile.TemporaryDirectory(prefix="powercontext-codex-doctor-") as directory:
+        home = Path(directory)
+        environment = probe_environment(home)
+        environment["CODEX_HOME"] = directory
+        if authorization is not None:
+            environment["POWERCONTEXT_CODEX_AUTHORIZATION"] = authorization
+        # Never copy executable helpers, hooks, marketplace sources, or other MCP
+        # entries from a user's config. Codex reads the projected cache directly.
+        # Keep an unparseable CLI version out of the filesystem path.
+        release = (
+            plugin_version
+            if isinstance(plugin_version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", plugin_version)
+            else "0.0.0"
         )
-    except OSError as error:
-        raise SetupError(f"Cannot run {' '.join(command)}: {error}") from error  # noqa: TRY003
+        plugin = home / codex_cache(PLUGIN_NAME) / release
+        (plugin / ".codex-plugin").mkdir(parents=True)
+        (home / "config.toml").write_text('[plugins."powercontext@powercontext"]\nenabled = true\n', encoding="utf-8")
+        manifest = plugin / ".codex-plugin/plugin.json"
+        manifest.write_text(json.dumps({"name": PLUGIN_NAME, "version": release}), encoding="utf-8")
+        entry: dict[str, Any] = {
+            "type": "http",
+            "url": mcp_url,
+            "env_http_headers": {"Authorization": "POWERCONTEXT_CODEX_AUTHORIZATION"},
+        }
+        if credential_file is not None and authorization is None:
+            binding = home / "binding.json"
+            binding.write_text(json.dumps([str(credential_file.absolute()), mcp_url]), encoding="utf-8")
+            # Desktop runs Python with -S and an isolated bundle packages directory.
+            helper = [sys.executable, "-I", "-B"]
+            if sys.flags.no_site:
+                helper.extend([
+                    "-S",
+                    "-c",
+                    "import runpy,sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('powercontext.cli.authorization', run_name='__main__')",
+                    str(Path(__file__).resolve().parents[2]),
+                ])
+            else:
+                helper.extend(["-m", "powercontext.cli.authorization"])
+            helper.append(str(binding))
+            entry["http_headers_helper"] = (
+                subprocess.list2cmdline(helper) if sys.platform == "win32" else shlex.join(helper)
+            )
+        (plugin / ".mcp.json").write_text(json.dumps({"mcpServers": {PLUGIN_NAME: entry}}), encoding="utf-8")
+        if os.name != "nt":
+            for metadata in (manifest, plugin / ".mcp.json", home / "config.toml"):
+                metadata.chmod(0o400)
+        try:
+            with probe_process(command, env=environment, cwd=home) as process:
+                return _codex_status_response(process, deadline)
+        except TimeoutError:
+            raise
+        except (OSError, subprocess.SubprocessError) as error:
+            raise SetupError("Cannot run isolated Codex native MCP probe") from error  # noqa: TRY003
+
+
+def _codex_status_response(process: subprocess.Popen[str], deadline: float) -> dict[str, Any]:  # noqa: C901
     stdin = process.stdin
     stdout = process.stdout
     if stdin is None or stdout is None:
@@ -1053,12 +1100,16 @@ def _probe_codex_mcp_status(*, authorization: str | None = None) -> dict[str, An
 
     def read_messages() -> None:
         try:
-            for line in stdout:
+            remaining = 4 * 1024 * 1024
+            while line := stdout.readline(remaining + 1):
+                remaining -= len(line)
+                if remaining < 0:
+                    break
                 try:
                     message = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
-                if isinstance(message, dict):
+                if isinstance(message, dict) and message.get("id") in (1, 2):
                     messages.put(message)
         finally:
             messages.put(None)
@@ -1074,64 +1125,51 @@ def _probe_codex_mcp_status(*, authorization: str | None = None) -> dict[str, An
             raise SetupError("Codex app-server closed during the native MCP probe") from error  # noqa: TRY003
 
     def receive(request_id: int) -> dict[str, Any]:
-        deadline = monotonic() + _CODEX_APP_SERVER_TIMEOUT_SECONDS
         while True:
             remaining = deadline - monotonic()
             if remaining <= 0:
-                raise SetupError("Codex native MCP probe timed out")  # noqa: TRY003
+                raise TimeoutError("Codex native MCP probe timed out")  # noqa: TRY003
             try:
                 message = messages.get(timeout=remaining)
             except Empty as error:
-                raise SetupError("Codex native MCP probe timed out") from error  # noqa: TRY003
+                raise TimeoutError("Codex native MCP probe timed out") from error  # noqa: TRY003
             if message is None:
                 raise SetupError("Codex app-server exited before completing the native MCP probe")  # noqa: TRY003
             if message.get("id") == request_id:
                 return message
 
-    try:
-        send({
-            "method": "initialize",
-            "id": 1,
-            "params": {
-                "clientInfo": {
-                    "name": "powercontext_doctor",
-                    "title": "PowerContext Doctor",
-                    "version": version("powercontext"),
-                }
-            },
-        })
-        initialized = receive(1)
-        if "error" in initialized:
-            raise SetupError("Codex app-server rejected native MCP probe initialization")  # noqa: TRY003
-        send({"method": "initialized", "params": {}})
-        send({
-            "method": "mcpServerStatus/list",
-            "id": 2,
-            "params": {"limit": 100, "detail": "toolsAndAuthOnly"},
-        })
-        response = receive(2)
-        result = response.get("result")
-        data = result.get("data") if isinstance(result, dict) else None
-        if not isinstance(data, list):
-            raise SetupError("Codex app-server returned an invalid native MCP status response")  # noqa: TRY003
-        server = next(
-            (item for item in data if isinstance(item, dict) and item.get("name") == PLUGIN_NAME),
-            None,
-        )
-        if server is None:
-            raise SetupError("Codex native MCP status does not include PowerContext")  # noqa: TRY003
-        return server
-    finally:
-        with suppress(OSError):
-            stdin.close()
-        with suppress(OSError):
-            process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-        reader.join(timeout=1)
+    send({
+        "method": "initialize",
+        "id": 1,
+        "params": {
+            "clientInfo": {
+                "name": "powercontext_doctor",
+                "title": "PowerContext Doctor",
+                "version": version("powercontext"),
+            }
+        },
+    })
+    initialized = receive(1)
+    if "error" in initialized:
+        raise SetupError("Codex app-server rejected native MCP probe initialization")  # noqa: TRY003
+    send({"method": "initialized", "params": {}})
+    send({
+        "method": "mcpServerStatus/list",
+        "id": 2,
+        "params": {"limit": 100, "detail": "toolsAndAuthOnly"},
+    })
+    response = receive(2)
+    result = response.get("result")
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, list):
+        raise SetupError("Codex app-server returned an invalid native MCP status response")  # noqa: TRY003
+    server = next(
+        (item for item in data if isinstance(item, dict) and item.get("name") == PLUGIN_NAME),
+        None,
+    )
+    if server is None:
+        raise SetupError("Codex native MCP status does not include PowerContext")  # noqa: TRY003
+    return server
 
 
 def _server_liveness_diagnostic(server_url: str) -> Diagnostic:
@@ -1788,8 +1826,15 @@ class CodexInstaller:
             return diagnostics
 
         try:
-            native_server = _probe_codex_mcp_status(authorization=native_authorization)
-        except SetupError as error:
+            from powercontext.cli.authorization import credential_path
+
+            native_server = _probe_codex_mcp_status(
+                mcp_url=mcp_url,
+                plugin_version=plugin.get("version") if plugin else None,
+                authorization=native_authorization,
+                credential_file=credential_path("codex") if credential_helper else None,
+            )
+        except (SetupError, OSError) as error:
             diagnostics["mcp_tools"] = Diagnostic(status=DiagnosticStatus.FAILED, detail=str(error))
             return diagnostics
         tools = native_server.get("tools")

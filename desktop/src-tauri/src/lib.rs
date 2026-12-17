@@ -68,6 +68,8 @@ pub fn run() {
             commands::ops_references,
             commands::ops_inspect,
             commands::ops_agent_discover,
+            commands::ops_agent_verify,
+            commands::ops_cancel_agent_verify,
             commands::ops_config_validate,
             commands::ops_preflight,
             commands::ops_apply,

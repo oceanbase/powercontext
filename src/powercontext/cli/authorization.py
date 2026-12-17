@@ -21,12 +21,13 @@ import os
 import stat
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from powercontext.client.transport_policy import normalize_client_url
+from powercontext.transport import normalize_client_url
 
 AuthorizationStatus = Literal["configured", "not_configured", "url_mismatch", "invalid", "unsafe_permissions"]
 SetupAuthorizationStatus = Literal[
@@ -145,12 +146,39 @@ def read_stored_authorization(path: Path, *, server_url: str) -> AuthorizationRe
         return AuthorizationResolution("unsafe_permissions", None)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict) or payload.get("version") != 1:
+    except (OSError, ValueError):
+        return AuthorizationResolution("invalid", None)
+    return _resolve_authorization(payload, server_url)
+
+
+def inspect_authorization(read_private: Callable[[], bytes], *, server_url: str) -> AuthorizationStatus:
+    """Keep URL-bound credential bytes inside the reader and expose only their health."""
+
+    def unique(items: list[tuple[str, object]]) -> dict[str, object]:
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError
+        return result
+
+    try:
+        payload = json.loads(read_private().decode("utf-8"), object_pairs_hook=unique)
+    except FileNotFoundError:
+        return "not_configured"
+    except PermissionError:
+        return "unsafe_permissions"
+    except (OSError, ValueError, RecursionError):
+        return "invalid"
+    return _resolve_authorization(payload, server_url).status
+
+
+def _resolve_authorization(payload: Any, server_url: str) -> AuthorizationResolution:
+    try:
+        if not isinstance(payload, dict) or type(payload.get("version")) is not int or payload.get("version") != 1:
             raise ValueError("invalid persisted authorization record")  # noqa: TRY003, TRY301
         stored_url = normalize_client_url(payload["server_url"])
         authorization = normalize_authorization(payload["authorization"])
         effective_url = normalize_client_url(server_url)
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+    except (KeyError, TypeError, ValueError):
         return AuthorizationResolution("invalid", None)
     if stored_url != effective_url:
         return AuthorizationResolution("url_mismatch", None)
@@ -312,3 +340,11 @@ __all__ = [
     "validate_setup_authorization",
     "write_stored_authorization",
 ]
+
+
+if __name__ == "__main__":
+    # Private response pipe for the isolated Codex native MCP client. Bind to
+    # the projected URL again at read time and never put a token in argv.
+    path, url = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    header = read_stored_authorization(Path(path), server_url=url.rstrip("/").removesuffix("/mcp")).authorization
+    print(json.dumps({"Authorization": header} if header else {}))
