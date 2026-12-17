@@ -1826,6 +1826,23 @@ class CodexInstaller:
         return diagnostics
 
 
+def _rollback_claude_install(
+    error: BaseException, *, plugin_id: str, plugin_added: bool, marketplace_added: bool
+) -> None:
+    if plugin_added:
+        try:
+            _run_claude("plugin", "uninstall", plugin_id, "--scope", "user")
+        except Exception as cleanup_error:
+            error.add_note(f"Could not uninstall Claude Code plugin `{plugin_id}` during rollback: {cleanup_error}")
+    if marketplace_added:
+        try:
+            _run_claude("plugin", "marketplace", "remove", CLAUDE_MARKETPLACE_NAME)
+        except Exception as cleanup_error:
+            error.add_note(
+                f"Could not remove Claude Code marketplace `{CLAUDE_MARKETPLACE_NAME}` during rollback: {cleanup_error}"
+            )
+
+
 @dataclass
 class ClaudeInstaller:
     capture_prompts: bool | None = None
@@ -1840,22 +1857,37 @@ class ClaudeInstaller:
                 f"Claude Code marketplace `powercontext` uses {_describe_claude_marketplace_source(market)}, but setup requested {location}. Remove it with `claude plugin marketplace remove powercontext`, then rerun setup."
             )
         installed = _claude_plugin(_run_claude_json("plugin", "list"), scope="user")
-        if market is None:
-            _run_claude("plugin", "marketplace", "add", location, "--scope", "user")
-        else:
-            _run_claude("plugin", "marketplace", "update", CLAUDE_MARKETPLACE_NAME)
-        operation = "install" if installed is None else "update"
-        _run_claude("plugin", operation, f"{PLUGIN_NAME}@{CLAUDE_MARKETPLACE_NAME}", "--scope", "user")
-        plugin = _require_claude_plugin(_run_claude_json("plugin", "list"), scope="user")
-        config_dir = _claude_config_dir()
-        return {
-            "marketplace": CLAUDE_MARKETPLACE_NAME,
-            "plugin": PLUGIN_NAME,
-            "plugin_version": _required_string(plugin, "version"),
-            "settings_file": str(config_dir / "settings.json"),
-            "cache_dir": str(_claude_plugin_install_path(plugin)),
-            "data_dir": str(config_dir / "plugins/data" / f"{PLUGIN_NAME}-{CLAUDE_MARKETPLACE_NAME}"),
-        }
+        plugin_id = f"{PLUGIN_NAME}@{CLAUDE_MARKETPLACE_NAME}"
+        marketplace_added = False
+        plugin_added = False
+        try:
+            if market is None:
+                _run_claude("plugin", "marketplace", "add", location, "--scope", "user")
+                marketplace_added = True
+            else:
+                _run_claude("plugin", "marketplace", "update", CLAUDE_MARKETPLACE_NAME)
+            operation = "install" if installed is None else "update"
+            _run_claude("plugin", operation, plugin_id, "--scope", "user")
+            plugin_added = installed is None
+            plugin = _require_claude_plugin(_run_claude_json("plugin", "list"), scope="user")
+            config_dir = _claude_config_dir()
+            report = {
+                "marketplace": CLAUDE_MARKETPLACE_NAME,
+                "plugin": PLUGIN_NAME,
+                "plugin_version": _required_string(plugin, "version"),
+                "settings_file": str(config_dir / "settings.json"),
+                "cache_dir": str(_claude_plugin_install_path(plugin)),
+                "data_dir": str(config_dir / "plugins/data" / f"{PLUGIN_NAME}-{CLAUDE_MARKETPLACE_NAME}"),
+            }
+        except BaseException as error:
+            _rollback_claude_install(
+                error,
+                plugin_id=plugin_id,
+                plugin_added=plugin_added,
+                marketplace_added=marketplace_added,
+            )
+            raise
+        return report
 
     def configure(self, connection):
         from powercontext.cli.transport import configure_connection
