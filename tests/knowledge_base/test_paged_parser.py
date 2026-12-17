@@ -139,12 +139,14 @@ def test_historical_documents_keep_json_and_result_identity(source_format, locat
 
 
 @pytest.mark.parametrize("method", ["preflight", "parse_document"])
-def test_session_adapter_closes_and_preserves_failure_facts(method):
+@pytest.mark.parametrize("session_rejects", [True, False], ids=["session-limit", "adapter-limit"])
+def test_session_adapter_closes_and_preserves_failure_facts(method, session_rejects):
     from pc_knowledge_base.parser_contract import (
         ContentError,
         FormatCapability,
         ParseFailure,
         ParserAdapter,
+        PreflightCounts,
         ResourceLimits,
     )
 
@@ -167,7 +169,9 @@ def test_session_adapter_closes_and_preserves_failure_facts(method):
 
     class Session:
         def preflight(self):
-            raise ContentError("pdf_page_limit", report=failure)
+            if session_rejects:
+                raise ContentError("pdf_page_limit", report=failure)
+            return PreflightCounts(pages=1001)
 
         def parse_page(self, page):
             pytest.fail("preflight failure must stop extraction")
@@ -189,7 +193,10 @@ def test_session_adapter_closes_and_preserves_failure_facts(method):
     )
     with pytest.raises(ContentError) as caught:
         getattr(adapter, method)(b"source")
-    assert caught.value.report == failure
+    if session_rejects:
+        assert caught.value.report == failure
+    else:
+        assert str(caught.value) == "Document exceeds 1000 pages"
     assert closed == [True]
     with pytest.raises(ValueError):
         ParserAdapter(adapter.capability, adapter.profile)

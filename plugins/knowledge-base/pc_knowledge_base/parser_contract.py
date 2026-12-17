@@ -753,6 +753,7 @@ class ParserAdapter:
             session = self.open_session(data, profile=profile)
             try:
                 counts = session.preflight()
+                counts.check(self.capability)
                 if counts.pages is None:
                     raise ContentError("Unable to verify pages")  # noqa: TRY003
                 pages = (session.parse_page(page) for page in range(counts.pages))

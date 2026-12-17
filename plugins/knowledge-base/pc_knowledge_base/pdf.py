@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import math
 import unicodedata
+from bisect import bisect_left, bisect_right
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from functools import partial
@@ -304,6 +305,31 @@ def _reading_columns(regions):
     return [columns[index] for band in bands for index in sorted(band)]
 
 
+def _column_body_bounds(ordered, gaps):
+    """Exclude isolated spanning lines at either edge, including on staggered columns."""
+    lefts = sorted(region.box[0] for region in ordered)
+    rights = sorted(region.box[2] for region in ordered)
+
+    def spans_columns(region):
+        # Among regions touching this line horizontally, look for two separated
+        # by a gutter. The earliest end must precede the latest start.
+        left, _, right, _ = region.box
+        earliest_end = rights[bisect_left(rights, left)]
+        latest_start = lefts[bisect_right(lefts, right) - 1]
+        return earliest_end < latest_start
+
+    start, end = 0, len(ordered)
+    for _, split in gaps:
+        if split != start + 1 or not spans_columns(ordered[start]):
+            break
+        start = split
+    for _, split in reversed(gaps):
+        if split != end - 1 or not spans_columns(ordered[split]):
+            break
+        end = split
+    return start, end
+
+
 def _reading_order(regions):
     """Whitespace cuts handle columns without depending on Python's call stack."""
     pending, result = [regions], []
@@ -324,12 +350,17 @@ def _reading_order(regions):
             edge = max(edge, region.box[3])
         if not gaps:
             raise ValueError("Overlapping reading regions")  # noqa: TRY003
-        # A spanning heading can hide the gutter even when the largest
-        # horizontal gap lies between paragraphs in the body.
-        if gaps[0][1] == 1 and len(ordered) > 2:
-            body_columns = _reading_columns(ordered[1:])
+        # Vertically separate lines sharing an x coordinate cannot have a gutter.
+        if len(gaps) == len(ordered) - 1 and max(r.box[0] for r in ordered) <= min(r.box[2] for r in ordered):
+            result.extend(ordered)
+            continue
+        # Look for a continuous body gutter before splitting at a paragraph gap.
+        start, end = _column_body_bounds(ordered, gaps)
+        if start or end < len(ordered):
+            body_columns = _reading_columns(ordered[start:end])
             if len(body_columns) > 1:
-                result.append(replace(ordered[0], spans_columns=True))
+                result.extend(replace(region, spans_columns=True) for region in ordered[:start])
+                pending.extend([replace(region, spans_columns=True)] for region in reversed(ordered[end:]))
                 pending.extend(reversed(body_columns))
                 continue
         _, split = max(gaps)
@@ -514,6 +545,7 @@ def paragraph_blocks(regions, geometry, page):
         if (
             previous is not None
             and not previous.spans_columns
+            and not region.spans_columns
             and region.box[1] >= previous.box[3]
             and region.box[1] - previous.box[3] < (previous.box[3] - previous.box[1]) * 1.5
             and abs(region.box[0] - previous.box[0]) < (previous.box[3] - previous.box[1])

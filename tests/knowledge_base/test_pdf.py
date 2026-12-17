@@ -77,18 +77,25 @@ def test_native_pdf_restores_reading_order_paragraphs_and_source_pages():
     assert all(0 <= v <= 1 for b in document.blocks for p in page_geometry(b).canonical_polygon for v in p)
 
 
-def test_spanning_heading_stays_separate_above_widely_spaced_body_paragraphs():
-    heading = "A document heading across both columns"
-    document = parse_pdf(
-        pdf_bytes([
-            text(heading, 30, 450, 16)
-            + text("L1", 30, 420)
-            + text("L2", 30, 350)
-            + text("R1", 230, 420)
-            + text("R2", 230, 350)
-        ])
-    )
-    assert [block.text for block in document.blocks] == [heading, "L1", "L2", "R1", "R2"]
+@pytest.mark.parametrize(("top", "bottom"), [(1, 0), (2, 0), (0, 1), (0, 2), (2, 2)])
+def test_spanning_headings_and_footers_stay_separate_from_widely_spaced_columns(top, bottom):
+    headings = ["A document heading across both columns", "A second heading across both columns"][:top]
+    footers = ["A document footer across both columns", "A second footer across both columns"][:bottom]
+    header = "".join(text(line, 30, 450 + 30 * i, 16) for i, line in enumerate(reversed(headings)))
+    footer = "".join(text(line, 30, 320 - 30 * i, 16) for i, line in enumerate(footers))
+    body = text("R1", 230, 420) + text("L1", 30, 420) + text("R2", 230, 350) + text("L2", 30, 350)
+    document = parse_pdf(pdf_bytes([footer + body + header]))
+    assert [block.text for block in document.blocks] == [*headings, "L1", "L2", "R1", "R2", *footers]
+    assert document.coverage.covered == 1
+
+
+def test_spanning_lines_preserve_staggered_column_starts_and_ends():
+    # The centered lines overlap the first left paragraph but not the short last one.
+    heading = "Heading across both columns"
+    footer = "Footer across both columns"
+    body = text("R1", 230, 420) + text("Left paragraph", 30, 390) + text("R2", 230, 320) + text("L2", 30, 290)
+    document = parse_pdf(pdf_bytes([text(heading, 80, 450, 16) + body + text(footer, 80, 260, 16)]))
+    assert [block.text for block in document.blocks] == [heading, "Left paragraph", "L2", "R1", "R2", footer]
     assert document.coverage.covered == 1
 
 
