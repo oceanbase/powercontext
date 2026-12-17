@@ -57,7 +57,14 @@ from powercontext.builtin.persistence.topic_memory_recovery_schema import (
     recovery_statements,
 )
 
-from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider, SQLiteBackupProvider
+from .backup import (
+    BackupContext,
+    BackupProvider,
+    BackupRef,
+    ForkBackupProvider,
+    SQLiteBackupProvider,
+    expected_fork_products,
+)
 from .connections import BackendIdentity, MaintenanceConnections
 from .locking import local_migration_lock
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
@@ -347,10 +354,12 @@ class TopicMemoryRecoveryMigrationRunner:
     def _provider(self, connection: Connection, identity: BackendIdentity) -> BackupProvider:
         if self.database is not None:
             return SQLiteBackupProvider(self.database)
+        if identity.product == "sqlite":
+            raise MigrationError("unsupported_backend", "Fork backup requires a seekDB or OceanBase backend.")
         return ForkBackupProvider(
             connection,
             database_name=identity.database_name,
-            expected_product="seekdb" if identity.product == "seekdb" else "oceanbase_ai",
+            expected_product=expected_fork_products(identity.product),
             directory=self.directory,
         )
 

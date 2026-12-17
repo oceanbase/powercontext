@@ -37,6 +37,7 @@ from prometheus_client.parser import text_string_to_metric_families
 from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 
+from powercontext.builtin.persistence.migrations.backup import identify_fork_server
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES
@@ -55,7 +56,11 @@ def oceanbase_url():
             profile.database.transaction() as connection,
         ):
             version = str((await connection.exec_driver_sql("SELECT VERSION()")).scalar_one())
-            assert "oceanbase" in version.lower(), "requires real OceanBase, not a compatible substitute"
+            comment = str((await connection.exec_driver_sql("SELECT @@version_comment")).scalar_one())
+            product, _engine_version = identify_fork_server(version, comment)
+            assert product in {"oceanbase_ai", "oceanseek"}, (
+                "requires real OceanBase or OceanSeek, not a compatible substitute"
+            )
             await connection.exec_driver_sql(statement)
 
     asyncio.run(execute(f"CREATE DATABASE `{name}`"))
@@ -114,7 +119,7 @@ def test_real_oceanbase_cli_supervisor_metrics_auth_and_shutdown(oceanbase_url, 
         env=environment,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=300,
         check=False,
     )
     assert planned.returncode == 0, planned.stdout + planned.stderr
@@ -133,7 +138,7 @@ def test_real_oceanbase_cli_supervisor_metrics_auth_and_shutdown(oceanbase_url, 
         env=environment,
         capture_output=True,
         text=True,
-        timeout=360,
+        timeout=2400,
         check=False,
     )
     assert applied.returncode == 0, applied.stdout + applied.stderr

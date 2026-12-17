@@ -27,7 +27,7 @@ from sqlalchemy.engine import make_url
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 
-from .backup import BackupContext, ForkBackupProvider, SQLiteBackupProvider
+from .backup import BackupContext, ForkBackupProvider, SQLiteBackupProvider, expected_fork_products
 from .bundle import MigrationBundle, sqlite_inventory
 from .connections import BackendIdentity, MaintenanceConnections
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
@@ -150,10 +150,12 @@ class ManagedMaintenanceRunner:
         config = self.connections.config
         if isinstance(config, SQLiteConfig):
             return SQLiteBackupProvider(Path(str(make_url(config.url).database)))
+        if identity.product == "sqlite":
+            raise MigrationError("unsupported_backend", "Fork backup requires a seekDB or OceanBase backend.")
         return ForkBackupProvider(
             connection,
             database_name=identity.database_name,
-            expected_product="seekdb" if identity.product == "seekdb" else "oceanbase_ai",
+            expected_product=expected_fork_products(identity.product),
             directory=self.directory,
         )
 

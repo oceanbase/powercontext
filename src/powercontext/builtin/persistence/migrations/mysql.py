@@ -36,7 +36,7 @@ from sqlalchemy import Connection
 
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 
-from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
+from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider, expected_fork_products
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
 from .connections import BackendIdentity, MaintenanceConnections
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
@@ -977,9 +977,11 @@ class MySQLMigrationRunner:
 def _fork_provider(connection: Connection, identity: BackendIdentity, directory: Path) -> BackupProvider:
     # Engine feature versions are insufficient to claim a verified restoration
     # workflow. An adapter without release acceptance reports unavailable.
+    if identity.product == "sqlite":
+        raise MigrationError("unsupported_backend", "Fork backup requires a seekDB or OceanBase backend.")
     return ForkBackupProvider(
         connection,
         database_name=identity.database_name,
-        expected_product="seekdb" if identity.product == "seekdb" else "oceanbase_ai",
+        expected_product=expected_fork_products(identity.product),
         directory=directory,
     )
