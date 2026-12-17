@@ -268,16 +268,20 @@ time selection. In **Attempt details**, select a trace ID to open the sampled tr
 Global totals use Prometheus counter increases estimated from scrape samples. Session totals count matching
 Loki evidence. An attempt and its enclosing call can appear in different time ranges. The views distinguish
 transport handoffs, retries, observed HTTP response headers, and pre-send blocks. **Upstream HTTP status**
-shows HTTP 429 separately from other 4xx responses. Compare request body sizes using the bytes handed to the
-HTTP client. For latency, compare time to the first nonempty upstream HTTP body chunk with time to the end
-of the body. Global size and latency
-charts show percentiles. Session size and latency charts plot individual attempts, up to 1,000 records per
-chart or table.
+shows HTTP 429 separately from other 4xx responses. In **Attempt details**, **Transport** shows HTTP, WS full
+or WS delta. **Stage** shows the latest progress, and **Detail** explains a failure or an HTTP fallback.
+**Write done** records local WebSocket write completion. A successful write does not prove model delivery.
+
+Request size measures the HTTP body or serialized WebSocket message handed to the transport, excluding
+headers and framing. **First chunk** can be an HTTP body chunk or a converted WebSocket event. Global
+latency charts show percentiles and measure completion only for HTTP bodies. Session charts also show
+completion of WebSocket event streams, with up to 1,000 records per chart or table.
 
 Request cache hit rate divides responses with positive cache reads by responses with known cache reads. Input
 reuse divides cache-read tokens by input tokens across responses where both fields are known. Compare the
-ratios with **Cache observations in range** and **Input reuse sample in range**. Token observations apply to
-complete adapter responses. Explicitly reported zero remains zero. A token direction without a reported value,
+ratios with **Cache observations in range** and **Input reuse sample in range**. A stream marked `missing_terminal`
+is excluded from cache ratios. Token totals and coverage include complete responses and interrupted attempts
+that reported at least one count. Explicitly reported zero remains zero. A token direction without a reported value,
 or a ratio without a usable denominator, has no value.
 
 Both token trend charts show tokens per second. Global trends use Grafana's Prometheus rate interval and may
