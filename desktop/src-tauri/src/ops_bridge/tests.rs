@@ -1741,6 +1741,30 @@ fn discovery_rejects_untrusted_or_incomplete_frames() {
 }
 
 #[test]
+fn discovery_preserves_actionable_diagnostics_without_exposing_a_target() {
+    for code in [
+        "insecure_endpoint",
+        "multiple_plugin_versions",
+        "plugin_state_unknown",
+        "unsupported_record_version",
+        "unsupported_transport",
+    ] {
+        let mut frame = discovery_fixture("https://service.example");
+        let host = &mut frame["hosts"][0];
+        host["configured_endpoint"] = Value::Null;
+        host["instance_ref"] = Value::Null;
+        host["plugin_enabled"] = Value::Null;
+        host["integration_status"] = json!("needs_repair");
+        host["diagnostic_code"] = json!(code);
+        host["supported_actions"] = json!([]);
+        let reply = wire::agent_discovery(&frame, 0).unwrap();
+        let card = &reply.hosts[0];
+        assert_eq!(json!(card.diagnostic_code), code);
+        assert!(card.configured_endpoint.is_none() && card.supported_actions.is_empty());
+    }
+}
+
+#[test]
 fn discovery_correlates_complete_bases_without_selecting_credentials() {
     use crate::connections::profiles::{Authentication, CredentialState, ProfileView};
     let profile = |id: &str, endpoint: &str| ProfileView {

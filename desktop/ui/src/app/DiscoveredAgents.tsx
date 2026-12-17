@@ -48,6 +48,31 @@ const sources = {
   },
 };
 
+function diagnosis(code: AgentHostStatus["diagnosticCode"], zh: boolean) {
+  switch (code) {
+    case "insecure_endpoint":
+      return zh
+        ? "远程服务使用未经确认的 HTTP 地址。请改用 HTTPS 或核对连接设置。"
+        : "This remote HTTP address has no recorded consent. Use HTTPS or review the connection settings.";
+    case "multiple_plugin_versions":
+      return zh
+        ? "发现多个插件版本。请在 Codex 中确认当前使用的版本。"
+        : "Multiple plugin versions found. Check which version Codex uses.";
+    case "plugin_state_unknown":
+      return zh
+        ? "无法确认插件是否启用。请在 MiniMax Code 中检查。"
+        : "Check in MiniMax Code whether the plugin is enabled.";
+    case "unsupported_record_version":
+      return zh
+        ? "当前版本无法识别此接入记录。请检查 Desktop 更新。"
+        : "Desktop cannot read this record version. Check for updates.";
+    case "unsupported_transport":
+      return zh
+        ? "此 MCP 连接使用标准输入输出。Desktop 仅支持检查 HTTP 连接。"
+        : "This MCP connection uses stdio. Desktop can only check HTTP connections.";
+  }
+}
+
 function cardFor(
   host: AgentHostStatus,
   { state, language, stoppedEndpoint }: Props,
@@ -62,6 +87,7 @@ function cardFor(
         )
       : undefined;
   const info = [
+    diagnosis(host.diagnosticCode, zh),
     host.integrationStatus === "configured" &&
       host.pluginEnabled === false &&
       (zh ? "插件已停用，MCP 已配置" : "Plugin disabled, MCP configured"),
