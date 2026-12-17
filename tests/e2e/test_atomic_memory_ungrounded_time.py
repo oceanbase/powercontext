@@ -20,6 +20,8 @@ import asyncio
 import logging
 from pathlib import Path
 
+import pytest
+
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryCandidate,
     AtomicMemoryExtractionInput,
@@ -31,7 +33,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryReconciliationInput,
     AtomicMemoryReconciliationOutput,
 )
-from powercontext.builtin.inference import GenerationResult, character_token_estimator
+from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
 from tests.e2e.dream_support import memory_source_text
@@ -82,7 +84,9 @@ class _FabricatedCreateReconciler:
 
 
 def _pipeline(extractor, reconciler) -> AtomicMemoryGenerationPipeline:
-    return AtomicMemoryGenerationPipeline(extractor=extractor, reconciler=reconciler, estimator=character_token_estimator())
+    return AtomicMemoryGenerationPipeline(
+        extractor=extractor, reconciler=reconciler, estimator=character_token_estimator()
+    )
 
 
 def _config(tmp_path: Path) -> BuiltinConfig:
@@ -107,7 +111,9 @@ def test_extraction_exhaustion_drops_only_fabricated_candidates_and_advances(tmp
             (published,) = (await memory.list()).items
             assert published.artifact.content.text.startswith(f"Pending since {FABRICATED_DATE}:")
             assert FABRICATED_SOURCE not in published.artifact.content.text
-            events = [record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.ungrounded_time"]
+            events = [
+                record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.ungrounded_time"
+            ]
             assert events and events[0].outcome == "dropped" and events[0].dropped_count == 1
 
     asyncio.run(scenario())
@@ -128,6 +134,24 @@ def test_extraction_exhaustion_with_only_fabricated_candidates_advances_the_curs
     asyncio.run(scenario())
 
 
+def test_fabrication_does_not_hide_an_unavailable_citation(tmp_path: Path) -> None:
+    class MixedExtractor(_DatingExtractor):
+        async def generate(self, request: AtomicMemoryExtractionInput, /):
+            (first,) = (await super().generate(request)).output.candidates
+            invalid = first.model_copy(update={"text": GROUNDED, "evidence_ids": ("missing",)})
+            return GenerationResult(output=AtomicMemoryExtractionOutput(candidates=(first, invalid)))
+
+    async def scenario() -> None:
+        pipeline = _pipeline(MixedExtractor(), _FabricatedCreateReconciler())
+        async with open_builtin_contexts(_config(tmp_path), candidate_pipeline=pipeline) as contexts:
+            await contexts.get(SCOPE)
+            await contexts.records.capture_source(SCOPE, "content", "dateless", FABRICATED_SOURCE, {})
+            with pytest.raises(InvalidInferenceOutputError, match="unavailable Source evidence"):
+                await contexts.process_memory(SCOPE, 1)
+
+    asyncio.run(scenario())
+
+
 def test_reconciliation_exhaustion_keeps_the_proposal_without_the_rejected_text(tmp_path: Path, caplog) -> None:
     pipeline = _pipeline(_DatingExtractor(fabricate=False), _FabricatedCreateReconciler())
 
@@ -144,7 +168,9 @@ def test_reconciliation_exhaustion_keeps_the_proposal_without_the_rejected_text(
             texts = {item.artifact.content.text for item in (await memory.list()).items}
             assert GROUNDED in texts and OWNER in texts
             assert not any(FABRICATED_DATE in text for text in texts)
-            events = [record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.ungrounded_time"]
+            events = [
+                record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.ungrounded_time"
+            ]
             assert events and events[0].outcome == "recovered"
 
     asyncio.run(scenario())

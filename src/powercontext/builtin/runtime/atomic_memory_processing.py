@@ -42,6 +42,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     log_prefixed_extraction,
     project_atomic_memory_evidence,
     require_atomic_memory_pipeline,
+    validate_extraction_output,
 )
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.one_pass import (
@@ -71,8 +72,6 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
 )
 from powercontext.builtin.artifacts.atomic_memory.temporal import (
     UngroundedTimeLiteralError,
-    evidence_supplies_calendar_date,
-    text_time_literals,
 )
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
@@ -568,22 +567,15 @@ class AtomicMemorySourceWindowProcessor:
             # grounds them and drop only the fabricated ones, so the window still advances.
             if not isinstance(error.rejected, AtomicMemoryExtractionOutput):
                 raise
-            by_evidence = {item.evidence_id: item for item in extraction_input.evidence}
-
-            def grounded(candidate) -> bool:
-                if not text_time_literals(candidate.text):
-                    return True
-                cited = tuple(
-                    by_evidence[identifier]
-                    for identifier in dict.fromkeys(candidate.evidence_ids)
-                    if identifier in by_evidence
-                )
-                return evidence_supplies_calendar_date(
-                    value for item in cited for value in (item.content, item.source_metadata)
-                )
-
-            dropped = sum(1 for candidate in error.rejected.candidates if not grounded(candidate))
-            candidates = tuple(candidate for candidate in error.rejected.candidates if grounded(candidate))
+            retained = []
+            for candidate in error.rejected.candidates:
+                try:
+                    validate_extraction_output(extraction_input, AtomicMemoryExtractionOutput(candidates=(candidate,)))
+                except UngroundedTimeLiteralError:
+                    continue
+                retained.append(candidate)
+            candidates = tuple(retained)
+            dropped = len(error.rejected.candidates) - len(candidates)
             _log_ungrounded_time_recovery("atomic_memory.extract", "dropped", dropped)
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
         admitted_prompts = {(ref.family, ref.artifact_id, ref.revision) for ref in prompt_refs}
@@ -930,7 +922,9 @@ class AtomicMemorySourceWindowProcessor:
                     *(workset.items[workset.resolve(item)] for label in batch for item in unseen[label].values()),
                 ),
             )
-            workset = await self._apply_recheck(conversation, message, workset, batch, unseen, operations, extraction_input)
+            workset = await self._apply_recheck(
+                conversation, message, workset, batch, unseen, operations, extraction_input
+            )
             for label in batch:
                 del pending[label]
         return workset

@@ -300,8 +300,8 @@ def test_extraction_rejection_carries_the_rejected_output_for_recovery():
             "The rollout starts at 2026-05-01T01:00:00Z.",
         ),
         (
-            {"content": json.dumps({"statement": "端口调整于2026年5月1日生效。"}, ensure_ascii=False)},
-            "端口调整于2026年5月1日生效。",
+            {"content": "  " + json.dumps({"statement": "端口调整于2026年5月1日生效。"}, ensure_ascii=True)},
+            "端口调整于2026-05-01生效。",
         ),
     ],
     ids=["quoted-plain-text-date", "yesterday-with-anchor", "equivalent-utc-offset", "chinese-date-in-json-carrier"],
@@ -405,8 +405,7 @@ def test_reconciliation_accepts_dates_from_cited_artifact_evidence():
     validate_reconciliation_decision(request, output)
 
 
-def test_reconciliation_accepts_dates_of_the_memories_a_revision_consumes():
-    # One-pass revisions cite only their new Sources; the memory being revised still grounds its own dates.
+def test_reconciliation_rejects_dates_supported_only_by_an_uncited_target():
     request, output = _reconciliation(
         "The cache TTL is 600 seconds since 2026-05-01.",
         action="revise",
@@ -414,7 +413,8 @@ def test_reconciliation_accepts_dates_of_the_memories_a_revision_consumes():
         target_text="The cache TTL is 300 seconds since 2026-05-01.",
     )
 
-    validate_reconciliation_decision(request, output)
+    with pytest.raises(UngroundedTimeLiteralError):
+        validate_reconciliation_decision(request, output)
 
 
 def test_reconciliation_rejects_output_dates_beyond_every_grounding():

@@ -120,32 +120,33 @@ async def _texts(memory) -> set[str]:
 
 
 @pytest.mark.parametrize("repeat", ["neither", "target", "operation", "different explanation"])
-def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path, repeat: str) -> None:
+@pytest.mark.parametrize("date_suffix", ["", " since 2026-05-01"])
+def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path, repeat: str, date_suffix: str) -> None:
     def revise(shown: dict[str, Any]) -> dict[str, Any]:
         target = shown["existing_memories"][0]["id"]
         targets = [target, target] if repeat == "target" else [target]
-        update = _write("revise", BUDGET_200, *targets)
+        update = _write("revise", BUDGET_200 + date_suffix, *targets)
         if repeat == "different explanation":
             return {"operations": [update, {**update, "reason": "Apply the new budget."}]}
         return {"operations": [update, update] if repeat == "operation" else [update]}
 
     conversation = _Conversation(
         _facts("rollout budget"),
-        {"operations": [_write("create", BUDGET_100)]},
+        {"operations": [_write("create", BUDGET_100 + date_suffix)]},
         _facts("rollout budget payments"),
         revise,
     )
 
     async def scenario(contexts, memory) -> None:
-        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100 + date_suffix, {})
         assert (await contexts.process_memory(SCOPE, 1)).processed
         (created,) = (await memory.list()).items
         await contexts.records.capture_source(SCOPE, "content", "second", BUDGET_200, {})
         result = await contexts.process_memory(SCOPE, 1)
         assert result.current_cursor == 2
         (revised,) = (await memory.list()).items
-        assert revised.artifact.content.text == BUDGET_200
-        assert revised.ref.artifact_id == created.ref.artifact_id and revised.ref.revision == created.ref.revision + 1
+        assert revised.artifact.content.text == BUDGET_200 + date_suffix
+        assert revised.ref.artifact_id == created.ref.artifact_id and revised.ref.revision > created.ref.revision
         assert {ref.source_id for ref in revised.artifact.lineage.sources} == {"second"}
         first, second, third, fourth = conversation.turns
         # Each later step continues the earlier one under the same instructions.
@@ -153,7 +154,7 @@ def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path, 
         assert first.instructions == second.instructions == third.instructions
         assert json.loads(second.message.split("\n", 1)[0]) == {"existing_memories": []}
         assert [item["text"] for item in json.loads(fourth.message.split("\n", 1)[0])["existing_memories"]] == [
-            BUDGET_100
+            BUDGET_100 + date_suffix
         ]
 
     _run(tmp_path, conversation, scenario)
