@@ -591,50 +591,50 @@ for meaningful content. All item counts are ceilings, never quotas. Do not inven
 """
 TOPIC_MEMORY_PROBE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Write a single short query per durable subject in the original language. Include the subject, changed
-facts, old and new values, and any unchanged roles or negations TOGETHER. Do not split fields of one subject.
-Never make separate probes for unchanged qualifiers or instructions to edit records. Include any named edit
-targets in the correction itself. Split independently changeable subjects even in the same project or event.
-Keep each subject tied to its own sources. Omit keywords.
-Cite supporting evidence_ids. A request to check something is not a finding. Return probes=[] if nothing durable.
+    + """Write one short query per durable subject in the original language. Keep related changes, old and new
+values, qualifiers, negations and any explicit targets together. Split independently changeable subjects.
+Cite supporting evidence_ids for each probe. Omit keywords. A request to check something is not a finding.
+Return probes=[] if nothing durable.
 """
 )
-_TOPIC_OWNERSHIP = """Group one event's date, venue, owner and notification channel together. Separate independent
-subjects even within one project. Correct each Topic stating the same stale fact or explicitly targeted.
-Leave overviews that merely list subjects untouched.
+_TOPIC_OWNERSHIP = """Group changes to one subject together. Keep independent subjects separate even when they
+share context. Correct each Topic that states the same stale fact or is explicitly targeted. Leave a Topic
+unchanged if it merely mentions the subject without stating the affected fact.
+"""
+_CURRENT_FACTS = """For each update, start with the full historical Topic and edit only what the evidence changes.
+The result replaces the original. Carry forward concrete values for every unaffected fact, including those
+left implicit or described as unchanged. Keep the summary concise and the detail self-contained.
 """
 TOPIC_MEMORY_GLOBAL_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
     + _TOPIC_OWNERSHIP
-    + """Return only changed Topics. Retain valid facts, including names and duties omitted in new evidence.
-Use each candidate_id once at most. Give new subjects separate Topics with candidate_id=null even on a hit.
-Omit proposal_id. With multiple sources EVERY Topic must cite supporting evidence_ids, including single-source
-changes. Return proposals=[] for no durable change, ambiguous=true if planning is needed. A request is no finding.
+    + _CURRENT_FACTS
+    + """Return only changed Topics. Cover every durable change without broadening existing Topics. Return a separate
+proposal with candidate_id=null for each independent new subject, even when retrieval matched history.
+Use each candidate_id at most once. Omit proposal_id. With multiple sources EVERY proposal must cite its
+supporting evidence_ids. Return proposals=[] for no durable change, ambiguous=true if planning is needed.
+A request to verify does not imply completion or success.
 """
 )
 TOPIC_MEMORY_PLANNER_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
     + _TOPIC_OWNERSHIP
     + """Use each probe_id in exactly ONE item. Plan only. Compare old values with each summary and snippet.
-Use candidate_id for the specific Topic. If one probe targets two Topics, put both IDs in ONE item using
-also_update_id. This requires the same stale fact or an explicit change to both. If two Topics say the same meeting is
-on Monday and it moves to Friday, update BOTH. Every target must be listed by every probe in its item.
+Use candidate_id for the affected Topic. If a correction applies to two Topics, put both IDs in ONE item using
+also_update_id. Every target must be listed by every probe in its item.
 For an independent new subject with separate evidence use candidate_id=null and create_separately=true
-even if retrieval matched history. Never use this for a correction or another field of the same event.
+even if retrieval matched history. Never use this for a correction or another field of the same subject.
 """
 )
 TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
     + """Write zero to 20 new Topics from the supplied evidence. Return proposals=[] for no durable facts.
 Group facts about the same subject across sources. Keep unrelated subjects separate even within one source.
-Keep facts in their original language. Do not infer a recurring schedule or completion from a plan.
+Keep facts in their original language. Preserve the distinction between intentions and observed outcomes.
 Omit candidate_id and proposal_id. If the input contains multiple sources, EVERY Topic must cite the exact
 supporting evidence_ids, even when only one source supports it. Omit evidence_ids only for single-source input.
 """
 )
-_CURRENT_FACTS = """Keep all valid facts. Include current values and unchanged names and duties in summary even if not
-repeated in new evidence. Keep detail concise and self-contained. Preserve uncertainty. Omit obsolete history.
-"""
 TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
     + _CURRENT_FACTS

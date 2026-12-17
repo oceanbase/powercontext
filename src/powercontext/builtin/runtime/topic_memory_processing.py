@@ -80,20 +80,10 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     bind_evidence,
     topic_memory_stage_fixed_prompt,
 )
-from powercontext.builtin.artifacts.topic_memory.ownership import (
-    group_event_fields,
-    independent_create,
-    omit_redundant_overview,
-    shares_only_event_name,
-)
 from powercontext.builtin.artifacts.topic_memory.relatedness import (
     topic_memory_lexical_signature,
     topic_memory_related_components,
     topic_memory_vector_centroid,
-)
-from powercontext.builtin.artifacts.topic_memory.retention import (
-    expand_unchanged_references,
-    restore_single_field_update,
 )
 from powercontext.builtin.artifacts.topic_memory.search import bounded_topic_memory_query
 from powercontext.builtin.inference import (
@@ -229,7 +219,7 @@ TopicMemoryCommitHook = Callable[[AsyncConnection], Awaitable[None]]
 @dataclass(frozen=True, slots=True)
 class _PlannedDrafts:
     proposals: tuple[TopicMemoryProposal, ...]
-    # A shared hit explicitly distinguished by planning or independent source evidence.
+    # Only Planner can explicitly separate a new subject from a shared retrieval hit.
     independent_of: str | None = None
 
 
@@ -810,15 +800,9 @@ class TopicMemoryProcessor:
         else:
             eligible = {item.evidence_id for item in evidence}
             grounded = tuple(bind_evidence(item, eligible) for item in drafts)
-            validated = self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
-            independent_of = None
-            if self._stages.batch_updater is not None and candidates:
-                sources = {item.evidence_id: item.content for item in evidence}
-                # Check the entire original response before suppressing a redundant update.
-                validated = omit_redundant_overview(validated, sources, candidates)
-                if len(candidates) == 1 and all(p.candidate_ids == tuple(candidates) for p in probe_candidates):
-                    independent_of = independent_create(validated, sources, candidates)
-            planned = _PlannedDrafts(validated, independent_of)
+            planned = _PlannedDrafts(
+                self._validate_proposals(grounded, evidence, candidates, internal_ids=internal_ids)
+            )
         return await self._coordinate(
             scope_id,
             planned.proposals,
@@ -1166,8 +1150,6 @@ class TopicMemoryProcessor:
                 items = _deterministic_plan(probes)
         probe_map = {probe.probe_id: probe for probe in probes}
         evidence_map = {item.evidence_id: item for item in evidence}
-        if self._stages.batch_updater is not None and any(item.create_separately for item in items):
-            items = group_event_fields(items, probes, evidence_map, candidates)
         work: list[TopicMemoryEvolveInput] = []
         for index, item in enumerate(items, start=1):
             ids = tuple(dict.fromkeys(eid for pid in item.probe_ids for eid in probe_map[pid].evidence_ids))
@@ -1311,23 +1293,27 @@ class TopicMemoryProcessor:
             numbered.append(proposal.model_copy(update={"proposal_id": proposal_id}))
         proposals = tuple(numbered)
         if all(item.candidate_id is not None for item in proposals):
-            return self._validate_proposals(
-                proposals, evidence, candidates, internal_ids=known_ids, final=True
-            ), candidates
+            return self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids), candidates
         related_scores: dict[str, float] = {}
         discovered: dict[tuple[str, int], tuple[float, ArtifactRef]] = {}
         searches: list[tuple[TopicMemorySearchHit, ...]] = []
         vectors: list[tuple[float, ...] | None] = []
-        # Precompute only the final text of a separated update. If coordination still
-        # changes it, the exact-text cache misses and the new projection is computed normally.
-        prefetch: tuple[TopicMemoryContent, ...] = ()
-        if independent_of is not None:
-            proposals = self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids, final=True)
-            if self._document_vectors.get() is not None:
-                prefetch = tuple(p.content for p in proposals if p.candidate_id == independent_of)
         signatures = tuple(topic_memory_lexical_signature(proposal.content) for proposal in proposals)
-        creates_to_search = tuple(p.content for p in proposals if p.candidate_id is None)
-        create_vectors = iter(await self._signature_vectors(creates_to_search, prefetch=prefetch))
+        creates = tuple(p for p in proposals if p.candidate_id is None)
+        # Disjoint citations allow speculative batching, never a change to second-pass retrieval.
+        # Reconciliation can still rewrite a draft. Only identical texts hit the window cache.
+        prefetch: tuple[TopicMemoryContent, ...] = ()
+        if (
+            len(creates) < len(proposals)
+            and self._stages.batch_updater is not None
+            and self._embedding_model is not None
+            and self._document_vectors.get() is not None
+        ):
+            cited = {eid for p in creates for eid in p.evidence_ids}
+            prefetch = tuple(
+                p.content for p in proposals if p.candidate_id is not None and cited.isdisjoint(p.evidence_ids)
+            )
+        create_vectors = iter(await self._signature_vectors(tuple(p.content for p in creates), prefetch=prefetch))
         for proposal, signature in zip(proposals, signatures, strict=True):
             if proposal.candidate_id is not None:
                 searches.append(())
@@ -1388,13 +1374,10 @@ class TopicMemoryProcessor:
             elif (
                 independent_of is not None
                 and scored.keys() == {independent_of}
-                and _distinct_subject(proposal.content, candidates[independent_of].topic.content, proposals)
+                and not _repeats_topic_field(proposal.content, candidates[independent_of].topic.content, proposals)
             ):
-                # Only the already separated revision matched. Keep direct similarity checks
-                # unless the only common terms are the event name copied from both sources.
+                # Planner explicitly separated this pair. Keep all direct similarity checks.
                 scored.clear()
-                if shares_only_event_name(proposals, {e.evidence_id: e.content for e in evidence}, candidates):
-                    signatures = ("", "")
             secondary_candidates.append(frozenset(scored))
         components = topic_memory_related_components(
             proposals,
@@ -1440,7 +1423,6 @@ class TopicMemoryProcessor:
             evidence,
             candidates,
             internal_ids=known_ids,
-            final=True,
         )
         return validated, candidates
 
@@ -1578,7 +1560,6 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         *,
         internal_ids: Iterable[str] = (),
-        final: bool = False,
     ) -> tuple[TopicMemoryProposal, ...]:
         if len(proposals) > MAX_TOPIC_MEMORY_STAGE_ITEMS:
             raise TopicMemoryGenerationError("proposal_limit")
@@ -1596,7 +1577,6 @@ class TopicMemoryProcessor:
             ),
         )
         targets: set[str] = set()
-        validated: list[TopicMemoryProposal] = []
         for proposal in proposals:
             if not proposal.evidence_ids or not set(proposal.evidence_ids) <= sources.keys():
                 raise TopicMemoryGenerationError("invalid_evidence")
@@ -1607,28 +1587,7 @@ class TopicMemoryProcessor:
             rejection = admission.rejection(proposal.content, proposal.evidence_ids, proposal.candidate_id)
             if rejection is not None:
                 raise TopicMemoryGenerationError(rejection)
-            # Only the built-in pipeline installs a batch updater. Preserve custom prompt output.
-            if final and self._stages.batch_updater is not None and proposal.candidate_id is not None:
-                prior = candidates[proposal.candidate_id].topic.content
-                cited = tuple(sources[key] for key in proposal.evidence_ids)
-                edited = restore_single_field_update(proposal.content, prior, cited)
-                expanded = expand_unchanged_references(edited, prior, cited)
-                if (
-                    expanded is not proposal.content
-                    and (
-                        self._embedding_model is None
-                        or _fits_embedding_cost(
-                            proposal.content,
-                            expanded,
-                            self._stages,
-                            prior=prior if edited is not proposal.content else None,
-                        )
-                    )
-                    and admission.rejection(expanded, proposal.evidence_ids, proposal.candidate_id) is None
-                ):
-                    proposal = proposal.model_copy(update={"content": expanded})
-            validated.append(proposal)
-        return tuple(validated)
+        return proposals
 
     def _usage(self, purpose: ModelUsagePurpose, *, embedding: bool = False):
         reporter = self._usage_reporter
@@ -1642,46 +1601,15 @@ class TopicMemoryProcessor:
         )
 
 
-def _fits_embedding_cost(
-    original: TopicMemoryContent,
-    expanded: TopicMemoryContent,
-    stages: TopicMemoryStageSet,
-    *,
-    prior: TopicMemoryContent | None,
-) -> bool:
-    before = _topic_embedding_texts(original)
-    after = _topic_embedding_texts(expanded)
-    # A verified field edit inherits the old body's size allowance. A short draft
-    # that omitted an assignment must not make that assignment impossible to keep.
-    limit = _topic_embedding_texts(prior) if prior is not None else before
-    if len(after) > len(before) or sum(map(stages.estimator.estimate, after)) > sum(
-        map(stages.estimator.estimate, limit)
-    ):
-        return False
-    if stages.embedding_budget is None:
-        return True
-    try:
-        return len(plan_embedding_batches(stages.embedding_budget, after, stages.embedding_batch_size)) <= len(
-            plan_embedding_batches(stages.embedding_budget, before, stages.embedding_batch_size)
-        )
-    except InferenceBudgetExceededError:
-        return False
-
-
-def _distinct_subject(
+def _repeats_topic_field(
     created: TopicMemoryContent, historical: TopicMemoryContent, proposals: tuple[TopicMemoryProposal, ...]
 ) -> bool:
+    """Keep coordination when a new draft duplicates a field of the original or revised Topic."""
     title = created.title.casefold().strip()
-    for other in (historical, *(p.content for p in proposals if p.candidate_id is not None)):
-        other_title = other.title.casefold().strip()
-        if (
-            title in other_title
-            or other_title in title
-            or created.summary == other.summary
-            or created.detail == other.detail
-        ):
-            return False
-    return True
+    return any(
+        title == other.title.casefold().strip() or created.summary == other.summary or created.detail == other.detail
+        for other in (historical, *(p.content for p in proposals if p.candidate_id is not None))
+    )
 
 
 async def _project_window(

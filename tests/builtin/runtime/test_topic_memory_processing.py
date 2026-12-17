@@ -1856,15 +1856,91 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
     asyncio.run(scenario())
 
 
-def _contest_draft(case: str, old: TopicMemoryContent) -> TopicMemoryContent:
-    contest = TopicMemoryContent(title="摄影比赛", summary="奖品为银杏杯。", detail="摄影比赛唯一奖品是银杏杯。")
+def test_global_publishes_every_bound_correction_even_with_overlapping_citations() -> None:
+    from dataclasses import replace
+
+    history = {
+        "Zircon 接口": ("使用旧接口。", ("evidence-0001",)),
+        "Zircon 文档": ("文档在旧站点。", ("evidence-0002",)),
+        "Zircon 总览": ("Zircon 需协调接口与文档。", ("evidence-0001", "evidence-0002")),
+    }
+    changes = {"evidence-0001": "Zircon 接口改为 v2。", "evidence-0002": "Zircon 文档改为离线提供。"}
+
+    class Global:
+        async def generate(self, value, /):
+            proposals = []
+            for slot in value.historical:
+                ids = history[slot.title][1]
+                body = "".join(changes[key] for key in ids)
+                proposals.append(
+                    TopicMemoryProposal(
+                        candidate_id=slot.candidate_id,
+                        content=TopicMemoryContent(title=slot.title, summary=body, detail=body),
+                        evidence_ids=ids,
+                    )
+                )
+            return GenerationResult(output=TopicMemoryGlobalOutput(proposals=tuple(proposals)))
+
+    async def scenario() -> None:
+        manager, profile, sources, topics = await _repositories()
+        try:
+            async with profile.database.transaction() as connection:
+                stored = {}
+                for key, body in changes.items():
+                    stored[key] = await sources.add(
+                        connection,
+                        "scope-a",
+                        NoteSource(
+                            name=f"change-{len(stored)}", materialization=SourceMaterialization.CAPTURED, body=body
+                        ),
+                    )
+                revisions = {}
+                for index, (title, (body, _)) in enumerate(history.items()):
+                    content = TopicMemoryContent(title=title, summary=body, detail=body)
+                    published = await topics.publish_create(
+                        connection,
+                        "scope-a",
+                        f"topic-{index}",
+                        TopicMemoryDraft(content=content, sources=(stored["evidence-0001"].ref,)),
+                        prepare_topic_memory_projection(content),
+                    )
+                    revisions[title] = published.topic.as_ref().model_copy(update={"revision": 2})
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            probe = TopicMemoryProbe(query="Zircon", evidence_ids=tuple(changes))
+            stages = replace(
+                _stages(probe=TopicMemoryProbeOutput(probes=(probe,)), global_output=None),
+                global_evolver=Global(),
+                batch_updater=_QueueGenerator(),
+            )
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+            )
+            assert (await processor.process(_assignment(through=2))).outcome.value == "succeeded"
+            async with profile.database.transaction() as connection:
+                for title, (_, ids) in history.items():
+                    revised = await topics.get_exact(connection, "scope-a", revisions[title])
+                    assert revised.topic.content.title == title
+                    assert revised.topic.content.detail == "".join(changes[key] for key in ids)
+                    assert revised.topic.lineage.sources == tuple(stored[key].ref for key in ids)
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def _separate_draft(case: str, old: TopicMemoryContent) -> TopicMemoryContent:
+    other = TopicMemoryContent(title="通知渠道", summary="发送到项目群。", detail="通知改发到项目群。")
     if case == "same-title":
-        contest = contest.model_copy(update={"title": old.title})
+        other = other.model_copy(update={"title": old.title})
     if case == "similar":
-        contest = TopicMemoryContent(
+        other = TopicMemoryContent(
             title="周四活动", summary="南湖例会周四举行。主持人不变。", detail="南湖例会改到周四举行。主持人不变。"
         )
-    return contest
+    return other
 
 
 @pytest.mark.parametrize(
@@ -1875,13 +1951,18 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
 
     async def scenario() -> None:
         manager, profile, sources, _ = await _repositories()
-        old = TopicMemoryContent(title="南湖例会", summary="主持人吴刚。", detail="南湖例会在周一举行。主持人吴刚。")
-        updated = TopicMemoryContent(
-            title="南湖例会", summary="南湖例会改到周四。主持人不变。", detail="南湖例会在周四举行。主持人不变。"
+        # "常迟到" describes a habit. It must never be substituted for a name in the new draft.
+        old = TopicMemoryContent(
+            title="南湖例会", summary="主持人常迟到。", detail="南湖例会在周一举行。主持人常迟到。"
         )
-        contest = _contest_draft(case, old)
+        updated = TopicMemoryContent(
+            title="南湖例会",
+            summary="南湖例会改到周四。主持人保持不变。",
+            detail="南湖例会在周四举行。主持人保持不变。",
+        )
+        other = _separate_draft(case, old)
         stored = {}
-        for key, content in (("meeting", old), ("contest", contest)):
+        for key, content in (("meeting", old), ("other", other)):
             topic = TopicMemory(artifact_id=key, revision=1, content=content)
             stored[key] = PublishedTopicMemory(
                 topic=topic,
@@ -1899,7 +1980,7 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
                 if self.searches == 2 and case == "unmarked":
                     keys = []
                 if self.searches == 3 and case == "new-hit":
-                    keys.append("contest")
+                    keys.append("other")
                 return TopicMemorySearchResult(
                     mode="fts",
                     hits=tuple(
@@ -1919,7 +2000,11 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
 
         evidence = (
             TopicMemoryEvidence(evidence_id="e1", source_type="note", content="南湖例会改到周四。主持人保持不变。"),
-            TopicMemoryEvidence(evidence_id="e2", source_type="note", content=contest.detail),
+            TopicMemoryEvidence(
+                evidence_id="e2",
+                source_type="note",
+                content=other.detail if case == "similar" else "南湖例会" + other.detail,
+            ),
         )
         probe = TopicMemoryProbeOutput(
             probes=tuple(TopicMemoryProbe(query=item.content, evidence_ids=(item.evidence_id,)) for item in evidence)
@@ -1930,7 +2015,7 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
                 TopicMemoryPlanItem(probe_ids=("probe-0001",), candidate_id="candidate-0001"),
             )
         )
-        new = TopicMemoryProposal(content=contest)
+        new = TopicMemoryProposal(content=other)
         update = None if case == "update-noop" else TopicMemoryProposal(content=updated)
         batch = TopicMemoryBatchUpdateOutput(
             results=(
@@ -1947,7 +2032,7 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
         if case not in ("same-title", "similar"):
             reconciled.append(
                 TopicMemoryProposal(
-                    content=contest, evidence_ids=("e2",), candidate_id="candidate-0002" if case == "new-hit" else None
+                    content=other, evidence_ids=("e2",), candidate_id="candidate-0002" if case == "new-hit" else None
                 )
             )
         stages = replace(
@@ -1980,7 +2065,7 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
             assert {p.candidate_id: p.evidence_ids for p in proposals} == expected
             if update:
                 meeting = next(p for p in proposals if p.candidate_id == "candidate-0001")
-                assert "主持人吴刚" in meeting.content.summary and "主持人吴刚" in meeting.content.detail
+                assert meeting.content == updated
             if case == "new-hit":
                 group = cast(TopicMemoryReconcileInput, stages.reconciler.inputs[0])
                 assert {slot.candidate_id for slot in group.historical} == {"candidate-0001", "candidate-0002"}
@@ -1990,9 +2075,12 @@ def test_planned_create_still_searches_and_only_reuses_an_unambiguous_separation
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(("batch_size", "token_limit", "expected_calls"), [(10, None, 1), (2, None, 2), (10, 50, 2)])
+@pytest.mark.parametrize(
+    ("batch_size", "token_limit", "revised", "expected_calls"),
+    [(10, None, False, 1), (2, None, False, 2), (10, 50, False, 2), (10, None, True, 2)],
+)
 def test_global_split_reuses_only_final_document_vectors_within_batch_limits(
-    batch_size: int, token_limit: int | None, expected_calls: int
+    batch_size: int, token_limit: int | None, revised: bool, expected_calls: int
 ) -> None:
     from dataclasses import replace
 
@@ -2056,8 +2144,18 @@ def test_global_split_reuses_only_final_document_vectors_within_batch_limits(
             content=TopicMemoryContent(title="剪纸比赛", summary="奖品为风铃。", detail="剪纸比赛的奖品为风铃。"),
             evidence_ids=("e2",),
         )
+        # A second-pass hit still requires coordination, even with disjoint citations.
+        final_update = update
+        if revised:
+            final_update = update.model_copy(
+                update={"content": update.content.model_copy(update={"detail": "青岩例会班车发车地点为北门。"})}
+            )
         stages = replace(
-            _stages(probe=probe, global_output=TopicMemoryGlobalOutput(proposals=(update, create))),
+            _stages(
+                probe=probe,
+                global_output=TopicMemoryGlobalOutput(proposals=(update, create)),
+                reconcile=(TopicMemoryReconcileOutput(proposals=(final_update, create)),),
+            ),
             batch_updater=_QueueGenerator(),
             batch_update_output_limit=4096,
             embedding_batch_size=batch_size,
@@ -2080,13 +2178,15 @@ def test_global_split_reuses_only_final_document_vectors_within_batch_limits(
                 (None, ("e2",)),
             ]
             assert searches == [(1.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
-            restored = old.replace("南门", "北门")
-            assert proposals[0].content.summary == proposals[0].content.detail == restored
+            group = cast(TopicMemoryReconcileInput, stages.reconciler.inputs[0])
+            assert tuple(p.content for p in group.proposals) == (update.content, create.content)
+            assert proposals[0].content == final_update.content
             projections = await processor._projections(tuple(p.content for p in proposals))
             assert len(documents) == expected_calls
             assert sorted(t for batch in documents for t in batch) == sorted([
-                history.content.title + "\n" + restored,
-                restored,
+                history.content.title + "\n" + short,
+                short,
+                *([final_update.content.detail] if revised else []),
                 "剪纸比赛\n奖品为风铃。",
                 create.content.detail,
             ])
