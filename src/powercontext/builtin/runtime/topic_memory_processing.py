@@ -53,6 +53,8 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
     TopicMemoryBatchCreateInput,
     TopicMemoryBatchCreateOutput,
+    TopicMemoryBatchUpdateInput,
+    TopicMemoryBatchUpdateOutput,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
@@ -231,6 +233,8 @@ class TopicMemoryStageSet:
     transcript_reserve: int | None = None
     stage_input_tokens_limits: Mapping[str, int] = field(default_factory=dict)
     batch_creator: StructuredGenerator[TopicMemoryBatchCreateInput, TopicMemoryBatchCreateOutput] | None = None
+    batch_updater: StructuredGenerator[TopicMemoryBatchUpdateInput, TopicMemoryBatchUpdateOutput] | None = None
+    batch_update_output_limit: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -531,6 +535,9 @@ class TopicMemoryProcessor:
             batch_creator=None
             if stages.batch_creator is None
             else _ReservedTopicMemoryGenerator(stages.batch_creator, self._reserve_stage, "batch_create"),
+            batch_updater=None
+            if stages.batch_updater is None
+            else _ReservedTopicMemoryGenerator(stages.batch_updater, self._reserve_stage, "batch_update"),
             temporary=_ReservedTopicMemoryGenerator(stages.temporary, self._reserve_stage, "temporary"),
             reconciler=_ReservedTopicMemoryGenerator(stages.reconciler, self._reserve_stage, "reconcile"),
             reducer=None
@@ -1124,21 +1131,27 @@ class TopicMemoryProcessor:
                 items = _deterministic_plan(probes)
         probe_map = {probe.probe_id: probe for probe in probes}
         evidence_map = {item.evidence_id: item for item in evidence}
-        proposals: list[TopicMemoryProposal] = []
+        work: list[TopicMemoryEvolveInput] = []
         for index, item in enumerate(items, start=1):
             ids = tuple(dict.fromkeys(eid for pid in item.probe_ids for eid in probe_map[pid].evidence_ids))
-            work_evidence = tuple(evidence_map[eid] for eid in ids)
-            historical = (
-                None
-                if item.candidate_id is None
-                else _historical_slot(item.candidate_id, candidates[item.candidate_id])
+            work.append(
+                TopicMemoryEvolveInput(
+                    work_id=f"work-{index:04d}",
+                    evidence=tuple(evidence_map[eid] for eid in ids),
+                    historical=None
+                    if item.candidate_id is None
+                    else _historical_slot(item.candidate_id, candidates[item.candidate_id]),
+                )
             )
-            evolve_input = TopicMemoryEvolveInput(
-                work_id=f"work-{index:04d}",
-                evidence=work_evidence,
-                historical=historical,
-            )
-            known_ids.add(evolve_input.work_id)
+        known_ids.update(item.work_id for item in work)
+        paired = await self._batch_updates(work)
+        if paired is not None:
+            return self._validate_proposals(paired, evidence, candidates, internal_ids=known_ids)
+
+        proposals: list[TopicMemoryProposal] = []
+        for index, evolve_input in enumerate(work, start=1):
+            work_evidence = evolve_input.evidence
+            historical = evolve_input.historical
             if not self._stages.fits(evolve_input, "evolve"):
                 temporary: list[TopicMemoryProposal] = []
                 for batch_index, batch in enumerate(
@@ -1194,6 +1207,31 @@ class TopicMemoryProcessor:
             if proposal is not None:
                 proposals.append(proposal)
         return self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
+
+    async def _batch_updates(self, work: Sequence[TopicMemoryEvolveInput]) -> tuple[TopicMemoryProposal, ...] | None:
+        """Return None only on preflight fallback. Two explicit NOOPs return an empty tuple."""
+        updater = self._stages.batch_updater
+        output_limit = self._stages.batch_update_output_limit
+        if updater is None or output_limit is None or len(work) != 2:
+            return None
+        first, second = work
+        if (
+            first.historical is None
+            or second.historical is None
+            or first.historical.candidate_id == second.historical.candidate_id
+            or not {e.evidence_id for e in first.evidence}.isdisjoint(e.evidence_id for e in second.evidence)
+        ):
+            return None
+        batch = TopicMemoryBatchUpdateInput(items=(first, second))
+        if not self._stages.fits(batch, "batch_update"):
+            return None
+        # Allow room to restate both full histories and all new evidence. The provider
+        # cap still applies if a generated rewrite is longer than this estimate.
+        if self._stages.estimator.estimate(batch.model_dump_json()) > output_limit:
+            return None
+        with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+            output = (await updater.generate(batch)).output
+        return output.normalized_proposals(batch)
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1943,6 +1981,7 @@ async def _topic_memory_processor(
 
     from powercontext.builtin.artifacts.topic_memory.generation import (
         TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS,
+        TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS,
         TOPIC_MEMORY_EVOLVE_INSTRUCTIONS,
         TOPIC_MEMORY_GLOBAL_INSTRUCTIONS,
         TOPIC_MEMORY_PLANNER_INSTRUCTIONS,
@@ -1988,6 +2027,7 @@ async def _topic_memory_processor(
 
         fixed_prompts: dict[str, str] = {}
         stage_input_tokens_limits: dict[str, int] = {}
+        stage_output_limits: dict[str, int] = {}
         prompt_refs: dict[str, ArtifactRef] = {}
 
         def stage(
@@ -1997,9 +2037,8 @@ async def _topic_memory_processor(
             name: str,
             stage_name: str,
         ):
-            # Batch creation is a built-in-only Evolve variant. Account for its own
-            # schema, but share the Evolve operation's provider and request limits.
-            batch = stage_name == "batch_create"
+            # Both batch contracts have their own prompt and schema but use Evolve's limits.
+            batch = stage_name in ("batch_create", "batch_update")
             operation = "evolve" if batch else stage_name
             prompt_key = f"topic_memory.{operation}"
             stage_allowance = inference.generation_budget(prompt_key)
@@ -2008,6 +2047,7 @@ async def _topic_memory_processor(
             except TopicMemoryGenerationError as error:
                 raise BuiltinConfigurationError(f"topic-memory-{stage_name}-budget") from error
             stage_input_tokens_limits[stage_name] = stage_budget.input_tokens_limit
+            stage_output_limits[stage_name] = stage_budget.max_output_tokens_per_request
             operation_limits = inference.generation_limits(prompt_key)
             stage_limits = InferenceLimits(
                 timeout_seconds=operation_limits.timeout_seconds,
@@ -2060,6 +2100,16 @@ async def _topic_memory_processor(
             )
             if use_builtin_batch
             else None,
+            batch_updater=stage(
+                TopicMemoryBatchUpdateInput,
+                TopicMemoryBatchUpdateOutput,
+                TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS,
+                "topic_batch_update",
+                "batch_update",
+            )
+            if use_builtin_batch
+            else None,
+            batch_update_output_limit=stage_output_limits.get("batch_update"),
             probe=stage(
                 TopicMemoryProbeInput,
                 TopicMemoryProbeOutput,

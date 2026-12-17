@@ -296,7 +296,9 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
         "planner": (
             "Partition every supplied probe exactly once into work items. "
             "Choose only a candidate_id listed by every probe in its item. Overlapping matches may update "
-            "different candidates. A probe listing a chosen candidate must have a matching update target."
+            "different candidates. A probe matching a selected update needs an update target unless explicitly "
+            "marked create_separately for a new subject with disjoint evidence. "
+            "Optional also_update_id must be another shared candidate requiring the same correction."
         ),
         "evolve": f"Omit proposal_id and candidate_id. The work item fixes the historical target. {citations}",
         "temporary": f"Never target history. Omit candidate_id and proposal_id. {citations}",
@@ -310,13 +312,14 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
             f"Preserve historical updates and never merge two distinct historical identities. {citations}"
         ),
     }
+    revised = {"probe", "planner", "reconcile"}
     return tuple(
         PromptDefinition(
             key=cast(PromptKey, f"topic_memory.{name}"),
-            definition_version=f"powercontext.prompt.topic_memory.{name}.v2",
+            definition_version=f"powercontext.prompt.topic_memory.{name}.v{3 if name == 'planner' else 2}",
             input_type=input_type,
             output_type=output_type,
-            builtin_version=f"powercontext.topic_memory.{name}.v3",
+            builtin_version=f"powercontext.topic_memory.{name}.v{4 if name in revised else 3}",
             invariant_instructions=(
                 _COMMON_INVARIANTS
                 + "\n"

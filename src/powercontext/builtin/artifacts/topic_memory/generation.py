@@ -22,7 +22,7 @@ from functools import cache
 from math import floor
 from typing import Generic, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator, model_validator
 
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
 from powercontext.builtin.inference import GenerationResult, StructuredGenerator, TokenEstimator
@@ -301,6 +301,17 @@ class TopicMemoryGlobalOutput(_TopicMemoryStageModel):
 class TopicMemoryPlanItem(_TopicMemoryStageModel):
     probe_ids: tuple[str, ...] = Field(min_length=1, max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
     candidate_id: str | None = Field(default=None, min_length=1, max_length=64)
+    also_update_id: str | None = Field(default=None, min_length=1, max_length=64)
+    create_separately: StrictBool = False
+
+    def targets(self) -> tuple[str | None, ...]:
+        if self.create_separately and self.candidate_id is not None:
+            raise TopicMemoryGenerationError("invalid_plan")
+        if self.also_update_id is None:
+            return (self.candidate_id,)
+        if self.candidate_id is None or self.candidate_id == self.also_update_id:
+            raise TopicMemoryGenerationError("invalid_plan")
+        return (self.candidate_id, self.also_update_id)
 
     @field_validator("probe_ids")
     @classmethod
@@ -318,37 +329,55 @@ class TopicMemoryPlannerInput(_TopicMemoryStageModel):
 class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
     items: tuple[TopicMemoryPlanItem, ...] = Field(min_length=1, max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
 
-    def normalized_items(self, value: TopicMemoryPlannerInput) -> tuple[TopicMemoryPlanItem, ...]:
-        """Combine compatible updates before generating a full replacement for any target."""
+    def _check_assignments(self, value: TopicMemoryPlannerInput) -> None:
         probes = {probe.probe_id: probe for probe in value.probes}
         assigned: set[str] = set()
         unbound_matches: set[str] = set()
-        updates: dict[str, list[str]] = {}
-        items: list[TopicMemoryPlanItem] = []
+        updates: set[str] = set()
+        separate_sources: set[str] = set()
+        update_sources: set[str] = set()
         for item in self.items:
-            target = item.candidate_id
+            targets = item.targets()
             for probe_id in item.probe_ids:
                 probe = probes.get(probe_id)
                 if probe is None or probe_id in assigned:
                     raise TopicMemoryGenerationError("invalid_plan")
                 assigned.add(probe_id)
-                if target is None:
+                if item.create_separately:
+                    separate_sources.update(probe.evidence_ids)
+                elif item.candidate_id is None:
                     unbound_matches.update(probe.candidate_ids)
-                elif target not in probe.candidate_ids:
+                elif not set(targets).issubset(probe.candidate_ids):
                     raise TopicMemoryGenerationError("invalid_plan")
+                else:
+                    updates.update(target for target in targets if target is not None)
+                    update_sources.update(probe.evidence_ids)
 
-            # Preserve each create and the first position of each update.
-            if target is None or target not in updates:
-                items.append(item)
-            if target is not None:
-                updates.setdefault(target, []).extend(item.probe_ids)
-
-        # A different explicit target resolves a shared hit. An unbound probe
-        # may still carry a correction for an update already in this plan.
-        if len(assigned) != len(probes) or not unbound_matches.isdisjoint(updates):
+        # A search hit alone cannot distinguish a new subject from a correction.
+        # Only an explicit new subject with independent evidence can share an update hit.
+        if (
+            len(assigned) != len(probes)
+            or not unbound_matches.isdisjoint(updates)
+            or not separate_sources.isdisjoint(update_sources)
+        ):
             raise TopicMemoryGenerationError("invalid_plan")
-        if len(items) == len(self.items):
-            return self.items
+
+    def normalized_items(self, value: TopicMemoryPlannerInput) -> tuple[TopicMemoryPlanItem, ...]:
+        """Combine compatible updates before generating a full replacement for any target."""
+        self._check_assignments(value)
+        updates: dict[str, list[str]] = {}
+        items: list[TopicMemoryPlanItem] = []
+        for item in self.items:
+            for target in item.targets():
+                if target is None:
+                    items.append(item)
+                else:
+                    if target not in updates:
+                        items.append(TopicMemoryPlanItem(candidate_id=target, probe_ids=item.probe_ids))
+                    updates.setdefault(target, []).extend(item.probe_ids)
+
+        if len(items) > MAX_TOPIC_MEMORY_STAGE_ITEMS:
+            raise TopicMemoryGenerationError("invalid_plan")
         return tuple(
             item
             if item.candidate_id is None
@@ -402,6 +431,33 @@ class TopicMemoryEvolveOutput(_TopicMemoryStageModel):
         ):
             raise TopicMemoryGenerationError("invalid_work_item")
         return proposal.model_copy(update={"candidate_id": target})
+
+
+class TopicMemoryBatchUpdateInput(_TopicMemoryStageModel):
+    """Two independent planned updates. Each retains its own evidence and complete history."""
+
+    items: tuple[TopicMemoryEvolveInput, ...] = Field(min_length=2, max_length=2)
+
+
+class TopicMemoryUpdateResult(TopicMemoryEvolveOutput):
+    """An omitted result is not an explicit NOOP."""
+
+    work_id: str = Field(min_length=1, max_length=64)
+    proposal: TopicMemoryProposal | None
+
+
+class TopicMemoryBatchUpdateOutput(_TopicMemoryStageModel):
+    results: tuple[TopicMemoryUpdateResult, ...] = Field(min_length=2, max_length=2)
+
+    def normalized_proposals(self, value: TopicMemoryBatchUpdateInput) -> tuple[TopicMemoryProposal, ...]:
+        by_work = {result.work_id: result for result in self.results}
+        if len(by_work) != len(value.items) or by_work.keys() != {work.work_id for work in value.items}:
+            raise TopicMemoryGenerationError("invalid_work_item")
+        return tuple(
+            proposal
+            for work in value.items
+            if (proposal := by_work[work.work_id].normalized_proposal(work)) is not None
+        )
 
 
 class TopicMemoryTemporaryInput(_TopicMemoryStageModel):
@@ -535,12 +591,12 @@ for meaningful content. All item counts are ceilings, never quotas. Do not inven
 """
 TOPIC_MEMORY_PROBE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Identify up to 20 durable topic probes grounded
-in supplied evidence. If the input evidence array has multiple sources, EVERY probe must include evidence_ids,
-even a probe supported by just one source. Use exact IDs from the array. Omit evidence_ids only for a single-source input.
-Return probes=[] when no durable information is present.
-A vague request to check something does not establish a finding, decision, completed action or successful outcome.
-Probes are retrieval queries, not Topic bodies or CREATE/UPDATE decisions.
+    + """Write a single short query per durable subject in the original language. Include the subject, changed
+facts, old and new values, and any unchanged roles or negations TOGETHER. Do not split fields of one subject.
+Never make separate probes for unchanged qualifiers or instructions to edit records. Include any named edit
+targets in the correction itself. Split independently changeable subjects even in the same project or event.
+Keep each subject tied to its own sources. Omit keywords.
+Cite supporting evidence_ids. A request to check something is not a finding. Return probes=[] if nothing durable.
 """
 )
 TOPIC_MEMORY_GLOBAL_INSTRUCTIONS = (
@@ -557,11 +613,15 @@ is needed. Never manufacture an investigation or conclusion from a request to in
 )
 TOPIC_MEMORY_PLANNER_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Partition every probe exactly once into at most
-20 bounded work items. Choose only a candidate_id listed by every probe in its item. Separate subjects may update
-different candidates even if search results overlap. Route each correction to the specific Topic containing
-the old fact, not a related overview. Group all changes to that Topic together across sources.
-If a probe lists a chosen candidate, assign it to that or another matching update. Plan only, no Topic bodies.
+    + """Assign EVERY probe_id exactly once. Group changes to one Topic together. Plan only, no Topic bodies.
+For each changed fact, compare its OLD value with every candidate summary and snippet. Update the specific
+Topic. If a second Topic also states that stale fact about the same subject, you MUST give its also_update_id
+even if other fields differ or the source does not ask for synchronization. Example: if two Topics say the
+same meeting is on Monday and it moves to Friday, update BOTH. A list of subjects without their old values
+must stay untouched. Before using also_update_id, check that both records actually state the same old value
+or the source explicitly targets both. Each target must be listed by every probe
+in its item. Omit also_update_id otherwise. For an unrelated new subject with independent evidence use
+candidate_id=null and create_separately=true even if retrieval found an existing Topic. Never do this for corrections.
 """
 )
 TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS = (
@@ -571,6 +631,16 @@ Group facts about the same subject across sources. Keep unrelated subjects separ
 Keep facts in their original language. Do not infer a recurring schedule or completion from a plan.
 Omit candidate_id and proposal_id. If the input contains multiple sources, EVERY Topic must cite the exact
 supporting evidence_ids, even when only one source supports it. Omit evidence_ids only for single-source input.
+"""
+)
+TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS = (
+    TOPIC_MEMORY_CONTENT_INSTRUCTIONS
+    + """Revise two independent Topics in the original language. For each work_id return exactly one result.
+Use ONLY that item's historical Topic and evidence. Do not mix sources or facts across items.
+Return proposal=null for no durable change. Otherwise put title, summary and detail inside proposal.content
+and citations in proposal.evidence_ids. Write a self-contained replacement retaining all still-valid
+facts, especially names and responsibilities when unchanged. Include key facts in the summary. Preserve uncertainty.
+Omit candidate_id and proposal_id. Cite that item's supporting evidence_ids, required if it has multiple sources.
 """
 )
 TOPIC_MEMORY_EVOLVE_INSTRUCTIONS = (
@@ -609,8 +679,10 @@ TOPIC_MEMORY_RECONCILE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
     + """Coordinate related proposals without merging
 two historical identities. Output final business Topic content, not a description of coordination or identity handling.
-For each bound update, return its proposal_id once and omit candidate_id. For new proposals omit proposal_id.
-New proposals may consolidate, be omitted or choose a supplied historical candidate_id not already bound.
+Keep each bound proposal_id once. Omit candidate_id on all bound updates. For an independent new subject,
+return its content and evidence_ids without either ID. New drafts may also consolidate or be omitted.
+Only use candidate_id to revise a historical entry that has no bound proposal. Never invent or increment IDs.
+If every historical entry is already bound, OMIT candidate_id in EVERY result, including new Topics.
 If input proposals contain multiple distinct evidence IDs, EVERY result must include its supporting evidence_ids.
 Only omit evidence_ids if the entire group has a single ID.
 Preserve still-valid history, additions and corrections. Never introduce facts
@@ -707,6 +779,7 @@ def validate_topic_memory_stage_capacity(
 __all__ = [
     "MAX_TOPIC_MEMORY_STAGE_ITEMS",
     "TOPIC_MEMORY_BATCH_CREATE_INSTRUCTIONS",
+    "TOPIC_MEMORY_BATCH_UPDATE_INSTRUCTIONS",
     "TOPIC_MEMORY_CONTENT_INSTRUCTIONS",
     "TOPIC_MEMORY_EVOLVE_INSTRUCTIONS",
     "TOPIC_MEMORY_GLOBAL_INSTRUCTIONS",
@@ -718,6 +791,8 @@ __all__ = [
     "BudgetedTopicMemoryGenerator",
     "TopicMemoryBatchCreateInput",
     "TopicMemoryBatchCreateOutput",
+    "TopicMemoryBatchUpdateInput",
+    "TopicMemoryBatchUpdateOutput",
     "TopicMemoryEvidence",
     "TopicMemoryEvolveInput",
     "TopicMemoryEvolveOutput",
@@ -741,6 +816,7 @@ __all__ = [
     "TopicMemoryStageBudget",
     "TopicMemoryTemporaryInput",
     "TopicMemoryTemporaryOutput",
+    "TopicMemoryUpdateResult",
     "bind_evidence",
     "topic_memory_stage_budget",
     "topic_memory_stage_fixed_prompt",

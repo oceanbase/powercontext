@@ -87,10 +87,10 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "d55dd01127a5f2bd9913922373a849bbf34eab305373d278c45e6cfd2caa5473"),
-        ("coding", "custom", "74b05e45ea38e1024c2a5e40a30bc4f2cc4fbd3acbb338019ef4855d920dd6ba"),
-        ("conversation", "auto", "3765f4541919f54e783f99b5ad56929436d268a66ae78b16080c8198b227f021"),
-        ("conversation", "custom", "316b115e82ecf7ee1b98fcfb1faf3c810a3b6b5d1f81804b2575a43596148649"),
+        ("coding", "auto", "3c42e01b79ee85d6e9a17fea2d79ce5ffa360b5c596b46b36edb7b4c11473305"),
+        ("coding", "custom", "2d69441ca2ae3c52b177b13e730eb6049eea4c12e43ad6845cd7ccca3b5dac93"),
+        ("conversation", "auto", "b6c12d09f348f22261c1259255ee773405bfbb9238e662f159618bc550f76444"),
+        ("conversation", "custom", "626582467026fc3529db6691ed6f49036038ccf3a44dd84c4226dcc8aad0de7e"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:

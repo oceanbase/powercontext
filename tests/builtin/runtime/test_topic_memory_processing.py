@@ -53,6 +53,7 @@ from powercontext.builtin.artifacts.topic_memory import (
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
     TopicMemoryBatchCreateOutput,
+    TopicMemoryBatchUpdateOutput,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
@@ -71,6 +72,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryReconcileOutput,
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
+    TopicMemoryUpdateResult,
     topic_memory_stage_fixed_prompt,
 )
 from powercontext.builtin.inference import (
@@ -1640,6 +1642,94 @@ def test_planner_combines_only_updates_to_the_same_selected_target(hits, targets
             )
             == expected
         )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "case", ["both", "one-noop", "both-noop", "cross-source", "wrong-head", "duplicate", "input", "output", "shared"]
+)
+def test_planned_pair_keeps_each_update_bound_to_its_own_history_and_evidence(case: str) -> None:
+    from dataclasses import replace
+
+    async def scenario() -> None:
+        evidence = tuple(
+            TopicMemoryEvidence(evidence_id=eid, source_type="note", content=text)
+            for eid, text in (("e1", "train changed"), ("e2", "hotel changed"))
+        )
+        history = {}
+        for key in ("travel", "stay"):
+            topic = TopicMemory(artifact_id=key, revision=1, content=_content(key))
+            history[key] = PublishedTopicMemory(
+                topic=topic,
+                published_at=datetime(2026, 1, 1, tzinfo=UTC),
+                is_current=True,
+                current_artifact=topic.as_ref(),
+            )
+        probes = (
+            TopicMemoryProbeCandidates(
+                probe_id="p1", query="train", evidence_ids=("e1",), candidate_ids=("travel", "stay")
+            ),
+            TopicMemoryProbeCandidates(probe_id="p2", query="hotel", evidence_ids=("e2",), candidate_ids=("stay",)),
+        )
+        # A correction explicitly affecting both heads must be applied to each, with shared evidence.
+        plan = TopicMemoryPlannerOutput(
+            items=(
+                TopicMemoryPlanItem(
+                    probe_ids=("p1",), candidate_id="travel", also_update_id="stay" if case == "shared" else None
+                ),
+                TopicMemoryPlanItem(probe_ids=("p2",), candidate_id="stay"),
+            )
+        )
+        first = TopicMemoryProposal(content=_content("train"))
+        second = TopicMemoryProposal(
+            content=_content("hotel"),
+            candidate_id="travel" if case == "wrong-head" else None,
+            evidence_ids={"cross-source": ("e1",), "shared": ("e1", "e2")}.get(case, ()),
+        )
+        single = case in ("input", "output", "shared")
+        # Reverse the model's response order. Work IDs, not array positions, determine the target.
+        result = TopicMemoryBatchUpdateOutput(
+            results=(
+                TopicMemoryUpdateResult(
+                    work_id="work-0001" if case == "duplicate" else "work-0002",
+                    proposal=None if case in ("one-noop", "both-noop") else second,
+                ),
+                TopicMemoryUpdateResult(work_id="work-0001", proposal=None if case == "both-noop" else first),
+            )
+        )
+        stages = replace(
+            _stages(
+                probe=TopicMemoryProbeOutput(),
+                global_output=None,
+                planner=plan,
+                evolve=(TopicMemoryEvolveOutput(proposal=first), TopicMemoryEvolveOutput(proposal=second))
+                if single
+                else None,
+            ),
+            batch_updater=_QueueGenerator() if single else _QueueGenerator(result),
+            batch_update_output_limit=1 if case == "output" else 4096,
+            stage_input_tokens_limits={"batch_update": 1} if case == "input" else {},
+        )
+        processor = TopicMemoryProcessor(
+            database=cast(Any, None),
+            sources=cast(Any, None),
+            topics=cast(Any, None),
+            stages=stages,
+            publisher=cast(Any, None),
+        )
+        if case in ("cross-source", "wrong-head", "duplicate"):
+            with pytest.raises(TopicMemoryGenerationError, match="invalid_work_item"):
+                await processor._plan(probes, (), evidence, history)
+            return
+
+        proposals = await processor._plan(probes, (), evidence, history)
+        expected = [
+            ("travel", ("e1",), "train topic"),
+            ("stay", ("e1", "e2") if case == "shared" else ("e2",), "hotel topic"),
+        ]
+        count = {"both-noop": 0, "one-noop": 1}.get(case, 2)
+        assert [(p.candidate_id, p.evidence_ids, p.content.title) for p in proposals] == expected[:count]
 
     asyncio.run(scenario())
 

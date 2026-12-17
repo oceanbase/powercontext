@@ -23,6 +23,7 @@ from powercontext.builtin.artifacts.search import lexical_query_words
 from powercontext.builtin.artifacts.topic_memory import TopicMemoryContent
 from powercontext.builtin.artifacts.topic_memory.generation import (
     BudgetedTopicMemoryGenerator,
+    TopicMemoryBatchUpdateOutput,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
@@ -30,8 +31,10 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryGlobalOutput,
     TopicMemoryHistoricalSlot,
     TopicMemoryPlanItem,
+    TopicMemoryPlannerInput,
     TopicMemoryPlannerOutput,
     TopicMemoryProbe,
+    TopicMemoryProbeCandidates,
     TopicMemoryProbeInput,
     TopicMemoryProbeOutput,
     TopicMemoryProposal,
@@ -154,6 +157,31 @@ def test_evolve_cannot_override_the_target_of_a_work_item() -> None:
     conflict = TopicMemoryEvolveOutput(proposal=TopicMemoryProposal(candidate_id="other", content=content))
     with pytest.raises(TopicMemoryGenerationError, match="invalid_work_item"):
         conflict.normalized_proposal(request)
+
+
+def test_batch_update_requires_two_explicit_results_even_for_noops() -> None:
+    noop = {"work_id": "w1", "proposal": None}
+    for results in ([noop], [noop, {"work_id": "w2"}]):
+        with pytest.raises(ValidationError):
+            TopicMemoryBatchUpdateOutput.model_validate({"results": results})
+
+
+def test_planner_bounds_expanded_history_updates_after_merging_the_same_target() -> None:
+    probes = tuple(
+        TopicMemoryProbeCandidates(
+            probe_id=f"p{i}", query="venue", evidence_ids=(f"e{i}",), candidate_ids=(f"room{i}", f"event{i}")
+        )
+        for i in range(11)
+    )
+    items = tuple(
+        TopicMemoryPlanItem(probe_ids=(f"p{i}",), candidate_id=f"room{i}", also_update_id=f"event{i}")
+        for i in range(11)
+    )
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_plan"):
+        TopicMemoryPlannerOutput(items=items).normalized_items(TopicMemoryPlannerInput(probes=probes))
+    at_limit = TopicMemoryPlannerOutput(items=items[:10]).normalized_items(TopicMemoryPlannerInput(probes=probes[:10]))
+    assert len({item.candidate_id for item in at_limit}) == 20
+    assert all(item.also_update_id is None for item in at_limit)
 
 
 def test_schema_caps_and_opaque_evidence_are_fail_closed() -> None:

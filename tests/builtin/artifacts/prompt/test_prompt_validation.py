@@ -464,6 +464,46 @@ def test_planner_demonstrations_group_only_selected_candidates() -> None:
     definition.validate(_content(case))
 
 
+def test_planner_demo_requires_two_distinct_shared_targets_for_a_synchronized_correction() -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.planner")
+    case = deepcopy(_case("topic_memory.planner"))
+    case["input"]["probes"] = [
+        {"probe_id": "p1", "query": "venue", "evidence_ids": ["e1"], "candidate_ids": ["a", "b", "c"]},
+        {"probe_id": "p2", "query": "room", "evidence_ids": ["e2"], "candidate_ids": ["a", "b"]},
+    ]
+    item = {"probe_ids": ["p1", "p2"], "candidate_id": "a", "also_update_id": "b"}
+    case["expected_output"]["items"] = [item]
+    definition.validate(_content(case))
+    for primary, secondary in ((None, "b"), ("a", "a"), ("a", "c")):
+        case["expected_output"]["items"] = [dict(item, candidate_id=primary, also_update_id=secondary)]
+        with pytest.raises(PromptError) as caught:
+            definition.validate(_content(case))
+        assert caught.value.code == "prompt_definition_incompatible"
+
+
+def test_planner_allows_an_explicitly_independent_create_only_with_separate_evidence() -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.planner")
+    case = deepcopy(_case("topic_memory.planner"))
+    probes = [
+        {"probe_id": "p1", "query": "shuttle", "evidence_ids": ["e1"], "candidate_ids": ["a"]},
+        {"probe_id": "p2", "query": "contest", "evidence_ids": ["e2"], "candidate_ids": ["a"]},
+    ]
+    case["input"]["probes"] = probes
+    create = {"probe_ids": ["p2"], "create_separately": True}
+    case["expected_output"]["items"] = [create, {"probe_ids": ["p1"], "candidate_id": "a"}]
+    definition.validate(_content(case))
+
+    create["candidate_id"] = "a"
+    with pytest.raises(PromptError) as caught:
+        definition.validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+    del create["candidate_id"]
+    probes[1]["evidence_ids"] = ["e1", "e2"]
+    with pytest.raises(PromptError) as caught:
+        definition.validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+
+
 def test_reconcile_demonstrations_preserve_distinct_historical_identities() -> None:
     proposal = {
         "proposal_id": "r1",

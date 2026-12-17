@@ -114,8 +114,9 @@ processed in the current run.
 
 The Source Window only bounds the input that the model may read; it is not the evidence for every Topic. The server
 issues operation-local evidence IDs and limits them to material visible in the current call. This may be a fragment
-batch, the filtered Window, the Work Item's original evidence or temporary summaries, or a group's proposals. With
-one distinct ID in the entire input, the server can bind it to each nonempty result. With multiple IDs, each result
+batch, the filtered Window, the Work Item's original evidence or temporary summaries, or a group's proposals. For
+batched updates, the server determines eligible IDs separately per Work Item and rejects cross-item citations.
+With one eligible ID, the server can bind it to each nonempty result. With multiple IDs, each result
 must supply its actual `evidence_ids`, even when citing just one. The server deduplicates in first-seen order, rejects
 out-of-range references and checks the exact SourceRefs again at publication.
 
@@ -273,6 +274,10 @@ only these Sources completes without a model call. Eligible Sources generate zer
 query sentence or set of keywords with evidence IDs. It contains no Topic body and does not decide CREATE, UPDATE, or
 NOOP.
 
+The built-in prompt asks for short Probes grouped by the subject to retrieve. Several attributes of one subject
+can share a Probe, preserving identifying names, corrections, and negations. A single Source covering different
+subjects can still produce multiple Probes.
+
 Each Probe recalls the currently searchable Revisions from the current Scope through the Topic retrieval channels
 enabled for the current deployment.
 Channel results are first collapsed by Topic and then fused with RRF. Historical candidate selection uses three
@@ -321,17 +326,26 @@ Probe
 + title, summary, and snippet of historical Topics
 ~~~
 
-The Planner does not read complete Sources or all historical Detail. It divides the material into Work Items under the
-following rules:
+The Planner does not read complete Sources or all historical Detail. A single match alone does not bypass planning.
+The built-in Planner prioritizes the Topic that directly records the old fact. An overview that merely mentions
+the same subject should remain unchanged. If another Topic explicitly records the same fact being corrected or the
+Source explicitly requests a corresponding change to it, the Planner can name it in the same plan item using
+`also_update_id`.
 
-- each Probe belongs to exactly one Work Item;
-- Probes with overlapping matches can explicitly update different Topics. Each Probe in an update must list its target.
-- An unbound Probe cannot also match a target selected for update in this wave, to avoid losing a correction.
-- For Work Items updating the same target, the server combines Probes and deduplicates evidence before one full rewrite.
-- one historical Topic Head is owned by only one Work Item in a wave;
-- the same SourceRef may belong to Work Items for different topics;
-- an UpdateWorkItem binds exactly one target ArtifactRef held by the server;
-- a CreateWorkItem binds no historical target.
+The server converts plan items into Work Items under the following rules.
+
+- Each Probe occurs exactly once in the plan. Probes with overlapping matches can explicitly update different Topics.
+- Only an update with a `candidate_id` can specify `also_update_id`. The two targets must differ. Every Probe in the
+  item must list each update target among its candidates.
+- If a Probe in a create item matches a target selected for update in this wave, the server rejects the plan by
+  default to avoid losing a correction. It allows a separate draft only if the Planner explicitly marks an
+  independent subject with `create_separately=true` and the item's Sources are disjoint from all updates in the wave.
+  The flag cannot accompany an update target. The new draft still undergoes a second retrieval and any necessary
+  reconciliation.
+- The server expands the targets, combines Probes, and deduplicates evidence per target. At most one Work Item owns
+  each historical Topic Head per wave. The final plan has at most 20 Work Items.
+- Each UpdateWorkItem binds one target ArtifactRef held by the server. A CreateWorkItem binds no historical target.
+  The same SourceRef can support Work Items for different Topics.
 
 The server prefers the full Global request when it fits. If it exceeds the estimated budget, all stages use built-in
 prompts, and at least two Probes cover all evidence without matching any historical candidates, the server tries Global
@@ -348,6 +362,15 @@ and leaves the groups unbound for the second retrieval of new drafts.
 Each Work Item loads its own Source content and at most one complete historical Topic body. When the material
 fits, the Item Evolver can produce final content or return NOOP. The server binds the selected target. The model
 can omit it, and the server rejects explicit conflicts.
+
+After combining Work Items for the same target, the server can generate two independent bodies in one Evolve
+request if exactly two Work Items remain, updating different historical Topics with disjoint evidence ID sets.
+All stages must use built-in prompts. Both items' full Source content, historical bodies, prompt, schema, and
+estimated output must fit the Evolve budget. Otherwise the server processes items individually from the start.
+
+The model must return exactly one body or explicit NOOP per `work_id`. The server binds each ID to its original
+target, checks each item's sources and content separately, and publishes the Window atomically. A missing item,
+duplicate ID, or cross-item citation fails the batch. Normal retries apply without extra individual requests.
 
 ### Oversized Work Items and temporary Topics
 
@@ -402,6 +425,8 @@ The server assigns temporary IDs to new drafts. A group cannot return more resul
 may omit new draft IDs. Each bound update must survive exactly once, identified by its proposal ID or historical
 target ID. When supplied together, both must match the original binding. Reconciliation can direct new drafts to
 other eligible historical Topics in the group. It cannot swap IDs to change an existing binding.
+When all historical targets in the group are bound, the built-in reconciliation prompt asks the model to
+omit `candidate_id` for every result, including independent new Topics.
 
 Multi-source reconciliation has one exception. When citations are absent or empty and the title, summary
 and detail match exactly one input draft, the server reuses that draft's evidence if the historical target is
@@ -461,7 +486,9 @@ Admission inspects only the current bounded proposals, Window evidence and selec
 Evidence normalization is shared within a validation batch. Topic content and persistence schemas are unchanged.
 
 All seven built-in stage prompts include concrete-content guidance, evidence boundaries and stage-specific empty
-output rules. Their built-in versions are `v2`; custom invariants retain the same content requirements, and custom
+output rules. The `builtin_version` is `v4` for Probe, Planner and Reconcile and `v3` for the other stages.
+The `definition_version` is `v3` for Planner and `v2` for the other stages.
+Custom invariants retain the same content requirements, and custom
 examples use the runtime admission policy. Auto compilation and other Artifact families remain unchanged. All token
 budgets account for the actual selected instructions and schemas. Direct generic writes and stored historical revisions
 retain their existing contracts; automatic historical repair is outside this processing operation.
