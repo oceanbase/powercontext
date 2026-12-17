@@ -71,7 +71,6 @@
 /* Figure and canvas ---------------------------------------------------------- */
 
 .scope :global(figure.fig) {
-  grid-column: wide;
   margin-top: 2.75em;
   margin-bottom: 0.5em;
   overflow-x: auto;

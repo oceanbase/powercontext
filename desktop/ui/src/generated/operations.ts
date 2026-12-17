@@ -15,11 +15,19 @@
  */
 
 // Generated from openapi/powercontext.yaml. Do not edit.
-export const contractSha256 = "dca4300ea240b6b7837ff166fbdd07d6b92058ddb842ab3ef38b539e1c7f5a27";
+export const contractSha256 = "017c3f652d057ca496618741647f1cbb8c5ad34a010accd6031d7e1237c7e38d";
 export const operations = {
   "list_atomic_memories": {
     "method": "POST",
     "path": "/v1/atomic-memory/list"
+  },
+  "change_atomic_memory_lifecycle": {
+    "method": "POST",
+    "path": "/v1/atomic-memory/lifecycle"
+  },
+  "get_atomic_memory_state": {
+    "method": "GET",
+    "path": "/v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/state"
   },
   "get_liveness": {
     "method": "GET",
@@ -60,6 +68,10 @@ export const operations = {
   "get_stats": {
     "method": "POST",
     "path": "/v1/stats"
+  },
+  "replace_artifact": {
+    "method": "PUT",
+    "path": "/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}"
   },
   "get_artifact_revision": {
     "method": "GET",

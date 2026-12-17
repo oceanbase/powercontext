@@ -58,7 +58,6 @@ from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
 from powercontext.builtin.persistence.tables import SHARED_TABLES
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
@@ -191,9 +190,6 @@ def test_worker_termination_before_log_burst_does_not_wait_for_start_gate(tmp_pa
             artifact_family="memory",
             claimed_request_generation=1,
             worker_id="cancel-before-log-burst",
-            fence=ArtifactProcessingFence(
-                supervisor_group="global", holder_id="owner", supervisor_generation=1, lease_mode="single-process"
-            ),
         )
         handle = await SpawnArtifactProcessingWorkerLauncher(_noisy_logging_worker, initializer=initializer).start(
             assignment
@@ -229,7 +225,6 @@ import sys
 import time
 from pathlib import Path
 from tests.e2e.test_worker_logging import _arm_log_probe_stacks, _noisy_logging_worker, _record_log_probe_phase
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
 from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkAssignment, ArtifactProcessingWorkerCompletion,
@@ -264,9 +259,6 @@ async def run(initializer):
     assignment = ArtifactProcessingWorkAssignment(
         binding_name="memory-source-window", scope_id=str(root), artifact_family="memory",
         claimed_request_generation=1, worker_id="noisy-attempt",
-        fence=ArtifactProcessingFence(
-            supervisor_group="global", holder_id="owner", supervisor_generation=1, lease_mode="single-process",
-        ),
     )
     handle = await SpawnArtifactProcessingWorkerLauncher(_noisy_logging_worker, initializer=initializer).start(assignment)
     waiter = asyncio.create_task(handle.wait())
@@ -349,9 +341,6 @@ def test_terminated_worker_does_not_interrupt_shared_log_output(tmp_path, capfd)
             scope_id="success",
             artifact_family="memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global", holder_id="owner", supervisor_generation=1, lease_mode="single-process"
-            ),
             worker_id="terminated-attempt",
         )
         handle = await SpawnArtifactProcessingWorkerLauncher(_waiting_logging_worker, initializer=initializer).start(
@@ -372,7 +361,6 @@ def test_terminated_worker_does_not_interrupt_shared_log_output(tmp_path, capfd)
                 scope_id="success",
                 artifact_family="memory",
                 claimed_request_generation=1,
-                fence=assignment.fence,
                 worker_id="surviving-attempt",
             )
         )
@@ -809,9 +797,6 @@ def test_spawned_worker_logs_execution_identity_and_redacted_outcome(capfd, outc
         scope_id=outcome,
         artifact_family="memory",
         claimed_request_generation=7,
-        fence=ArtifactProcessingFence(
-            supervisor_group="global", holder_id="owner", supervisor_generation=3, lease_mode="single-process"
-        ),
         worker_id="worker-attempt-1",
     )
 
@@ -845,7 +830,7 @@ def test_spawned_worker_logs_execution_identity_and_redacted_outcome(capfd, outc
     for record in (started, domain, terminal):
         assert record["worker_id"] == assignment.worker_id
         assert record["family"] == "memory" and record["binding"] == assignment.binding_name
-        assert record["request_generation"] == 7 and record["supervisor_generation"] == 3
+        assert record["request_generation"] == 7
         assert record["operation"] == "process_artifact_scope" and record["unit"] == "background"
         assert record["service_role"] == "worker"
         assert record["service_instance_id"] != service_resource().attributes["service.instance.id"]
@@ -864,9 +849,6 @@ def test_spawned_worker_preserves_blocked_diagnostics_and_control_result(capfd, 
             scope_id="blocked",
             artifact_family="topic-memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global", holder_id="owner", supervisor_generation=1, lease_mode="single-process"
-            ),
             worker_id="blocked-attempt",
         )
         handle = await SpawnArtifactProcessingWorkerLauncher(
@@ -931,9 +913,6 @@ def test_spawned_code_stage_preserves_worker_correlation(capfd, log_format) -> N
         scope_id="code-stage",
         artifact_family="code",
         claimed_request_generation=7,
-        fence=ArtifactProcessingFence(
-            supervisor_group="global", holder_id="owner", supervisor_generation=3, lease_mode="single-process"
-        ),
         worker_id="code-attempt",
     )
 
@@ -958,7 +937,6 @@ def test_spawned_code_stage_preserves_worker_correlation(capfd, log_format) -> N
         "binding": "code-index",
         "scope": "code-stage",
         "request_generation": 7,
-        "supervisor_generation": 3,
         "operation": "code.query",
         "unit": "stage",
         "selected_count": 1,
@@ -981,9 +959,6 @@ def test_worker_logging_bootstrap_failure_does_not_change_completion(capfd) -> N
             scope_id="success",
             artifact_family="memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global", holder_id="owner", supervisor_generation=1, lease_mode="single-process"
-            ),
             worker_id="bootstrap-attempt",
         )
         handle = await SpawnArtifactProcessingWorkerLauncher(_logging_worker, initializer=_BrokenLogging()).start(
@@ -1012,9 +987,6 @@ def test_unconfigured_sdk_worker_does_not_enable_global_logging(capfd) -> None:
             scope_id="success",
             artifact_family="memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global", holder_id="owner", supervisor_generation=1, lease_mode="single-process"
-            ),
             worker_id="sdk-attempt",
         )
         handle = await SpawnArtifactProcessingWorkerLauncher(_logging_worker).start(assignment)
@@ -1124,9 +1096,6 @@ def test_concurrent_spawned_workers_share_file_output(tmp_path, capfd, log_forma
                 scope_id="success",
                 artifact_family="memory",
                 claimed_request_generation=1,
-                fence=ArtifactProcessingFence(
-                    supervisor_group="global", holder_id="owner", supervisor_generation=1, lease_mode="single-process"
-                ),
                 worker_id=f"file-attempt-{index}",
             )
             for index in range(3)

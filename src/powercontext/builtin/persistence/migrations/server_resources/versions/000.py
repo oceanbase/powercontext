@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Keep historical Source collection completion unconfirmed."""
+"""Add processing claim/report fields and Source completion confirmation."""
 
 import json
 from pathlib import Path

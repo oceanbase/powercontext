@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add Source collection completion confirmation through resumable DDL."""
+"""Add processing and Source collection fields through resumable DDL."""
 
 from alembic import context
 
