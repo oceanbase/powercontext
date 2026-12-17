@@ -4140,9 +4140,12 @@ class ScopedAtomicMemoryApplication:
     async def create(self, contents: Sequence[AtomicMemoryContent], /, *, context=None) -> AtomicMemoryMutationResult:
         """Create explicit Atomic Memories in one all-or-nothing batch."""
         values = tuple(content.model_dump(mode="json", by_alias=True, exclude_none=True) for content in contents)
-        async with self._runtime._scoped_operation(
-            self.scope_id,
-            embedding_purpose=ModelUsagePurpose.MEMORY_INDEXING,
+        async with (
+            self._runtime._scoped_operation(
+                self.scope_id,
+                embedding_purpose=ModelUsagePurpose.MEMORY_INDEXING,
+            ),
+            self._runtime._locked(self.scope_id),
         ):
             created = await self._runtime._records().create_atomic_memories(
                 self.scope_id, values, execution_context=context
