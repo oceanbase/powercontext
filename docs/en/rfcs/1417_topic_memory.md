@@ -338,8 +338,10 @@ following rules:
 If the planning input exceeds its own budget, the server groups overlapping matches and leaves the groups
 unbound. A search hit alone cannot authorize an update. New drafts still go through secondary retrieval.
 
-Work Items may share evidence. If the request fits, the server includes each such item's Probe queries as
-`focus` to distinguish the subjects. Queries guide the rewrite and cannot supply evidence.
+When Work Items share evidence, the server can include each item's Probe queries in the optional `focus` field
+of the Evolve input. If different items use the same query, the server includes bounded Probe keywords to
+distinguish the subjects. If the request would exceed the budget, it tries the queries alone, then omits
+`focus`. These hints guide the rewrite and cannot supply evidence.
 
 Each Work Item loads its own Source content and at most one complete historical Topic body. When the material
 fits, the Item Evolver can produce final content or return NOOP. The server binds the selected target. The model
@@ -393,8 +395,10 @@ CREATE, the second retrieval and reconciliation are skipped.
 The server assigns temporary IDs to new drafts. A group cannot return more results than it received. The model
 may omit new draft IDs. Each bound update must survive exactly once, identified by its proposal ID or historical
 target ID. When supplied together, both must match the original binding. Reconciliation can direct new drafts to
-other eligible historical Topics in the group. It cannot swap IDs to change an existing binding. If the target
-ID is omitted and the content and evidence set uniquely match another draft, the server rejects the update.
+other eligible historical Topics in the group. It cannot swap IDs to change an existing binding. When the
+target ID is omitted, the server rejects an update whose content and evidence set uniquely match another
+draft. When the proposal ID is omitted, the same check protects against copying another bound update to the
+selected target. Reordering results or citations does not change these bindings.
 
 Multi-source reconciliation has one exception. When citations are absent or empty and the title, summary
 and detail match exactly one input draft, the server reuses that draft's evidence if the historical target is
@@ -453,18 +457,29 @@ partially publish a Window. Ordinary empty results keep normal NOOP semantics. N
 Admission inspects only the current bounded proposals, Window evidence and selected history; it performs no Scope scan.
 Evidence normalization is shared within a validation batch. Topic content and persistence schemas are unchanged.
 
-All seven built-in stage prompts include concrete-content guidance, evidence boundaries and stage-specific empty
-output rules. Their built-in versions are `v2`; custom invariants retain the same content requirements, and custom
-examples use the runtime admission policy. Auto compilation and other Artifact families remain unchanged. All token
-budgets account for the actual selected instructions and schemas. Direct generic writes and stored historical revisions
-retain their existing contracts; automatic historical repair is outside this processing operation.
+All seven Topic Memory stages use prompt definition version `v2` and built-in prompt version `v3`. They define
+content requirements, evidence boundaries and stage-specific empty outputs. Custom prompts retain these
+requirements and their examples follow the runtime admission policy.
+
+- Planner output accepts the optional JSON boolean `create_separately` (default `false`). A create matching a
+  selected update must explicitly set it to `true` and omit `candidate_id`. Strings and numbers are invalid.
+- Evolve input accepts an optional `focus` array of strings for Work Items with shared evidence. The server binds
+  the Work Item's target, so the model can omit `candidate_id`.
+- In Probe, Global, Temporary, Evolve and Reconcile, a result can omit `evidence_ids` if the stage sees only one
+  distinct evidence ID. With multiple IDs, only Reconcile can inherit citations from a unique unchanged draft
+  with the same binding. Reduce derives their union after verifying complete `covered_indices`.
+- Reconcile can identify a bound update by either `proposal_id` or `candidate_id`. The server assigns new draft IDs.
+
+Budgets account for the selected instructions and schemas. Auto compilation, other Artifact families, direct
+generic writes and stored Topic revisions retain their existing contracts.
 
 Custom demonstration checks use only explicit evidence bodies and the selected historical Topic as support for
 quoted templates. Intermediate proposals carry references, not Source evidence. In `reduce`, `reconcile`, or an
 `evolve` example without sufficient explicit evidence or selected history, a template quotation is rejected even
 when it repeats intermediate input. Use concrete explanatory content instead, or supply supporting evidence where
 the stage input permits it. Ordinary business content remains allowed. Saved custom Prompts are checked again when
-resolved; unsupported examples fail with `prompt_definition_incompatible`. Example JSON and stage schemas are unchanged.
+resolved. The server preserves the stored example JSON and rejects incompatible examples with
+`prompt_definition_incompatible`.
 
 ## Detail chunks and deployment-enabled retrieval channels
 

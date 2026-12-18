@@ -1090,6 +1090,7 @@ class TopicMemoryProcessor:
             tuple(dict.fromkeys(eid for pid in item.probe_ids for eid in probe_map[pid].evidence_ids)) for item in items
         ]
         usage = Counter(eid for ids in work_evidence_ids for eid in ids)
+        query_usage = Counter(query for item in items for query in {probe_map[pid].query for pid in item.probe_ids})
         evidence_map = {item.evidence_id: item for item in evidence}
         proposals: list[TopicMemoryProposal] = []
         for index, item in enumerate(items, start=1):
@@ -1158,10 +1159,19 @@ class TopicMemoryProcessor:
             # Two items can cite the same message. Distinguish their assignments
             # without making an otherwise fitting request require compaction.
             if any(usage[eid] > 1 for eid in ids):
-                focus = tuple(probe_map[pid].query for pid in item.probe_ids)
-                focused = evolve_input.model_copy(update={"focus": focus})
-                if self._stages.fits(focused, "evolve"):
-                    evolve_input = focused
+                assigned = tuple(probe_map[pid] for pid in item.probe_ids)
+                queries = tuple(probe.query for probe in assigned)
+                detailed = tuple(
+                    f"{probe.query} ({', '.join(probe.keywords)})"
+                    if probe.keywords and query_usage[probe.query] > 1
+                    else probe.query
+                    for probe in assigned
+                )
+                for focus in dict.fromkeys((detailed, queries)):
+                    focused = evolve_input.model_copy(update={"focus": focus})
+                    if self._stages.fits(focused, "evolve"):
+                        evolve_input = focused
+                        break
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 output = (await self._stages.evolver.generate(evolve_input)).output
             proposal = output.normalized_proposal(evolve_input)

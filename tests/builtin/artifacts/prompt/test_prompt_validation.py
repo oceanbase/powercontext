@@ -386,6 +386,8 @@ def test_custom_handoff_demonstrations_allow_descriptive_rollover_mentions() -> 
             [{"content": {"title": "t", "summary": "s", "detail": "d"}, "evidence_ids": ["e99"]}],
         ),
         ("topic_memory.planner", ("expected_output", "items", 0, "probe_ids"), ["p99"]),
+        ("topic_memory.planner", ("expected_output", "items", 0, "create_separately"), "true"),
+        ("topic_memory.planner", ("expected_output", "items", 0, "create_separately"), 0),
         (
             "topic_memory.evolve",
             ("expected_output", "proposal"),
@@ -451,7 +453,7 @@ def test_planner_demonstrations_group_only_selected_candidates() -> None:
         {"probe_id": "p1", "query": "port checks", "evidence_ids": ["e1"], "candidate_ids": ["c1"]},
         {"probe_id": "p2", "query": "port conflicts", "evidence_ids": ["e1"], "candidate_ids": ["c1"]},
     ]
-    case["expected_output"]["items"] = [{"probe_ids": ["p1"]}, {"probe_ids": ["p2"]}]
+    case["expected_output"]["items"] = [{"probe_ids": ["p1"], "create_separately": False}, {"probe_ids": ["p2"]}]
     definition.validate(_content(case))
     case["expected_output"]["items"][0]["candidate_id"] = "c1"
     with pytest.raises(PromptError) as caught:

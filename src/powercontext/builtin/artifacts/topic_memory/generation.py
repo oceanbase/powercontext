@@ -22,7 +22,7 @@ from functools import cache
 from math import floor
 from typing import Generic, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, field_validator, model_validator
 
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
 from powercontext.builtin.inference import (
@@ -302,7 +302,15 @@ class TopicMemoryGlobalOutput(_TopicMemoryStageModel):
 class TopicMemoryPlanItem(_TopicMemoryStageModel):
     probe_ids: tuple[str, ...] = Field(min_length=1, max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
     candidate_id: str | None = Field(default=None, min_length=1, max_length=64)
-    create_separately: StrictBool = False
+    create_separately: bool = False
+
+    @field_validator("create_separately", mode="before")
+    @classmethod
+    def require_boolean(cls, value: object) -> bool:
+        # Prompt demonstrations are parsed with strict=False, which overrides field-level strictness.
+        if not isinstance(value, bool):
+            raise ValueError("create_separately must be a boolean")  # noqa: TRY003, TRY004 - Pydantic validation
+        return value
 
     @field_validator("probe_ids")
     @classmethod
@@ -464,14 +472,21 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
             return None
         return draft
 
-    def check_inherited_target(self, result: TopicMemoryProposal, target: str) -> None:
-        """An omitted target cannot transfer another draft verbatim to a bound update."""
+    def check_inferred_binding(self, result: TopicMemoryProposal, reference: str | None) -> None:
+        """Do not transfer another update verbatim when restoring either side of a binding."""
+        if reference is None or (result.proposal_id is not None and result.candidate_id is not None):
+            return
+        evidence = set(result.evidence_ids)
         matches = [
-            draft
-            for draft in self.proposals
-            if draft.content == result.content and set(draft.evidence_ids) == set(result.evidence_ids)
+            draft for draft in self.proposals if draft.content == result.content and set(draft.evidence_ids) == evidence
         ]
-        if len(matches) == 1 and matches[0].candidate_id != target:
+        if len(matches) != 1:
+            return
+        draft = matches[0]
+        # A create may explicitly select history during reconciliation.
+        if draft.candidate_id is None and result.candidate_id is not None:
+            return
+        if draft.proposal_id != reference:
             raise TopicMemoryGenerationError("identity_merge")
 
     def bind_result_evidence(
@@ -482,8 +497,6 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
         if proposal.evidence_ids:
             if not eligible.issuperset(proposal.evidence_ids):
                 raise TopicMemoryGenerationError("invalid_reconciliation")
-            if target is not None and result.candidate_id is None:
-                self.check_inherited_target(proposal, target)
             return proposal
         draft = self.unchanged_draft(result)
         if draft is None or target != draft.candidate_id:
@@ -526,6 +539,7 @@ class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
                     raise TopicMemoryGenerationError("identity_merge")
                 selected.add(target)
             proposal = value.bind_result_evidence(item, target, evidence)
+            value.check_inferred_binding(proposal, reference)
             if target is None:
                 content = proposal.content
                 key = (content.title, content.summary, content.detail, frozenset(proposal.evidence_ids))
