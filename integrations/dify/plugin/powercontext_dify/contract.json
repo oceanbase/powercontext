@@ -4749,6 +4749,11 @@
           "version"
         ],
         "properties": {
+          "processing_enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "Allow Source-driven Artifact processing, subject to the configured family policies."
+          },
           "scope_id": {
             "type": "string",
             "minLength": 1,
