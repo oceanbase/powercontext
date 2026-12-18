@@ -1956,6 +1956,67 @@ mod tests {
         async fn cancel(&self, _send: &AdmittedSend) {}
     }
 
+    #[test]
+    fn independent_recall_span_selects_the_verbatim_block_in_decoded_utf8() {
+        use pc_gateway_protocol::{OpenAiChatRenderer, OpenAiResponsesRenderer};
+        use serde_json::{json, Value};
+
+        // Independent calls clear the locations before background capture.
+        // Check the declaration against the rendered request while it is still available.
+        let executor = Executor::new(
+            crate::HttpGateClient::with_token("http://127.0.0.1:1", None),
+            RejectingTransport(AtomicUsize::new(0)),
+            NonZeroU32::MIN,
+        )
+        .with_independent(true)
+        .with_core_enforcement(false);
+        let text = "问题 \"π\"\n";
+        let block = "记忆 🦀\n原文";
+        for (renderer, kind) in [
+            (&OpenAiChatRenderer as &dyn WireRenderer, "text"),
+            (&OpenAiResponsesRenderer, "input_text"),
+        ] {
+            for content in [
+                json!([text]),
+                json!([{"type":kind,"text":"first"},{"type":kind,"text":text}]),
+            ] {
+                let mut call = ManagedCall {
+                    request: serde_json::from_value(json!({
+                        "model": "test", "output_limits": {},
+                        "messages": [{"role":"user","content":content}]
+                    }))
+                    .unwrap(),
+                    scope_id: "test".into(),
+                    target_profile: "test".into(),
+                    target_protocol: renderer.name().into(),
+                    target_url: String::new(),
+                    credential_target: None,
+                    headers: vec![],
+                    degrade_policy: DegradePolicy::Pause,
+                    inject_context: true,
+                    include_code: false,
+                    conversation_id: None,
+                    capture_prefix: false,
+                    sediment: false,
+                    internal: false,
+                    prepared_contexts: vec![],
+                    live: None,
+                };
+                executor.inject(&mut call, block, "binding", renderer.message_list_key());
+                let payload = renderer.render(&call.request, None).unwrap();
+                let body: Value = serde_json::from_slice(&payload.bytes).unwrap();
+                let [prepared] = call.prepared_contexts.as_slice() else {
+                    panic!("expected one injected block");
+                };
+                let span = &prepared.location;
+                let decoded = body.pointer(&span.pointer).unwrap().as_str().unwrap();
+                let range = span.start_byte as usize..span.end_byte as usize;
+                assert_eq!(&decoded[..range.start], format!("{text}\n\n"));
+                assert_eq!(&decoded[range], block);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn shutdown_before_retry_handoff_keeps_the_last_attempt_destination() {
         let transport = RejectingTransport(AtomicUsize::new(0));

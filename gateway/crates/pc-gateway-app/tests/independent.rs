@@ -356,7 +356,8 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
         "model":"test-model","prompt_cache_key":"stable","stream":true,
         "stream_options":{"include_obfuscation":false},
         "tools":[{"type":"function","name":"read_file","parameters":{"type":"object"}}],
-        "input":[{"role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":image}]}]
+        "input":[{"type":"message","role":"user","status":"completed",
+            "content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":image}]}]
     });
     let mut response = gw.request("responses").json(&request).send().await.unwrap();
     assert_eq!(response.status(), 200);
@@ -403,7 +404,7 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
         assert_eq!(sent[0]["stream_options"], request["stream_options"]);
         assert_eq!(sent[1]["stream"], false);
         assert!(sent[1].get("stream_options").is_none());
-        assert!(sent[0]["input"][0]["content"][1]["image_url"] == image);
+        assert!(sent[0]["input"][0] == request["input"][0]);
         assert!(sent[1]["input"][0] == sent[0]["input"][0]);
         assert_eq!(sent[1]["prompt_cache_key"], "stable");
         assert_eq!(sent[1]["tools"], request["tools"]);

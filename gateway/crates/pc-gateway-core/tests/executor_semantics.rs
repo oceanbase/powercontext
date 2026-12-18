@@ -5437,7 +5437,8 @@ async fn independent_recall_preserves_the_wire_prefix_through_the_last_user_text
     use serde_json::{json, Value};
 
     let text = "检查 \"file\"\n最后一行";
-    let block = "记忆\nverbatim ";
+    let block = "记忆 A\nverbatim ";
+    let fresh = "记忆 B";
     for renderer in [
         GatewayRenderer::Chat(OpenAiChatRenderer),
         GatewayRenderer::Responses(OpenAiResponsesRenderer),
@@ -5464,42 +5465,70 @@ async fn independent_recall_preserves_the_wire_prefix_through_the_last_user_text
             ]
         };
         let appended = format!("{text}\n\n{block}");
-        for (content, expected) in [
-            (vec![json!(text)], json!(appended)),
+        for (content, expected, last) in [
+            (vec![json!(text)], json!(appended), text),
             (
                 vec![json!({"type":kind,"text":text})],
                 json!([{"type":kind,"text":appended}]),
+                text,
             ),
-            (parts(text), json!(parts(&appended))),
+            (parts(text), json!(parts(&appended)), text),
+            (parts(""), json!(parts(&format!("\n\n{block}"))), ""),
         ] {
-            let answers = (0..3)
-                .map(|_| {
-                    if responses {
-                        responses_output(json!([{
-                            "type":"message", "role":"assistant",
-                            "content":[{"type":"output_text","text":"done"}]
-                        }]))
-                    } else {
-                        chat_final_response("done")
-                    }
-                })
-                .collect();
+            let mut first = tool_loop_call(text, 0, responses);
+            let mut continuation = tool_loop_call(text, 1, responses);
+            first.request.messages[0].content = content.clone();
+            continuation.request.messages[0].content = content;
+            let mut history = continuation.request.messages.clone();
+            let mut reply = history[0].clone();
+            reply.role = Role::Assistant;
+            reply.content = if responses {
+                vec![json!({"type":"output_text","text":"done"})]
+            } else {
+                vec![json!("done")]
+            };
+            history.push(reply);
+            let follow_up = |inject| {
+                let mut call = tool_loop_call("next", 0, responses);
+                call.request.messages.splice(0..0, history.clone());
+                call.inject_context = inject;
+                call
+            };
+            let next = follow_up(true);
+            let pristine = renderer.render(&next.request, None).unwrap().bytes;
+            let mut expected_next: Value = serde_json::from_slice(&pristine).unwrap();
+            let tool_call = &expected_next[key][1];
+            let tool_response = if responses {
+                responses_output(json!([tool_call]))
+            } else {
+                delivered(json!({"choices":[{"finish_reason":"tool_calls","message":tool_call}]}))
+            };
+            let mut answers = vec![tool_response];
+            answers.extend((0..4).map(|_| {
+                if responses {
+                    responses_output(json!([{"type":"message","role":"assistant",
+                        "content":[{"type":"output_text","text":"done"}]}]))
+                } else {
+                    chat_final_response("done")
+                }
+            }));
             let (executor, _, transport, gate) = harness(vec![], answers, 1);
             let executor = executor.with_independent(true).with_core_enforcement(false);
-            *gate.prepare_result.lock().unwrap() = Some(independent_memory(block));
-            for (follow_up, inject) in [(false, true), (true, true), (true, false)] {
-                let mut call = tool_loop_call("next", 0, responses);
-                let mut user = call.request.messages[0].clone();
-                user.content = content.clone();
-                if follow_up {
-                    let mut reply = user.clone();
-                    reply.role = Role::Assistant;
-                    reply.content = vec![json!("done")];
-                    call.request.messages.splice(0..0, [user, reply]);
-                } else {
-                    call.request.messages = vec![user];
+            gate.prepare_queue.lock().unwrap().extend([
+                independent_memory(block),
+                independent_memory(fresh),
+                Ok(PrepareContextResult::Plain(PreparedContext {
+                    schema: pc_gateway_types::PREPARED_CONTEXT_SCHEMA.into(),
+                    status: "empty".into(),
+                    content: None,
+                    content_bytes: 0,
+                })),
+                independent_memory("disabled"),
+            ]);
+            for mut call in [first, continuation, next, follow_up(true), follow_up(false)] {
+                if responses {
+                    call.target_protocol = "openai-responses".into();
                 }
-                call.inject_context = inject;
                 let outcome = executor
                     .run(request_control(), call, &renderer, &NoopEvidenceSink)
                     .await;
@@ -5507,21 +5536,33 @@ async fn independent_recall_preserves_the_wire_prefix_through_the_last_user_text
             }
             let sent = transport.sends.lock().unwrap();
             let first: Value = serde_json::from_slice(&sent[0]).unwrap();
+            let replay: Value = serde_json::from_slice(&sent[1]).unwrap();
+            let next: Value = serde_json::from_slice(&sent[2]).unwrap();
             assert_eq!(first[key][0]["content"], expected);
-            // Empty recall and disabled injection leave the follow-up history unchanged.
-            assert_eq!(sent[1], sent[2]);
-            let next: Value = serde_json::from_slice(&sent[1]).unwrap();
-            let original = if content[0].is_string() {
-                json!(text)
+            assert_eq!(replay[key][0], first[key][0]);
+            assert_eq!(replay[key][1], expected_next[key][1]);
+            assert_eq!(replay[key][2], expected_next[key][2]);
+            // A fresh block belongs only to the new question. All earlier items stay pristine.
+            let injected = format!("next\n\n{fresh}");
+            expected_next[key][4]["content"] = if responses {
+                json!([{"type":"input_text","text":injected}])
             } else {
-                json!(content)
+                json!(injected)
             };
-            assert_eq!(next[key][0]["content"], original);
-            // Include JSON escapes but exclude the closing quote where recall starts.
-            let encoded = serde_json::to_string(text).unwrap();
-            let history = std::str::from_utf8(&sent[1]).unwrap();
-            let end = history.find(&encoded).unwrap() + encoded.len() - 1;
-            assert!(sent[0].starts_with(&sent[1][..end]));
+            assert_eq!(next, expected_next);
+            // The tool step shares the encoded block too. The next turn closes the
+            // string immediately after the original text, including its JSON escapes.
+            let with_block = serde_json::to_string(&format!("{last}\n\n{block}")).unwrap();
+            let wire = std::str::from_utf8(&sent[0]).unwrap();
+            let start = wire.find(&with_block).unwrap();
+            assert!(sent[1].starts_with(&sent[0][..start + with_block.len()]));
+            let end = start + serde_json::to_string(last).unwrap().len() - 1;
+            assert!(sent[2].starts_with(&sent[0][..end]));
+            assert_eq!(sent[2][end], b'"');
+            // Explicitly empty recall and disabled injection both forward the original request.
+            assert_eq!(sent[3], pristine);
+            assert_eq!(sent[4], pristine);
+            assert_eq!(&gate.prepare_queries.lock().unwrap()[1..], ["next", "next"]);
             assert!(gate.seen.lock().unwrap().is_empty());
         }
     }

@@ -102,7 +102,7 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
             let mut request = case["request"].clone();
             request["stream"] = json!(stream);
             let canonical =
-                to_canonical_responses(serde_json::from_value(request).unwrap()).unwrap();
+                to_canonical_responses(serde_json::from_value(request).unwrap(), false).unwrap();
             let call = ManagedCall {
                 live: None,
                 target_protocol: "openai-responses".into(),
@@ -259,7 +259,8 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
                 credential_target: None,
                 scope_id: "test".into(),
                 target_profile: "test".into(),
-                request: to_canonical_responses(serde_json::from_value(request).unwrap()).unwrap(),
+                request: to_canonical_responses(serde_json::from_value(request).unwrap(), false)
+                    .unwrap(),
                 target_url: format!("{base}/v1/responses"),
                 headers: vec![],
                 degrade_policy: if degraded {

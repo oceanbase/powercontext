@@ -103,8 +103,13 @@ fn managed_call(target: &str, turn: &str, input: Value, output: LiveOutput) -> M
         "client_metadata":{"thread_id":"thread-a","turn_id":turn,"x-codex-turn-state":"untrusted"}
     })
     .to_string();
-    let (mut request, stream, metadata) =
-        parse_request(body.as_bytes(), Format::Responses, Some("fixed steering")).unwrap();
+    let (mut request, stream, metadata) = parse_request(
+        body.as_bytes(),
+        Format::Responses,
+        Some("fixed steering"),
+        true,
+    )
+    .unwrap();
     request.stream = stream;
     let mut headers = codex_task_headers(&HeaderMap::new(), metadata.as_ref());
     headers.extend([
@@ -149,7 +154,7 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
         provider.local_addr().unwrap()
     );
 
-    let user = json!({"type":"message","role":"user","content":[{"type":"input_text","text":"Find the beacon"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]});
+    let user = json!({"type":"message","role":"user","status":"completed","content":[{"type":"input_text","text":"Find the beacon"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]});
     let call = json!({"type":"function_call","call_id":"c1","name":"read","arguments":"{}"});
     let result = json!({"type":"function_call_output","call_id":"c1","output":"Beacon seven"});
     let answer = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Found it."}]});
@@ -251,9 +256,9 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
     assert!(frames[0].get("previous_response_id").is_none());
     assert_eq!(frames[0]["input"][0]["role"], "developer");
     assert_eq!(frames[0].to_string().matches("fixed steering").count(), 1);
-    let mut injected = user["content"].clone();
-    injected[0]["text"] = json!("Find the beacon\n\nPrepared memory");
-    assert_eq!(frames[0]["input"][1]["content"], injected);
+    let mut injected = user.clone();
+    injected["content"][0]["text"] = json!("Find the beacon\n\nPrepared memory");
+    assert_eq!(frames[0]["input"][1], injected);
     assert_eq!(frames[1]["previous_response_id"], "r0");
     assert_eq!(frames[1]["input"], json!([result]));
     // Keep the same socket and task. The client replayed its original history without
@@ -262,7 +267,7 @@ async fn codex_websocket_preserves_the_full_recall_prefix_capture_and_usage() {
     let fallback = frames[2]["input"].as_array().unwrap();
     assert_eq!(fallback.len(), 6);
     assert_eq!(fallback[0], frames[0]["input"][0]);
-    assert_eq!(fallback[1]["content"], user["content"]);
+    assert_eq!(fallback[1], user);
     assert_eq!(fallback[2], call);
     assert_eq!(fallback[3], result);
     assert_eq!(fallback[4], answer);
