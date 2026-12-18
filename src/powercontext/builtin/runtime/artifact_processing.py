@@ -1141,9 +1141,11 @@ class ArtifactProcessingSupervisor:
                 if state is not None:
                     await self._stop_workers((state,), revoke_unconfirmed=True)
                     del self._families[name]
-                    with suppress(Exception):
-                        while await self._queue.pop(name, _DISCOVERY_PAGE_SIZE):
-                            pass
+                    if not self._queue.shared:
+                        # Other nodes may still run this binding and pop what a shared queue holds.
+                        with suppress(Exception):
+                            while await self._queue.pop(name, _DISCOVERY_PAGE_SIZE):
+                                pass
                 if binding is not None:
                     if any(item.binding.artifact_family == binding.artifact_family for item in self._families.values()):
                         raise ValueError("an Artifact family already has a binding")  # noqa: TRY003, TRY301
