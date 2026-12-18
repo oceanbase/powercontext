@@ -24,7 +24,7 @@ use crate::disambiguation::{
 };
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
-use crate::prefix_store::{PrefixEntry, PrefixStore};
+use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
 use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
@@ -395,8 +395,13 @@ where
         self.independent && !self.require_target_binding && !self.require_privacy_coverage
     }
 
+    pub fn with_prefix_budget(mut self, budget: PrefixBudget) -> Self {
+        self.prefixes = Arc::new(budget.channel_prefixes());
+        self
+    }
+
     pub fn with_memory_budget(mut self, budget: Arc<crate::SharedMemoryBudget>) -> Self {
-        self.prefixes = budget.prefixes.clone();
+        self.prefixes = Arc::new(budget.channel_prefixes());
         self.captures.budget = Some(budget);
         self
     }

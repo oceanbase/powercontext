@@ -23,13 +23,15 @@
 //! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_CORE_TOKEN、
 //! PC_GATEWAY_UPSTREAM_API_KEY、PC_GATEWAY_UPSTREAM_PROFILE、
 //! PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_TARGET_BINDING（=required 时非 bound
-//! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）。
+//! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）、
+//! PC_GATEWAY_CHANNELS / PC_GATEWAY_CHANNELS_FILE（命名通道）。
 //!
 //! 默认 compatible 使用部署的上游地址；required 请求 Core 解析目标。
 //! 两种模式均绑定 enforced service 身份，并在每次 Core 调用中校验。
 
 mod authentication;
 mod capacity;
+mod channels;
 mod codex_task_outcome_guidance;
 mod config;
 mod connection;
@@ -40,6 +42,8 @@ mod ingress;
 mod link;
 mod metrics;
 mod middleware;
+#[cfg(test)]
+mod mixed_subscription_fixture;
 mod models;
 mod otlp;
 mod proxy;
@@ -48,7 +52,9 @@ mod shutdown;
 mod steering;
 mod telemetry;
 
-use crate::link::CoreLink;
+use crate::channels::{ChannelConfig, ChannelRegistry};
+use crate::config::{DeploymentConfig, Injection};
+use crate::readiness::Readiness;
 use axum::routing::{get, post};
 use axum::Router;
 use pc_gateway_core::{Executor, GatewayDeploymentIdentity};
@@ -57,30 +63,33 @@ use pc_gateway_transport::{GatewayTransport, ReqwestTransport};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::config::{DeploymentConfig, Injection};
-use crate::readiness::Readiness;
-
 /// Published as one immutable snapshot, once per process. A failed discovery
 /// leaves non-model routes available without guessing any capability.
 struct ModelRoutes {
-    executor: Executor<CoreLink, GatewayTransport>,
+    channels: ChannelRegistry,
+    independent: bool,
     max_body_bytes: usize,
     budget: Option<capacity::MemoryBudget>,
-    prefix_extraction: bool,
     degradation_allowed: bool,
+}
+
+#[cfg(test)]
+impl ModelRoutes {
+    fn for_test(channels: ChannelRegistry) -> Self {
+        Self {
+            channels,
+            independent: false,
+            max_body_bytes: 1024 * 1024,
+            budget: None,
+            degradation_allowed: false,
+        }
+    }
 }
 
 pub struct AppState {
     models: OnceLock<ModelRoutes>,
     pub evidence: Arc<dyn EvidenceSink>,
     telemetry: Arc<telemetry::Telemetry>,
-    pub chat_profile_name: String,
-    pub responses_profile_name: Option<String>,
-    pub upstream_chat: String,
-    pub upstream_responses: String,
-    pub upstream_chat_api_key: String,
-    pub upstream_responses_api_key: String,
-    pub subscription: Option<pc_gateway_auth::SubscriptionAuth>,
     pub api_key: Option<String>,
     /// Explicit OpenAI-compatible upstream for `GET /gateway/v1/models`.
     pub(crate) models_upstream: Option<models::ModelsUpstream>,
@@ -161,7 +170,7 @@ async fn main() {
         )
         .init();
 
-    let config = DeploymentConfig::load().unwrap_or_else(|reason| {
+    let mut config = DeploymentConfig::load().unwrap_or_else(|reason| {
         eprintln!("{reason}");
         std::process::exit(2);
     });
@@ -186,21 +195,48 @@ async fn main() {
         .iter()
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
     {
-        tracing::warn!("model HTTP requests inherit environment proxy configuration subject to bypass rules; trust configured proxies; set PC_GATEWAY_UPSTREAM_PROXY=direct to disable inheritance");
+        tracing::warn!(
+            "model HTTP requests inherit environment proxy configuration subject to bypass rules; trust configured proxies; set PC_GATEWAY_UPSTREAM_PROXY=direct to disable inheritance"
+        );
     }
     let proxy_state = proxy::ProxyState::from_config(config.proxy_socket(), config.max_body_bytes);
-    let subscription_kind = config.subscription.as_ref().map(|auth| auth.kind());
-    let upstream_chat = config.upstream_chat;
-    let upstream_responses = config.upstream_responses;
-    if let Some(kind) = subscription_kind {
-        let valid = (!upstream_responses.is_empty() || !upstream_chat.is_empty())
-            && (upstream_responses.is_empty() || kind.validate_target(&upstream_responses).is_ok())
-            && (upstream_chat.is_empty() || kind.validate_target(&upstream_chat).is_ok());
+
+    // Named channels take precedence over the legacy single-provider layout.
+    let configured_channels = config.channels.take();
+    let custom_channels = configured_channels.is_some();
+    let default_channel_setting = config.default_channel.clone();
+    let legacy_subscription = if custom_channels {
+        None
+    } else {
+        config.subscription.take()
+    };
+    let legacy_subscription_kind = legacy_subscription.as_ref().map(|auth| auth.kind());
+    let has_claude = legacy_subscription_kind == Some(pc_gateway_auth::Subscription::Claude)
+        || configured_channels.as_ref().is_some_and(|configs| {
+            configs.iter().any(|config| {
+                matches!(
+                    config.subscription(),
+                    Ok(Some(pc_gateway_auth::Subscription::Claude))
+                )
+            })
+        });
+    if let Some(kind) = legacy_subscription_kind {
+        let valid = (!config.upstream_responses.is_empty() || !config.upstream_chat.is_empty())
+            && (config.upstream_responses.is_empty()
+                || kind.validate_target(&config.upstream_responses).is_ok())
+            && (config.upstream_chat.is_empty()
+                || kind.validate_target(&config.upstream_chat).is_ok());
         if !valid {
             eprintln!("subscription requires its approved upstream endpoints");
             std::process::exit(2);
         }
     }
+
+    let target_posture = if config.target_binding_required {
+        TargetPosture::Bound
+    } else {
+        TargetPosture::Compatible
+    };
 
     // stdout is reserved for body-free evidence JSONL; operational tracing uses stderr.
     let evidence: Arc<dyn EvidenceSink> = if !config.evidence {
@@ -233,11 +269,6 @@ async fn main() {
         }
     };
 
-    let target_posture = if config.target_binding_required {
-        TargetPosture::Bound
-    } else {
-        TargetPosture::Compatible
-    };
     let (snapshot, readiness, refresh, snapshot_receiver) = if config.max_body_bytes == 0 {
         (None, Readiness::disabled(), None, None)
     } else {
@@ -245,7 +276,7 @@ async fn main() {
             core_link.clone(),
             config.default_scope.clone(),
             target_posture,
-            subscription_kind == Some(pc_gateway_auth::Subscription::Claude),
+            has_claude,
         )
         .await
         {
@@ -266,7 +297,9 @@ async fn main() {
             eprintln!("PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted");
             std::process::exit(2);
         }
-        tracing::info!("Core-bound model sends required; ordinary PC_GATEWAY_UPSTREAM_URL* settings are ignored");
+        tracing::info!(
+            "Core-bound model sends required; ordinary PC_GATEWAY_UPSTREAM_URL* settings are ignored"
+        );
     } else {
         tracing::warn!("compatible model routes use configured upstream URLs without Core target binding; configure Core and set PC_GATEWAY_TARGET_BINDING=required to enable binding");
     }
@@ -288,27 +321,17 @@ async fn main() {
             "PC_GATEWAY_SEDIMENT=on, but Core does not offer batch Source capture; turns are not sedimented until Core is upgraded and the gateway restarted"
         );
     }
-    if subscription_kind == Some(pc_gateway_auth::Subscription::Claude) && !degradation_allowed {
+    if has_claude && !degradation_allowed {
         eprintln!(
             "Claude CLI requires confirmed non-enforcing Core; internal sends cannot be observed"
         );
         std::process::exit(2);
     }
-    // 订阅通道里只有 Codex 支持前缀抽取。它的请求重放加密推理，enforcing 的 Core 会暂缓每个抽取请求，
-    // 所以只在 Core 确认为非 enforcing 时启用。
-    let prefix_extraction = config.prefix_extraction
-        && match subscription_kind {
-            None => true,
-            Some(pc_gateway_auth::Subscription::Codex) => degradation_allowed,
-            Some(_) => false,
-        };
-    if config.prefix_extraction && !prefix_extraction {
-        tracing::warn!(
-            "PC_GATEWAY_PREFIX_EXTRACTION=on is not in effect: with a subscription it needs codex and a Core confirmed as non-enforcing; turns use normal extraction"
-        );
-    }
-    let models_upstream = if target_posture == TargetPosture::Compatible
-        && subscription_kind.is_none()
+    let prefix_extraction_requested = config.prefix_extraction;
+    let upstream_proxy = config.upstream_proxy.clone();
+    let models_upstream = if !custom_channels
+        && target_posture == TargetPosture::Compatible
+        && legacy_subscription_kind.is_none()
         && config.max_body_bytes > 0
     {
         let builder = match &config.upstream_proxy {
@@ -327,10 +350,10 @@ async fn main() {
         models::ModelsUpstream::new(
             config
                 .upstream_chat_explicit
-                .then_some(upstream_chat.as_str()),
+                .then_some(config.upstream_chat.as_str()),
             config
                 .upstream_responses_explicit
-                .then_some(upstream_responses.as_str()),
+                .then_some(config.upstream_responses.as_str()),
             &config.upstream_chat_api_key,
             &config.upstream_responses_api_key,
             models_client,
@@ -338,31 +361,74 @@ async fn main() {
     } else {
         None
     };
-
-    let mut http_transport = ReqwestTransport::new(Duration::from_secs(120));
-    if let Some(proxy) = config.upstream_proxy {
-        http_transport = http_transport.with_proxy(proxy);
+    let mut channel_configs: Vec<(ChannelConfig, Option<pc_gateway_auth::SubscriptionAuth>)> =
+        Vec::new();
+    match configured_channels {
+        Some(configs) => {
+            for config in configs {
+                let kind = config.subscription().unwrap_or_else(|reason| {
+                    eprintln!("{reason}");
+                    std::process::exit(2);
+                });
+                let subscription = match kind {
+                    None => None,
+                    Some(kind) => {
+                        let path = if kind == pc_gateway_auth::Subscription::Claude {
+                            std::path::PathBuf::from("cli-managed")
+                        } else {
+                            match config.subscription_credentials.clone() {
+                                Some(path) => path,
+                                None => {
+                                    eprintln!(
+                                        "channel {:?} requires subscription_credentials",
+                                        config.id
+                                    );
+                                    std::process::exit(2);
+                                }
+                            }
+                        };
+                        match pc_gateway_auth::SubscriptionAuth::new(kind, path) {
+                            Ok(auth) => Some(auth),
+                            Err(error) => {
+                                eprintln!("channel {:?}: {error}", config.id);
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                };
+                channel_configs.push((config, subscription));
+            }
+        }
+        None => {
+            let config = ChannelConfig {
+                id: "default".into(),
+                profile: Some(config.upstream_profile.clone()),
+                responses_profile: Some(config.responses_profile.clone()),
+                adapter: None,
+                subscription: None,
+                upstream_url_chat: Some(config.upstream_chat.clone()),
+                upstream_url_responses: Some(config.upstream_responses.clone()),
+                upstream_api_key: None,
+                upstream_api_key_chat: (!config.upstream_chat_api_key.is_empty())
+                    .then(|| config.upstream_chat_api_key.clone()),
+                upstream_api_key_responses: (!config.upstream_responses_api_key.is_empty())
+                    .then(|| config.upstream_responses_api_key.clone()),
+                subscription_credentials: None,
+                models: None,
+            };
+            channel_configs.push((config, legacy_subscription));
+        }
     }
-    if subscription_kind == Some(pc_gateway_auth::Subscription::Codex) {
-        let enabled = default_on("PC_GATEWAY_CODEX_WEBSOCKET").unwrap_or_else(|reason| {
+    let has_codex = channel_configs.iter().any(|(_, subscription)| {
+        subscription
+            .as_ref()
+            .is_some_and(|auth| auth.kind() == pc_gateway_auth::Subscription::Codex)
+    });
+    let codex_websocket = has_codex
+        && default_on("PC_GATEWAY_CODEX_WEBSOCKET").unwrap_or_else(|reason| {
             eprintln!("{reason}");
             std::process::exit(2);
         });
-        http_transport = http_transport.with_codex_websocket(enabled);
-    }
-    let transport = GatewayTransport::new(
-        http_transport
-            .with_subscription_responses_sse(matches!(
-                subscription_kind,
-                Some(pc_gateway_auth::Subscription::Codex | pc_gateway_auth::Subscription::Kimi)
-            ))
-            .with_codeassist_chat(subscription_kind == Some(pc_gateway_auth::Subscription::Gemini))
-            .with_copilot_chat(subscription_kind == Some(pc_gateway_auth::Subscription::Copilot)),
-    )
-    .with_claude(
-        (subscription_kind == Some(pc_gateway_auth::Subscription::Claude))
-            .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
-    );
     let exporter = otlp::Exporter::from_env().await;
     let logs = if !config.evidence {
         None
@@ -373,36 +439,31 @@ async fn main() {
         }
         logs
     };
+
+    let context_disambiguation = config.context_disambiguation;
+    let disambiguation_enabled = context_disambiguation
+        && channel_configs
+            .iter()
+            .any(|(_, subscription)| subscription.is_none());
     let admission = pc_gateway_core::ModelAdmission::default();
-    let route_admission = admission.clone();
     let shutdown = shutdown::Shutdown::install(admission.clone())
         .expect("install process shutdown watchdog before accepting requests");
-    let max_body_bytes = config.max_body_bytes;
-    let max_concurrent = config.max_concurrent;
     let target_binding_required = config.target_binding_required;
-    let context_disambiguation = config.context_disambiguation;
     let assembly_limit = config.assembly_limit;
     let max_attempts = config.max_attempts;
+    let max_body_bytes = config.max_body_bytes;
+    let max_concurrent = config.max_concurrent;
     let state = Arc::new(AppState {
         models: OnceLock::new(),
         telemetry: Arc::new(
             telemetry::Telemetry::new(evidence.clone(), exporter.clone(), logs.clone())
-                .with_context_disambiguation(
-                    config.context_disambiguation && subscription_kind.is_none(),
-                )
+                .with_context_disambiguation(disambiguation_enabled)
                 .with_session_evidence(
                     std::env::var("PC_GATEWAY_SESSION_EVIDENCE").as_deref() == Ok("on")
                         && config.evidence,
                 ),
         ),
         evidence,
-        chat_profile_name: config.upstream_profile,
-        responses_profile_name: Some(config.responses_profile),
-        upstream_chat,
-        upstream_responses,
-        subscription: config.subscription,
-        upstream_chat_api_key: config.upstream_chat_api_key,
-        upstream_responses_api_key: config.upstream_responses_api_key,
         api_key: Some(config.api_key),
         models_upstream,
         injection: config.injection,
@@ -410,11 +471,12 @@ async fn main() {
         inject_responses: config.inject_responses,
         sediment,
         steering: config.steering,
-        default_scope: config.default_scope,
+        default_scope: config.default_scope.clone(),
         target_posture,
         degrade,
     });
 
+    let route_admission = admission.clone();
     let configure = move |snapshot: crate::core_probe::CoreSnapshot| {
         let crate::core_probe::CoreSnapshot {
             identity,
@@ -437,15 +499,7 @@ async fn main() {
         if sediment && capture_batch.is_none() {
             tracing::error!("Core does not offer batch Source capture; sedimentation unavailable");
         }
-        let prefix_extraction = config.prefix_extraction
-            && match subscription_kind {
-                None => true,
-                Some(pc_gateway_auth::Subscription::Codex) => !caps.enforcing,
-                Some(_) => false,
-            };
-        if config.prefix_extraction && !prefix_extraction {
-            tracing::warn!("subscription does not support prefix extraction in this deployment");
-        }
+        let degradation_allowed = !caps.enforcing;
         if !independent && degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory {
             if caps.enforcing {
                 tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is not in effect: Core protection is enforcing; model requests still require Core approval");
@@ -453,11 +507,63 @@ async fn main() {
                 tracing::warn!("PC_GATEWAY_DEGRADE=passthrough permits memory-free fallback only when Core is unavailable; explicit Core denials remain blocked");
             }
         }
-        let mut transport = transport.with_independent(independent);
-        if let Some(budget) = &budget {
-            transport = transport.with_response_budget(budget.shared.clone());
-        }
-        let mut executor = Executor::new(core_link, transport, max_attempts)
+
+        let managed_prefixes = pc_gateway_core::PrefixBudget::default();
+        let mut channels = Vec::new();
+        for (config, subscription) in channel_configs {
+            let kind = subscription.as_ref().map(|auth| auth.kind());
+            if kind == Some(pc_gateway_auth::Subscription::Claude)
+                && (target_binding_required || !degradation_allowed)
+            {
+                eprintln!(
+                    "Claude CLI requires confirmed non-enforcing Core; its internal HTTP sends are not observable"
+                );
+                std::process::exit(2);
+            }
+            let (default_chat, default_responses) = kind
+                .map(pc_gateway_auth::Subscription::default_targets)
+                .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
+            let upstream_chat = config
+                .upstream_url_chat
+                .clone()
+                .unwrap_or_else(|| default_chat.into());
+            let upstream_responses = config
+                .upstream_url_responses
+                .clone()
+                .unwrap_or_else(|| default_responses.into());
+            if let Some(kind) = kind {
+                let valid = (!upstream_responses.is_empty() || !upstream_chat.is_empty())
+                    && (upstream_responses.is_empty()
+                        || kind.validate_target(&upstream_responses).is_ok())
+                    && (upstream_chat.is_empty() || kind.validate_target(&upstream_chat).is_ok());
+                if !valid {
+                    eprintln!(
+                        "channel {:?} requires its approved upstream endpoints",
+                        config.id
+                    );
+                    std::process::exit(2);
+                }
+            }
+            let prefix_extraction = prefix_extraction_requested
+                && match kind {
+                    None => true,
+                    Some(pc_gateway_auth::Subscription::Codex) => degradation_allowed,
+                    Some(_) => false,
+                };
+            let models = config.model_map().unwrap_or_else(|reason| {
+                eprintln!("{reason}");
+                std::process::exit(2);
+            });
+            let mut transport = channel_transport(kind, upstream_proxy.clone(), codex_websocket)
+                .with_independent(independent);
+            if let Some(budget) = &budget {
+                transport = transport.with_response_budget(budget.shared.clone());
+            }
+            let mut executor = Executor::new(
+                core_link.clone(),
+                channels::native_transport(transport),
+                max_attempts,
+            )
             .with_model_admission(route_admission.clone())
             .with_deployment_identity(deployment.clone())
             .with_target_binding(target_binding_required)
@@ -469,17 +575,68 @@ async fn main() {
                 caps.limits.atomic_memory_input_tokens,
             ))
             .with_capture_batch_limit(capture_batch)
-            .with_context_disambiguation(context_disambiguation && subscription_kind.is_none());
-        if let Some(budget) = &budget {
-            executor = executor.with_memory_budget(budget.shared.clone());
+            .with_context_disambiguation(context_disambiguation && kind.is_none());
+            if let Some(budget) = &budget {
+                executor = executor.with_memory_budget(budget.shared.clone());
+            } else {
+                executor = executor.with_prefix_budget(managed_prefixes.clone());
+            }
+            let api_key = config.upstream_api_key.clone();
+            let upstream_chat_api_key = config
+                .upstream_api_key_chat
+                .clone()
+                .or_else(|| api_key.clone())
+                .unwrap_or_default();
+            let upstream_responses_api_key = config
+                .upstream_api_key_responses
+                .clone()
+                .or_else(|| api_key.clone())
+                .unwrap_or_default();
+            let profile = config.profile.clone().unwrap_or_else(|| config.id.clone());
+            let responses_profile = config
+                .responses_profile
+                .clone()
+                .unwrap_or_else(|| profile.clone());
+            channels.push(Arc::new(channels::Channel {
+                id: config.id.clone(),
+                profile,
+                responses_profile,
+                namespace_conversations: custom_channels,
+                upstream_chat,
+                upstream_responses,
+                upstream_chat_api_key,
+                upstream_responses_api_key,
+                subscription,
+                #[cfg(test)]
+                fixture_subscription: None,
+                models,
+                prefix_extraction,
+                executor: Arc::new(executor),
+            }));
         }
+        let default_channel = if custom_channels {
+            default_channel_setting.clone()
+        } else {
+            Some("default".into())
+        };
+        let registry =
+            channels::ChannelRegistry::new(channels, default_channel).unwrap_or_else(|reason| {
+                eprintln!("{reason}");
+                std::process::exit(2);
+            });
+        if prefix_extraction_requested && !registry.any_prefix_extraction() {
+            tracing::warn!(
+                "PC_GATEWAY_PREFIX_EXTRACTION=on is not in effect: with a subscription it needs codex and a Core confirmed as non-enforcing; turns use normal extraction"
+            );
+        }
+
         tracing::info!(independent, "Core capability discovery complete");
         ModelRoutes {
-            executor,
+            channels: registry,
+            independent,
             max_body_bytes: model_body_bytes,
             budget,
-            prefix_extraction,
-            degradation_allowed: !caps.enforcing,
+            degradation_allowed,
         }
     };
     // The worker exists only while the process has never confirmed Core.
@@ -534,8 +691,15 @@ async fn main() {
         let _ = worker.await;
     }
     if let Some(routes) = state.models.get() {
-        let _ =
-            tokio::time::timeout(Duration::from_secs(4), routes.executor.drain_captures()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+            let mut tasks = tokio::task::JoinSet::new();
+            for channel in routes.channels.iter() {
+                let executor = channel.executor.clone();
+                tasks.spawn(async move { executor.drain_captures().await });
+            }
+            while tasks.join_next().await.is_some() {}
+        })
+        .await;
     }
     tokio::join!(
         async {
@@ -550,7 +714,20 @@ async fn main() {
         },
     );
     if let Some(routes) = state.models.get() {
-        let totals = routes.executor.turn_counters();
+        let executors = routes.channels.iter().map(|c| &c.executor);
+        let totals = executors.fold(
+            pc_gateway_core::TurnCounterSnapshot::default(),
+            |total, executor| {
+                let next = executor.turn_counters();
+                pc_gateway_core::TurnCounterSnapshot {
+                    user_turn: total.user_turn + next.user_turn,
+                    tool_continuation: total.tool_continuation + next.tool_continuation,
+                    assistant_only: total.assistant_only + next.assistant_only,
+                    empty: total.empty + next.empty,
+                    skipped_prepare: total.skipped_prepare + next.skipped_prepare,
+                }
+            },
+        );
         tracing::info!(
             user_turn = totals.user_turn,
             tool_continuation = totals.tool_continuation,
@@ -596,6 +773,7 @@ async fn healthz(
     }))
 }
 
+/// Default-on feature switches reject misspellings instead of silently enabling a feature.
 fn default_on(name: &str) -> Result<bool, String> {
     feature_switch(name, true)
 }
@@ -607,4 +785,31 @@ fn feature_switch(name: &str, default: bool) -> Result<bool, String> {
         Err(std::env::VarError::NotPresent) => Ok(default),
         _ => Err(format!("{name} must be on or off")),
     }
+}
+
+fn channel_transport(
+    kind: Option<pc_gateway_auth::Subscription>,
+    upstream_proxy: Option<Option<reqwest::Proxy>>,
+    codex_websocket: bool,
+) -> GatewayTransport {
+    let mut http_transport = ReqwestTransport::new(Duration::from_secs(120));
+    if let Some(proxy) = upstream_proxy {
+        http_transport = http_transport.with_proxy(proxy);
+    }
+    if kind == Some(pc_gateway_auth::Subscription::Codex) {
+        http_transport = http_transport.with_codex_websocket(codex_websocket);
+    }
+    GatewayTransport::new(
+        http_transport
+            .with_subscription_responses_sse(matches!(
+                kind,
+                Some(pc_gateway_auth::Subscription::Codex | pc_gateway_auth::Subscription::Kimi)
+            ))
+            .with_codeassist_chat(kind == Some(pc_gateway_auth::Subscription::Gemini))
+            .with_copilot_chat(kind == Some(pc_gateway_auth::Subscription::Copilot)),
+    )
+    .with_claude(
+        (kind == Some(pc_gateway_auth::Subscription::Claude))
+            .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
+    )
 }

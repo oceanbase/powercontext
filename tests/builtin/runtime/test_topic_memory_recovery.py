@@ -29,7 +29,9 @@ from powercontext.builtin.inference import InferenceTimeoutError, character_toke
 from powercontext.builtin.persistence.migrations import MigrationError
 from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, BlockedReport
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS
 from powercontext.builtin.persistence.topic_memory_budget import record_topic_memory_work_failure
 from powercontext.builtin.persistence.topic_memory_recovery_schema import recovery_statements
@@ -48,6 +50,7 @@ from tests.builtin.runtime.test_processing_scheduler import _Launcher, _wait
 from tests.builtin.runtime.test_topic_memory_processing import _repositories
 from tests.builtin.runtime.test_topic_memory_scope import BINDING, _assignment, _capture, _Probe, _processor, _state
 from tests.builtin.runtime.test_topic_memory_terminal_frontier import _budget, _seed
+from tests.processing_claims import claim_intent
 
 
 def test_inspection_cannot_block_or_reset_an_active_third_attempt():
@@ -211,6 +214,54 @@ def test_explicit_retry_retains_diagnostics_and_duplicate_cannot_reset_a_new_blo
     asyncio.run(scenario())
 
 
+def test_explicit_retry_clears_the_stored_block_so_the_next_scan_puts_the_scope():
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            assignment = await _assignment(profile)
+
+            async def unavailable(_count):
+                raise TopicMemoryGenerationError("probe_unavailable")
+
+            processor = _processor(profile, sources, topics, _Probe(unavailable))
+            for _ in range(3):
+                with pytest.raises(TopicMemoryGenerationError, match="probe_unavailable"):
+                    await processor.process(assignment)
+            service = TopicMemoryRecoveryService(profile.database)
+            block = (await service.status("scope-a")).block
+            assert block is not None
+            intents = ArtifactProcessingIntentRepository()
+            async with profile.database.transaction() as connection:
+                # The block as a worker node stores it after its check.
+                await claim_intent(connection, "scope-a", BINDING, "checker")
+                await intents.release(
+                    connection,
+                    "scope-a",
+                    BINDING,
+                    "checker",
+                    report=BlockedReport(
+                        blocked_at=await database_utc_now(connection),
+                        request_generation=assignment.claimed_request_generation,
+                        block_code="window_attempt_limit",
+                        stage="topic_memory",
+                    ),
+                )
+                stored = await intents.schedule(connection, "scope-a", BINDING)
+            assert stored is not None and stored.report is not None
+
+            await service.retry("scope-a", block.block_id)
+            async with profile.database.transaction() as connection:
+                lifted = await intents.schedule(connection, "scope-a", BINDING)
+            assert lifted is not None and lifted.report is None
+            assert lifted.report_generation == stored.report_generation + 1
+            assert lifted.requested_generation > lifted.handled_generation
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 def test_obsolete_final_attempt_can_be_retried_without_restoring_its_publication_authority():
     async def scenario():
         manager, profile, sources, topics = await _repositories()
@@ -229,7 +280,9 @@ def test_obsolete_final_attempt_can_be_retried_without_restoring_its_publication
             task = asyncio.create_task(_processor(profile, sources, topics, _Probe(running)).process(assignment))
             async with asyncio.timeout(5):
                 await entered.wait()
-            await _assignment(profile)  # Revoke the old term before it can publish.
+            # A successor takes the row over before the old attempt can publish.
+            async with profile.database.transaction() as connection:
+                await claim_intent(connection, "scope-a", BINDING, "successor")
             service = TopicMemoryRecoveryService(profile.database)
             block = (await service.status("scope-a")).block
             assert block is not None and block.attempts == 3
@@ -339,7 +392,7 @@ def test_generic_failed_workers_retain_last_error_and_stop_after_three_attempts(
                 lease_mode="single-process",
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
                 blocked_check_seconds=0.03,
             ) as supervisor:
                 await _wait(
@@ -404,7 +457,7 @@ def test_timeout_diagnostics_survive_database_reopen(tmp_path, caplog, error_cod
                 lease_mode="single-process",
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
                 blocked_check_seconds=0.03,
             ) as supervisor:
                 # Worker failures may precede admission; wait for the exhausted frontier.

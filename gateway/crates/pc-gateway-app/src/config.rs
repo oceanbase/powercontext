@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{authentication::is_bearer_token, steering};
+use crate::{
+    authentication::is_bearer_token,
+    channels::{self, ChannelConfig},
+    steering,
+};
 use pc_gateway_auth::{Subscription, SubscriptionAuth};
 use pc_gateway_core::{trusted_core_transport, HttpGateClient, UdsGateClient};
 use std::env::{self, VarError};
@@ -43,6 +47,10 @@ pub struct DeploymentConfig {
     pub upstream_chat_api_key: String,
     pub upstream_responses_api_key: String,
     pub subscription: Option<SubscriptionAuth>,
+    /// `PC_GATEWAY_CHANNELS` / `PC_GATEWAY_CHANNELS_FILE`; `None` uses the
+    /// legacy single-provider environment layout.
+    pub channels: Option<Vec<ChannelConfig>>,
+    pub default_channel: Option<String>,
     pub default_scope: String,
     pub max_attempts: NonZeroU32,
     pub max_body_bytes: usize,
@@ -79,6 +87,14 @@ impl DeploymentConfig {
         )?;
         let core = core_endpoint()?;
         let injection = injection_mode(env::var("PC_GATEWAY_INJECTION").ok().as_deref(), &core);
+        let channels = channels::configs_from_env()?;
+        let default_channel = setting("PC_GATEWAY_DEFAULT_CHANNEL")?;
+        if let Some(configs) = &channels {
+            for config in configs {
+                config.subscription()?;
+                config.model_map()?;
+            }
+        }
         let default_scope =
             setting("PC_GATEWAY_DEFAULT_SCOPE")?.unwrap_or_else(|| "gateway:default".into());
         if default_scope.trim().is_empty() || default_scope.chars().count() > 256 {
@@ -94,17 +110,23 @@ impl DeploymentConfig {
             .ok_or("PC_GATEWAY_MAX_ATTEMPTS must be positive")?;
         let max_body_bytes = number("PC_GATEWAY_MAX_BODY_BYTES").unwrap_or(16 * 1024 * 1024);
 
-        let subscription = subscription()?;
+        // Named channels take precedence over the legacy single-provider layout.
+        let legacy = channels.is_none();
+        let subscription = if legacy { subscription()? } else { None };
         let target_binding_required = match setting("PC_GATEWAY_TARGET_BINDING")?.as_deref() {
             Some("required") => true,
             Some("compatible") | None => false,
             _ => return Err("PC_GATEWAY_TARGET_BINDING must be compatible or required".into()),
         };
-        if target_binding_required
-            && subscription
-                .as_ref()
-                .is_some_and(|auth| auth.kind() == Subscription::Claude)
-        {
+        let has_claude = subscription
+            .as_ref()
+            .is_some_and(|auth| auth.kind() == Subscription::Claude)
+            || channels.as_ref().is_some_and(|configs| {
+                configs
+                    .iter()
+                    .any(|config| matches!(config.subscription(), Ok(Some(Subscription::Claude))))
+            });
+        if target_binding_required && has_claude {
             return Err("Claude CLI has unobservable internal sends and cannot use PC_GATEWAY_TARGET_BINDING=required".into());
         }
         let upstream_proxy = match setting("PC_GATEWAY_UPSTREAM_PROXY")? {
@@ -118,24 +140,37 @@ impl DeploymentConfig {
             )),
             None => None,
         };
-        let upstream_profile =
-            profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?.unwrap_or_else(|| "default".into());
-        let responses_profile = profile("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", true)?
-            .unwrap_or_else(|| upstream_profile.clone());
+        let upstream_profile = if legacy {
+            profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?.unwrap_or_else(|| "default".into())
+        } else {
+            "default".into()
+        };
+        let responses_profile = if legacy {
+            profile("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", true)?
+                .unwrap_or_else(|| upstream_profile.clone())
+        } else {
+            upstream_profile.clone()
+        };
         let (default_chat, default_responses) = subscription
             .as_ref()
             .map(|auth| auth.kind().default_targets())
             .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
-        let explicit_chat_url = env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
-            .or_else(|_| env::var("PC_GATEWAY_UPSTREAM_URL"))
-            .ok();
-        let explicit_responses_url = env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES").ok();
+        let explicit_chat_url = legacy
+            .then(|| {
+                env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
+                    .or_else(|_| env::var("PC_GATEWAY_UPSTREAM_URL"))
+                    .ok()
+            })
+            .flatten();
+        let explicit_responses_url = legacy
+            .then(|| env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES").ok())
+            .flatten();
         let upstream_chat_explicit = explicit_chat_url.is_some();
         let upstream_responses_explicit = explicit_responses_url.is_some();
         let upstream_chat = explicit_chat_url.unwrap_or_else(|| default_chat.into());
         let upstream_responses = explicit_responses_url.unwrap_or_else(|| default_responses.into());
         let (upstream_chat_api_key, upstream_responses_api_key) =
-            if max_body_bytes > 0 && subscription.is_none() {
+            if legacy && max_body_bytes > 0 && subscription.is_none() {
                 provider_keys(target_binding_required || !upstream_responses.is_empty())?
             } else {
                 (String::new(), String::new())
@@ -163,6 +198,8 @@ impl DeploymentConfig {
             upstream_chat_api_key,
             upstream_responses_api_key,
             subscription,
+            channels,
+            default_channel,
             default_scope,
             max_attempts,
             max_body_bytes,
