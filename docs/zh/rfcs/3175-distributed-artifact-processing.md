@@ -402,8 +402,10 @@ worker 节点只记录发生了什么，不计算退避，也不决定是否重�
 - 阻塞只有一种保存位置：行上的 `last_report`。它由 worker 节点写入，来自启动前的阻塞检查（第 4 节）或
   处理器运行中的发现。master 节点不保存自己的阻塞记录，换主后无需重新检查。
 - 到了重查时间的 Scope 重新进入队列。取得登记的 worker 节点重新做阻塞检查，仍被阻塞时重写报告，不启动
-  Worker 进程。在此之前只有该制品定义的人工处置能解除阻塞（例如 Topic Memory 的管理员重试）。处置在自己的
-  事务中清空 `last_report` 并把 `report_generation` 加一，下一次扫描就会放入该 Scope。
+  Worker 进程。在此之前只有两种操作能解除阻塞：该制品定义的人工处置（例如 Topic Memory 的管理员重试），以及
+  接受该 Scope 的 Dream 请求。Dream 有自己的证据和预算，Source 窗口的阻塞不应让它等到重查时间；阻塞检查放行
+  有待执行 Dream 的 Scope，之后的阻塞检查会再次发现 Source 窗口的阻塞。解除操作在自己的事务中清空
+  `last_report` 并把 `report_generation` 加一，下一次扫描就会放入该 Scope。失败报告不会被解除，仍按退避等待。
 
 ## 8. Topic Memory
 

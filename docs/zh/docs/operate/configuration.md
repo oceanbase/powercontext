@@ -283,7 +283,7 @@ powercontext --server-url http://powercontext.internal.example:8765 \
 ### 进程角色、Supervisor 与能力诊断
 
 - **角色拆分与存储约束**：默认 `all` 启动统一 Artifact Processing Supervisor（覆盖 Memory、Topic Memory、Experience、Profile）。仅 OceanBase 支持拆分 `api` 与 `background` 进程并通过数据库 Lease 自动选主；SQLite 与嵌入式 seekDB 仅支持单进程 `all`，且 Topic Worker 必须使用文件 SQLite（不可用内存 SQLite）。API 与后台须保持 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` 与已注册 Family 一致，切换模式须执行[协调停机迁移](artifact-processing-migration.md)；同时配置的新旧别名值不同时启动失败。
-- **失败重试与重启**：处理失败的 Scope 按退避重试，30 秒起，连续失败每次翻倍，30 分钟封顶；领域检查报告阻塞的 Scope 每 5 分钟重新检查一次，新请求不会缩短等待，只有人工处置（例如 Topic Memory 的管理员重试）能提前解除阻塞。失败次数和失败时间保存在该 Scope 的处理 intent 上，重启或更换 Leader 后退避继续有效，不会立即重试。Leader 按扫描间隔（默认每秒）扫描待处理的 Scope，没有待处理工作时也扫描；空闲时的扫描只有读取。
+- **失败重试与重启**：处理失败的 Scope 按退避重试，30 秒起，连续失败每次翻倍，30 分钟封顶；领域检查报告阻塞的 Scope 每 5 分钟重新检查一次，新请求不会缩短等待，只有人工处置（例如 Topic Memory 的管理员重试）和接受该 Scope 的 Dream 请求能提前解除阻塞。失败次数和失败时间保存在该 Scope 的处理 intent 上，重启或更换 Leader 后退避继续有效，不会立即重试。Leader 按扫描间隔（默认每秒）扫描待处理的 Scope，没有待处理工作时也扫描；空闲时的扫描只有读取。
 - **后台指标端口**：`background` 角色在 `POWERCONTEXT_SERVER_HTTP_HOST` 与 `POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT`（默认 `8001`）仅开放 `/metrics` 与公开 `/health/live`（指标语义见[日志、指标与 Tracing](observability.md)）。
 - **`GET /v1/capabilities` 的 `extraction` 快照**：只读返回本地配置与观测（不查库、不调模型），`powercontext capabilities` 打印相同字段：
   - `configuration`：本地已装配模型/管道/Worker 时为 `configured`，否则 `unconfigured`（外部执行为 `unknown`）。

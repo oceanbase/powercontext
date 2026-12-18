@@ -535,7 +535,7 @@ class ArtifactProcessingIntentRepository:
         )
 
     async def lift_block(self, connection: AsyncConnection, scope_id: str, binding_name: str, /) -> None:
-        """Clear a stored block for a manual disposition, so that the next scan puts the Scope.
+        """Clear a stored block for a manual disposition or an accepted Dream request, so the next scan puts the Scope.
 
         Nothing else lifts a block before its recheck time. A failure report is left to its own backoff.
         """

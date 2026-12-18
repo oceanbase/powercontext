@@ -734,13 +734,18 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
             if exhausted_window:
                 from sqlalchemy import insert, select, update
 
-                from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+                from powercontext.builtin.persistence.processing_intents import (
+                    ArtifactProcessingIntentRepository,
+                    BlockedReport,
+                )
+                from powercontext.builtin.persistence.supervision import database_utc_now
                 from powercontext.builtin.persistence.tables import (
                     ARTIFACT_PROCESSING_INTENTS_TABLE,
                     SOURCE_JOURNAL_HEADS_TABLE,
                     TOPIC_MEMORY_WORK_BUDGETS_TABLE,
                 )
                 from powercontext.builtin.persistence.topic_memory_budget import MAX_TOPIC_MEMORY_WORK_ATTEMPTS
+                from tests.processing_claims import claim_intent
 
                 async with runtime._provider.database.transaction() as connection:
                     await ArtifactProcessingIntentRepository().mark_dirty(
@@ -770,6 +775,24 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
                             ARTIFACT_PROCESSING_INTENTS_TABLE.c.binding_name == TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
                         )
                         .values(consecutive_dream_attempts=4)
+                    )
+                    # The block as a worker node stores it after its check. Its recheck is minutes away, so the Dream
+                    # below runs within the wait of process_pending only if accepting it lifts the block.
+                    intents = ArtifactProcessingIntentRepository()
+                    stored = await intents.schedule(connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+                    assert stored is not None
+                    await claim_intent(connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "checker")
+                    await intents.release(
+                        connection,
+                        scope_id,
+                        TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
+                        "checker",
+                        report=BlockedReport(
+                            blocked_at=await database_utc_now(connection),
+                            request_generation=stored.requested_generation,
+                            block_code="window_attempt_limit",
+                            stage="topic_memory",
+                        ),
                     )
             run = await runtime.dream.for_scope(scope_id).create(
                 CreateDreamRunRequest(
