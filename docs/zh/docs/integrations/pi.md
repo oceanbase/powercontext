@@ -233,6 +233,21 @@ powercontext setup pi --remove
 | `POWERCONTEXT_PI_FLUSH_MAX_CALLS` | `4` | 一个 lifecycle 边界内所有 pending Scope 共享的最大 flush 调用次数 |
 | `POWERCONTEXT_PI_DIAGNOSTICS` | `off` | 失败诊断输出：`off`、`stderr`，或写入 JSON 行的绝对文件路径（支持 `~/`） |
 
+如果 package 拒绝了某个变量或已保存的客户端配置，Pi 仍会启动，但 PowerContext 扩展不生效：
+`pc_*` 工具和 `/pc` 不会注册，package 自身也不会召回或采集。每次会话开始时会显示一条警告，指出第一个被拒绝的设置及其可接受的值，
+但不会显示被拒绝的值：
+
+```text
+Warning: The PowerContext extension is off for this session. POWERCONTEXT_PI_PROMPT_RECALL must be a boolean (true/false, 1/0, yes/no, on/off). Correct it, then restart Pi.
+```
+
+print 和 JSON 模式把这条警告写入标准错误，RPC 模式以 `notify` 请求发送。
+无论 `POWERCONTEXT_PI_DIAGNOSTICS` 如何设置，这条警告都会出现。
+
+发往 gateway provider 的模型请求仍会照常发送，但不带 package 的 Scope 请求头。
+因此 gateway 会在 `PC_GATEWAY_DEFAULT_SCOPE` 而不是工作区 Scope 中准备这些轮次；
+设置 `PC_GATEWAY_SEDIMENT=on` 时，也会采集到该 Scope。
+
 > [!TIP]
 > Base URL 不能包含凭据、query 或 fragment。由于 Pi 的 TUI 通过光标定位在 stdout 渲染，写入 stderr 会落在输入栏中，因此失败诊断默认关闭；排查时请将 `POWERCONTEXT_PI_DIAGNOSTICS` 设为绝对文件路径并重启 Pi。
 
