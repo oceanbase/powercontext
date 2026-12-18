@@ -395,10 +395,9 @@ CREATE, the second retrieval and reconciliation are skipped.
 The server assigns temporary IDs to new drafts. A group cannot return more results than it received. The model
 may omit new draft IDs. Each bound update must survive exactly once, identified by its proposal ID or historical
 target ID. When supplied together, both must match the original binding. Reconciliation can direct new drafts to
-other eligible historical Topics in the group. It cannot swap IDs to change an existing binding. When the
-target ID is omitted, the server rejects an update whose content and evidence set uniquely match another
-draft. When the proposal ID is omitted, the same check protects against copying another bound update to the
-selected target. Reordering results or citations does not change these bindings.
+unbound historical Topics in the group. When either ID of a bound update is omitted, the server rejects
+the update if its content and evidence set uniquely match a different draft, including a new draft.
+Reordering results or citations does not change these bindings.
 
 Multi-source reconciliation has one exception. When citations are absent or empty and the title, summary
 and detail match exactly one input draft, the server reuses that draft's evidence if the historical target is

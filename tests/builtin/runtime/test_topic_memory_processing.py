@@ -1095,15 +1095,19 @@ def test_candidate_only_reconciliation_rejects_swapped_updates_but_allows_reorde
     valid = TopicMemoryReconcileOutput(proposals=(two, one, additional))
     assert valid.normalized_proposals(group) == (second, one.model_copy(update={"proposal_id": "p1"}), additional)
 
-    swapped = TopicMemoryReconcileOutput(
-        proposals=(
-            one.model_copy(update={"candidate_id": "c2"}),
-            two.model_copy(update={"candidate_id": "c1"}),
-            additional,
-        )
+    swapped_updates = (
+        one.model_copy(update={"candidate_id": "c2"}),
+        two.model_copy(update={"candidate_id": "c1"}),
+        additional,
     )
-    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
-        swapped.normalized_proposals(group)
+    swapped_with_create = (
+        additional.model_copy(update={"candidate_id": "c1"}),
+        two,
+        one.model_copy(update={"candidate_id": None}),
+    )
+    for invalid in (swapped_updates, swapped_with_create):
+        with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+            TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
 
 
 def test_reconciliation_can_restore_only_unambiguous_unchanged_evidence() -> None:

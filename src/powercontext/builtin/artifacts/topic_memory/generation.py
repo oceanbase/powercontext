@@ -473,20 +473,14 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
         return draft
 
     def check_inferred_binding(self, result: TopicMemoryProposal, reference: str | None) -> None:
-        """Do not transfer another update verbatim when restoring either side of a binding."""
+        """Do not transfer a different draft verbatim when restoring a bound update."""
         if reference is None or (result.proposal_id is not None and result.candidate_id is not None):
             return
         evidence = set(result.evidence_ids)
         matches = [
             draft for draft in self.proposals if draft.content == result.content and set(draft.evidence_ids) == evidence
         ]
-        if len(matches) != 1:
-            return
-        draft = matches[0]
-        # A create may explicitly select history during reconciliation.
-        if draft.candidate_id is None and result.candidate_id is not None:
-            return
-        if draft.proposal_id != reference:
+        if len(matches) == 1 and matches[0].proposal_id != reference:
             raise TopicMemoryGenerationError("identity_merge")
 
     def bind_result_evidence(
