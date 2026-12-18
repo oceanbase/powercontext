@@ -32,11 +32,15 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from powercontext.builtin.inference.carrier_checks import inspect_sse
-from powercontext.builtin.inference.errors import InferencePrivacyError, find_privacy_error
-from powercontext.builtin.inference.models import InferenceUsage
+from powercontext.builtin.inference.errors import InferencePrivacyError, InvalidInferenceOutputError, find_privacy_error
+from powercontext.builtin.inference.models import ConversationTurn, InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyPolicy, UpstreamProfile
 from powercontext.builtin.inference.protected_transport import ProtectedAsyncTransport
-from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
+from powercontext.builtin.inference.pydantic_ai import (
+    InferenceLimits,
+    PydanticAIConversationGenerator,
+    PydanticAIStructuredGenerator,
+)
 from powercontext.builtin.runtime.composition import _open_pydantic_ai_model
 
 SECRET = "synthetic-forbidden-secret"  # noqa: S105 - synthetic forbidden-value fixture
@@ -45,6 +49,7 @@ ENDPOINT = "https://example.invalid/v1/chat/completions"
 
 def config(endpoint: str = ENDPOINT, **profile_values: Any) -> InferenceProtectionConfig:
     profile_values = {
+        "protocol": "openai-chat",
         "context_window_tokens": 100000,
         "max_output_tokens": 256,
         "validated_utf8_token_bound": True,
@@ -53,9 +58,7 @@ def config(endpoint: str = ENDPOINT, **profile_values: Any) -> InferenceProtecti
     return InferenceProtectionConfig(
         mode="enforcing",
         forbidden_values=(SecretStr(SECRET),),
-        targets={
-            "test": UpstreamProfile(endpoint=endpoint, model="test-model", protocol="openai-chat", **profile_values)
-        },
+        targets={"test": UpstreamProfile(endpoint=endpoint, model="test-model", **profile_values)},
     )
 
 
@@ -721,16 +724,44 @@ async def _generate_direct_chat(
     streaming: Literal["disabled", "auto"] = "disabled",
     protection: InferenceProtectionConfig | None = None,
 ) -> InferenceUsage:
+    return await _generate_with_provider(
+        None if endpoint is None else endpoint.removesuffix("/chat/completions"),
+        model_name=model_name,
+        streaming=streaming,
+        protection=protection,
+    )
+
+
+async def _generate_with_provider(
+    base_url: str | None,
+    *,
+    model_name: str,
+    streaming: Literal["disabled", "auto"] = "disabled",
+    protection: InferenceProtectionConfig | None = None,
+    conversation: bool = False,
+) -> InferenceUsage:
+    def check(text: str) -> Value:
+        try:
+            return Value.model_validate_json(text)
+        except ValidationError as error:
+            raise InvalidInferenceOutputError("generate", "Return a value field.") from error
+
     async with AsyncExitStack() as resources:
         _, model = await _open_pydantic_ai_model(
             model_name,
-            base_url=None if endpoint is None else AnyHttpUrl(endpoint.removesuffix("/chat/completions")),
+            base_url=None if base_url is None else AnyHttpUrl(base_url),
             headers={},
             resources=resources,
             instrumentation=None,
             streaming=streaming,
             protection=protection,
         )
+        if conversation:
+            reply = await PydanticAIConversationGenerator(model=model).generate(
+                ConversationTurn(instructions="Return a value.", message="clean", check=check)
+            )
+            assert reply.output.output.value == "ok"
+            return reply.usage
         generator = PydanticAIStructuredGenerator(
             model=model, instructions="Return a value.", input_type=Value, output_type=Value
         )
@@ -846,6 +877,73 @@ def test_chat_retries_require_cache_usage_from_every_response(
         usage = asyncio.run(_generate_direct_chat(endpoint, streaming=streaming))
         assert len(upstream.requests) == 2
     assert (usage.requests, usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (2, 24, 14, total)
+
+
+@pytest.mark.parametrize("provider", ["openai-responses", "anthropic"])
+@pytest.mark.parametrize("conversation", [False, True], ids=["structured", "conversation"])
+@pytest.mark.parametrize("counts", [(0, 8), (8, 0)])
+@pytest.mark.parametrize("mode", [None, "shadow", "advisory"])
+def test_non_chat_retries_preserve_reported_cache_usage(
+    provider: Literal["openai-responses", "anthropic"],
+    conversation: bool,
+    counts: tuple[int, int],
+    mode: Literal["shadow", "advisory"] | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    fixtures = []
+    for attempt, count in enumerate(counts):
+        content = "{}" if attempt == 0 else '{"value":"ok"}'
+        if provider == "openai-responses":
+            payload = {
+                "id": f"resp_{attempt}",
+                "model": "test-model",
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "id": f"msg_{attempt}",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": content, "annotations": []}],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 12,
+                    "input_tokens_details": {"cached_tokens": count},
+                    "output_tokens": 7,
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 19,
+                },
+            }
+        else:
+            payload = {
+                "id": f"msg_{attempt}",
+                "model": "test-model",
+                "type": "message",
+                "role": "assistant",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": content}],
+                "usage": {"input_tokens": 12, "output_tokens": 7, "cache_read_input_tokens": count},
+            }
+        fixtures.append((200, "application/json", json.dumps(payload).encode()))
+
+    with server(fixtures) as (upstream, endpoint):
+        origin = endpoint.removesuffix("/v1/chat/completions")
+        base_url = f"{origin}/v1" if provider == "openai-responses" else origin
+        protection = None
+        if mode is not None:
+            target = f"{origin}/v1/responses" if provider == "openai-responses" else f"{origin}/v1/messages"
+            protocol = "openai-responses" if provider == "openai-responses" else "anthropic-messages"
+            protection = config(target, protocol=protocol).model_copy(update={"mode": mode})
+        usage = asyncio.run(
+            _generate_with_provider(
+                base_url, model_name=f"{provider}:test-model", conversation=conversation, protection=protection
+            )
+        )
+        assert len(upstream.requests) == 2
+    assert (usage.requests, usage.cache_read_tokens) == (2, 8)
 
 
 @pytest.mark.parametrize("arguments", ['{"amount":', '{"amount":1,"amount":2}', "[]"])

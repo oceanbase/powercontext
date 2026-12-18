@@ -177,6 +177,12 @@ def _anthropic_default_max_tokens(profile: Any, settings: dict[str, object]) -> 
     return max(default, (budget if isinstance(budget, int) else 0) + _ANTHROPIC_MIN_TOKENS_AFTER_THINKING_BUDGET)
 
 
+def _unwrap_model(model: Model) -> Model:
+    while isinstance(model, WrapperModel):
+        model = model.wrapped
+    return model
+
+
 def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dict[str, object]:
     """Return settings that the pinned provider will pass to its request builder."""
 
@@ -184,9 +190,7 @@ def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dic
     profile = getattr(model, "profile", None)
     if not hasattr(profile, "get"):
         return effective
-    adapter = model
-    while isinstance(adapter, WrapperModel):
-        adapter = adapter.wrapped
+    adapter = _unwrap_model(model)
     # An adapter instance can only come from a loaded module. Inspect it
     # without importing an unrelated provider SDK to classify this request.
     anthropic_model = getattr(sys.modules.get("pydantic_ai.models.anthropic"), "AnthropicModel", ())
@@ -300,6 +304,11 @@ class _ResponseDiagnosticsModel(WrapperModel):
     def __init__(self, wrapped: Model, *, allow_continuations: bool) -> None:
         super().__init__(wrapped)
         self._allow_continuations = allow_continuations
+        # Only this adapter distinguishes an explicit cache-read zero from the SDK's default zero.
+        chat_adapter = sys.modules.get("powercontext.builtin.inference.openai_chat")
+        self._tracks_missing_cache_reads = isinstance(
+            _unwrap_model(wrapped), getattr(chat_adapter, "OpenAIChatUsageModel", ())
+        )
 
     @override
     async def request(
@@ -315,7 +324,11 @@ class _ResponseDiagnosticsModel(WrapperModel):
         diagnostics = _response_diagnostics(response)
         if evidence is not None:
             evidence.latest = diagnostics
-            if not response.usage.cache_read_tokens and response.usage.details.get("cache_read_tokens") != 0:
+            if (
+                self._tracks_missing_cache_reads
+                and not response.usage.cache_read_tokens
+                and response.usage.details.get("cache_read_tokens") != 0
+            ):
                 evidence.cache_read_missing = True
         truncated = diagnostics is not None and diagnostics.reason is ProcessingFailureReason.OUTPUT_TRUNCATED
         if not self._allow_continuations and (response.state != "complete" or truncated):
