@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Literal, NoReturn, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -43,6 +44,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryWindowWorkset,
     AtomicMemoryWorkingItem,
     RedundantAtomicMemoryRevisionError,
+    unique_evidence,
 )
 from powercontext.builtin.inference import InvalidInferenceOutputError
 from powercontext.builtin.processing_diagnostics import (
@@ -108,11 +110,7 @@ Return one operation for every entry you listed in step 1; a decision about one 
 - "merge": several shown memories state the same fact (with or without the evidence); target_ids lists their labels,
   and the content is the single complete combined memory.
 - "noop": an existing memory already states everything the evidence says about the fact; target_ids is that label.
-Restating the same fact in other words, another language or with confirming evidence is a noop; a better description
-alone is not a reason to revise. When the evidence changes the same enduring fact (same subject, attribute and
-applicability) as an existing memory, revise that memory instead of creating another, and keep the earlier value as
-history when the change matters. Keep facts that can change independently, and genuinely different conditions,
-separate. Do not touch memories unrelated to the entries you listed. Use only the labels shown.
+{reconciliation_rules} Do not touch memories unrelated to the entries you listed. Use only the labels shown.
 
 How to write each memory:
 - One memory per step 1 entry, stating every detail you listed under it. Do not split an entry across memories, and
@@ -138,8 +136,20 @@ memory, and "noop" drops it because the target memory already states it. Reply w
 """.strip()
 
 
+_RECONCILIATION_RULES = """\
+Restating the same fact in other words, another language or with confirming evidence is a noop; a better description
+alone is not a reason to revise. When the evidence changes the same enduring fact (same subject, attribute and
+applicability) as an existing memory, revise that memory instead of creating another, and keep the earlier value as
+history when the change matters. Keep facts that can change independently, and genuinely different conditions,
+separate."""
+
+
 def one_pass_instructions(
-    extraction_rules: str, reconciliation_guidance: str | None = None, *, evidence_in_prefix: bool = False
+    extraction_rules: str,
+    reconciliation_guidance: str | None = None,
+    *,
+    reconciliation_system_prompt: str | None = None,
+    evidence_in_prefix: bool = False,
 ) -> str:
     """Return the conversation's fixed instructions around one Scope's extraction rules and guidance.
 
@@ -151,6 +161,16 @@ def one_pass_instructions(
         evidence=_EVIDENCE_IN_PREFIX if evidence_in_prefix else _EVIDENCE_IN_MESSAGE,
         extraction_rules=extraction_rules.strip(),
         max_entries=ONE_PASS_MAX_ENTRIES,
+        reconciliation_rules=(
+            _RECONCILIATION_RULES
+            if reconciliation_system_prompt is None
+            else (
+                "Restating a supported fact in other words or adding confirming evidence is a noop. "
+                "Keep independent applicability and temporal conditions distinct. "
+                "Apply this deployment guidance for reconciliation in steps 2 and 3, "
+                "using the operation and reply formats in this conversation:\n" + reconciliation_system_prompt.strip()
+            )
+        ),
     )
     if reconciliation_guidance is None or not reconciliation_guidance.strip():
         return instructions
@@ -302,10 +322,15 @@ def apply_one_pass_recheck(
     reply: str,
     created: Mapping[str, str],
     unseen: Mapping[str, Mapping[str, str]],
+    extraction_input: AtomicMemoryExtractionInput,
 ) -> AtomicMemoryWindowWorkset:
-    """Apply step 3 to a copy of the workset: each created item against the memories recalled for it."""
+    """Apply step 3 to a copy of the workset: each created item against the memories recalled for it.
+
+    A write may cite any evidence of the window, as in step 2.
+    """
 
     result = workset.copy()
+    evidence = {item.evidence_id: item for item in extraction_input.evidence}
     operations = {operation.id: operation for operation in _parse(reply, OnePassOperations).operations}
     if operations.keys() != created.keys():
         _invalid("return exactly one operation for every listed memory id")
@@ -316,27 +341,44 @@ def apply_one_pass_recheck(
         if result.resolve(key) != key:
             # An earlier operation of this reply already combined this item into another memory.
             continue
-        proposal = result.items[key]
+        created_item = proposal = result.items[key]
         related = result.related(key, unseen[label].values())
         writes = operation.action != "noop"
         resolved = tuple(dict.fromkeys(result.resolve(target) for target in targets))
         if writes and written.intersection(resolved):
             _invalid(_SHARED_TARGET)
-        _apply(
-            result,
-            key,
-            related,
-            AtomicMemoryReconciliationOutput(
-                action=operation.action,
-                compared_ids=tuple(item.key for item in related),
-                target_ids=resolved,
-                content=_content(operation, default=proposal.content) if writes else None,
-                evidence_ids=(
-                    (operation.evidence_ids or tuple(item.evidence_id for item in proposal.evidence)) if writes else ()
+        cited = tuple(dict.fromkeys(operation.evidence_ids)) if writes else ()
+        if not set(cited) <= evidence.keys():
+            _invalid("evidence_ids may contain only the evidence_id values supplied in the first message")
+        if cited:
+            # The decision checks evidence against the proposal's own, so the cited window evidence joins it first.
+            supporting = unique_evidence((*proposal.evidence, *(evidence[identifier] for identifier in cited)))
+            proposal = replace(
+                proposal,
+                evidence=supporting,
+                sources=tuple(
+                    {
+                        item.source_ref.model_dump_json(): item.source_ref
+                        for item in supporting
+                        if isinstance(item, AtomicMemoryEvidence)
+                    }.values()
                 ),
-                reason=operation.reason,
-            ),
+            )
+            result.items[key] = proposal
+        output = AtomicMemoryReconciliationOutput(
+            action=operation.action,
+            compared_ids=tuple(item.key for item in related),
+            target_ids=resolved,
+            content=_content(operation, default=proposal.content) if writes else None,
+            evidence_ids=(cited or tuple(item.evidence_id for item in proposal.evidence)) if writes else (),
+            reason=operation.reason,
         )
+        try:
+            result.apply(key, related, output)
+        except RedundantAtomicMemoryRevisionError as error:
+            # The revision was not written, so the memory keeps only the evidence it was created from.
+            result.items[key] = created_item
+            result.recover_redundant_revision(key, related, error)
         if writes and resolved:
             written.add(result.resolve(key))
     return result

@@ -14,7 +14,7 @@
 
 //! Core 连接形态：UDS（同机组合部署）或 TCP（独立运行）。
 
-use pc_gateway_core::{GateClient, GateError, HttpGateClient, UdsGateClient};
+use pc_gateway_core::{CaptureFailure, GateClient, GateError, HttpGateClient, UdsGateClient};
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
@@ -90,6 +90,13 @@ impl GateClient for CoreLink {
         }
     }
 
+    async fn source_limits(&self) -> Result<serde_json::Value, GateError> {
+        match self {
+            CoreLink::Uds(client) => client.source_limits().await,
+            CoreLink::Http(client) => client.source_limits().await,
+        }
+    }
+
     async fn capture(
         &self,
         request: CaptureContentSourcesRequest,
@@ -97,6 +104,16 @@ impl GateClient for CoreLink {
         match self {
             CoreLink::Uds(c) => c.capture(request).await,
             CoreLink::Http(c) => c.capture(request).await,
+        }
+    }
+
+    async fn capture_with_delivery(
+        &self,
+        request: CaptureContentSourcesRequest,
+    ) -> Result<serde_json::Value, CaptureFailure> {
+        match self {
+            CoreLink::Uds(c) => c.capture_with_delivery(request).await,
+            CoreLink::Http(c) => c.capture_with_delivery(request).await,
         }
     }
 }

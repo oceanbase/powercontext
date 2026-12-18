@@ -65,7 +65,10 @@ async def ready(child, client: httpx.AsyncClient, path: str) -> dict[str, Any]:
         try:
             response = await client.get(path)
             if response.status_code == 200:
-                return response.json()
+                data = response.json()
+                # The listener can be live while Core capability discovery is still in progress.
+                if path != "/healthz" or data.get("model_ready") is not False:
+                    return data
         except httpx.TransportError:
             pass
         await asyncio.sleep(0.25)
@@ -128,7 +131,14 @@ async def smoke(binary: Path, directory: Path) -> None:
         with process([str(binary)], gateway_env, directory, "gateway") as gateway:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=2, trust_env=False) as proxy:
                 health = await ready(gateway, proxy, "/healthz")
-                require(health == {"status": "ok", "service": "pc-gateway"}, "Unexpected Gateway health")
+                require(
+                    health.get("status") == "ok"
+                    and health.get("service") == "pc-gateway"
+                    and health.get("model_ready") is True
+                    and "last_recall_succeeded" in health
+                    and health["last_recall_succeeded"] is None,
+                    "Unexpected Gateway health",
+                )
                 require((await proxy.get("/v1/capabilities")).status_code == 401, "Core authentication bypassed")
                 require(
                     (

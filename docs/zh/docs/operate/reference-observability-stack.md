@@ -106,6 +106,7 @@ powercontext observability down
 ```
 
 - `down` 仅停止参考监控栈容器，不停止业务 Server，也不删除 volume、配置或密码。并发操作冲突由 `operation.lock` 拦截（确认无进程运行后可手动清理残留锁）；端口冲突可在首次初始化时用 `--grafana-port`、`--gateway-port` 调整。模板版本升级不兼容时请使用对应版本处理现有配置。
+- 升级 PowerContext 软件包会保留已有托管部署的配置。要升级 Grafana，先备份部署目录中的 `compose.yaml` 和 Grafana 数据卷，再从新版软件包的 `powercontext/observability/resources/compose.yaml` 中复制 `services.grafana.image` 的完整值（含版本标签和 SHA256 摘要），仅替换部署目录中 `compose.yaml` 的这一项。运行 `powercontext observability up`，在 CLI 输出的 Grafana 地址后加上 `/api/health` 核对版本。
 - **OTLP 日志与本地审计文件**：启用 `POWERCONTEXT_SERVER_LOGGING_OTLP_ENABLED=true` 后，Server 直接通过 OTLP/HTTP 发送白名单允许的结构化日志并保留控制台输出（队列满或 Collector 不可达不影响业务）。可选 JSON 文件按进程独立存放（单文件 10 MiB、保留 3 个备份、启动时清理至最多 64 组共约 2.5 GiB 名义上限，非严格磁盘配额），Collector 不读取该文件，而是由 OTLP 字段白名单统一裁剪自由文本 message、异常栈与路径。
 
 ## 观测已有的模型网关
@@ -176,11 +177,12 @@ powercontext observability check --exercise
 
 - **总量**：全局总量由 Prometheus 根据抓取样本估算计数器增量。Session 总量统计匹配的 Loki 证据。一次尝试和它所属的调用可以落在不同时间范围。
 - **阶段**：两个视图都区分传输交接、重试、收到 HTTP 响应头和发送前拦截。**Upstream HTTP status** 把 HTTP 429 和其他 4xx 分开显示。
-- **体积与延迟**：请求体大小以交给 HTTP 客户端的字节数为准。排查延迟时，比较收到第一个非空 HTTP 响应体分块的耗时，以及读完响应体的耗时。全局视图的体积与延迟图显示分位数。Session 视图显示逐次尝试，每张图或表最多 1,000 条记录。
+- 在 **Attempt details** 中，**Transport** 显示 HTTP、WS full（全量）或 WS delta（增量）。**Stage** 显示最后观测到的阶段，**Detail** 显示故障或回退 HTTP 的原因。**Write done** 记录本地 WebSocket 写入完成时间，写完不能证明模型已经收到请求。
+- 请求大小按交给传输层的 HTTP 正文或序列化后的 WebSocket 消息计量，不含头部和帧开销。**First chunk** 可以是 HTTP 正文块或转换后的 WebSocket 事件。全局延迟图显示分位数，完成时间仅统计 HTTP 正文。Session 图还显示 WebSocket 事件流完成时间，每张图或表最多显示 1,000 条记录。
 
 请求缓存命中率用缓存读取大于零的响应数，除以缓存读取已知的响应数。输入复用率在输入和缓存读取都已知的响应中，用缓存读取 Token 总和除以输入 Token 总和。比较比率时，同时看 **Cache observations in range** 和 **Input reuse sample in range**。
 
-- Token 覆盖统计基于完整适配器响应。明确报告的零仍显示为零。
+- 标记为 `missing_terminal` 的流不参与缓存比率计算。Token 总量和覆盖统计包含完整响应，以及至少报告过一项计数的中断尝试。明确报告的零仍显示为零。
 - 某个 Token 方向没有报告值，或比率没有可用分母时，不显示数值。
 
 两张 Token 趋势图的单位都是 Token 每秒：
@@ -265,5 +267,5 @@ uv run --locked --extra tracing-otlp python deploy/observability/verify.py
 
 - **全家族拓扑覆盖**：涵盖 Memory、Topic Memory、Profile、Experience、Skill、Handoff、Prompt 七类后台处理（Coding Agent 单列在 Client 分组）。Source 调度按配置连接前四类，后三类由显式 Dream 触发（Prompt 另有直接配置写入路径，且新增 Source 不自动生成 Prompt）。并列展示产物与待审数；Handoff 仅计入 committed 记录，Prompt 库存为持久化配置数；连线反映处理关系，无宿主回执时采纳情况保持未知。
 - **检索与读取统计**：四类可检索产物展示各自直接检索 p95（上下文准备计入下方整体指标不按 Family 分摊；Profile 统计含 `304` 的 head/revision 读取；Handoff 统计 `continue_handoff` 成功 p95，Prompt 统计 `get_prompt_configuration` 成功 p95）。Scope 日志 `artifact.read.completed` 按 Family 细分内容返回、`304`、失败与取消。
-- **`include_processing` 调度诊断**：`POST /v1/stats` 传入 `include_processing: true` 后，返回每 Scope 的处理绑定、持久化代数及本地调度观察（`acknowledged` 表示持久化确认，等待起点为本地下界，远端未观察到的拆分子节点显示未观察）。处理节点附带当前本地重试周期的 `last_error_code`（有限错误类别，不含异常正文）、`last_error_stage`（调度观测边界）与 `last_error_at`（UTC 时间），直至确认完成后清除（重启或缓存淘汰会清除该临时观察；旧 Server 缺少字段时显示未接入）。
+- **`include_processing` 调度诊断**：`POST /v1/stats` 传入 `include_processing: true` 后，返回每 Scope 的处理绑定、持久化代数及调度状态。调度状态读取自该 Scope 的处理 intent，任何运行后台处理的节点都给出相同的结果，与调用在哪个节点执行无关；不运行后台处理的节点显示未观察。`acknowledged` 表示持久化确认；等待起点 `pending_since` 是下界，只有负责扫描的节点知道；`running_seconds` 只有执行该调用的节点知道。失败后附带 `last_error_code`（有限错误类别，不含异常正文）、`last_error_stage`（调度观测边界）与 `last_error_at`（UTC 时间），它们保存在 intent 上，重启后保留，直至确认完成后清除（旧 Server 缺少字段时显示未接入）。等待执行的 Scope 的原因为 `waiting_dispatch`；不再返回 `waiting_capacity`，因为容量属于制品类型和各节点，不属于单个 Scope。有未处理内容但尚无请求的 Scope 状态为 `dirty`。
 - **检索指标与故障下钻**：检索指标覆盖 Memory、Atomic Memory、Topic Memory、通用 Artifact 搜索、上下文准备及带查询的 Skill library 请求（空结果计成功，无查询浏览不计入；缺少标注或宿主回执时相关性与采纳率保持未知；Experience 结果为累计观测，Skill 反馈次数不做去重）。升级该看板时需重启 Server 加载新代码、更新 `pc-flow.json` 与统计代理脚本，并将 `retrieval_family`、`retrieval_outcome`、`result_count`、`read_outcome` 合并入 Collector 白名单（本功能不开启自动遗忘或删除策略）。点击失败执行固定链接（关联原 worker 身份及失败前后 5 分钟）跳转对应日志与 trace 后，需同步核对调度确认代数、产物库存与新事件以确认恢复。

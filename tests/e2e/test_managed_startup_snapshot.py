@@ -16,7 +16,6 @@
 
 import asyncio
 
-import aiosqlite
 import pytest
 from fastapi.testclient import TestClient
 
@@ -57,27 +56,24 @@ def test_healthy_concurrent_update_does_not_block_managed_startup(tmp_path, monk
         artifact = response.json()["records"][0]["artifact"]
         path = f"/v1/scopes/{scope}/artifacts/atomic-memory/{artifact['artifact_id']}"
         etag = client.get(path).headers["ETag"]
-        original = atomic_memory_rebuild._record
+        original = atomic_memory_rebuild._verification_pages
         updated = False
 
-        async def interleaved_record(*args, **kwargs):
+        async def interleaved_pages(*args, **kwargs):
             nonlocal updated
-            record = await original(*args, **kwargs)
-            # Schedule a real HTTP update between authoritative and projection
-            # reads in async startup. The synchronous migration runner already
-            # owns a snapshot and is not the boundary under test.
-            driver = args[0].connection.connection.driver_connection
-            if not updated and isinstance(driver, aiosqlite.Connection):
-                updated = True
-                replacement = client.put(
-                    path,
-                    headers={"If-Match": etag},
-                    json={"content": {"kind": "fact", "text": "After concurrent revision."}},
-                )
-                assert replacement.status_code == 200, replacement.text
-            return record
+            async for page in original(*args, **kwargs):
+                # Interleave a write with the audit, whether owned by Server preflight or the SDK.
+                if not updated:
+                    updated = True
+                    replacement = client.put(
+                        path,
+                        headers={"If-Match": etag},
+                        json={"content": {"kind": "fact", "text": "After concurrent revision."}},
+                    )
+                    assert replacement.status_code == 200, replacement.text
+                yield page
 
-        monkeypatch.setattr(atomic_memory_rebuild, "_record", interleaved_record)
+        monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", interleaved_pages)
 
         async def start():
             async with open_builtin_contexts(BuiltinConfig(database=settings.database), embedding_model=embedding):
@@ -90,7 +86,7 @@ def test_healthy_concurrent_update_does_not_block_managed_startup(tmp_path, monk
                 with TestClient(create_server_app(settings=settings, embedding_model=embedding)):
                     pass
         finally:
-            monkeypatch.setattr(atomic_memory_rebuild, "_record", original)
+            monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", original)
             assert (
                 deployment_runner(settings, embedding_profile=None if embedding is None else embedding.profile)
                 .verify()

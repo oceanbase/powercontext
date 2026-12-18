@@ -1,6 +1,6 @@
 ---
 title: Knowledge-base plugin
-description: Import Markdown and images, maintain document revisions, and search across knowledge-base Scopes.
+description: Import Markdown, HTML and images, maintain document revisions, and search across knowledge-base Scopes.
 ---
 
 # Knowledge-base plugin
@@ -13,7 +13,113 @@ Requires a Server version containing the framework contracts from RFC [#2659](ht
 and implementation [#2660](https://github.com/oceanbase/powercontext/pull/2660). The plugin contains no core/framework patches.
 Dashboard document operations use the framework `client.artifacts` bridge.
 
-## Install and start
+## First retrieval
+
+This walkthrough uses the local Dashboard in single-identity mode (`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`) and one
+Markdown file. Confirm the supported input types before uploading: Markdown (`.md`), HTML (`.html`, `.htm`), and PNG, JPEG,
+or WebP images. PDF, Office, and EPUB files are not parsed in this release.
+
+1. Open `/dashboard/plugins/knowledge-base`, choose a space, then create or select a knowledge base. The local walkthrough
+   can use the personal space created on first access.
+2. Create `restart.md` containing `Check the backup timestamp before restarting.` and upload it. Drag-and-drop works when
+   the browser can read the file; for a Server-directory import, the path must be under `POWERCONTEXT_KB_IMPORT_ROOTS`.
+3. Wait until the document's processing record reports `completed` and the document shows a current revision. Upload only
+   accepts the request; parsing, embedding, and index publication run in the Worker.
+4. Open **Retrieval test**, keep the knowledge base selected, choose **full-text** (`fts`), and search for
+   `backup timestamp`.
+5. The hit shows the matching passage, the knowledge base, the document revision, and the original source path (`restart.md`).
+   Click **Locate chunk** (shown as **定位分块**) to open that revision in the reader. The reader shows the chunk number
+   (for example, `#1`) and the source line range. Use the [authenticated HTTP example](#access-and-permissions) if you need
+   the raw `chunk_id`. Full-text queries do not call an embedding model; document processing and hybrid or vector queries
+   do. The result is a matching passage, not a generated answer.
+
+## Enable on an existing Server
+
+The plugin is copy-installed: installing the Python extra alone does not enable it. Server and Workers must use
+the same Python environment, plugin files, and local filesystem.
+
+1. Identify the running release. Set `SERVER_URL` to your existing Server's address and use it throughout these steps.
+
+   ```bash
+   SERVER_URL=http://127.0.0.1:8000
+   ```
+
+   With enforced authentication, set `POWERCONTEXT_TOKEN` in your shell to the deployment's Bearer token with
+   `server.observe` permission:
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $POWERCONTEXT_TOKEN" "$SERVER_URL/v1/server-info"
+   ```
+
+   If `POWERCONTEXT_SERVER_ACCESS_MODE=disabled`, omit the authorization header:
+
+   ```bash
+   curl --fail "$SERVER_URL/v1/server-info"
+   ```
+
+2. Set `SERVER_VERSION` in your shell to `package_version` from that response (for example, `SERVER_VERSION=1.6.2`).
+   The local CLI may report a different version. Use the matching release tag and install the same package version
+   with the extra into the environment used by the Server and Workers:
+
+   ```bash
+   git clone --depth 1 --branch "powercontext-v${SERVER_VERSION}" https://github.com/oceanbase/powercontext.git
+   cd powercontext
+   uv pip install "powercontext[server,knowledge-base]==${SERVER_VERSION}" --python /path/to/server/python
+   ```
+
+   For a `uv tool` installation, reinstall the same version with the extra instead:
+
+   ```bash
+   uv tool install --force "powercontext[cli,server,knowledge-base]==${SERVER_VERSION}"
+   ```
+
+   The [v1.6.2 plugin README](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.2/plugins/knowledge-base/README.md)
+   lists the same dependency and directory steps.
+
+3. Stage the plugin contents under the configured plugin directory, keeping the directory name `knowledge-base`:
+
+   ```bash
+   export POWERCONTEXT_SERVER_PLUGINS_DIR=/srv/powercontext/plugins
+   mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
+   cp -R plugins/knowledge-base/. "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base/"
+   ```
+
+   Use the original plugin directory if it is already configured. Copying the contents rather than the directory itself
+   avoids creating `knowledge-base/knowledge-base/` on repeat runs.
+
+4. Prepare a persistent local directory for the knowledge base. For example:
+
+   ```bash
+   export POWERCONTEXT_KB_DATA_DIR=/srv/powercontext/kb-data
+   mkdir -p "$POWERCONTEXT_KB_DATA_DIR"
+   ```
+
+   Set `POWERCONTEXT_KB_DATA_DIR` to the same absolute path in the Server and Worker environment files or service
+   definitions, and set `POWERCONTEXT_SERVER_PLUGINS_DIR` there to the plugin directory from step 3. Keep the data directory
+   writable by both processes and preserve it across restarts: it holds the uploaded snapshots and embedding model cache.
+   If the plugin already has data, keep its existing data directory. For containers, mount the same persistent local
+   directory at the same path in both. Restart the existing Server and all Workers so they pick up the environment changes.
+   A shell export or a plugin rescan does not update the environment of a running process.
+
+5. Verify plugin discovery and a working plugin request on the original Server address. Use the deployment's admin token,
+   or omit the authorization header when access mode is disabled.
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" "$SERVER_URL/v1/plugins"
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" "$SERVER_URL/v1/plugins/knowledge-base/api/me/default-space"
+   ```
+
+   Check that `knowledge-base` is loaded without `last_check_failure` and that the second request returns HTTP 200 with a
+   `space_scope_id`. A loaded listing alone does not verify plugin setup. If the plugin route returns HTTP 503
+   `plugin_unavailable`, check the shared directory and its permissions in the actual service environments.
+
+   To verify processing as well, follow [First retrieval](#first-retrieval) on that same Server where the Dashboard is
+   supported. Wait for the Worker to publish `restart.md`, then confirm that a full-text search for `backup timestamp`
+   returns the sample passage and identifies `restart.md` as its source. With the Dashboard disabled, once the sample
+   document is published, verify the hit and its source using the [authenticated HTTP example](#access-and-permissions)
+   with the same Server address. You can [upload the sample over HTTP](#import-and-process) without the Dashboard.
+
+## Install and start a local demo
 
 Run from a repository checkout. These commands create a separate local instance, install optional model/OCR dependencies,
 and bind the Server to loopback. The first embedding call downloads the pinned public model; provision its cache before
@@ -36,6 +142,15 @@ export POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true
 uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 ```
 
+## Access and permissions
+
+The Dashboard walkthrough uses a single-identity deployment: `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` and
+`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`, so it needs no sign-in or per-user grants. With enforced authentication, every
+holder of the static Server token shares one administrator identity; the Dashboard provides no multi-user RBAC, accounts,
+or invitations. Deployments injecting an Authentication Provider or AccessControlService must keep the Dashboard disabled.
+See [Deploy the Server](../operate/deploy-server.md#enable-authentication) for shared-token and multi-member access
+restrictions.
+
 Use the deployment's normal authentication and authorization configuration. After signing in, open
 `/dashboard/plugins/knowledge-base` and select a space and knowledge base in the plugin's navigation.
 Plugin-created Scopes are hidden from the host Scope picker's default listings. An explicit
@@ -50,6 +165,23 @@ require its Artifact write authority. Replaying an already accepted request reta
 Plugin pages receive no session credentials; the Dashboard bridge forwards only declared plugin routes and explicitly
 enabled operations for this plugin's own Artifact family, preserving caller identity and version preconditions.
 
+A caller with Scope read access to one knowledge base can retrieve without changing the default space. Set
+`SERVER_URL` to the target Server address, or leave it unset to use the loopback address below:
+
+```bash
+curl --fail \
+  -H "Authorization: Bearer $POWERCONTEXT_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"query":"backup timestamp","mode":"fts","limit":5}' \
+  "${SERVER_URL:-http://127.0.0.1:8000}/v1/plugins/knowledge-base/api/scopes/$KNOWLEDGE_BASE_SCOPE_ID/retrieve"
+```
+
+Each `hits` entry contains `text`, `chunk_id`, `heading_path`, `locator`, and `source`; `scope_id` and `document`
+identify the knowledge base and exact revision. For a Markdown hit, `locator` gives the source line range; `source` is a
+reference, not a filename. To check the filename, use `GET /v1/plugins/knowledge-base/api/scopes/{scope_id}/documents` and
+match the hit's `document.artifact_id` to an item's `ref.artifact_id`. Its `content.relative_path` is the original path
+(`restart.md` in this walkthrough). Omit the `Authorization` header when `ACCESS_MODE=disabled`.
+
 For SeekDB, also install `--extra seekdb` and configure the core SeekDB database. For OceanBase, provision a MySQL user tenant
 and core database according to the Server deployment guide. The plugin uses the same backend/account but a separate database,
 `powercontext_plugin_knowledge_base`. An administrator may pre-provision it if the
@@ -59,8 +191,9 @@ name, not the core database: isolate plugin databases/accounts for independent d
 
 `POWERCONTEXT_KB_IMPORT_ROOTS` contains allowed local roots separated by the operating system's path separator. An empty value
 disables Server-directory imports, while browser uploads remain available. File size is limited to 16 MiB, images to 25 million
-pixels, imports to 100 explicit paths per request, and parsed documents to 2,000 chunks. Server/Worker must share the same local
-filesystem. Remote object stores, PDF/Office files, restoration, permanent cleanup and generated answers are outside this release.
+pixels, imports to 100 explicit paths per request, and parsed documents to 2,000 chunks by default. Set `max_chunks_per_doc`
+to a value from 100 to 20,000 to change this limit. Server and Worker must share the same local filesystem. Remote object
+stores, PDF/Office/EPUB files, restoration, permanent cleanup and generated answers are outside this release.
 
 ## Spaces, creation and retries
 
@@ -92,8 +225,22 @@ its documents, retrieval tests and settings share the full content area. The hos
 
 The Dashboard supports selecting or dragging files, and explicit Server-directory imports. Markdown references to embedded images
 remain references; independently imported PNG/JPEG/WebP images use RapidOCR with ONNX Runtime. OCR produces Markdown text blocks
-with original polygons, reading order and confidence. Both paths use heading-aware block packing followed by bounded sentence/line
-splits. Default limits are 360 characters and 40-character overlap; complete embedding input is checked against the tokenizer limit.
+with original polygons, reading order and confidence. HTML is extracted with trafilatura, which removes navigation, ads and
+footers and emits structured blocks for headings, paragraphs, lists, tables, code and quotes, each carrying the path of the
+node it was mapped from.
+HTML blocks publish `source_locator` next to `locator`: `kind` is `markup`, `path` is the node the block was mapped
+from, and `block` names its kind. `block`, `language`, `rows` and `columns` describe the whole chunk only while it still maps
+to one node; packing clears them when it no longer does.
+
+`block_char_start` and `block_char_end` are zero-based, half-open offsets into the rendered block after packing and before splitting. For a long prose block, `rendered_block[start:end]` gives the chunk text. When a long code block is split, the offsets select its code payload; each returned fragment adds its own opening and closing fences within `max_chars`. These added fences are outside the locator range. The offsets do not address the original HTML or the returned chunk string.
+
+The node path is replayable
+because the parse result stays bound to the recorded `parser_profile`, which digests the trafilatura version, the
+extraction output settings and the mapping source, so changing any of them requires an explicit reprocess before the
+document is republished. Prepared Context
+carries only the block kind. Markdown keeps `line_start` and `line_end` over the stored file, and Prepared Context
+projects them into its bounded `source_locator`.
+Markdown and HTML use heading-aware block packing, and OCR text keeps its reading order. Splitting prefers sentence and line boundaries within the configured length. HTML also preserves complete code fences in every fragment and keeps Markdown escapes intact at prose boundaries. Default limits are 360 characters and 40-character overlap; complete embedding input is checked against the tokenizer limit.
 Markdown HTML blocks, including HTML tables, retain their literal content and source lines in chunks.
 
 If the Dashboard cannot read a file before its first upload, select the file again. Once an upload has been sent without a definitive receipt, it stays unconfirmed even if a retry cannot read the file. Retry those files in the open import dialog to reuse their original bytes and idempotency keys. Files with definitive receipts are skipped.
@@ -141,7 +288,7 @@ original file or processing settings have since changed. Interrupted Source regi
 and base; it never rebases onto the current revision. Reusing the key for another document, policy, revision condition or operation is a conflict.
 Synchronous chunk edits also check the governance version at publication, so forgetting during embedding preparation rejects the edit.
 
-`PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap}}`; existing documents change only after reprocessing.
+`PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap,table_row_mode,max_chunks_per_doc}}` (partial updates preserve omitted chunking options; `table_row_mode` accepts `packed` or `per_row`, and `max_chunks_per_doc` accepts 100–20,000); existing documents change only after reprocessing.
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
 The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
 This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
@@ -152,11 +299,19 @@ contract and register extensions in `pc_knowledge_base/content.py` without addin
 Generic Artifact GET/history returns a compact manifest, including title, result identity, chunk count, original reference and
 processing profile. Chunk text lives in separate immutable rows and is fetched through these plugin routes:
 
-| Operation | Route under `P/scopes/{s}/documents/{d}/revisions/{rev}` |
+| Operation | Route |
 | --- | --- |
-| Chunk directory | `GET /chunks?offset=0&limit=50` (metadata only, at most 100) |
-| One chunk | `GET /chunks/{chunk_id}` |
-| Batch text | `POST /chunks/batch-get` with `{"chunk_ids":["..."]}` (at most 100) |
+| Document tree | `GET P/scopes/{s}/tree?prefix=...&collection_id=...&cursor=...&limit=100` (`limit` 1–200, cursor pagination, reports `index_coverage`) |
+| Document outline & link counts | `GET P/scopes/{s}/documents/{d}/outline` (optional `?revision=N`; omits to read the current active revision) |
+| Section chunks | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/sections?section_key=...&offset=0&limit=50` (`limit` 1–100, bounded to 64 KiB per page) |
+| Outgoing & incoming links | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/links?direction=both&cursor=...&limit=50` (`direction`: `in`/`out`/`both`, `limit` 1–100) |
+| Chunk directory | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks?offset=0&limit=50` (metadata only, at most 100) |
+| One chunk | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/{chunk_id}` |
+| Batch text | `POST P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/batch-get` with `{"chunk_ids":["..."]}` (at most 100) |
+
+The tree reports `partial` if the knowledge base contains unindexed chunks, unfinished lexical postings, or an active empty revision with no document index. This can happen when an older worker removes the last chunk during a rolling upgrade. Coverage includes retained historical chunks. Reprocessing an active document creates or reuses its result and leaves missing indexes on older results visible as `partial`. Directory reads check coverage without writing to the database. When coverage is partial, an exact identifier probe can return `unverified`. Vector-only retrieval skips the exact probe.
+
+Collection and path filters and automatic link expansion use the document index. Reprocess older documents that have no document index before relying on these features. Review any manual edits before replacing them.
 
 An exact revision never falls back to the current revision. To edit, use the generic
 `PUT /v1/scopes/{s}/artifacts/document/{d}` with `If-Match: "revision:3"`:
@@ -198,6 +353,10 @@ Send this to `POST P/retrieve`. Omitting the space resolves the current default.
 bases in that space; an explicit empty list selects none. Explicit unreadable/out-of-space IDs fail the whole request. Select at most
 20 bases and 50 hits. `POST P/scopes/{s}/retrieve` selects one base independently of the default space. Generic document search and
 Prepared Context use the same current-revision filtering.
+By default, plugin retrieval also reruns the original query within up to two document revisions among the first three hits. The first hit for each selected document may carry up to two additional passages from other sections in `document_matches`, each with its own heading and locator. Set `expand_document: false` to disable this step. The global hit order and limit are preserved.
+
+Link expansion is off by default (`expand_links: 0`). Use `1` for up to ten outgoing and incoming links per document, including available target summaries. Use `"auto"` for outgoing citations whose source heading shares a search term of at least two letters or Chinese characters with the question. It considers the first two documents plus hits whose filename or top heading contains a delimited query identifier such as `v2_core`. It gives those matches priority for expansion only. At most two documents with matching headings receive up to ten outgoing citations each, on their first hit. When the list is complete and references at most two different paths, each resolved target can supply its summary once per source document. For example, a question about “owners” can bring in a link under “Service owners”. The compact `related_links[].evidence_text` shows the source heading and anchor. It omits the destination path when the anchor already names the filename stem as a separate word and the link has no fragment. Use the structured link fields for exact paths. A link is evidence from its source, even if its target is missing. Check `target_revision` before treating an outgoing target as resolved.
+
 The plugin retrieval endpoints return individual chunks. The generic Artifact search adapter recalls at most 50 ranked chunks,
 groups them by document revision and applies its limit to documents; each document's score is its best matching chunk's score.
 Prepared Context receives the grouped passages with chunk IDs, headings, original Source references, locations and manual-edit
@@ -217,10 +376,19 @@ Plugin identity columns preserve the full canonical caller, including the `user:
 principal-ID characters. Initialization widens existing SeekDB/OceanBase identity columns to 263 characters without changing
 stored identities, defaults or ownership. Interrupted widening is resumable; SQLite needs no column widening.
 
-The four plugin domain tables are `pc_knowledge_base_spaces`, `pc_knowledge_base_space_defaults`, `pc_knowledge_base_resources`
-and `pc_knowledge_base_chunks`. Fulltext/vector projections are derived structures. Core owns Artifact revisions, lifecycle,
+The plugin domain tables are `pc_knowledge_base_spaces`, `pc_knowledge_base_space_defaults`, `pc_knowledge_base_resources`,
+`pc_knowledge_base_chunks`, `pc_knowledge_base_doc_index` and `pc_knowledge_base_links`. Fulltext/vector projections are derived structures. Core owns Artifact revisions, lifecycle,
 lineage-only edit evidence, Sources, cursors, leases and retries. Keep the core database, plugin database and snapshot directory
 together when backing up an instance.
+
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| The plugin is missing from the Dashboard | Confirm the knowledge-base extra is installed in the exact Server/Worker environment, `POWERCONTEXT_SERVER_PLUGINS_DIR` points at the parent directory containing `knowledge-base/plugin.py`, and the Server release contains the framework contracts above. Inspect `last_check_failure` in `GET /v1/plugins`; a new directory normally loads within two 60-second scans, and changing the environment requires a restart. |
+| The user cannot create a knowledge base | Knowledge-base creation and processing configuration require `server.admin`. In the single-identity Dashboard, the static token is that administrator. In a multi-user deployment, grant `server.admin` through its access provider or create the knowledge base with an authorized Principal. |
+| A Server-directory import is rejected | Check that the path is under one of the roots in `POWERCONTEXT_KB_IMPORT_ROOTS` (an empty or unset variable disables directory imports), that Server and Worker see the same local filesystem, that the file is not reached through a symlink or `..`, and that the request stays within the 100-file and 16 MiB limits. Use a browser upload when directory import is disabled. |
+| An uploaded file produces no search results | Start with the selected knowledge base and the document's processing status. The selected Scope must contain the file, processing must reach `completed` with a published revision, and a forgotten or failed document is not searchable. Search `backup timestamp` in full-text mode; if the full-text query is empty, inspect the processing error and retry the import. |
 
 ## Validation
 

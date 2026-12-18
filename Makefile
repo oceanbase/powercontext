@@ -62,8 +62,8 @@ workflow-actions-check: ## Verify third-party GitHub Actions use immutable commi
 PYTEST_WORKERS ?= auto
 PYTEST_ARGS ?=
 
-# Fixed Hook deadlines must not compete with unrelated xdist CPU and disk work.
-SERIAL_E2E_TESTS := tests/e2e/test_zcode_service_chain.py
+# Keep native Hook and live Server startup deadlines isolated from xdist contention.
+SERIAL_E2E_TESTS := tests/e2e/test_zcode_service_chain.py tests/e2e/test_local_model_persistence_e2e.py
 
 .PHONY: test
 test: ## Test the code with pytest
@@ -85,7 +85,7 @@ e2e-test-parallel: ## Run end-to-end tests that can share xdist workers.
 	@uv run python -m pytest -n $(PYTEST_WORKERS) tests/e2e $(addprefix --ignore=,$(SERIAL_E2E_TESTS)) $(PYTEST_ARGS)
 
 .PHONY: e2e-test-serial
-e2e-test-serial: ## Run service-chain tests with native Hook deadlines without xdist contention.
+e2e-test-serial: ## Run deadline-sensitive end-to-end tests without xdist contention.
 	@uv run python -m pytest -n 0 $(SERIAL_E2E_TESTS) $(PYTEST_ARGS)
 
 .PHONY: gateway-tck
