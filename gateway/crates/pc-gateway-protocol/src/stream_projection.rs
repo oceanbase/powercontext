@@ -500,14 +500,19 @@ impl StreamProjection {
         Some(())
     }
 
-    /// Preserve small protocol facts even when the event cannot be retained.
-    /// Deserialization skips the large model text and output fields in the reader.
-    pub fn metadata_only(&mut self, name: &str, mut input: impl Read) {
+    /// Release optional capture storage while keeping terminal and usage tracking.
+    pub fn omit_body(&mut self) {
         self.omitted = true;
         self.chat.clear();
         self.chat_header = Value::Null;
         self.responses = ResponsesProjection::default();
         self.retained = 0;
+    }
+
+    /// Preserve small protocol facts even when the event cannot be retained.
+    /// Deserialization skips the large model text and output fields in the reader.
+    pub fn metadata_only(&mut self, name: &str, mut input: impl Read) {
+        self.omit_body();
         if !self.accepts_data(name, &mut input) {
             return;
         }

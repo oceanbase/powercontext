@@ -8,13 +8,15 @@ For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select
 
 | `PC_GATEWAY_SUBSCRIPTION` | Login and renewal | Supported routes and limits |
 | --- | --- | --- |
-| `codex` | The Gateway reads the Codex CLI's `auth.json`. The CLI renews it. | Responses only. The upstream requires `store:false` and `stream:true`. Independent routes can forward events as they arrive. Managed routes wait for Core to check the complete reply. |
+| `codex` | The Gateway reads the Codex CLI's `auth.json`. The CLI renews it. | Responses only. The upstream requires `store:false` and `stream:true`. |
 | `copilot` | Gateway device login or an existing GitHub OAuth token in a private file as `oauth_token`; the token is sent directly, following Pydantic AI. | Chat Completions and Responses, subject to model support. Default github.com service only; GHE and Auto model negotiation are unsupported. |
 | `grok` | Grok CLI `auth.json`; the Gateway refreshes it under the CLI's `auth.json.lock`. | Chat Completions and Responses at `api.x.ai/v1`. This does not provide Magpie's separate SuperGrok proxy path. |
 | `qwen` | Independent Gateway device login with automatic refresh. | Qwen Code Plus/Pro Chat Completions at `api.qwen.ai/compatible-mode/v1`. Legacy free OAuth and API-key plans are separate products. |
 | `kimi` | Independent Gateway device login with automatic refresh. | Coding Chat Completions and Responses at the supported `.com` or `.ai` endpoint. Account, region and model access must match. |
 | `gemini` | Read-only Gemini CLI `oauth_creds.json`; the CLI owns renewal and onboarding. | Chat ingress converted to non-streaming Code Assist. Context injection is disabled; images and signed thought continuations are unsupported. |
 | `claude` | An installed Claude Code CLI signed in to `claude.ai`; the CLI owns renewal. | Fresh text-only Chat turns. Tools, MCP, streaming and persistent sessions are disabled. Requires a confirmed non-enforcing Core deployment. |
+
+With `stream: true` on an [independent route](#configure-core-protection), the Gateway delivers server-sent events (SSE) as they arrive. Kimi, Copilot and Grok can stream both Chat Completions and Responses. Qwen can stream only Chat Completions, and Codex only Responses. The selected model must support the requested API and streaming. Managed subscription routes wait for Core to check the complete reply. Non-streaming clients receive JSON.
 
 ## Multiple channels
 
@@ -166,7 +168,7 @@ DeepSeek Harness loads `$DSH_HOME/.credentials.yaml` during startup. The `0.1.0-
 
 ### Controlled protocol coverage
 
-Grok Responses follows Magpie's tool adaptation: namespaced functions are flattened for the upstream and restored before Core release checks and client JSON/SSE delivery. Codex, Copilot, Grok and Code Assist reject duplicate JSON keys before response rewriting. When identity restoration changes the response, Core checks both its original bytes and the final response before release. `allowed_tools` restricts the forwarded declarations while preserving `auto` or `required`. Ambiguous flattened names, names longer than 64 bytes, unsupported explicit tool choices and top-level union tool schemas are rejected before sending. A required choice with no supported tools is rejected. Claude CLI supports single-turn text execution rather than Magpie's persistent session and tool bridge; token-limit stops are reported as truncated responses.
+For Grok Responses, the Gateway flattens namespaced functions for the upstream and restores their names and namespaces before delivering JSON or SSE to the client. Codex, Copilot, Grok and Code Assist reject duplicate JSON keys before response rewriting. On managed routes, Core checks both the original and restored responses before release when tool identities change. `allowed_tools` restricts the forwarded declarations while preserving `auto` or `required`. Ambiguous flattened names, names longer than 64 bytes, unsupported explicit tool choices and top-level union tool schemas are rejected before sending. A required choice with no supported tools is rejected. Claude CLI supports single-turn text execution rather than Magpie's persistent session and tool bridge; token-limit stops are reported as truncated responses.
 
 Run the controlled workspace tests from `gateway/`:
 
