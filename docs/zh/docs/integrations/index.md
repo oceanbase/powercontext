@@ -153,6 +153,12 @@ powercontext setup
 | [Deep Agents](deepagents.md) | 轻量适配层：为主 agent 与 subagent 增加召回 | `master_only` |
 | [LangGraph](langgraph.md) | Recall hook 和 Memory 工具 | `master_only` |
 
+## 原生模型 SDK
+
+当应用已经通过自己的 SDK 调用 OpenAI 或 Anthropic 时，不需要 Agent Host 或框架适配器。保留供应商客户端，通过异步
+Python Client 加入 PowerContext。[使用原生模型 SDK](../develop/native-sdk.md) 介绍了请求流程、PreparedContext 契约、
+凭据与 Scope 处理，以及可运行的 OpenAI 和 Anthropic 示例。
+
 ## 评测集成
 
 [Bub 集成](evaluation.md)专门用于基准评测，不计入 Agent Host 或 Python Agent 框架支持列表。

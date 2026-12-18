@@ -166,9 +166,10 @@ The minimal Server uses full-text search. This example queries terms from the sa
 
 ## 4. Send the context to a model
 
-The [OpenAI Python SDK example](https://github.com/oceanbase/powercontext/tree/master/examples/openai_sdk) completes
-this loop with `PowerContextClient` and `AsyncOpenAI`. It calls `prepare_context`, adds ready content to the system
-message unchanged, and sends one chat request. An empty result sends the request without history. With the Server
+The [OpenAI Python SDK example](https://github.com/oceanbase/powercontext/tree/master/examples/openai_sdk) and the
+[Anthropic Python SDK example](https://github.com/oceanbase/powercontext/tree/master/examples/anthropic_sdk) complete
+this loop with `PowerContextClient` and the provider's async client. They call `prepare_context`, add ready content to
+the system prompt unchanged, and send one request. An empty result sends the request without history. With the Server
 from step 1 running, from a clone of this repository:
 
 ```bash
@@ -176,8 +177,15 @@ export OPENAI_API_KEY=replace-with-a-secret-store-value
 uv run python -m examples.openai_sdk.chat --seed
 ```
 
-The example reads the same `POWERCONTEXT_URL`, `POWERCONTEXT_TOKEN`, and `POWERCONTEXT_SCOPE` variables. Its README
-lists the model settings, the expected output, and offline tests that need no credentials.
+```bash
+export ANTHROPIC_API_KEY=replace-with-a-secret-store-value
+uv run python -m examples.anthropic_sdk.chat --seed
+```
+
+Both examples read the same `POWERCONTEXT_URL`, `POWERCONTEXT_TOKEN`, and `POWERCONTEXT_SCOPE` variables. Their READMEs
+list the model settings, the expected output, and offline tests that need no credentials. See
+[Use a native model SDK](native-sdk.md) for the shared pattern, the PreparedContext contract, credential and Scope
+handling, and offline tests.
 
 ## Next workflows
 
