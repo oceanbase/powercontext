@@ -57,8 +57,8 @@ from powercontext.builtin.artifacts.topic_memory import (
     TopicMemoryDraft,
     prepare_topic_memory_projection,
 )
-from powercontext.builtin.dream.generation import DreamGenerationInput
-from powercontext.builtin.dream.models import DreamError, DreamOperation, DreamPlan
+from powercontext.builtin.dream.generation import DreamGenerationInput, LLMDreamGenerator
+from powercontext.builtin.dream.models import LEGACY_DREAM_PROMPT_VERSION, DreamError, DreamOperation, DreamPlan
 from powercontext.builtin.evidence.models import EvidenceResolutionError
 from powercontext.builtin.inference.models import GenerationResult, InferenceUsage
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
@@ -1568,6 +1568,11 @@ def test_dream_http_client_accepts_active_and_terminal_replays(database: Databas
                 replay = await transport.post(f"/v1/scopes/{scope}/dream", json=request.model_dump(mode="json"))
                 assert replay.status_code == 200
                 assert (await client.list_dream_runs(scope)).runs == [complete]
+                url = f"/v1/scopes/{scope}/dream"
+                assert (await transport.get(url, params={"limit": 101})).status_code == 400
+                assert (await transport.get(url, params={"status": "invalid"})).status_code == 422
+                assert (await transport.get(url, params={"operation": "invalid"})).status_code == 422
+                assert (await transport.get(url, params={"operation": "revise_memory"})).status_code == 200
                 assert len(generator.inputs) == 1
                 assert complete.candidate is not None
                 candidate = await client.get_candidate(
@@ -2131,6 +2136,43 @@ def test_dream_candidate_attestation_preserves_configured_casbin_denial(tmp_path
                 assert not (
                     await access.check(author, AccessAction.SCOPE_CONTRIBUTE, resource, context=context)
                 ).allowed
+
+    asyncio.run(scenario())
+
+
+def test_queued_legacy_dream_uses_its_original_generator(database: DatabaseConfig) -> None:
+    async def scenario() -> None:
+        current, legacy = Generator(), Generator()
+        generator = LLMDreamGenerator(
+            {"refine_experience": current}, config_id=current.config_id, legacy_generator=legacy
+        )
+        async with open_builtin_runtime(
+            config(database), candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()), dream_generator=generator
+        ) as runtime:
+            scope, _, citation = await seed(runtime)
+            assert runtime._dream_service is not None
+            repository = runtime._dream_service.repository
+            accepted = await runtime.dream.for_scope(scope).create(
+                CreateDreamRunRequest(
+                    operation="refine_experience", artifacts=(citation,), idempotency_key="legacy-prompt"
+                )
+            )
+            async with runtime._dream_service.database.transaction() as connection:
+                persisted = await repository.get(connection, scope, accepted.run_id)
+                await repository._store(
+                    connection,
+                    persisted.model_copy(
+                        update={"run": persisted.run.model_copy(update={"prompt_version": LEGACY_DREAM_PROMPT_VERSION})}
+                    ),
+                )
+            await process_pending(runtime)
+            completed = await runtime.dream.for_scope(scope).get(GetDreamRunRequest(run_id=accepted.run_id))
+            assert completed.status == "succeeded"
+            assert completed.prompt_version == LEGACY_DREAM_PROMPT_VERSION
+            assert completed.candidate is not None
+            assert not current.inputs
+            assert len(legacy.inputs) == 1
+            assert "prompt_version" not in legacy.inputs[0].model_dump()
 
     asyncio.run(scenario())
 
@@ -2705,7 +2747,10 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
     from sqlalchemy import update
 
     from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
-    from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkerOutcome
+    from powercontext.builtin.runtime.processing_contracts import (
+        ArtifactProcessingWorkerCompletion,
+        ArtifactProcessingWorkerOutcome,
+    )
     from tests.e2e.dream_support import Controller, Handle
 
     class LateGenerator(Generator):
@@ -2799,10 +2844,10 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
                             await asyncio.sleep(0.02)
                     assert run.status == "succeeded"
                     assert run.attempt_count == run.usage.model_calls == 2
-                    await asyncio.wait_for(delayed.cancel_received.wait(), timeout=10)
-                    await asyncio.wait_for(original_controller.termination_interrupted.wait(), timeout=10)
+                    # The superseded node does not cancel its Worker: the model request is still
+                    # outstanding, and the claim it ran under was cleared by the new term.
                     assert not worker.done()
-                    assert not delayed.returned.is_set()
+                    assert not delayed.returned.is_set() and not delayed.cancel_received.is_set()
                     delayed.release.set()
                     with suppress(asyncio.CancelledError):
                         await asyncio.wait_for(worker, timeout=10)
@@ -2810,10 +2855,11 @@ def test_superseded_supervisor_cannot_overwrite_recovered_result(  # noqa: C901 
                     assert all(
                         handle.task.done() and not handle.task.cancelled() for handle in original_controller.handles
                     )
-                    assert all(
-                        handle.task.result().outcome is ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST
-                        for handle in original_controller.handles
-                    )
+                    # The successor already handled the request, so the late commit finds nothing left
+                    # to do and changes nothing.
+                    assert [handle.task.result() for handle in original_controller.handles] == [
+                        ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.SUCCEEDED)
+                    ]
                     assert await recovered.dream.for_scope(scope).get(GetDreamRunRequest(run_id=run.run_id)) == run
                     candidates = await recovered.review.for_scope(scope).list(ListCandidatesRequest())
                     assert len(candidates.candidates) == 1

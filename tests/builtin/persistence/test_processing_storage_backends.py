@@ -23,13 +23,14 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import Column, DateTime, MetaData, Table, func, insert, select
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
@@ -40,6 +41,7 @@ from powercontext.builtin.persistence.oceanbase.profile import (
 )
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.processing_migration import (
+    ProcessingSchemaNotReadyError,
     apply_processing_migration,
     assert_processing_schema_ready,
     plan_processing_migration,
@@ -207,5 +209,85 @@ def test_live_intents_fencing_and_resumable_legacy_migration(backend: str, tmp_p
                 await states.finish_scan(connection, BINDING)
                 finished = await states.load(connection, BINDING)
                 assert finished is not None and not finished.scan_in_progress
+
+    asyncio.run(scenario())
+
+
+class _InterruptAfter:
+    """A connection that fails right after the chosen statement of the marker upgrade has run."""
+
+    def __init__(self, connection, point: str) -> None:
+        self._connection, self._point, self._added = connection, point, 0
+
+    def __getattr__(self, name: str):
+        return getattr(self._connection, name)
+
+    async def exec_driver_sql(self, statement: str, *args, **kwargs):
+        result = await self._connection.exec_driver_sql(statement, *args, **kwargs)
+        if f"{INTENTS.name} ADD COLUMN" in statement:
+            self._added += 1
+            if self._point == f"add-{self._added}":
+                raise _SimulatedCrash
+        return result
+
+    async def execute(self, statement, *args, **kwargs):
+        result = await self._connection.execute(statement, *args, **kwargs)
+        if self._point == "derive" and getattr(statement, "table", None) is INTENTS and statement.is_update:
+            raise _SimulatedCrash
+        return result
+
+
+@pytest.mark.parametrize("point", ("add-1", "add-2", "derive"))
+@pytest.mark.parametrize("backend", ("oceanbase", "seekdb"))
+def test_live_interrupted_marker_upgrade_is_not_ready_until_resumed(backend: str, point: str, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with _storage_profile(backend, tmp_path) as profile:
+            for _ in range(20):
+                async with profile.database.transaction() as connection:
+                    if (await apply_processing_migration(connection, config_manifest=MANIFEST)).complete:
+                        break
+            intents = ArtifactProcessingIntentRepository()
+            async with profile.database.transaction() as connection:
+                await intents.request(connection, "pending", BINDING)
+                await intents.mark_dirty(connection, "pending", BINDING)
+            # The intents table as an earlier release left it: no marker, claim or report columns and no marker indexes.
+            async with profile.database.transaction() as connection:
+                for marker in ("requested", "dirty"):
+                    await connection.exec_driver_sql(f"DROP INDEX ix_pc_processing_intent_{marker} ON {INTENTS.name}")
+                for column in (
+                    "is_requested",
+                    "is_dirty",
+                    "claim_token",
+                    "claim_expires_at",
+                    "last_report",
+                    "report_generation",
+                ):
+                    await connection.exec_driver_sql(f"ALTER TABLE {INTENTS.name} DROP COLUMN {column}")
+            with pytest.raises(_SimulatedCrash):
+                for _ in range(5):
+                    async with profile.database.transaction() as connection:
+                        await apply_processing_migration(
+                            cast(AsyncConnection, _InterruptAfter(connection, point)), config_manifest=MANIFEST
+                        )
+            async with profile.database.transaction() as connection:
+                plan = await plan_processing_migration(connection, config_manifest=MANIFEST)
+                assert plan.required and plan.unsupported_schema == ()
+                verification = await verify_processing_migration(connection, config_manifest=MANIFEST)
+                assert not verification.ready
+                with pytest.raises(ProcessingSchemaNotReadyError):
+                    await assert_processing_schema_ready(connection, MANIFEST)
+            for _ in range(5):
+                async with profile.database.transaction() as connection:
+                    if (await apply_processing_migration(connection, config_manifest=MANIFEST)).complete:
+                        break
+            async with profile.database.transaction() as connection:
+                await assert_processing_schema_ready(connection, MANIFEST)
+                assert (await verify_processing_migration(connection, config_manifest=MANIFEST)).ready
+                # Discovery through both markers finds the Scope again.
+                assert (await intents.pending_observation(connection, BINDING)).pending_count == 1
+                for only in ({"requested_only": True}, {"dirty_only": True}):
+                    assert [intent.scope_id for intent in await intents.scan(connection, BINDING, **only)] == [
+                        "pending"
+                    ]
 
     asyncio.run(scenario())

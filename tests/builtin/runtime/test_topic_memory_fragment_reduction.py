@@ -46,7 +46,6 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
 from powercontext.builtin.inference import GenerationResult, character_token_estimator
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.sources import SourceRepository
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE
 from powercontext.builtin.processing_diagnostics import (
     ProcessingFailureReason,
@@ -63,6 +62,7 @@ from powercontext.builtin.runtime.topic_memory_processing import (
 from powercontext.builtin.sources import CONTENT_SOURCE_ADAPTER, ContentCapture
 from tests.builtin.persistence.contract import SOURCE_ADAPTERS
 from tests.builtin.runtime.test_topic_memory_processing import _assignment, _QueueGenerator, _repositories
+from tests.processing_claims import hold_claim
 
 
 def _proposal(detail: str) -> TopicMemoryProposal:
@@ -179,7 +179,7 @@ async def _scenario(*, repeated=False, input_limit=100_000, characters=2_100_000
                 "scope-a",
                 await CONTENT_SOURCE_ADAPTER.resolve(ContentCapture(source_id="tail", content="ordinary tail")),
             )
-            term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
+            await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
         estimator = character_token_estimator()
         stages = TopicMemoryStageSet(
             probe=fake,
@@ -223,7 +223,7 @@ async def _scenario(*, repeated=False, input_limit=100_000, characters=2_100_000
             stages=stages,
             publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
         )
-        assignment = _assignment(term.fence("single-process"), through=selected)
+        assignment = _assignment(through=selected)
         if failure:
             with pytest.raises((TopicMemoryGenerationError, RuntimeError), match="reduction") as raised:
                 await processor.process(assignment)

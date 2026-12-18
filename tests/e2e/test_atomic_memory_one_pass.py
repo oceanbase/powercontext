@@ -23,12 +23,20 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from sqlalchemy import insert
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
+from powercontext.builtin.artifacts.prompt import PromptContent, PromptError, PromptRegistry, SystemPromptEntry
+from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
+from powercontext.builtin.persistence.artifacts import RepositoryArtifactDraft
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.tables import SCOPES_TABLE
+from powercontext.builtin.plugins.families import PluginArtifactContent, plugin_artifact_repository
+from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
+from powercontext.plugins import ArtifactPluginSpec
 from tests.e2e.dream_support import _IndependentMemoryReconciler
 from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor
 
@@ -78,6 +86,7 @@ def _run(
     *,
     mode: Literal["per_candidate", "one_pass"] = "one_pass",
     input_tokens_limit: int = 24_000,
+    prompt_registry: PromptRegistry | None = None,
     reconciliation_conversation: _Conversation | None = None,
 ) -> None:
     pipeline = AtomicMemoryGenerationPipeline(
@@ -97,7 +106,9 @@ def _run(
     )
 
     async def run() -> None:
-        async with open_builtin_contexts(config, candidate_pipeline=pipeline) as contexts:
+        async with open_builtin_contexts(
+            config, candidate_pipeline=pipeline, prompt_registry=prompt_registry
+        ) as contexts:
             await contexts.get(SCOPE)
             await scenario(contexts, contexts.atomic_memory.for_scope(SCOPE))
 
@@ -137,6 +148,106 @@ def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path) 
         ]
 
     _run(tmp_path, conversation, scenario)
+
+
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+def test_one_pass_uses_the_bound_reconciliation_system_prompt(tmp_path: Path, mode: Literal["auto", "custom"]) -> None:
+    key = "atomic_memory.reconcile"
+    deployment_rules = "Deployment-specific reconciliation policy."
+    user_guidance = "Prefer exact quantities."
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({key}),
+        system_prompts={"baseline": SystemPromptEntry(version=1, keys={key: deployment_rules})},
+    )
+    content = PromptContent(
+        schema_version="powercontext.prompt.v1",
+        mode=mode,
+        instructions=user_guidance if mode == "custom" else "",
+        demonstrations=(),
+    )
+    conversation = _Conversation(_facts("rollout budget"), {"operations": [_write("create", BUDGET_100)]})
+
+    async def scenario(contexts, memory) -> None:
+        await contexts.prompts.write_assignment(SCOPE, "baseline", 0)
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+        await contexts.records.create_artifact(
+            SCOPE, "prompt", ArtifactWrite(content=content.model_dump(mode="json"), prompt_key=key)
+        )
+        assert (await contexts.process_memory(SCOPE, 1)).processed
+        assert await _texts(memory) == {BUDGET_100}
+
+    _run(tmp_path, conversation, scenario, prompt_registry=registry)
+    extraction, reconciliation = conversation.turns
+    assert extraction.metadata is None or "powercontext.prompt.system_prompt_id" not in extraction.metadata
+    assert reconciliation.metadata is not None
+    assert reconciliation.metadata["powercontext.prompt.key"] == key
+    assert reconciliation.metadata["powercontext.prompt.system_prompt_id"] == "baseline"
+    assert reconciliation.metadata["powercontext.prompt.system_prompt_version"] == 1
+    assert deployment_rules not in repr(reconciliation.metadata)
+    instructions = reconciliation.instructions
+    assert deployment_rules in instructions
+    assert "Restating the same fact in other words" not in instructions
+    assert '{"operations": [{"action":' in instructions
+    if mode == "custom":
+        assert instructions.index(deployment_rules) < instructions.index(user_guidance)
+    else:
+        assert user_guidance not in instructions
+
+
+@pytest.mark.parametrize("recovery", ["clear", "restore"])
+def test_missing_deployment_entry_blocks_dispatch_and_recovers(tmp_path: Path, recovery: str) -> None:
+    key = "atomic_memory.reconcile"
+    entry = SystemPromptEntry(version=1, keys={key: "Review exact quantities."})
+    definitions = builtin_prompt_definitions()
+    registry = PromptRegistry(definitions, supported=frozenset({key}), system_prompts={"baseline": entry})
+    missing = PromptRegistry(definitions, supported=frozenset({key}))
+    conversation = _Conversation(_facts("rollout budget"), {"operations": [_write("create", BUDGET_100)]})
+
+    async def seed(contexts, memory) -> None:
+        await contexts.prompts.write_assignment(SCOPE, "baseline", 0)
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+
+    async def process(contexts, memory) -> None:
+        assert (await contexts.process_memory(SCOPE, 1)).processed
+        assert await _texts(memory) == {BUDGET_100}
+
+    async def blocked(contexts, memory) -> None:
+        with pytest.raises(PromptError) as caught:
+            await contexts.process_memory(SCOPE, 1)
+        assert caught.value.code == "system_prompt_entry_missing"
+        assert not conversation.turns
+        assert not await _texts(memory)
+        if recovery == "clear":
+            await contexts.prompts.write_assignment(SCOPE, None, 1)
+            await process(contexts, memory)
+
+    _run(tmp_path, conversation, seed, prompt_registry=registry)
+    _run(tmp_path, conversation, blocked, prompt_registry=missing)
+    if recovery == "restore":
+        _run(tmp_path, conversation, process, prompt_registry=registry)
+
+
+def test_bound_auto_skips_reconciliation_for_an_unrelated_candidate(tmp_path: Path, monkeypatch) -> None:
+    key = "atomic_memory.reconcile"
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({"atomic_memory.extract", key}),
+        system_prompts={"baseline": SystemPromptEntry(version=1, keys={key: "Review exact quantities."})},
+    )
+
+    async def reject_reconciliation(*args) -> None:
+        pytest.fail("No reconciliation request is needed for this unrelated Auto candidate")
+
+    monkeypatch.setattr(_IndependentMemoryReconciler, "generate", reject_reconciliation)
+
+    async def scenario(contexts, memory) -> None:
+        await contexts.prompts.write_assignment(SCOPE, "baseline", 0)
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+        assert (await contexts.process_memory(SCOPE, 1)).processed
+        assert await _texts(memory) == {BUDGET_100}
+
+    _run(tmp_path, _Conversation(), scenario, mode="per_candidate", prompt_registry=registry)
 
 
 def test_noop_publishes_nothing_and_advances_the_cursor(tmp_path: Path) -> None:
@@ -212,6 +323,67 @@ def test_created_memory_is_rechecked_against_a_memory_its_query_missed(tmp_path:
         assert len(conversation.turns) == 3 and not conversation.replies
 
     _run(tmp_path, conversation, scenario)
+
+
+def test_recheck_accepts_every_evidence_id_of_the_window(tmp_path: Path) -> None:
+    evidence: dict[str, str] = {}
+
+    def entries(window: dict[str, Any]) -> dict[str, Any]:
+        evidence.update({item["source_ref"]["source_id"]: item["evidence_id"] for item in window["evidence"]})
+        return _facts("unrelated words")
+
+    def create(_: dict[str, Any]) -> dict[str, Any]:
+        return {"operations": [_write("create", BUDGET_200, evidence_ids=[evidence["budget"]])]}
+
+    def run(
+        path: Path, *cited: str, text: str = f"{BUDGET_200} {OWNER}"
+    ) -> tuple[Any, tuple[Any, ...], InvalidInferenceOutputError | None]:
+        """Revise the recalled budget in step 3 to ``text``, citing ``cited`` or every Source of the window."""
+
+        def recheck(listed: dict[str, Any]) -> dict[str, Any]:
+            (entry,) = listed["recheck"]
+            label = entry["existing_memories"][0]["id"]
+            evidence_ids = list(cited or evidence.values())
+            operation = _write("revise", text, label, evidence_ids=evidence_ids)
+            return {"operations": [{**operation, "id": entry["id"]}]}
+
+        outcome: list[Any] = []
+
+        async def scenario(contexts, memory) -> None:
+            await contexts.records.create_atomic_memories(SCOPE, ({"kind": "fact", "text": BUDGET_100},))
+            outcome.extend((await memory.list()).items)
+            await contexts.process_memory(SCOPE, 1)
+            await contexts.records.capture_source(SCOPE, "content", "budget", BUDGET_200, {})
+            await contexts.records.capture_source(SCOPE, "content", "owner", OWNER, {})
+            try:
+                await contexts.process_memory(SCOPE, 2)
+            except InvalidInferenceOutputError as error:
+                outcome.append(error)
+            outcome.append((await memory.list()).items)
+
+        path.mkdir()
+        _run(path, _Conversation(entries, create, recheck), scenario)
+        return outcome[0], outcome[-1], outcome[1] if len(outcome) == 3 else None
+
+    # Step 3 may cite every Source of the window, as step 2 may: the revision states the owner from the other one.
+    original, (revised,), rejected = run(tmp_path / "window")
+    assert rejected is None
+    assert revised.artifact.content.text == f"{BUDGET_200} {OWNER}"
+    assert revised.ref.artifact_id == original.ref.artifact_id
+    assert {ref.source_id for ref in revised.artifact.lineage.sources} == {"budget", "owner"}
+
+    # An evidence id that is not in the window is still rejected.
+    original, items, rejected = run(tmp_path / "unknown", "unknown")
+    assert rejected is not None and rejected.operation == "atomic-memory-one-pass"
+    assert [(item.ref, item.artifact.content.text) for item in items] == [(original.ref, BUDGET_100)]
+
+    # A revision that only repeats the recalled memory is not written: the created memory is kept as step 2 made
+    # it, with the Source it was created from and not the other one the unwritten revision cited.
+    original, items, rejected = run(tmp_path / "redundant", text=BUDGET_100)
+    assert rejected is None
+    assert {item.artifact.content.text for item in items} == {BUDGET_100, BUDGET_200}
+    (kept,) = (item for item in items if item.artifact.content.text == BUDGET_200)
+    assert {ref.source_id for ref in kept.artifact.lineage.sources} == {"budget"}
 
 
 NOTES = "Rollout notes for the payments service: owner and budget are tracked here."
@@ -626,3 +798,70 @@ def test_reconciliation_can_use_its_own_generator_without_resetting_history(tmp_
     assert second.instructions == first.instructions
     assert second.history[0] == first.message
     assert isinstance(second.history[1], str) and "rollout budget" in second.history[1]
+
+
+def test_deployment_assignment_preserves_legacy_plugin_record(tmp_path: Path) -> None:
+    family = "prompt-assignment"
+    body = PluginArtifactContent(content={"note": "Existing plugin data"})
+    assert ArtifactPluginSpec(family=family).family == family
+
+    key = "profile.generate"
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({key}),
+        system_prompts={"team": SystemPromptEntry(version=1, keys={key: "Team guidance."})},
+    )
+
+    async def scenario(contexts, _memory) -> None:
+        legacy = plugin_artifact_repository(family)
+        async with contexts.database.transaction() as connection:
+            await _insert_archive_scope(connection)
+            await legacy.create(
+                connection,
+                SCOPE,
+                "deployment",
+                RepositoryArtifactDraft(family=family, content=body),
+            )
+        initial = await contexts.prompts.read_configuration(SCOPE, key)
+        assert initial.system_prompt_id is None
+        assert initial.effective is not None
+        assigned = await contexts.prompts.write_assignment(SCOPE, "team", 0)
+        assert assigned is not None and assigned.revision == 1
+        assert (await contexts.prompts.read_configuration(SCOPE, key)).system_prompt_id == "team"
+        async with contexts.database.connection() as connection:
+            original = await legacy.latest(connection, SCOPE, family, "deployment")
+        assert original.content == body
+        archive = tmp_path / "plugin.pcb"
+        await contexts.portability.export([SCOPE], archive, authorize=_allow_archive)
+        async with open_builtin_contexts(
+            BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'restored.db'}")),
+            prompt_registry=registry,
+        ) as restored:
+            assert not (await restored.portability.validate(archive)).compatible
+            restored.portability.register_artifact_family(family, legacy.decode_content)
+            assert (await restored.portability.validate(archive)).compatible
+            await restored.portability.restore(archive)
+            assert (await restored.prompts.read_configuration(SCOPE, key)).system_prompt_id == "team"
+            async with restored.database.connection() as connection:
+                recovered = await legacy.latest(connection, SCOPE, family, "deployment")
+            assert recovered.content == original.content
+
+    _run(tmp_path, _Conversation(), scenario, prompt_registry=registry)
+
+
+async def _allow_archive(_scopes: tuple[str, ...]) -> None:
+    pass
+
+
+async def _insert_archive_scope(connection) -> None:
+    await connection.execute(
+        insert(SCOPES_TABLE).values(
+            scope_id=SCOPE,
+            title=SCOPE,
+            summary="",
+            scope_id_search=SCOPE,
+            title_search=SCOPE,
+            summary_search="",
+            version=1,
+        )
+    )
