@@ -1,5 +1,5 @@
 ---
-title: "RFC 3373：pc 命令"
+title: "RFC 3373：pc 命令与本地服务管理"
 description: "新增短命令 pc，在本地启动、接入、升级和查看 PowerContext。"
 ---
 

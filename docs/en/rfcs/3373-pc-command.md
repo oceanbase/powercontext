@@ -1,5 +1,5 @@
 ---
-title: "RFC 3373: The pc Command"
+title: "RFC 3373: The pc Command and Local Service Management"
 description: "Add a short command, pc, to start, link, update, and inspect a local PowerContext."
 ---
 
