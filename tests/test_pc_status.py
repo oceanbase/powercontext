@@ -650,7 +650,7 @@ def test_a_damaged_state_file_is_reported_instead_of_looking_unconfigured(
     assert report["ok"] is False
     assert any("state.json" in notice for notice in report["notices"])
     _text_code, text = _text()
-    assert "action    run `pc gateway --baseurl URL --apikey -` again" in text
+    assert "action    run `pc gateway --base-url URL --api-key -` again" in text
 
 
 def test_a_pointer_to_a_missing_revision_is_reported_with_the_newest_backup(

@@ -245,7 +245,7 @@ def _initialized_database(env: Path, manifest: Mapping[str, Any]) -> None:
 
 def test_saves_the_gateway_upstream_in_a_private_immutable_revision(env: Path, manager: FakeServiceManager) -> None:
     code, report = _json(
-        "--baseurl", f"{BASE}/chat/completions/", "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY
+        "--base-url", f"{BASE}/chat/completions/", "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY
     )
 
     assert code == 0
@@ -278,7 +278,7 @@ def test_saves_the_gateway_upstream_in_a_private_immutable_revision(env: Path, m
     ],
 )
 def test_unusable_base_urls_are_refused_before_anything_is_written(env: Path, url: str) -> None:
-    code, output = _invoke("--baseurl", url, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    code, output = _invoke("--base-url", url, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
 
     assert code == 2
     assert "user:pass" not in output
@@ -287,7 +287,7 @@ def test_unusable_base_urls_are_refused_before_anything_is_written(env: Path, ur
 
 def test_anthropic_upstream_is_refused_with_exit_two(env: Path) -> None:
     code, output = _invoke(
-        "--baseurl", "https://api.anthropic.com/v1", "--apikey", "-", "--no-share-with-core", stdin=KEY
+        "--base-url", "https://api.anthropic.com/v1", "--api-key", "-", "--no-share-with-core", stdin=KEY
     )
 
     assert code == 2
@@ -296,7 +296,7 @@ def test_anthropic_upstream_is_refused_with_exit_two(env: Path) -> None:
 
 
 def test_without_a_terminal_the_sharing_choice_must_be_explicit(env: Path, manager: FakeServiceManager) -> None:
-    code, output = _invoke("--baseurl", BASE, "--apikey", "-", "--no-check", stdin=KEY)
+    code, output = _invoke("--base-url", BASE, "--api-key", "-", "--no-check", stdin=KEY)
 
     assert code == 2
     assert "missing --share-with-core/--no-share-with-core" in output
@@ -305,7 +305,7 @@ def test_without_a_terminal_the_sharing_choice_must_be_explicit(env: Path, manag
 
 
 def test_sharing_requires_a_model(env: Path, manager: FakeServiceManager) -> None:
-    code, output = _invoke("--baseurl", BASE, "--apikey", "-", "--share-with-core", "--no-check", stdin=KEY)
+    code, output = _invoke("--base-url", BASE, "--api-key", "-", "--share-with-core", "--no-check", stdin=KEY)
 
     assert code == 2
     assert "--model" in output
@@ -317,7 +317,7 @@ def test_a_plain_apikey_is_accepted_but_never_shown(
     env: Path, manager: FakeServiceManager, monkeypatch: pytest.MonkeyPatch, json_output: bool
 ) -> None:
     monkeypatch.setattr(gateway_module, "_typed_in_terminal", lambda: True)
-    arguments = ["--baseurl", BASE, "--apikey", KEY, "--share-with-core", "--model", "m1", "--no-check"]
+    arguments = ["--base-url", BASE, "--api-key", KEY, "--share-with-core", "--model", "m1", "--no-check"]
 
     code, output = _invoke(*arguments, *(["--json"] if json_output else []))
 
@@ -330,12 +330,12 @@ def test_a_plain_apikey_is_accepted_but_never_shown(
 def test_apikey_env_reads_the_named_variable(
     env: Path, manager: FakeServiceManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    code, output = _invoke("--baseurl", BASE, "--apikey-env", "MY_API_KEY", "--no-share-with-core", "--no-check")
+    code, output = _invoke("--base-url", BASE, "--api-key-env", "MY_API_KEY", "--no-share-with-core", "--no-check")
     assert code == 2
     assert "MY_API_KEY is not set" in output
 
     monkeypatch.setenv("MY_API_KEY", KEY)
-    code, output = _invoke("--baseurl", BASE, "--apikey-env", "MY_API_KEY", "--no-share-with-core", "--no-check")
+    code, output = _invoke("--base-url", BASE, "--api-key-env", "MY_API_KEY", "--no-share-with-core", "--no-check")
 
     assert code == 0
     assert KEY not in output
@@ -349,11 +349,11 @@ def test_user_lines_survive_and_managed_names_are_never_duplicated(env: Path, ma
         b"# my notes\nPC_GATEWAY_CORE_BASE=http://127.0.0.1:9000\nPC_GATEWAY_UPSTREAM_API_KEY=old-key\n",
     )
 
-    code, _output = _invoke("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    code, _output = _invoke("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
     assert code == 0
     first = _active(env, "gateway")
     code, _output = _invoke(
-        "--baseurl", "https://other.example.com/v1", "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY
+        "--base-url", "https://other.example.com/v1", "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY
     )
     assert code == 0
 
@@ -374,7 +374,7 @@ def test_user_lines_survive_and_managed_names_are_never_duplicated(env: Path, ma
 def test_only_the_newest_three_previous_revisions_are_kept(env: Path, manager: FakeServiceManager) -> None:
     for index in range(6):
         code, _output = _invoke(
-            "--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=f"{KEY}-{index}"
+            "--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=f"{KEY}-{index}"
         )
         assert code == 0
 
@@ -388,7 +388,15 @@ def test_a_non_loopback_listener_gets_a_generated_access_key_that_is_never_shown
     env: Path, manager: FakeServiceManager
 ) -> None:
     code, output = _invoke(
-        "--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", "--listen", "0.0.0.0:8787", stdin=KEY
+        "--base-url",
+        BASE,
+        "--api-key",
+        "-",
+        "--no-share-with-core",
+        "--no-check",
+        "--listen",
+        "0.0.0.0:8787",
+        stdin=KEY,
     )
 
     assert code == 0
@@ -397,15 +405,15 @@ def test_a_non_loopback_listener_gets_a_generated_access_key_that_is_never_shown
     assert access_key not in output
     assert "PC_GATEWAY_API_KEY was generated" in output
 
-    _invoke("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    _invoke("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
     assert _values(_active(env, "gateway"))["PC_GATEWAY_API_KEY"] == access_key
 
 
 def test_a_loopback_listener_gets_no_access_key(env: Path, manager: FakeServiceManager) -> None:
     code, _output = _invoke(
-        "--baseurl",
+        "--base-url",
         BASE,
-        "--apikey",
+        "--api-key",
         "-",
         "--no-share-with-core",
         "--no-check",
@@ -422,9 +430,9 @@ def test_a_loopback_listener_gets_no_access_key(env: Path, manager: FakeServiceM
 
 def test_listen_must_be_an_ip_address_and_port(env: Path) -> None:
     code, output = _invoke(
-        "--baseurl",
+        "--base-url",
         BASE,
-        "--apikey",
+        "--api-key",
         "-",
         "--no-share-with-core",
         "--no-check",
@@ -443,7 +451,7 @@ def test_sharing_writes_only_the_generation_settings_to_a_separate_core_profile(
     write_protected_file(env / "config" / "core.env", f"# core notes\n{EMBEDDING_LINES}".encode())
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "qwen-plus", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "qwen-plus", "--no-check", stdin=KEY
     )
 
     assert code == 0
@@ -473,7 +481,7 @@ def test_sharing_writes_only_the_generation_settings_to_a_separate_core_profile(
 def test_not_sharing_leaves_core_untouched(env: Path, manager: FakeServiceManager, configure: ConfigureCalls) -> None:
     _register(manager, env, env_content=EMBEDDING_LINES)
 
-    code, report = _json("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    code, report = _json("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
 
     assert code == 0
     assert report["core"]["outcome"] == "not_shared"
@@ -494,7 +502,7 @@ def test_a_desktop_managed_core_is_never_changed(
     registered = _register(manager, env, env_content=EMBEDDING_LINES, **registration)
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
     )
 
     assert code == 1
@@ -516,7 +524,7 @@ def test_a_running_cli_core_switches_to_the_new_revision_with_rollback(
     registered = _register(manager, env, env_content=f"# server\n{EMBEDDING_LINES}")
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
     )
 
     assert code == 0
@@ -540,7 +548,7 @@ def test_a_running_cli_core_is_left_alone_without_restart(
     _register(manager, env, env_content=EMBEDDING_LINES)
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
     )
 
     assert code == 0
@@ -561,7 +569,7 @@ def test_a_stopped_cli_core_is_switched_without_starting_it(
     _register(manager, env, env_content=EMBEDDING_LINES, running=False)
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
     )
 
     assert code == 0
@@ -577,7 +585,7 @@ def test_a_failed_start_is_rolled_back_and_the_previous_revision_stays_active(
     configure.error = ServiceRollbackError(f"the service failed readiness: Bearer {KEY}", restored=True)
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
     )
 
     assert code == 1
@@ -593,7 +601,7 @@ def test_a_service_error_is_reported_without_the_key(
     configure.error = ServiceError("another PowerContext service operation is still running")
 
     code, output = _invoke(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
     )
 
     assert code == 1
@@ -607,7 +615,7 @@ def test_a_database_initialized_without_models_stops_the_core_change(
     _initialized_database(env, _core_manifest({}))
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
     )
 
     assert code == 1
@@ -626,7 +634,7 @@ def test_a_database_initialized_with_another_provider_stops_the_core_change(
     _initialized_database(env, stored)
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
     )
 
     assert code == 1
@@ -645,7 +653,7 @@ def test_a_database_with_the_same_processing_declaration_accepts_the_change(
     _initialized_database(env, stored)
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
     )
 
     assert code == 0
@@ -661,7 +669,7 @@ def test_generation_options_left_from_another_provider_are_pointed_out(
     )
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
     )
 
     assert code == 0
@@ -673,7 +681,7 @@ def test_generation_options_left_from_another_provider_are_pointed_out(
 
 
 def test_json_output_keeps_a_stable_shape(env: Path, manager: FakeServiceManager) -> None:
-    code, report = _json("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    code, report = _json("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
 
     assert code == 0
     assert set(report) == {"schema_version", "ok", "gateway", "check", "core", "notices"}
@@ -693,7 +701,7 @@ def test_json_output_keeps_a_stable_shape(env: Path, manager: FakeServiceManager
 
 
 def test_errors_in_json_mode_are_json(env: Path) -> None:
-    code, report = _json("--baseurl", "https://api.anthropic.com", "--apikey", "-", "--no-share-with-core", stdin=KEY)
+    code, report = _json("--base-url", "https://api.anthropic.com", "--api-key", "-", "--no-share-with-core", stdin=KEY)
 
     assert code == 2
     assert report["ok"] is False
@@ -701,14 +709,14 @@ def test_errors_in_json_mode_are_json(env: Path) -> None:
 
 
 def test_a_saved_key_is_reused_only_for_the_same_api(env: Path, manager: FakeServiceManager) -> None:
-    _invoke("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    _invoke("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
 
     code, _output = _invoke("--no-share-with-core", "--no-check")
     assert code == 0
 
-    code, output = _invoke("--baseurl", "https://elsewhere.example.com/v1", "--no-share-with-core", "--no-check")
+    code, output = _invoke("--base-url", "https://elsewhere.example.com/v1", "--no-share-with-core", "--no-check")
     assert code == 2
-    assert "missing --apikey" in output
+    assert "missing --api-key" in output
 
 
 class _ModelsHandler(BaseHTTPRequestHandler):
@@ -769,7 +777,7 @@ def test_the_check_lists_models_with_the_key(
     monkeypatch.setenv("PC_GATEWAY_UPSTREAM_PROXY", "direct")
     base, seen = upstream()
 
-    code, report = _json("--baseurl", base, "--apikey", "-", "--no-share-with-core", stdin=KEY)
+    code, report = _json("--base-url", base, "--api-key", "-", "--no-share-with-core", stdin=KEY)
 
     assert code == 0
     assert report["check"] == {"status": "ok", "model_count": 2, "detail": None}
@@ -782,7 +790,7 @@ def test_a_failed_check_does_not_block_saving(
     monkeypatch.setenv("PC_GATEWAY_UPSTREAM_PROXY", "direct")
     base, _seen = upstream(status=503)
 
-    code, report = _json("--baseurl", base, "--apikey", "-", "--no-share-with-core", stdin=KEY)
+    code, report = _json("--base-url", base, "--api-key", "-", "--no-share-with-core", stdin=KEY)
 
     assert code == 0
     assert report["check"]["status"] == "failed"
@@ -797,7 +805,7 @@ def test_a_rejected_key_is_not_saved_without_a_terminal(
     monkeypatch.setenv("PC_GATEWAY_UPSTREAM_PROXY", "direct")
     base, _seen = upstream(status=status)
 
-    code, output = _invoke("--baseurl", base, "--apikey", "-", "--share-with-core", "--model", "m-a", stdin=KEY)
+    code, output = _invoke("--base-url", base, "--api-key", "-", "--share-with-core", "--model", "m-a", stdin=KEY)
 
     assert code == 1
     assert "rejected the key" in output
@@ -828,7 +836,7 @@ def test_a_model_the_api_does_not_list_is_pointed_out(
     monkeypatch.setenv("PC_GATEWAY_UPSTREAM_PROXY", "direct")
     base, _seen = upstream()
 
-    code, report = _json("--baseurl", base, "--apikey", "-", "--no-share-with-core", "--model", "gpt-nope", stdin=KEY)
+    code, report = _json("--base-url", base, "--api-key", "-", "--no-share-with-core", "--model", "gpt-nope", stdin=KEY)
 
     assert code == 0
     assert any("did not list a model named gpt-nope" in notice for notice in report["notices"])
@@ -841,7 +849,7 @@ def test_the_check_never_follows_a_redirect_with_the_key(
     elsewhere, elsewhere_seen = upstream()
     base, _seen = upstream(location=f"{elsewhere}/models")
 
-    code, report = _json("--baseurl", base, "--apikey", "-", "--no-share-with-core", stdin=KEY)
+    code, report = _json("--base-url", base, "--api-key", "-", "--no-share-with-core", stdin=KEY)
 
     assert code == 0
     assert report["check"]["status"] == "failed"
@@ -882,7 +890,7 @@ def test_a_rollback_after_a_deferred_switch_points_back_to_the_running_revision(
     env: Path, manager: FakeServiceManager, configure: ConfigureCalls
 ) -> None:
     _register(manager, env, env_content=EMBEDDING_LINES, running=False)
-    _invoke("--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY)
+    _invoke("--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY)
     running_revision = configure.calls[-1]["env_file"]
     # Core now runs the first revision; the next change is deferred, then applied and rolled back.
     assert manager.definition is not None
@@ -911,7 +919,7 @@ def test_per_endpoint_keys_are_removed_when_the_api_changes(env: Path, manager: 
     )
 
     code, output = _invoke(
-        "--baseurl", "https://other.example.com/v1", "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY
+        "--base-url", "https://other.example.com/v1", "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY
     )
 
     assert code == 0
@@ -931,7 +939,7 @@ def test_per_endpoint_keys_stay_for_the_same_api(env: Path, manager: FakeService
         f"PC_GATEWAY_UPSTREAM_URL_CHAT={BASE}/chat/completions\nPC_GATEWAY_UPSTREAM_API_KEY_CHAT=sk-chat\n".encode(),
     )
 
-    code, report = _json("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    code, report = _json("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
 
     assert code == 0
     assert _values(_active(env, "gateway"))["PC_GATEWAY_UPSTREAM_API_KEY_CHAT"] == "sk-chat"
@@ -947,7 +955,7 @@ def test_a_core_without_a_previous_env_file_reports_a_failed_start_truthfully(
     configure.error = ServiceError("the service failed readiness")
 
     code, report = _json(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
     )
 
     assert code == 1
@@ -964,7 +972,7 @@ def test_an_unexpected_error_after_saving_the_gateway_exits_one(
     configure.error = RuntimeError(f"Bearer {KEY}")
 
     code, output = _invoke(
-        "--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
     )
 
     assert code == 1
@@ -978,7 +986,7 @@ def test_an_unsafe_existing_file_exits_two_without_writing(env: Path, manager: F
     write_protected_file(legacy, b"PC_GATEWAY_UPSTREAM_API_KEY=old\n")
     legacy.chmod(0o644)
 
-    code, output = _invoke("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    code, output = _invoke("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
 
     assert code == 2
     assert "chmod 600" in output
@@ -993,8 +1001,8 @@ def test_missing_options_are_reported_together_with_an_example(env: Path, manage
     code, output = _invoke()
 
     assert code == 2
-    assert "missing --baseurl, --apikey and --share-with-core/--no-share-with-core" in output
-    assert "example: printf '%s' \"$KEY\" | pc gateway --baseurl" in output
+    assert "missing --base-url, --api-key and --share-with-core/--no-share-with-core" in output
+    assert "example: printf '%s' \"$KEY\" | pc gateway --base-url" in output
     assert not (env / "config").exists()
 
 
@@ -1026,7 +1034,9 @@ def test_interactive_setup_records_a_default_model_without_sharing(
 def test_the_recorded_default_model_survives_and_is_reused(
     env: Path, manager: FakeServiceManager, configure: ConfigureCalls
 ) -> None:
-    _invoke("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--model", "gpt-test", "--no-check", stdin=KEY)
+    _invoke(
+        "--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--model", "gpt-test", "--no-check", stdin=KEY
+    )
 
     code, _output = _invoke("--no-share-with-core", "--no-check", "--listen", "127.0.0.1:18799")
     assert code == 0
@@ -1046,9 +1056,9 @@ def test_listen_on_cores_own_address_is_refused(
     core_port = manager.definition.endpoint.rsplit(":", 1)[1]
 
     code, output = _invoke(
-        "--baseurl",
+        "--base-url",
         BASE,
-        "--apikey",
+        "--api-key",
         "-",
         "--no-share-with-core",
         "--no-check",
@@ -1069,9 +1079,9 @@ def test_listen_on_a_port_another_program_uses_is_warned_about(
     port = other.rsplit(":", 1)[1].split("/", 1)[0]
 
     code, report = _json(
-        "--baseurl",
+        "--base-url",
         BASE,
-        "--apikey",
+        "--api-key",
         "-",
         "--no-share-with-core",
         "--no-check",
@@ -1094,7 +1104,7 @@ def _damaged_active_gateway(env: Path) -> Path:
 def test_a_damaged_profile_is_rebuilt_when_every_option_is_given(env: Path, manager: FakeServiceManager) -> None:
     _damaged_active_gateway(env)
 
-    code, report = _json("--baseurl", BASE, "--apikey", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+    code, report = _json("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
 
     assert code == 0
     assert any("could not be read" in notice and "rebuilt" in notice for notice in report["notices"])
@@ -1107,8 +1117,8 @@ def test_a_damaged_profile_without_every_option_explains_both_ways_out(env: Path
     code, output = _invoke("--no-share-with-core", "--no-check", "--listen", "127.0.0.1:18798")
 
     assert code == 2
-    assert "--baseurl" in output
-    assert "--apikey -" in output
+    assert "--base-url" in output
+    assert "--api-key -" in output
     assert f"repair {damaged}" in output
     assert "sk-damaged-SECRET" not in output
 
@@ -1129,9 +1139,9 @@ def test_concurrent_runs_never_lose_the_active_revision(env: Path) -> None:
                 "-m",
                 "powercontext.cli.pc",
                 "gateway",
-                "--baseurl",
+                "--base-url",
                 BASE,
-                "--apikey-env",
+                "--api-key-env",
                 "PC_TEST_KEY",
                 "--no-share-with-core",
                 "--no-check",
@@ -1160,13 +1170,13 @@ def test_saving_identical_settings_again_leaves_the_revision_untouched(
     env: Path, manager: FakeServiceManager, configure: ConfigureCalls
 ) -> None:
     # A registered service pins its env file's identity, modification time included.
-    arguments = ("--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m1", "--no-check")
+    arguments = ("--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check")
     _invoke(*arguments, stdin=KEY)
     gateway, core = _active(env, "gateway"), _active(env, "core")
     before = {path: path.stat().st_mtime_ns for path in (gateway, core)}
     pinned = read_protected_file(core).identity
 
-    _invoke("--baseurl", BASE, "--apikey", "-", "--share-with-core", "--model", "m2", "--no-check", stdin=KEY)
+    _invoke("--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m2", "--no-check", stdin=KEY)
     assert _active(env, "core") != core
     time.sleep(0.05)
     code, _output = _invoke(*arguments, stdin=KEY)

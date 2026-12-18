@@ -80,11 +80,11 @@ _OVERRIDING_KEYS = ("PC_GATEWAY_UPSTREAM_API_KEY_CHAT", "PC_GATEWAY_UPSTREAM_API
 _DESKTOP_PROGRAMS = ("PowerContextManaged", "programs")
 _ANTHROPIC_DOMAIN = "anthropic.com"
 _HISTORY_WARNING = (
-    "warning: a key passed with --apikey stays in your shell history and process list; "
-    "prefer --apikey - (read from stdin) or --apikey-env VAR"
+    "warning: a key passed with --api-key stays in your shell history and process list; "
+    "prefer --api-key - (read from stdin) or --api-key-env VAR"
 )
 _EXAMPLE = (
-    "example: printf '%s' \"$KEY\" | pc gateway --baseurl https://api.openai.com/v1 --apikey - "
+    "example: printf '%s' \"$KEY\" | pc gateway --base-url https://api.openai.com/v1 --api-key - "
     "--model gpt-4o-mini --share-with-core"
 )
 _MIGRATION_GUIDANCE = (
@@ -289,7 +289,7 @@ def normalize_base_url(url: str) -> str:
     if parts.scheme not in {"http", "https"} or not host or port == 0:
         raise UsageError("the base URL must start with http:// or https:// and name a host")
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-        raise UsageError("the base URL must not contain a user name or password; pass the key with --apikey")
+        raise UsageError("the base URL must not contain a user name or password; pass the key with --api-key")
     if parts.query or parts.fragment or "?" in candidate or "#" in candidate:
         raise UsageError("the base URL must not contain a query string or fragment")
     path = parts.path.rstrip("/")
@@ -522,7 +522,7 @@ def _prompt(text: str, *, default: str | None = None, hide_input: bool = False) 
 
 def _explicit_key(options: _Options) -> str | None:
     if options.apikey is not None and options.apikey_env is not None:
-        raise UsageError("use only one of --apikey and --apikey-env")
+        raise UsageError("use only one of --api-key and --api-key-env")
     if options.apikey == "-":
         return _validate_key(sys.stdin.read().strip())
     if options.apikey is not None:
@@ -559,7 +559,7 @@ def _resolve_key(options: _Options, base_url: str, saved_base: str | None, saved
         return _prompt_key(reusable)
     if reusable:
         return reusable
-    raise UsageError("pass the API key with --apikey -, --apikey-env VAR or --apikey KEY")
+    raise UsageError("pass the API key with --api-key -, --api-key-env VAR or --api-key KEY")
 
 
 @dataclass
@@ -828,7 +828,7 @@ def _resolve_base_url(options: _Options, saved_base: str | None) -> str:
     if options.baseurl is not None or not options.interactive:
         raw = options.baseurl or saved_base
         if raw is None:
-            raise UsageError("pass the AI API base URL with --baseurl")
+            raise UsageError("pass the AI API base URL with --base-url")
         return _checked_base_url(raw)
     while True:
         raw = _prompt("AI API base URL (OpenAI-compatible, e.g. https://api.openai.com/v1)", default=saved_base)
@@ -843,14 +843,14 @@ def _require_options(options: _Options, saved_base: str | None, saved_key: str |
 
     missing = []
     if options.baseurl is None and saved_base is None:
-        missing.append("--baseurl")
+        missing.append("--base-url")
     if options.apikey is None and options.apikey_env is None:
         try:
             same_api = options.baseurl is None or normalize_base_url(options.baseurl) == saved_base
         except UsageError:
             same_api = True  # The URL itself is reported next.
         if not (saved_key and same_api):
-            missing.append("--apikey")
+            missing.append("--api-key")
     if options.share is None:
         missing.append("--share-with-core/--no-share-with-core")
     elif options.share and options.model is None and saved_model is None:
@@ -925,8 +925,8 @@ def _load_gateway_profile(options: _Options) -> tuple[profiles.Profile, str | No
         if not rebuild:
             backup = paths.newest_backup("gateway", exclude=error.path)
             raise UsageError(
-                f"cannot read the current Gateway settings: {error}. Either run the command again with --baseurl "
-                f"and --apikey - (or --apikey-env VAR) to rebuild them, or repair {error.path} by hand"
+                f"cannot read the current Gateway settings: {error}. Either run the command again with --base-url "
+                f"and --api-key - (or --api-key-env VAR) to rebuild them, or repair {error.path} by hand"
                 + (f"; the newest other backup is {backup}" if backup is not None else "")
             ) from error
         notice = f"the current Gateway settings could not be read ({error}); they were rebuilt from this command"
@@ -1050,14 +1050,14 @@ def _fail(message: str, code: ExitCode, *, json_output: bool, redact: _Redactor)
 
 def gateway(
     baseurl: Annotated[
-        str | None, typer.Option("--baseurl", help="OpenAI-compatible API base URL, e.g. https://api.openai.com/v1.")
+        str | None, typer.Option("--base-url", help="OpenAI-compatible API base URL, e.g. https://api.openai.com/v1.")
     ] = None,
     apikey: Annotated[
         str | None,
-        typer.Option("--apikey", metavar="KEY|-", help="API key; `-` reads it from stdin (recommended)."),
+        typer.Option("--api-key", metavar="KEY|-", help="API key; `-` reads it from stdin (recommended)."),
     ] = None,
     apikey_env: Annotated[
-        str | None, typer.Option("--apikey-env", metavar="VAR", help="Read the API key from this variable.")
+        str | None, typer.Option("--api-key-env", metavar="VAR", help="Read the API key from this variable.")
     ] = None,
     model: Annotated[
         str | None,

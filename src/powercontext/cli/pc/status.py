@@ -252,7 +252,7 @@ def collect_status(environ: Mapping[str, str] | None = None) -> StatusReport:
     if problems:
         notices.extend(f"{problem}; the settings shown are fallbacks" for problem in problems)
         backup = paths.newest_backup("gateway")
-        state_recovery = "run `pc gateway --baseurl URL --apikey -` again to rebuild the settings" + (
+        state_recovery = "run `pc gateway --base-url URL --api-key -` again to rebuild the settings" + (
             f" (the newest backup on disk is {backup})" if backup is not None else ""
         )
     return StatusReport(
