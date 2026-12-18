@@ -109,9 +109,13 @@ Use the current Scope for all operations and the actual native tool names in Kim
 
 ## Leave prompt-time context to the gateway
 
+The example below uses a managed route with an API-key upstream. If you use a Kimi subscription on an
+[independent route](../operate/deploy-server.md#startup-discovery-and-independent-model-traffic), the gateway forwards
+SSE as it arrives for both Chat Completions and Responses.
+
 When Kimi sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
-turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards and rejects
-a prepared-context block that the gateway did not inject, in every mode. The plugin's hook result carries such a
+turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. On managed routes, Core checks every forwarded request
+and rejects any prepared-context block that the gateway did not inject. The plugin's hook result carries such a
 block, so Core rejects the request with HTTP 422, the gateway returns a non-retryable HTTP 400 `gate_rejected` with
 `reason_codes: ["context-binding-required"]`, and the turn fails before the model receives it. Keep the plugin
 defaults where Kimi calls its model directly.
@@ -161,7 +165,7 @@ max_output_size = 32000
 capabilities = ["tool_use"]
 ```
 
-Use the Responses API. Kimi always streams. On the Responses route, the gateway calls the model without streaming and
+Use the Responses API. Kimi always streams. In this managed setup, the gateway calls the model without streaming and
 replays the checked response to Kimi as a stream, so the turn completes and is captured. On the Chat Completions route
 (`type = "openai"`), an enforcing Core withholds the streamed response and the turn fails.
 

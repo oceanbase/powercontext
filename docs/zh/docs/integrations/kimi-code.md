@@ -111,7 +111,9 @@ powercontext doctor kimi-code --mcp --json
 
 ## 把提示词时上下文交给 gateway
 
-Kimi 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，在任何模式下都拒绝不是 gateway 注入的 prepared-context 块。插件的 Hook 结果带有这样的块，因此 Core 以 HTTP 422 拒绝请求，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`，这一轮在模型收到请求前失败。Kimi 直接调用模型时，请保留插件的默认设置。
+下例使用受管路由，上游通过 API key 认证。如果在[独立路由](../operate/deploy-server.md#启动确认与独立模型调用)上使用 Kimi 订阅，gateway 会在 Chat Completions 和 Responses 两个接口上实时转发上游 SSE。
+
+Kimi 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会采集这一轮。在受管路由上，Core 检查 gateway 转发的每个请求，拒绝任何未经 gateway 注入的 prepared-context 块。插件的 Hook 结果带有这样的块，因此 Core 以 HTTP 422 拒绝请求，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`，这一轮在模型收到请求前失败。Kimi 直接调用模型时，请保留插件的默认设置。
 
 Kimi 会把一些提醒作为单独的用户消息放在提示词之后：会话第一轮的日期和本插件的会话开始 Skill，以及每一轮 `kimi -p` 的权限模式提醒。gateway 选择这一轮的提示词时会跳过这些提醒：它为提示词准备上下文并注入到提示词中，把提示词采集为这一轮的文本，并把提醒原样转发给模型。
 
@@ -144,7 +146,7 @@ max_output_size = 32000
 capabilities = ["tool_use"]
 ```
 
-- **使用 Responses API**：Kimi 总是发送流式请求。在 Responses 路由上，gateway 以非流式方式调用模型，再把检查过的响应以流的形式回放给 Kimi，因此这一轮能完成并被采集。在 Chat Completions 路由（`type = "openai"`）上，enforcing 模式的 Core 会扣留流式响应，这一轮会失败。
+- **使用 Responses API**：Kimi 总是发送流式请求。在本例的受管配置中，gateway 以非流式方式调用模型，再把检查过的响应以流的形式回放给 Kimi，因此这一轮能完成并被采集。在 Chat Completions 路由（`type = "openai"`）上，enforcing 模式的 Core 会扣留流式响应，这一轮会失败。
 - **字节与上下文窗口上限**：受管路由的请求 JSON 默认上限为 1 MiB，最高可调至 8 MiB，见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。入站时超限返回 HTTP 413。若加入可选召回内容后超限，gateway 会移除这部分内容并将请求交给 Core 重新检查。若含成本指引的请求或检查报文仍超出各自的字节上限，则返回 HTTP 403 `request_payload_too_large`。
 
   enforcing 模式下 Core 还会检查模型窗口。示例中 `context_window_tokens = 400000`，扣除输出上限（`max_output_size = 32000`）和默认协议预留的 64 个 token，按每个 UTF-8 字节计一个 token 保守估算，输入预算为 367,936 字节。超过预算可能返回 HTTP 400 `context_window_exceeded`。Kimi 每次发送完整历史，请把 `max_context_size` 设得足够低以提前触发压缩（示例 `64000` 按每 token 约 4 字节计约在 256 KB 压缩；非 enforcing 模式下，`128000` 约 512 KB，低于默认字节上限，以上为基于上限的推算值）。
