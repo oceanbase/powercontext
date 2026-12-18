@@ -500,3 +500,70 @@ def test_missing_middle_slice_breaks_link_even_after_later_edits(tmp_path):
             assert not await store.links_out("s1", "src", result)
 
     asyncio.run(scenario())
+
+
+def test_removing_copy_with_preceding_space_keeps_original_link(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "x" * 325 + " [end](d.md) " + "z" * 100)
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace(" [end](d.md)", ""))
+            first, _ = await store.blocks("s1", "src", result)
+            (edge,) = await store.links_out("s1", "src", result)
+            assert (edge["source_chunk_id"], edge["target_path"]) == (first["chunk_id"], "d.md")
+
+    asyncio.run(scenario())
+
+
+def test_reference_definition_is_local_to_link_owner(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "[first][r] " + "a" * 450 + " [second][r]\n\n[r]: d.md")
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("d.md", "new.md"))
+            edges = await store.links_out("s1", "src", result)
+            assert sorted((e["anchor_text"], e["target_path"]) for e in edges) == [
+                ("first", "d.md"),
+                ("second", "new.md"),
+            ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_restoring_split_table_link_restores_alias(tmp_path, mode):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("dst", "c", "d.md", "# Destination")
+            source = "| Name |\n| --- |\n| [orders_daily " + "x" * 400 + "](d.md) |"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            first, second = await store.blocks("s1", "src", prior)
+            (original,) = await store.links_out("s1", "src", prior)
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("](d.md)", ""))
+            assert not await store.links_out("s1", "src", result)
+            result = await edit_chunk(kb, store, index=1, new=lambda _: second["text"])
+            (restored,) = await store.links_out("s1", "src", result)
+            assert restored["source_chunk_id"] == first["chunk_id"]
+            assert restored["anchor_text"] == original["anchor_text"]
+            assert (restored["anchor_identifier"], restored["target_path"]) == ("orders_daily", "d.md")
+            _, signals = await kb.search_with_signals(
+                ["s1"], "orders_daily", "fts", 10, include_identifier_signals=True
+            )
+            assert signals[0]["status"] == "resolved_object"
+
+    asyncio.run(scenario())
+
+
+def test_shortening_copied_target_then_restoring_recovers_original_owner(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "x" * 325 + " [end](old.md) " + "z" * 100)
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            first, second = await store.blocks("s1", "src", prior)
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("old.md", "ld.md"))
+            (edge,) = await store.links_out("s1", "src", result)
+            assert (edge["source_chunk_id"], edge["target_path"]) == (second["chunk_id"], "ld.md")
+            result = await edit_chunk(kb, store, index=1, new=lambda _: second["text"])
+            (restored,) = await store.links_out("s1", "src", result)
+            assert (restored["source_chunk_id"], restored["target_path"]) == (first["chunk_id"], "old.md")
+
+    asyncio.run(scenario())

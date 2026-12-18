@@ -349,3 +349,47 @@ def test_split_heading_continuation_refreshes_title_and_descendants(tmp_path, he
             }
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", ["remove_tail", "rename", "trim_copy"])
+def test_split_title_is_derived_from_surviving_slices(tmp_path, change):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            middle = "x" * 305 + "abcdefghij" * 4 + "y" * 55 if change == "trim_copy" else "x" * 400
+            title = f"sales_launch {middle} sales_daily"
+            await ingest("src", "c", "guide.md", f"# {title}\n\n## Child\n\n[see](d.md)")
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            first, second, _ = await store.blocks("s1", "src", prior)
+            if change == "remove_tail":
+                result = await edit_chunk(kb, store, index=1)
+                expected = first["text"].removeprefix("# ")
+                _, signals = await kb.search_with_signals(
+                    ["s1"], "sales_daily", "fts", 10, include_identifier_signals=True
+                )
+                assert signals[0]["status"] == "not_found"
+            else:
+                if change == "rename":
+                    result = await edit_chunk(kb, store, new=lambda s: s.replace("sales_launch", "sales_release"))
+                    changed = await store.doc_index_row("s1", "src", result)
+                    assert changed["doc_title"] == title.replace("sales_launch", "sales_release")
+                    result = await edit_chunk(kb, store, new=lambda _: first["text"])
+                else:
+                    await edit_chunk(kb, store, index=1, new=lambda s: s[40:])
+                    result = await edit_chunk(kb, store, index=1, new=lambda _: second["text"])
+                expected = title
+            index = await store.doc_index_row("s1", "src", result)
+            assert index["doc_title"] == expected
+            assert [s["heading_path"] for s in index["outline_json"]] == [[expected], [expected, "Child"]]
+            assert ("sales_daily" in index["identifiers_json"]) == (change != "remove_tail")
+            blocks = await store.blocks("s1", "src", result)
+            assert blocks[-1]["heading_path"] == [expected, "Child"]
+            if change != "remove_tail":
+                directory = await store.chunk_page("s1", "src", result)
+                assert all({"text", "import_text", "import_heading_level"}.isdisjoint(item) for item in directory)
+                original = await store.doc_index_row("s1", "src", prior)
+                for field in ("doc_title", "identifiers_json", "outline_json"):
+                    assert index[field] == original[field]
+                (edge,) = await store.links_out("s1", "src", result)
+                assert edge["source_section_key"] == original["outline_json"][-1]["section_key"]
+
+    asyncio.run(scenario())

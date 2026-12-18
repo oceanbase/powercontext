@@ -44,12 +44,10 @@ from pc_knowledge_base.content import (
     parser_for,
     parser_profile,
     project_legacy_chunk_locator,
-    reconcile_heading_edit,
-    reconcile_heading_removals,
-    reconcile_link_continuations,
-    reconcile_paragraph_link_edit,
-    reconcile_table_link_edit,
+    reconcile_markdown_edit,
+    reconcile_slice_removals,
     recover_header_copies,
+    recover_table_continuations,
     relative_path,
 )
 from pc_knowledge_base.embedding import Embedding
@@ -794,21 +792,20 @@ class KnowledgeBase:
             ids = set(edit.chunk_ids or [edit.chunk_id])
             if not ids.issubset({block["chunk_id"] for block in blocks}):
                 raise ContentError("Chunk not found in the current revision")  # noqa: TRY003
-            reconcile_link_continuations(blocks, ids, edit.text if edit.operation == "edit_chunk" else None)
+            recover_table_continuations(blocks)
             markdown = current.content["relative_path"].lower().endswith((".md", ".markdown"))
             if edit.operation in {"remove_chunk", "remove_chunks"}:
-                if markdown:
-                    reconcile_heading_removals(blocks, ids)
                 recover_header_copies(blocks, ids)
-                blocks = [block for block in blocks if block["chunk_id"] not in ids]
+                if markdown:
+                    blocks = reconcile_slice_removals(blocks, ids)
+                else:
+                    blocks = [block for block in blocks if block["chunk_id"] not in ids]
             else:
                 if edit.text is None:
                     raise ContentError("edit_chunk requires text")  # noqa: TRY003
                 match = next(block for block in blocks if block["chunk_id"] == edit.chunk_id)
                 if markdown:
-                    reconcile_heading_edit(blocks, match, edit.text)
-                reconcile_paragraph_link_edit(match, edit.text, blocks if markdown else None)
-                reconcile_table_link_edit(blocks, match, edit.text)
+                    reconcile_markdown_edit(blocks, match, edit.text)
                 match.update(text=edit.text, length=len(edit.text), manually_modified=True)
             assign_section_keys(blocks)
             manifest = await self.prepare(

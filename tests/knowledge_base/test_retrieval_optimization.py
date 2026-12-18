@@ -1581,3 +1581,49 @@ def test_navigation_and_exact_search_reuse_checked_readers_only_within_the_reque
                 await kb.search_with_signals(["s1"], "widget.service", "fts", 5, include_identifier_signals=True)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize(("maximum", "overlap", "width"), [(360, 40, 311), (100, 20, 48), (100, 20, 51)])
+def test_table_definition_only_charges_the_part_that_uses_it(mode, maximum, overlap, width):
+    target = "a" * width + ".md"
+    body = f"| ID | Detail |\n| --- | --- |\n| A | [ref] db.orders_archive is active |\n\n[ref]: {target}"
+    blocks = parse(body.encode(), "guide.md", {"max_chars": maximum, "overlap": overlap, "table_row_mode": mode})
+    assert all(len(b["text"]) <= maximum for b in blocks)
+    assert any("db.orders_archive" in b["text"] and target not in b["text"] for b in blocks)
+    assert [edge["target_path"] for edge in extract_markdown_links(blocks, "guide.md")] == [target]
+
+
+def test_overlap_does_not_create_a_partial_identifier(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "x" * 309 + " salesdb.orders_archive " + "y" * 21 + " crm.customers_archive"
+            await ingest("src", "c", "guide.md", source)
+            result = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            first, second = await store.blocks("s1", "src", result)
+            assert "salesdb.orders_archive" in first["text"] and "crm.customers_archive" in second["text"]
+            start = source.index("salesdb.orders_archive")
+            assert second["locator"]["block_char_start"] not in range(start + 1, start + len("salesdb.orders_archive"))
+            _, signals = await kb.search_with_signals(
+                ["s1"], "db.orders_archive", "fts", 10, include_identifier_signals=True
+            )
+            assert signals[0]["status"] == "not_found"
+
+    asyncio.run(scenario())
+
+
+def test_definition_shrinking_respects_paragraph_identifier_boundaries():
+    source = "[r] " + "x" * 72 + " salesdb.orders_archive " + "y" * 40 + "\n\n[r]: d.md"
+    blocks = parse(source.encode(), "guide.md", {"max_chars": 100, "overlap": 20})
+    assert all(len(b["text"]) <= 100 for b in blocks)
+    assert any("salesdb.orders_archive" in b["text"] for b in blocks)
+    assert blocks[0]["locator"]["block_char_end"] == source.index("salesdb.orders_archive")
+
+
+def test_deferred_identifier_preserves_link_opening_owner():
+    target = "a" * 95 + ".md"
+    source = "x" * 60 + f" [a]({target})"
+    blocks = parse(source.encode(), "guide.md", {"max_chars": 100, "overlap": 40})
+    assert blocks[1]["locator"]["block_char_start"] > source.index("[a]")
+    (edge,) = extract_markdown_links(blocks, "guide.md")
+    assert (edge["source_chunk_id"], edge["target_path"]) == (blocks[0]["chunk_id"], target)
