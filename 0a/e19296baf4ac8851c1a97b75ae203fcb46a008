@@ -1,0 +1,69 @@
+plugins/knowledge-base/pc_knowledge_base/content.py
+  s_2ba8b86732695b::t_87267dd9fdd83d 1758
+  s_2ba8b86732695b::t_e702fff3275d35 2241,2244-2245
+  s_1f42435b48627e::t_30c8c7cd9b9b9b 1748-1749,1752,2217-2220,2222-2224,2231
+  s_1f42435b48627e::t_c225be64058e42 1695,1705,1754-1756
+  s_1f42435b48627e::t_2c7f7938b3b856 1699,1701-1704,2221
+  s_1f42435b48627e::t_8627497536b969 1693-1694,1696-1698,1700,1706-1747,1750-1751,1753,1771,1819,2243,2270,2320-2321,2330,2341-2342,2407,2576-2577,2589-2593,2613-2614
+  s_1f42435b48627e::t_32d67fb537d034 1690-1692
+  s_2ba8b86732695b::t_9c4c38a3e145b3 1759-1761
+  s_1f42435b48627e::t_200e8ac0664b65 1816-1818
+  s_1f42435b48627e::t_5102bf675e9609 1820-1822
+  s_1f42435b48627e::t_618aebb2539c64 2214-2216
+  s_1f42435b48627e::t_98e16fb7af7336 2225-2230
+  s_1f42435b48627e::t_810b8636526e0f 2232-2234
+tests/knowledge_base/test_heading_revision.py
+  s_2ba8b86732695b::t_54fb43b0191ebc 322-351
+tests/knowledge_base/test_link_revision_updates.py
+  s_2ba8b86732695b::t_2c74b0534b90e0 447-448,451,454-455
+  s_1f42435b48627e::t_6457a6eaaff6a4 202-253
+  s_2ba8b86732695b::t_54fb43b0191ebc 444-446,449-450,452-453,456-502
+tests/knowledge_base/test_retrieval_optimization.py
+  s_1f42435b48627e::t_d84a88b982dd73 549-557
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "0ae19296baf4ac8851c1a97b75ae203fcb46a008",
+  "prompts": {},
+  "sessions": {
+    "s_1f42435b48627e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2881b-9c20-7902-8b72-6eb1321c5940",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_2ba8b86732695b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28807-07b9-7473-9056-36308ab1226d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_1321c11349ef8c": 1,
+    "t_2c74b0534b90e0": 1,
+    "t_2c7f7938b3b856": 1,
+    "t_30c8c7cd9b9b9b": 1,
+    "t_3a2d4305bb6d20": 1,
+    "t_54fb43b0191ebc": 1,
+    "t_5647043d3a384e": 1,
+    "t_5c3dcba2a5815b": 1,
+    "t_628c5e83b80504": 1,
+    "t_6457a6eaaff6a4": 1,
+    "t_7c97c521494926": 1,
+    "t_8627497536b969": 1,
+    "t_87267dd9fdd83d": 1,
+    "t_931cdf78ad633f": 1,
+    "t_a3d2d228796d5d": 1,
+    "t_b7ffbdc9f0d123": 1,
+    "t_bec3d762f52605": 1,
+    "t_c225be64058e42": 1,
+    "t_d84a88b982dd73": 1,
+    "t_e702fff3275d35": 1
+  }
+}
