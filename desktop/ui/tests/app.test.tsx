@@ -70,6 +70,7 @@ afterEach(() => {
   vi.useRealTimers();
   globalThis.localStorage?.clear();
   vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 function connectedMemoryState(): DesktopState {
@@ -365,7 +366,6 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
     ).disabled,
   ).toBe(false);
   expect(desktopApi.remember).toHaveBeenCalledTimes(1);
-  writeClipboard.mockRestore();
 });
 
 test("editing a remote address requires a fresh credential, service check and space choice", async () => {
@@ -2364,7 +2364,6 @@ test("closing the existing-service dialog restores focus without scrolling the p
     ).getByRole("button", { name: "取消" }),
   );
   expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-  focus.mockRestore();
 });
 
 function homeStatistics(scopeId: string): ExactScopeStatistics {

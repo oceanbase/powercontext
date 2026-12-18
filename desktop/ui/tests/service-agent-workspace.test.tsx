@@ -16,7 +16,10 @@
 
 import { afterEach, expect, test, vi } from "vitest";
 import {
+  act,
   cleanup,
+  fireEvent,
+  getConfig,
   render,
   screen,
   waitFor,
@@ -37,6 +40,7 @@ import { opsApi } from "../src/shared/ops";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -416,12 +420,23 @@ test("adds edit and status checks before restart in the local service menu", asy
       name: "更多操作",
     }),
   );
-  await user.click(screen.getByRole("menuitem", { name: "检查连接状态" }));
+  // Hold the simulated check open until we have observed its pending state.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  fireEvent.click(screen.getByRole("menuitem", { name: "检查连接状态" }));
   const checkDialog = screen.getByRole("dialog", { name: "检查连接状态" });
   expect(
     within(checkDialog).getByText("正在检查本机服务连接状态…"),
   ).toBeTruthy();
-  expect(await within(checkDialog).findByText("连接状态正常")).toBeTruthy();
+  expect(within(checkDialog).queryByText("连接状态正常")).toBeNull();
+
+  // Keep the same completion window as findByText, measured on the test clock.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(getConfig().asyncUtilTimeout);
+  });
+  expect(within(checkDialog).getByText("连接状态正常")).toBeTruthy();
+  expect(
+    within(checkDialog).queryByText("正在检查本机服务连接状态…"),
+  ).toBeNull();
   expect(within(checkDialog).getByText(/尚未探测就绪状态/)).toBeTruthy();
   expect(within(checkDialog).queryByText(/远程服务/)).toBeNull();
 });
