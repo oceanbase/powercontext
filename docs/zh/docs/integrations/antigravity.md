@@ -2,6 +2,7 @@
 title: Antigravity
 description: 安装 PowerContext Antigravity 插件，并配置召回、提示词采集、Scope 绑定 MCP 工具和认证。
 status: community
+icon: antigravity
 ---
 
 # Antigravity
@@ -80,6 +81,15 @@ agy
 agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext/*)"]}}'
 ```
 
+遇到传输故障或 HTTP 502、503、504 时，`PreToolUse` 可以重试一次只读 Scope 查询。每次查询最多用 3 秒，两次查询使用相同的绑定键和 HTTP 截止时间。
+宿主的超时时间为 8 秒，Hook 为启动和输出预留 2 秒，因此 HTTP 请求和重试前的等待合计最多用 6 秒。
+仅当剩余时间超过 800 毫秒时，Hook 才会等待 300 毫秒。等待结束后，若剩余时间仍超过 500 毫秒，才会重试。
+Hook 不重试绑定写入或 MCP 工具调用。若解析仍然失败，Hook 会拒绝调用。
+
+如果 Server 每次都需要 4 秒才能响应，即使在 `PreToolUse` 的 6 秒 HTTP 时限内，两次查询也都会超时，Hook 会拒绝调用。
+将 `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` 调高到默认值 9 秒以上也无法延长这一时限。调低该值则可能导致剩余时间不足以重试。
+例如，总预算为 3 秒时，如果首次查询在 3 秒后超时，就没有时间进行第二次查询。
+
 Scope 按以下顺序解析：
 
 1. 显式设置的 `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID`；
@@ -149,7 +159,7 @@ setup 会以 `0600` 权限保存与 URL 绑定的凭据，并将规范化后的 
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` | 未设置 | 一个 exact committed Handoff 的 JSON 身份（如 `{"artifact_id":"...","revision":3}`） |
 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` | `true` | 把用户 prompt 采集为普通 Source 证据 |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理（用于测试） |
-| `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Hook 单次请求超时 |
+| `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Hook 单次请求超时。`PreToolUse` 的每次 Scope 查询最多用 3 秒。 |
 | `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` | `9` | 召回、采集和可选 flush 共用的 Hook HTTP 时间预算 |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_MAX_CALLS` | `4` | 每个 prompt 最多执行的 flush 次数（1 到 16） |
 

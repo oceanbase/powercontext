@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Accumulate shared 000 draft through the registered MySQL DDL executor."""
+"""Add the processing intent claim and report columns through the registered MySQL DDL executor."""
 
 from alembic import context
 

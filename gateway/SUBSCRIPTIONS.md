@@ -1,18 +1,62 @@
 # OAuth subscriptions
 
-Configure one subscription channel per Gateway process. Clients still choose a model in each request; the account must have access to that model and API. Subscription credentials authenticate the upstream service, separately from Gateway and Core authentication.
+A Gateway process can serve several API-key providers and subscription channels at once. Clients choose a model in each request; the resolved channel's account must have access to that model and API. Subscription credentials authenticate the upstream service, separately from Gateway and Core authentication.
+
+For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select the only channel. To run several destinations, configure named channels (see [Multiple channels](#multiple-channels)).
 
 ## Choose a channel
 
 | `PC_GATEWAY_SUBSCRIPTION` | Login and renewal | Supported routes and limits |
 | --- | --- | --- |
-| `codex` | Read-only Codex CLI `auth.json`; the CLI renews it. | Responses only. Requests use `store:false` and `stream:true`; Core checks the complete response before release. |
+| `codex` | The Gateway reads the Codex CLI's `auth.json`. The CLI renews it. | Responses only. The upstream requires `store:false` and `stream:true`. Independent routes can forward events as they arrive. Managed routes wait for Core to check the complete reply. |
 | `copilot` | Gateway device login or an existing GitHub OAuth token in a private file as `oauth_token`; the token is sent directly, following Pydantic AI. | Chat Completions and Responses, subject to model support. Default github.com service only; GHE and Auto model negotiation are unsupported. |
 | `grok` | Grok CLI `auth.json`; the Gateway refreshes it under the CLI's `auth.json.lock`. | Chat Completions and Responses at `api.x.ai/v1`. This does not provide Magpie's separate SuperGrok proxy path. |
 | `qwen` | Independent Gateway device login with automatic refresh. | Qwen Code Plus/Pro Chat Completions at `api.qwen.ai/compatible-mode/v1`. Legacy free OAuth and API-key plans are separate products. |
 | `kimi` | Independent Gateway device login with automatic refresh. | Coding Chat Completions and Responses at the supported `.com` or `.ai` endpoint. Account, region and model access must match. |
 | `gemini` | Read-only Gemini CLI `oauth_creds.json`; the CLI owns renewal and onboarding. | Chat ingress converted to non-streaming Code Assist. Context injection is disabled; images and signed thought continuations are unsupported. |
 | `claude` | An installed Claude Code CLI signed in to `claude.ai`; the CLI owns renewal. | Fresh text-only Chat turns. Tools, MCP, streaming and persistent sessions are disabled. Requires a confirmed non-enforcing Core deployment. |
+
+## Multiple channels
+
+`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model alias map:
+
+```json
+[
+  {
+    "id": "openai",
+    "profile": "approved-openai",
+    "upstream_url_chat": "https://api.example/v1/chat/completions",
+    "upstream_url_responses": "https://api.example/v1/responses",
+    "upstream_api_key": "provider-secret",
+    "models": {"fast": "provider-fast-model"}
+  },
+  {
+    "id": "codex",
+    "profile": "approved-codex",
+    "adapter": "codex",
+    "subscription_credentials": "/private/codex/auth.json",
+    "upstream_url_responses": "https://chatgpt.com/backend-api/codex/responses",
+    "models": {"fast": "gpt-5-codex"}
+  }
+]
+```
+
+`adapter` is `api_key` by default, or one of `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. A subscription channel requires `subscription_credentials`; Claude uses `cli-managed`. `profile` defaults to the channel ID; `responses_profile` can override it for Responses. `upstream_api_key_chat` and `upstream_api_key_responses` override the shared `upstream_api_key` per route.
+
+Selection precedence is:
+
+1. The `X-PowerContext-Channel` request header.
+2. A `channel/model` model ID whose prefix is a configured channel ID.
+3. A model alias mapped by exactly one channel.
+4. `PC_GATEWAY_DEFAULT_CHANNEL` for model names that match no alias.
+
+A bare model mapped by two channels is rejected as `ambiguous_model` even when a default channel exists. An unknown explicit channel returns `unknown_channel`, and a model with no alias or default returns `unknown_model`. These responses never select a different account. If a slash model is both a literal alias and a channel-qualified model, the Gateway rejects it as `ambiguous_model` unless both interpretations resolve to the same channel and upstream model. Use the header to select the intended channel. An exact alias on that channel is treated literally; otherwise a different channel qualifier returns `conflicting_channel`.
+
+`PC_GATEWAY_DEFAULT_CHANNEL` is optional when exactly one channel is configured. Channel IDs are unique, nonempty, at most 64 characters, and contain only ASCII letters, digits, `.`, `_` or `-`. Duplicate IDs and malformed configuration refuse startup.
+
+The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Core `target_profile`. Named channels namespace Gateway-generated conversation identities for Core capture, and each channel owns its prepared-context replay, prefix retention and renewal state, so one expired login does not prevent another channel from serving requests. The gateway still sends every resolved request through the same Core admission and release checks.
+
+For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed, Core-released response registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
 
 ## Configure credentials
 
@@ -51,7 +95,9 @@ HTTP destinations are limited to each provider's supported HTTPS endpoints, and 
 
 ## Configure Core protection
 
-Core must approve the final target, model and protocol through `PC_GATEWAY_UPSTREAM_PROFILE`. See [inference protection](../docs/en/docs/operate/inference-protection.md) for profile configuration.
+The Gateway reads Core capabilities at startup. When Core advertises `powercontext.gateway-independent.v1` with access control and inference protection disabled, a locally configured subscription can use the [independent route](README.md). The Gateway contacts Core for optional recall and capture without per-request checks. The subscription's endpoint, credential and protocol requirements still apply.
+
+On managed routes, Core checks the final target, model and protocol against `PC_GATEWAY_UPSTREAM_PROFILE`. Required target binding always uses the managed route. See [inference protection](../docs/en/docs/operate/inference-protection.md) for profile configuration.
 
 | Channel | Profile requirement |
 | --- | --- |
@@ -64,13 +110,41 @@ Codex's endpoint rejects `max_output_tokens`. The Codex CLI sends none, but othe
 
 The Codex subscription adapter also omits `temperature`, `top_p`, and `prompt_cache_options` before Core checks the final request. The endpoint uses its own sampling and cache defaults. For multi-turn sessions, use `store: false` and send the conversation history, including tool calls and their results, in `input`. The endpoint rejects `previous_response_id`, which refers to stored response state.
 
-The Codex endpoint routes its prompt cache by the `session-id` request header; `prompt_cache_key` in the body does not do this there. The Gateway forwards the request's `session-id` to this endpoint, or the body's `prompt_cache_key` as `session-id` when the request has no such header, and sends the same value on a prefix extraction request, so requests of one session reach the same cache. A request with neither gets few cache hits. The header is not forwarded to other upstreams.
+The Codex subscription receives `session-id` from the client header or, when absent, the request's
+`prompt_cache_key`. Prefix extraction sends the same session value. This helps the provider route related
+requests. It cannot guarantee a cache hit. Other providers do not receive this header.
 
 Memory extraction over the cached prefix is enabled by default on `codex` when Core is confirmed as non-enforcing at startup; `PC_GATEWAY_PREFIX_EXTRACTION=off` disables it. Each extraction request is sent with the credentials in the Codex login at that moment, counts against that account's usage limits, and has no output limit; a request that asks for one is refused with `output_limit_unsupported`, and Core uses normal extraction. See [prefix extraction settings](../docs/en/docs/operate/deploy-server.md#memory-extraction-over-the-cached-prefix).
 
 Gemini maps Chat output limits to `request.generationConfig.maxOutputTokens`. Responses containing thought signatures are withheld; signed tool continuations are unsupported. Plain thought text is retained in the checked result. Claude checks cannot inspect the CLI's internal HTTP calls, retries or token budget, so enforcing Core always withholds this execution path, including after a runtime policy change.
 
 Do not route Core's own generation calls back through a Gateway with automatic recall or capture enabled without a separate recursion boundary. These global features cannot distinguish internal generation from ordinary clients.
+
+## Codex continuation
+
+With `PC_GATEWAY_SUBSCRIPTION=codex`, independent streaming Responses requests automatically try a WebSocket
+from Gateway to the subscription endpoint. Clients keep sending their full HTTP history. A client that supplies
+`previous_response_id` or `conversation` retains control over continuation. Managed routes, internal requests,
+prefix extraction and non-streaming clients keep their existing HTTP path.
+
+- Gateway uses the existing endpoint, proxy and certificate settings. Reuse requires a session or thread ID and
+  the same endpoint, credential, account, Scope, conversation, session, thread and explicit task, where present.
+  Only validated thread and turn identifiers are used from Codex task metadata. The first provider-issued
+  `x-codex-turn-state` for a known task is reused for that task over WebSocket and HTTP. Client routing tokens
+  and workspace metadata are discarded. Without a task ID the Gateway does not store a turn state.
+- Only a completed response on the same live connection can supply `previous_response_id`. The model, tools,
+  generation settings, rendered history (including recall and steering) and ordered provider outputs must
+  match. If any comparison fails, the request includes full history. A matching continuation sends just the
+  new input items alongside the request settings. Memory capture and prefix extraction still use the full
+  logical request. A smaller upload alone says nothing about the provider's cache reads or billable tokens.
+- A body-free upgrade can be tried once more if it received no headers. If the upgrade is unavailable, the
+  Gateway can send the full request over HTTP. A model write that has started is never retried automatically.
+  A quiet socket gets a Ping after 30 seconds. Control traffic does not reset the model deadline. An idle
+  socket with no inbound frame for 30 seconds cannot be borrowed until a reply arrives. A fresh connection
+  starts with full input. In-memory routing and connection state expire automatically and disappear at restart.
+- To keep upstream HTTP on a network that blocks upgrades, set `PC_GATEWAY_CODEX_WEBSOCKET=off`. The default
+  is `on`. The setting only affects Codex. See [attempt evidence](../docs/en/docs/operate/gateway-evidence.md)
+  for the observed protocol, fallback reason, bytes and progress.
 
 ## Compatibility and tests
 

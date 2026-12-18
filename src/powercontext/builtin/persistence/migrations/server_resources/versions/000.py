@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Accumulate shared 000 draft for Scope descriptor backfill and repair."""
+"""Add the claim and report columns to processing intents."""
 
 import json
 from pathlib import Path

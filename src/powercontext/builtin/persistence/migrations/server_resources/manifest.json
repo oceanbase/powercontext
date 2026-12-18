@@ -120,7 +120,7 @@
       "d11cbfbb2eaabb9ea8509810cd75f1922ac9d2010811bffc270a82a4dffb0580"
     ],
     "000": [
-      "d11cbfbb2eaabb9ea8509810cd75f1922ac9d2010811bffc270a82a4dffb0580"
+"2f04c15930d8657ba5c00c196a1a0b29b6b48817fe8cd6102b8624241d76160e"
     ]
   },
   "affected_objects": [
@@ -455,7 +455,7 @@
     "000": [
       "source_collection",
       "portable_storage",
-      "atomic_memory_evidence_projection",
+"atomic_memory_evidence_projection",
       "scope_descriptors"
     ]
   },
