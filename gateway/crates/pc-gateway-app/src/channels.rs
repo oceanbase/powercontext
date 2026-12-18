@@ -507,6 +507,22 @@ impl ChannelConfig {
         }
     }
 
+    pub fn subscription_auth(&self) -> Result<Option<SubscriptionAuth>, String> {
+        let Some(kind) = self.subscription()? else {
+            return Ok(None);
+        };
+        let path = if kind == Subscription::Claude {
+            PathBuf::from("cli-managed")
+        } else {
+            self.subscription_credentials
+                .clone()
+                .ok_or_else(|| format!("channel {:?} requires subscription_credentials", self.id))?
+        };
+        SubscriptionAuth::new(kind, path)
+            .map(Some)
+            .map_err(|error| format!("channel {:?}: {error}", self.id))
+    }
+
     pub fn model_map(&self) -> Result<BTreeMap<String, String>, String> {
         match &self.models {
             None => Ok(BTreeMap::new()),
