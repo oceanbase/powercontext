@@ -168,7 +168,7 @@ def _download_locked(item: dict[str, Any], url: str, partial: Path, *, cache_hos
             partial.unlink(missing_ok=True)
         else:
             break
-    if not _matches_lock(partial, item):
+    if not partial.is_file() or not _matches_lock(partial, item):
         raise ValueError("Downloaded input does not match its locked digest and size")
 
 

@@ -5806,10 +5806,16 @@ async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_c
     for lost_ack in [false, true] {
         let socket = TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let core = pc_gateway_core::HttpGateClient::with_token(
-            format!("http://{}", socket.local_addr().unwrap()),
-            None,
-        );
+        let address = socket.local_addr().unwrap();
+        let listener = if lost_ack {
+            Some(socket.listen(8).unwrap())
+        } else {
+            // A bound socket that has not called listen can stall a connection
+            // on macOS. Leave the port unbound to obtain an immediate refusal.
+            drop(socket);
+            None
+        };
+        let core = pc_gateway_core::HttpGateClient::with_token(format!("http://{address}"), None);
         let (_, renderer, transport, _) = harness(vec![], vec![chat_final_response("answer")], 1);
         let executor = Executor::new(core, TransportRef(transport), NonZeroU32::MIN)
             .with_independent(true)
@@ -5828,8 +5834,7 @@ async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_c
         assert!(matches!(outcome, ManagedOutcome::Released { .. }));
 
         let listener = timeout(Duration::from_secs(3), async {
-            if lost_ack {
-                let listener = socket.listen(8).unwrap();
+            if let Some(listener) = listener {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 // Core received bytes, then the connection closed without a response.
                 stream.read_u8().await.unwrap();
@@ -5839,11 +5844,11 @@ async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_c
                 while executor.capture_stats().retry == 0 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                socket.listen(8).unwrap()
+                tokio::net::TcpListener::bind(address).await.unwrap()
             }
         })
         .await
-        .unwrap();
+        .expect("Core must see the first connection or a refused connection retry");
 
         let batches = Arc::new(Mutex::new(Vec::new()));
         let seen = batches.clone();

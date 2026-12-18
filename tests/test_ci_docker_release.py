@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -114,12 +115,14 @@ if args[:1] == ["push"] and os.environ.get("FAIL_QUAY") and args[1].startswith("
     executable.chmod(0o755)
     workflow = yaml.safe_load((ROOT / ".github/workflows/publish-docker.yml").read_text())
     step = workflow["jobs"]["publish"]["steps"][-1]["run"]
+    bash = shutil.which("bash")
+    assert bash is not None
 
     def run(latest=False, **extra):
         log = tmp_path / "commands.jsonl"
         log.write_text("")
         result = subprocess.run(
-            ["/bin/bash", "-c", step],
+            [bash, "-c", step],
             cwd=tmp_path,
             capture_output=True,
             text=True,
