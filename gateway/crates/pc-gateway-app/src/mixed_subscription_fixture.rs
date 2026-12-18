@@ -95,7 +95,7 @@ struct FixtureCase {
     model: &'static str,
 }
 
-fn cases() -> [FixtureCase; 4] {
+fn cases() -> [FixtureCase; 5] {
     [
         FixtureCase {
             id: "opencode-go",
@@ -124,6 +124,13 @@ fn cases() -> [FixtureCase; 4] {
             protocol: "google-codeassist-chat",
             target: Subscription::Gemini.default_targets().0,
             model: "gemini-fixture-model",
+        },
+        FixtureCase {
+            id: "kimi",
+            subscription: Some(Subscription::Kimi),
+            protocol: "openai-chat",
+            target: Subscription::Kimi.default_targets().0,
+            model: "kimi-fixture-model",
         },
     ]
 }
@@ -169,6 +176,10 @@ impl Transport for FixtureTransport {
                 assert!(authorization.is_none());
                 assert_eq!(body["project"], "unit-fixture-project");
                 assert_eq!(body["request"]["contents"][0]["role"], "user");
+            }
+            Some(Subscription::Kimi) => {
+                assert!(authorization.is_none());
+                assert_eq!(body["messages"][0]["role"], "user");
             }
             _ => unreachable!("unsupported adapter in this fixture"),
         }
@@ -240,19 +251,40 @@ async fn request(app: Router, id: &str, responses: bool) -> (StatusCode, String)
     } else {
         "chat/completions"
     };
-    let body = if responses {
+    let mut body = if responses {
         json!({"model": "shared", "stream": true, "input": [{"role": "user", "content": "hello"}]})
     } else {
         json!({"model": "shared", "messages": [{"role": "user", "content": "hello"}]})
     };
+    let mut req = Request::post(format!("/gateway/v1/{route}"))
+        .header(header::CONTENT_TYPE, "application/json");
+    if id == "kimi" {
+        // A picker sends the discovered ID without an explicit channel header.
+        let list = app
+            .clone()
+            .oneshot(
+                Request::get("/gateway/v1/models")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list.status(), StatusCode::OK);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(list.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        let model = data["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["id"] == "kimi/shared")
+            .unwrap();
+        body["model"] = model["id"].clone();
+    } else {
+        req = req.header("x-powercontext-channel", id);
+    }
     let response = app
-        .oneshot(
-            Request::post(format!("/gateway/v1/{route}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("x-powercontext-channel", id)
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -370,8 +402,8 @@ async fn codex_and_opencode_go_complete_in_one_gateway_fixture() {
 }
 
 #[tokio::test]
-async fn two_api_and_two_subscription_adapters_complete_in_one_gateway_fixture() {
-    run_mixed_gateway_fixture(4).await;
+async fn discovered_kimi_model_completes_alongside_other_channels() {
+    run_mixed_gateway_fixture(cases().len()).await;
 }
 
 fn fixture_router(routes: crate::ModelRoutes, target_posture: TargetPosture) -> Router {

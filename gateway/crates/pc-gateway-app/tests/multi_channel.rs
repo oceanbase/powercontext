@@ -1082,6 +1082,21 @@ async fn a_subscription_channel_coexists_without_affecting_api_key_channels() {
 #[tokio::test]
 async fn discovery_recovery_publishes_all_channels_without_unconfirmed_sends() {
     let gateway = Gateway::start_config(false, TestChannels::Multi, true).await;
+    let models = || async {
+        gateway
+            .client
+            .get(format!("{}/models", gateway.base))
+            .bearer_auth("gateway-test-key")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(models().await, json!({"object":"list", "data":[]}));
     let alpha = [("X-PowerContext-Channel", "alpha")];
     let beta = [("X-PowerContext-Channel", "beta")];
     for channel in [&alpha[..], &beta[..]] {
@@ -1092,6 +1107,9 @@ async fn discovery_recovery_publishes_all_channels_without_unconfirmed_sends() {
     gateway.peers.discovery_ready.store(true, Ordering::Release);
     let health = gateway.base.replace("/gateway/v1", "/healthz");
     wait_for_model_ready(&gateway, &health).await;
+    let list = models().await;
+    assert_eq!(list["data"][0]["id"], "codex-model");
+    assert_eq!(list["data"][1]["id"], "gemini-model");
     let (first, second) = tokio::join!(
         gateway.response(&alpha, "shared"),
         gateway.response(&beta, "shared")

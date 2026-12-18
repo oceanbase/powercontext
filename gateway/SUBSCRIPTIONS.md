@@ -63,6 +63,23 @@ The selected channel supplies the upstream endpoint, model translation, protocol
 
 For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed, Core-released response registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
 
+## Model discovery
+
+For a single subscription, set `PC_GATEWAY_SUBSCRIPTION_MODELS` to a JSON array of upstream model IDs or an object mapping client aliases to upstream IDs. After device login and Core setup, run the Gateway from `gateway/`. This example advertises `coding` for a Kimi account that supports `kimi-for-coding`.
+
+```bash
+PC_GATEWAY_SUBSCRIPTION=kimi \
+PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/private/powercontext/oauth/kimi.json \
+PC_GATEWAY_SUBSCRIPTION_MODELS='{"coding":"kimi-for-coding"}' \
+./target/release/pc-gateway
+```
+
+Use `PC_GATEWAY_SUBSCRIPTION_MODELS='["kimi-for-coding"]'` to keep the original ID. With `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`, set `models` on each subscription channel in the same format. Named channels ignore the single-subscription settings. Use unique IDs in a list and unique keys in a map. Names must be nonempty.
+
+Query `GET /gateway/v1/models`, `/v1/models` or `/models` with the Gateway key when configured. For the alias example, send `"model":"coding"` in Chat Completions or Responses. If multiple channels define `coding`, discovery uses a qualified ID such as `work/coding` when it resolves unambiguously. If the qualified ID also conflicts, that entry is omitted. To list a single channel's literal aliases, send `X-PowerContext-Channel` on both the list and generation requests.
+
+The list describes configured routes. Discovery does not read subscription credentials, check account entitlements or spend generation quota. Choose IDs supported by the account, region and requested API. Until routes are ready or when no IDs are configured, the list is empty. You can still enter a known upstream ID manually in the client's `model` field once routes are ready. For a named channel, select it with the channel header or a `channel/model` ID.
+
 ## Configure credentials
 
 Build and run commands from `gateway/`. For an existing Codex login:
