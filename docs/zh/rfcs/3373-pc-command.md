@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：pc 命令"
+title: "RFC 3373：pc 命令"
 description: "新增短命令 pc，在本地启动、接入、升级和查看 PowerContext。"
 ---
 
 - Proposal Name: `pc_command`
 - Start Date: 2026-12-18
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3373](https://github.com/oceanbase/powercontext/pull/3373)
 - Tracking Issue: [oceanbase/powercontext#3296](https://github.com/oceanbase/powercontext/issues/3296)
 
 # Summary

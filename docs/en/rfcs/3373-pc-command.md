@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: The pc Command"
+title: "RFC 3373: The pc Command"
 description: "Add a short command, pc, to start, link, update, and inspect a local PowerContext."
 ---
 
 - Proposal Name: `pc_command`
 - Start Date: 2026-12-18
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3373](https://github.com/oceanbase/powercontext/pull/3373)
 - Tracking Issue: [oceanbase/powercontext#3296](https://github.com/oceanbase/powercontext/issues/3296)
 
 # Summary
