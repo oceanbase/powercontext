@@ -1068,6 +1068,12 @@ class ArtifactProcessingSupervisor:
             for state in self._families.values()
         }
 
+    @property
+    def binding_families(self) -> dict[str, str]:
+        """The Family each registered binding processes, including plugin bindings."""
+
+        return {name: state.binding.artifact_family for name, state in self._families.items()}
+
     async def __aenter__(self) -> ArtifactProcessingSupervisor:
         await self.start()
         return self
@@ -2526,6 +2532,10 @@ class ArtifactProcessingSupervisors:
         return {
             family: snapshot for item in self.supervisors for family, snapshot in item.processing_observations.items()
         }
+
+    @property
+    def binding_families(self) -> dict[str, str]:
+        return {name: family for item in self.supervisors for name, family in item.binding_families.items()}
 
     def observe_scope(self, scope_id: str) -> tuple[ProcessingObservation, ...]:
         return tuple(row for supervisor in self.supervisors for row in supervisor.observe_scope(scope_id))
