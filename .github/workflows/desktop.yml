@@ -228,9 +228,21 @@ jobs:
             if (!Number.isSafeInteger(artifactId) || artifactId <= 0) {
               throw new Error('The retry wrapper did not return a valid installer artifact ID');
             }
-            const {data: artifact} = await github.rest.actions.getArtifact({
-              ...context.repo, artifact_id: artifactId,
-            });
+            const maxAttempts = 7;
+            let artifact;
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              try {
+                ({data: artifact} = await github.rest.actions.getArtifact({
+                  ...context.repo, artifact_id: artifactId,
+                  request: {timeout: 5000},
+                }));
+                break;
+              } catch (error) {
+                if (error.status !== 404 || attempt === maxAttempts) throw error;
+                core.info(`Installer archive ${artifactId} is not visible yet (${attempt}/${maxAttempts})`);
+                await new Promise(resolve => setTimeout(resolve, 5000));
+              }
+            }
             if (artifact.name !== process.env.INSTALLER_ARTIFACT_NAME ||
                 artifact.expired || !(artifact.size_in_bytes > 0)) {
               throw new Error('The uploaded installer archive is missing, expired, empty or mismatched');
