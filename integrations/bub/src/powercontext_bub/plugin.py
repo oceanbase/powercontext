@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 
 import httpx
 import republic
@@ -46,7 +46,6 @@ from powercontext.http import (
     CaptureContentSourceRequest,
     FlushMemoryRequest,
     PrepareContextRequest,
-    PreparedContext,
     ScopeBindingKey,
 )
 
@@ -398,7 +397,7 @@ class PowerContextPlugin:
         )
         try:
             async with self._client() as client:
-                prepared = cast(PreparedContext, await client.prepare_context(request))
+                prepared = await client.prepare_context(request)
         except CLIENT_ERRORS as exc:
             state[STATE_KEY]["prepare_error"] = type(exc).__name__
             self._write_capture_record(
