@@ -2647,7 +2647,7 @@ def _text_chunks(value, maximum, overlap, references=None, *, literal=False):  #
             if left == end:
                 next_start = max(next_start, right - maximum)
         for left, right in window:
-            if left < next_start < right:
+            if left < next_start < right <= end:
                 next_start = right
         if literal:
             next_start = _escape_boundary(value, next_start)

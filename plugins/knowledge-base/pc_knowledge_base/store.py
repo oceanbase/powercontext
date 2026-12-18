@@ -697,7 +697,11 @@ class Store:
                 details = row["details"]
                 if isinstance(details, str):
                     details = json.loads(details)
-                items.append({**details, "ordinal": row["ordinal"], "text": row["text"]})
+                items.append({
+                    **{k: v for k, v in details.items() if k in _PUBLIC_CHUNK_DETAILS or k == "chunk_id"},
+                    "ordinal": row["ordinal"],
+                    "text": row["text"],
+                })
             return items, total
 
     @staticmethod

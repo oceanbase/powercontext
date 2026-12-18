@@ -1627,3 +1627,40 @@ def test_deferred_identifier_preserves_link_opening_owner():
     assert blocks[1]["locator"]["block_char_start"] > source.index("[a]")
     (edge,) = extract_markdown_links(blocks, "guide.md")
     assert (edge["source_chunk_id"], edge["target_path"]) == (blocks[0]["chunk_id"], target)
+
+
+def test_definition_shrinking_inside_leading_identifier_does_not_drop_text():
+    ident = "a" * 57 + ".md"
+    source = f"{ident} [r]\n\n[r]: {'b' * 30}.md"
+    blocks = parse(source.encode(), "guide.md", {"max_chars": 80, "overlap": 0})
+    assert len(blocks) >= 2
+    assert blocks[1]["locator"]["block_char_start"] <= blocks[0]["locator"]["block_char_end"]
+    reconstructed = "".join(
+        block["text"][: block["locator"]["block_char_end"] - block["locator"]["block_char_start"]] for block in blocks
+    )
+    assert ident in reconstructed
+
+
+def test_section_chunks_omits_internal_editing_metadata(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "# " + "x" * 400 + " sales_daily\n\n[example " + "z" * 400 + "](manual.md)"
+            await ingest("src", "c", "guide.md", source)
+            head = await kb.ctx.reads("s1").get("src")
+            blocks = await store.blocks("s1", "src", head.content["result_id"])
+            assert "import_heading_level" in blocks[0]
+            items, total = await store.section_chunks("s1", "src", head.content["result_id"], blocks[0]["section_key"])
+            assert total == len(items) > 0
+            forbidden = {
+                "import_text",
+                "import_heading_level",
+                "source_link_fragment",
+                "source_links",
+                "table_split_origin",
+                "table_continuation_prefix",
+            }
+            for item in items:
+                assert forbidden.isdisjoint(item)
+                assert "chunk_id" in item and "text" in item and "ordinal" in item
+
+    asyncio.run(scenario())
