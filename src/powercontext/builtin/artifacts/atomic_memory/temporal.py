@@ -43,8 +43,8 @@ _STATEMENT_FIELDS = frozenset({"statement", "subject", "effective_at", "event_at
 _CARRIER_FIELDS = frozenset({"content", "source_type", "source_id", "metadata"})
 
 # Calendar dates in formats other than ISO, recognized as evidence of a supplied date. Ambiguous numeric
-# dates count when either day/month reading is valid; compact eight-digit years count despite their use as
-# identifiers, because rejecting a fact over a plausible supplied date costs more than admitting one.
+# dates count when either day/month reading is valid; compact eight-digit dates require ASCII alphanumeric
+# boundaries so hex hashes in metadata do not ground fabricated dates, while ISO basic timestamps still match.
 _MONTH_NUMBERS = {
     name: number
     for number, names in enumerate(
@@ -70,9 +70,13 @@ _MONTH_PATTERN = (
     r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
-_YMD_SEPARATED = re.compile(r"(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", re.ASCII)
-_YMD_COMPACT = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)", re.ASCII)
-_DMY_OR_MDY = re.compile(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?!\d)", re.ASCII)
+_YMD_SEPARATED = re.compile(r"(?<![A-Za-z0-9])(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?![A-Za-z0-9])", re.ASCII)
+_YMD_COMPACT = re.compile(
+    r"(?<![A-Za-z0-9])(\d{4})(\d{2})(\d{2})"
+    r"(?:(?![A-Za-z0-9])|(?=[Tt]\d{4,6}(?:[Zz]|[+-]\d{2}(?::?\d{2})?|(?![A-Za-z0-9]))))",
+    re.ASCII,
+)
+_DMY_OR_MDY = re.compile(r"(?<![A-Za-z0-9])(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(?![A-Za-z0-9])", re.ASCII)
 _CJK_DATE = re.compile(r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]")
 _ENG_MDY = re.compile(
     rf"(?<![A-Za-z])({_MONTH_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})(?!\d)",
@@ -211,12 +215,12 @@ def _valid_date(year: int, month: int, day: int) -> bool:
 def _text_has_calendar_date(text: str) -> bool:
     if text_time_literals(text):
         return True
-    if any(_valid_date(int(match[1]), int(match[2]), int(match[3])) for match in _YMD_SEPARATED.finditer(text)):
+    if any(_valid_date(int(match[1]), int(match[3]), int(match[4])) for match in _YMD_SEPARATED.finditer(text)):
         return True
     if any(_valid_date(int(match[1]), int(match[2]), int(match[3])) for match in _YMD_COMPACT.finditer(text)):
         return True
     for match in _DMY_OR_MDY.finditer(text):
-        first, second, year = int(match[1]), int(match[2]), int(match[3])
+        first, second, year = int(match[1]), int(match[3]), int(match[4])
         if _valid_date(year, first, second) or _valid_date(year, second, first):
             return True
     if any(_valid_date(int(match[1]), int(match[2]), int(match[3])) for match in _CJK_DATE.finditer(text)):

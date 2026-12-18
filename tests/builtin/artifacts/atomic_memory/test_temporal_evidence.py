@@ -240,6 +240,8 @@ def test_no_calendar_date_is_recognized_in_dateless_prose(text):
         {"content": "due 03/04/2026"},
         {"content": json.dumps({"statement": "端口调整于2026年5月1日生效。"}, ensure_ascii=True)},
         {"content": "plain", "metadata": {"compact": "20260501_090000+0800"}},
+        {"content": "plain", "metadata": {"basic_iso": "20260501T090000Z"}},
+        {"content": "plain", "metadata": {"basic_iso_offset": "20260501T090000+0800"}},
     ],
 )
 def test_recognized_calendar_date_formats_ground_output(content):
@@ -254,6 +256,10 @@ def test_recognized_calendar_date_formats_ground_output(content):
         {"content": "in March 2026"},
         {"content": "13/45/2026 is not a date"},
         {"content": "2026-02-30 never happened"},
+        {"content": "plain", "metadata": {"name": "host-user-prompt:af1b00591012cd92"}},
+        {"content": "plain", "metadata": {"name": "host-user-prompt:de6b70301209bae0"}},
+        {"content": "path 12-04/2026 and 2026-05/01"},
+        {"content": "identifier id20260501 and 20260501deadbeef"},
     ],
 )
 def test_non_dates_and_invalid_dates_do_not_ground_output(content):
@@ -470,3 +476,157 @@ def test_one_pass_create_rejects_a_fabricated_iso_date():
         )
     assert caught.value.fabricated_ordinals == (0,)
     assert len(caught.value.operations) == 1
+
+
+def _existing_memory(workset: AtomicMemoryWindowWorkset, aid: str, text: str) -> str:
+    from powercontext.builtin.artifacts.atomic_memory.reconciliation import AtomicMemoryWorkingItem
+
+    ref = ArtifactRef(family="atomic-memory", artifact_id=aid, revision=1)
+    art = AtomicMemoryArtifactEvidence(
+        evidence_id=f"art:{aid}",
+        artifact_ref=ref,
+        content=AtomicMemoryContent(kind="fact", text=text, description=aid),
+    )
+    return workset.add(
+        AtomicMemoryWorkingItem(
+            key=f"existing:{aid}",
+            content=art.content,
+            origins=(AtomicMemoryRead(ref=ref, state=AtomicMemoryStateValue.ACTIVE, state_version=0),),
+            evidence=(art,),
+        )
+    )
+
+
+def test_extraction_fabrication_does_not_mask_sibling_hard_validation_error():
+    from powercontext.builtin.artifacts.atomic_memory.extraction import (
+        AtomicMemoryCandidate,
+        AtomicMemoryExtractionInput,
+        AtomicMemoryExtractionOutput,
+        validate_extraction_output,
+    )
+
+    dateless = _source("source:1", {"content": "Check the latest plugin version."})
+    dated = _source(
+        "source:2", {"statement": "The production port is 6432.", "effective_at": "2026-05-01"}, journal_position=2
+    )
+    output = AtomicMemoryExtractionOutput(
+        candidates=(
+            AtomicMemoryCandidate(
+                kind="working_note",
+                text="Pending since 2025-07-29: check the latest plugin version.",
+                description="Fabricated candidate",
+                evidence_ids=("source:1",),
+            ),
+            AtomicMemoryCandidate(
+                kind="decision",
+                text="The production port is 6432.",
+                description="Missing required source date",
+                evidence_ids=("source:2",),
+            ),
+        )
+    )
+    with pytest.raises(InvalidInferenceOutputError, match="retain explicit time qualifiers") as caught:
+        validate_extraction_output(AtomicMemoryExtractionInput(evidence=(dateless, dated)), output)
+    assert not isinstance(caught.value, UngroundedTimeLiteralError)
+
+
+def test_one_pass_fabricated_write_does_not_mask_shared_target_error():
+    from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryExtractionInput
+    from powercontext.builtin.artifacts.atomic_memory.one_pass import OnePassEntry, apply_one_pass_operations
+
+    source = _source("source:1", {"content": "Update rollout budget to 200."})
+    workset = AtomicMemoryWindowWorkset()
+    target_key = _existing_memory(workset, "budget", "Rollout budget is 100.")
+    reply = json.dumps({
+        "operations": [
+            {
+                "action": "revise",
+                "target_ids": ["M1"],
+                "kind": "fact",
+                "text": "Since 2025-07-29 rollout budget is 150.",
+                "description": "Budget",
+                "evidence_ids": ["source:1"],
+                "reason": "Update budget.",
+            },
+            {
+                "action": "revise",
+                "target_ids": ["M1"],
+                "kind": "fact",
+                "text": "Rollout budget is 200.",
+                "description": "Budget",
+                "evidence_ids": ["source:1"],
+                "reason": "Update budget again.",
+            },
+        ]
+    })
+    with pytest.raises(InvalidInferenceOutputError, match="revised or merged by only one operation") as caught:
+        apply_one_pass_operations(
+            workset,
+            reply,
+            {"M1": target_key},
+            AtomicMemoryExtractionInput(evidence=(source,)),
+            (OnePassEntry(query="budget"), OnePassEntry(query="budget limit")),
+        )
+    assert not isinstance(caught.value, UngroundedTimeLiteralError)
+
+
+def test_one_pass_recheck_fabricated_write_does_not_mask_later_hard_error():
+    from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryExtractionInput
+    from powercontext.builtin.artifacts.atomic_memory.one_pass import apply_one_pass_recheck
+    from powercontext.builtin.artifacts.atomic_memory.reconciliation import AtomicMemoryWorkingItem
+
+    source = _source("source:1", {"content": "Update budget and owner."})
+    workset = AtomicMemoryWindowWorkset()
+    m1 = _existing_memory(workset, "m1", "Budget is 100.")
+    m2 = _existing_memory(workset, "m2", "Owner is platform.")
+    c1 = workset.add(
+        AtomicMemoryWorkingItem(
+            key="candidate:0",
+            content=AtomicMemoryContent(kind="fact", text="Budget is 200.", description="Budget"),
+            evidence=(source,),
+            sources=(source.source_ref,),
+            changed=True,
+        )
+    )
+    c2 = workset.add(
+        AtomicMemoryWorkingItem(
+            key="candidate:1",
+            content=AtomicMemoryContent(kind="fact", text="Owner is infra.", description="Owner"),
+            evidence=(source,),
+            sources=(source.source_ref,),
+            changed=True,
+        )
+    )
+    reply = json.dumps({
+        "operations": [
+            {
+                "id": "C1",
+                "action": "revise",
+                "target_ids": ["M1"],
+                "kind": "fact",
+                "text": "Since 2025-07-29 budget is 200.",
+                "description": "Budget",
+                "evidence_ids": ["source:1"],
+                "reason": "Revise budget.",
+            },
+            {
+                "id": "C2",
+                "action": "revise",
+                "target_ids": ["NO_SUCH_TARGET"],
+                "kind": "fact",
+                "text": "Owner is infra.",
+                "description": "Owner",
+                "evidence_ids": ["source:1"],
+                "reason": "Revise owner.",
+            },
+        ]
+    })
+    with pytest.raises(InvalidInferenceOutputError, match="target_ids may contain only") as caught:
+        apply_one_pass_recheck(
+            workset,
+            reply,
+            {"C1": c1, "C2": c2},
+            {"C1": {"M1": m1}, "C2": {"M2": m2}},
+            AtomicMemoryExtractionInput(evidence=(source,)),
+        )
+    assert not isinstance(caught.value, UngroundedTimeLiteralError)

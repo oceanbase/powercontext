@@ -33,6 +33,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    UngroundedTimeLiteralError,
     check_grounded_time_literals,
     preserves_time_literals,
     source_time_literals,
@@ -257,6 +258,7 @@ def validated_candidates(value: AtomicMemoryExtractionInput, raw: object) -> tup
         ) from error
     supplied = {item.evidence_id: item for item in value.evidence}
     candidates = []
+    ungrounded: UngroundedTimeLiteralError | None = None
     for candidate in output.candidates:
         if not candidate.evidence_ids and len(value.evidence) == 1:
             candidate = candidate.model_copy(update={"evidence_ids": (value.evidence[0].evidence_id,)})
@@ -300,14 +302,20 @@ def validated_candidates(value: AtomicMemoryExtractionInput, raw: object) -> tup
                     failure_location="atomic-memory-extract",
                 ),
             )
-        cited = tuple(supplied[identifier] for identifier in candidate.evidence_ids)
-        check_grounded_time_literals(
-            candidate.text,
-            (value for item in cited for value in (item.content, item.source_metadata)),
-            "atomic-memory-extract",
-            output,
-        )
+        if ungrounded is None:
+            cited = tuple(supplied[identifier] for identifier in candidate.evidence_ids)
+            try:
+                check_grounded_time_literals(
+                    candidate.text,
+                    (entry for item in cited for entry in (item.content, item.source_metadata)),
+                    "atomic-memory-extract",
+                    output,
+                )
+            except UngroundedTimeLiteralError as error:
+                ungrounded = error
         candidates.append(candidate)
+    if ungrounded is not None:
+        raise ungrounded
     return tuple(candidates)
 
 

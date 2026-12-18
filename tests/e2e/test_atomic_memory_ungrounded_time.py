@@ -17,23 +17,30 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 
 import pytest
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryCandidate,
     AtomicMemoryExtractionInput,
     AtomicMemoryExtractionOutput,
     AtomicMemoryGenerationPipeline,
+    atomic_memory_extraction_instructions,
+    validate_extraction_output,
 )
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryReconciliationContent,
     AtomicMemoryReconciliationInput,
     AtomicMemoryReconciliationOutput,
 )
+from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
+from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
 from tests.e2e.dream_support import memory_source_text
@@ -67,14 +74,18 @@ class _DatingExtractor:
 
 
 class _FabricatedCreateReconciler:
+    def __init__(self, *, fabricate: bool = True) -> None:
+        self.fabricate = fabricate
+
     async def generate(self, request: AtomicMemoryReconciliationInput, /):
+        text = f"{request.proposal.text} Pending since {FABRICATED_DATE}." if self.fabricate else request.proposal.text
         return GenerationResult(
             output=AtomicMemoryReconciliationOutput(
                 action="create",
                 compared_ids=tuple(item.item_id for item in request.related),
                 content=AtomicMemoryReconciliationContent(
                     kind=request.proposal.kind,
-                    text=f"{request.proposal.text} Pending since {FABRICATED_DATE}.",
+                    text=text,
                     description="Reconciled fixture fact",
                 ),
                 evidence_ids=request.proposal.evidence_ids,
@@ -172,5 +183,65 @@ def test_reconciliation_exhaustion_keeps_the_proposal_without_the_rejected_text(
                 record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.ungrounded_time"
             ]
             assert events and events[0].outcome == "recovered"
+
+    asyncio.run(scenario())
+
+
+def test_pydantic_ai_bounded_correction_exhaustion_drops_fabricated_candidate(tmp_path: Path, caplog) -> None:
+    calls = 0
+
+    def model_reply(_messages, _info) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        return ModelResponse(
+            parts=[
+                TextPart(
+                    json.dumps({
+                        "candidates": [
+                            {
+                                "kind": "fact",
+                                "text": f"Shipped 2026-03-04: {GROUNDED}",
+                                "description": "Rollout budget",
+                                "evidence_ids": ["source:1"],
+                            },
+                            {
+                                "kind": "working_note",
+                                "text": f"Pending since {FABRICATED_DATE}: {FABRICATED_SOURCE}",
+                                "description": "Fabricated note",
+                                "evidence_ids": ["source:2"],
+                            },
+                        ]
+                    })
+                )
+            ]
+        )
+
+    extractor = PydanticAIStructuredGenerator(
+        model=FunctionModel(model_reply),
+        instructions=atomic_memory_extraction_instructions(MemoryExtractionProfile.CODING),
+        input_type=AtomicMemoryExtractionInput,
+        output_type=AtomicMemoryExtractionOutput,
+        limits=InferenceLimits(max_requests=2),
+        output_check=validate_extraction_output,
+    )
+    pipeline = _pipeline(extractor, _FabricatedCreateReconciler(fabricate=False))
+
+    async def scenario() -> None:
+        async with open_builtin_contexts(_config(tmp_path), candidate_pipeline=pipeline) as contexts:
+            await contexts.get(SCOPE)
+            memory = contexts.atomic_memory.for_scope(SCOPE)
+            await contexts.records.capture_source(SCOPE, "content", "dated", f"shipped 2026-03-04: {GROUNDED}", {})
+            await contexts.records.capture_source(SCOPE, "content", "dateless", FABRICATED_SOURCE, {})
+            with caplog.at_level(logging.WARNING):
+                result = await contexts.process_memory(SCOPE, 2)
+            assert calls == 2
+            assert result.processed and result.current_cursor == 2
+            (published,) = (await memory.list()).items
+            assert published.artifact.content.text == f"Shipped 2026-03-04: {GROUNDED}"
+            assert FABRICATED_DATE not in published.artifact.content.text
+            events = [
+                record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.ungrounded_time"
+            ]
+            assert events and events[0].outcome == "dropped" and events[0].dropped_count == 1
 
     asyncio.run(scenario())
