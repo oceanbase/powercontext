@@ -742,10 +742,16 @@ async fn ingress_model(
             .into_response();
     }
     let subscription_kind = channel.subscription_kind();
-    let native_stream = subscription_kind.is_none()
-        || (independent && subscription_kind == Some(pc_gateway_auth::Subscription::Kimi))
-        || (matches!(format, Format::Responses)
-            && subscription_kind == Some(pc_gateway_auth::Subscription::Codex));
+    // Managed subscription replies require a complete release check. Only
+    // adapters that speak the client's streaming protocol can forward live.
+    use pc_gateway_auth::Subscription;
+    let native_stream = match subscription_kind {
+        None => true,
+        Some(Subscription::Codex) => matches!(format, Format::Responses),
+        Some(Subscription::Kimi | Subscription::Copilot | Subscription::Grok) => independent,
+        Some(Subscription::Qwen) => independent && matches!(format, Format::Chat),
+        Some(Subscription::Gemini | Subscription::Claude) => false,
+    };
     if independent && native_stream {
         canonical.stream = client_stream;
     }
@@ -934,7 +940,21 @@ async fn ingress_model(
     if let Some(owner) = owner.filter(|_| {
         call.request.stream && native_stream && (independent || matches!(format, Format::Chat))
     }) {
-        let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        let (mut output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        if subscription_kind == Some(Subscription::Grok) && matches!(format, Format::Responses) {
+            match pc_gateway_protocol::GrokToolNames::from_request(&call.request) {
+                Ok(Some(names)) => output = output.with_grok_tools(names),
+                Ok(None) => {}
+                Err(error) => {
+                    return respond(
+                        ManagedOutcome::Blocked {
+                            reason_codes: vec![format!("render_failed:{error}")],
+                        },
+                        OutputProtocol::OpenAiResponses,
+                    )
+                }
+            }
+        }
         let track_links = channel.namespace_conversations && matches!(format, Format::Responses);
         let output = if track_links {
             let state = state.clone();
@@ -2174,7 +2194,7 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
 /// developer/system 消息保留原 role 与 type，function_call 等专有 item、以及
 /// Codex 放工具定义的 `additional_tools` 这类不在白名单里的 item 也不被改写。
 fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest, String> {
-    // Responses streaming replays one provider snapshot. It cannot follow a background job.
+    // A streaming request cannot follow a background job.
     if r.stream == Some(true)
         && r.extra
             .get("background")

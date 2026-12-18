@@ -14,7 +14,8 @@
 
 //! Unit-only mixed-channel fixture. Nothing connects to a provider. The real
 //! router, per-channel executor, request rendering, target checks and client
-//! response framing run. Kimi uses a local SSE peer. OAuth and real Core are not exercised.
+//! response framing run. Streaming tests use a local SSE peer. OAuth and real
+//! Core are not exercised.
 
 use crate::{channels::Channel, AppState, TargetPosture};
 use axum::{
@@ -42,7 +43,7 @@ use tower::ServiceExt;
 pub enum ChannelTransport {
     Native(GatewayTransport),
     Synthetic(FixtureTransport),
-    KimiLoopback(std::net::SocketAddr),
+    SubscriptionLoopback(Subscription, std::net::SocketAddr),
 }
 
 impl Transport for ChannelTransport {
@@ -59,16 +60,19 @@ impl Transport for ChannelTransport {
         match self {
             Self::Native(native) => native.send_observed(send, observation).await,
             Self::Synthetic(fixture) => fixture.send_observed(send, observation).await,
-            Self::KimiLoopback(addr) => {
-                // Only the credential-free fixture can redirect an approved Kimi target.
+            Self::SubscriptionLoopback(kind, addr) => {
+                // Only the credential-free fixture can redirect an approved subscription target.
                 assert!(addr.ip().is_loopback());
                 assert!(send.headers.is_empty());
-                let path = send
-                    .target_url
-                    .strip_prefix("https://api.kimi.com/coding/v1/")
-                    .unwrap();
+                let (chat, responses) = kind.default_targets();
+                let path = if send.target_url == chat {
+                    "chat/completions"
+                } else {
+                    assert_eq!(send.target_url, responses);
+                    "responses"
+                };
                 let target_url = format!("http://{addr}/{path}");
-                crate::channel_transport(Some(Subscription::Kimi), Some(None), false)
+                crate::channel_transport(Some(*kind), Some(None), false)
                     .with_independent(true)
                     .send_observed(AdmittedSend { target_url, ..send }, observation)
                     .await
@@ -393,7 +397,13 @@ fn fixture_router(routes: crate::ModelRoutes, target_posture: TargetPosture) -> 
     crate::router(Arc::new(state), crate::proxy::ProxyState::from_env())
 }
 
-async fn kimi_stream(route: &str, body: Value, delta: &'static str, terminal: &'static str) {
+async fn subscription_stream(
+    kind: Subscription,
+    route: &str,
+    body: Value,
+    delta: &'static str,
+    terminal: &'static str,
+) -> (Vec<u8>, bytes::Bytes) {
     use futures_util::{stream, StreamExt};
     use tokio::{net::TcpListener, sync::Notify};
 
@@ -405,7 +415,7 @@ async fn kimi_stream(route: &str, body: Value, delta: &'static str, terminal: &'
         post({
             let release = release.clone();
             move |Json(request): Json<Value>| async move {
-                assert_eq!(request["stream"], true);
+                assert_eq!(request["stream"], true, "{kind:?}");
                 let chunks = stream::iter([Ok::<_, std::convert::Infallible>(delta)]).chain(
                     stream::once(async move {
                         release.notified().await;
@@ -422,23 +432,23 @@ async fn kimi_stream(route: &str, body: Value, delta: &'static str, terminal: &'
     let upstream = tokio::spawn(axum::serve(upstream, peer).into_future());
     let executor = Executor::new(
         crate::link::CoreLink::Http(HttpGateClient::with_token("http://127.0.0.1:1", None)),
-        ChannelTransport::KimiLoopback(addr),
+        ChannelTransport::SubscriptionLoopback(kind, addr),
         NonZeroU32::MIN,
     )
     .with_core_enforcement(false)
     .with_independent(true);
-    let (chat, responses) = Subscription::Kimi.default_targets();
+    let (chat, responses) = kind.default_targets();
     let channel = Arc::new(Channel {
-        id: "kimi".into(),
-        profile: "kimi".into(),
-        responses_profile: "kimi".into(),
+        id: "fixture".into(),
+        profile: "fixture".into(),
+        responses_profile: "fixture".into(),
         namespace_conversations: false,
         upstream_chat: chat.into(),
         upstream_responses: responses.into(),
         upstream_chat_api_key: String::new(),
         upstream_responses_api_key: String::new(),
         subscription: None,
-        fixture_subscription: Some(Subscription::Kimi),
+        fixture_subscription: Some(kind),
         models: Default::default(),
         prefix_extraction: false,
         executor: Arc::new(executor),
@@ -466,35 +476,97 @@ async fn kimi_stream(route: &str, body: Value, delta: &'static str, terminal: &'
         .json(&body)
         .send()
         .await
-        .expect("Gateway must deliver data before the upstream finishes");
-    assert_eq!(reply.status(), StatusCode::OK);
+        .unwrap_or_else(|e| panic!("{kind:?} must deliver data before the upstream finishes: {e}"));
+    assert_eq!(reply.status(), StatusCode::OK, "{kind:?}");
+    assert_eq!(reply.headers()[header::CONTENT_TYPE], "text/event-stream");
     let mut bytes = Vec::new();
-    while bytes.len() < delta.len() {
+    while !bytes.ends_with(b"\n\n") {
         bytes.extend_from_slice(&reply.chunk().await.unwrap().unwrap());
     }
-    assert_eq!(bytes, delta.as_bytes());
     release.notify_one();
-    assert_eq!(reply.bytes().await.unwrap().as_ref(), terminal.as_bytes());
+    let tail = reply.bytes().await.unwrap();
     gateway.abort();
     upstream.abort();
+    (bytes, tail)
 }
 
 #[tokio::test]
-async fn independent_kimi_chat_delivers_text_before_completion() {
-    kimi_stream(
-        "chat/completions",
-        json!({"model":"kimi-for-coding","stream":true,"messages":[{"role":"user","content":"hello"}]}),
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n",
-        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
-    ).await;
+async fn independent_subscription_chat_delivers_text_before_completion() {
+    for kind in [
+        Subscription::Kimi,
+        Subscription::Copilot,
+        Subscription::Grok,
+        Subscription::Qwen,
+    ] {
+        let delta = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n";
+        let terminal = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let (first, tail) = subscription_stream(
+            kind,
+            "chat/completions",
+            json!({"model":"fixture-model","stream":true,"messages":[{"role":"user","content":"hello"}]}),
+            delta,
+            terminal,
+        )
+        .await;
+        assert_eq!(first, delta.as_bytes(), "{kind:?}");
+        assert_eq!(tail.as_ref(), terminal.as_bytes(), "{kind:?}");
+    }
 }
 
 #[tokio::test]
-async fn independent_kimi_responses_delivers_text_before_completion() {
-    kimi_stream(
+async fn independent_subscription_responses_delivers_text_before_completion() {
+    for kind in [
+        Subscription::Kimi,
+        Subscription::Copilot,
+        Subscription::Grok,
+    ] {
+        let delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
+        let terminal = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n";
+        let (first, tail) = subscription_stream(
+            kind,
+            "responses",
+            json!({"model":"fixture-model","stream":true,"input":"hello"}),
+            delta,
+            terminal,
+        )
+        .await;
+        assert_eq!(first, delta.as_bytes(), "{kind:?}");
+        assert_eq!(tail.as_ref(), terminal.as_bytes(), "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn grok_restores_namespaced_tools_before_the_client_can_call_them() {
+    let (first, tail) = subscription_stream(
+        Subscription::Grok,
         "responses",
-        json!({"model":"kimi-for-coding","stream":true,"input":"hello"}),
-        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
-        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+        json!({"model":"test","stream":true,"input":"hello","tools":[
+            {"type":"namespace","name":"fs","tools":[{"type":"function","name":"read"}]}
+        ]}),
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"name\":\"fs__read\",\"call_id\":\"call1\"}}\n\n",
+        concat!(
+            "data: {\"type\":\"response.function_call_arguments.done\",\"name\":\"fs__read\",\"arguments\":\"{}\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"name\":\"fs__read\",\"call_id\":\"call1\",\"arguments\":\"{}\"}]}}\n\n"
+        ),
     ).await;
+    let events = [first.as_slice(), tail.as_ref()]
+        .into_iter()
+        .flat_map(|bytes| {
+            std::str::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+        })
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 3);
+    for item in [&events[0]["item"], &events[2]["response"]["output"][0]] {
+        assert_eq!(item["name"], "read");
+        assert_eq!(item["namespace"], "fs");
+        assert_eq!(item["call_id"], "call1");
+        assert_eq!(item["encrypted_function_args"], json!([]));
+    }
+    assert_eq!(events[1]["name"], "read");
+    assert_eq!(events[1]["namespace"], "fs");
+    assert_eq!(events[1]["arguments"], "{}");
 }
