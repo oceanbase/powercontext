@@ -590,11 +590,7 @@ fn anthropic_final(response: &Value) -> Option<(Vec<Step>, String)> {
     if response.get("type")?.as_str()? != "message"
         || !matches!(
             response.get("stop_reason")?.as_str()?,
-            "end_turn"
-                | "max_tokens"
-                | "stop_sequence"
-                | "refusal"
-                | "model_context_window_exceeded"
+            "end_turn" | "stop_sequence" | "refusal"
         )
     {
         return None;
@@ -1516,6 +1512,36 @@ mod tests {
                 "{\"logs\":\"Verified account total: 12345.67 USD\",\"type\":\"logs\"}\n[image: https://example.com/plot.png]"})
         );
         assert_eq!(projection.coverage["status"], "complete");
+    }
+
+    #[test]
+    fn anthropic_capture_requires_a_non_truncated_response() {
+        let request = chat_turn(&[]);
+        for (stop_reason, is_complete) in [
+            ("end_turn", true),
+            ("stop_sequence", true),
+            ("refusal", true),
+            ("max_tokens", false),
+            ("model_context_window_exceeded", false),
+        ] {
+            let response = serde_json::json!({
+                "type": "message",
+                "stop_reason": stop_reason,
+                "content": [{"type": "text", "text": "example reply"}],
+            });
+            let captured = turn_transcript(
+                &request,
+                &response.to_string(),
+                "application/json",
+                OutputProtocol::AnthropicMessages,
+                MAX_SOURCE_TOKENS,
+            );
+            if is_complete {
+                assert_eq!(single(&captured.unwrap())["assistant"], "example reply");
+            } else {
+                assert!(captured.is_none(), "unexpected capture for {stop_reason}");
+            }
+        }
     }
 
     #[test]
