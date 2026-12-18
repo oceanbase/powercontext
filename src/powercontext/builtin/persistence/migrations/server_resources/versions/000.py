@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Register the shared Dream history index for operation-filtered acceptance-time pages."""
+"""Add the claim and report columns to processing intents and register the shared Dream history index."""
 
 import json
 from pathlib import Path

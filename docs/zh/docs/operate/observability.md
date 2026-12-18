@@ -63,11 +63,11 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 | `event`、`operation`、`unit`、`outcome` | 事件名、应用操作或阶段、工作单元与执行结果 |
 | `request_id`、`trace_id`、`span_id` | 已绑定的入站请求与当前 Trace 上下文；无上下文时省略 |
 | `receipt_id` | 单次可选 PreparedContext Receipt 的不透明 UUID，通过 `request_id` 关联 |
-| `worker_id`、`family`、`binding`、`request_generation`、`supervisor_group`、`supervisor_generation` | 单次 Worker attempt 及其工作与 fence，用于关联子进程与 Supervisor 日志 |
+| `worker_id`、`family`、`binding`、`request_generation`、`supervisor_group` | 单次 Worker attempt 及其工作，用于关联子进程与 Supervisor 日志。`worker_id` 同时是该 attempt 在 Scope 的处理 intent 上持有的登记 |
 | `duration_ms`、`error_code`、`error_category` | 毫秒耗时、诊断码与有限取值的错误分类 |
 | `read_started_monotonic`、`read_finished_monotonic` | Dashboard 处理状态读取 await 的起止时间（日志进程时钟的单调秒），用于对应同一时钟域暂停，不可当作日历时间或跨主机直接比较 |
 | `stage`、`processing_stage`、`failure_reason`、`input_item_count`、`estimated_input_tokens`、`token_estimator_id`、`effective_budget`、`provider_request_id`、`finish_reason`、`failure_location`、`cause_exception_type` | 处理失败阶段、原因与安全计数字段，详见[处理失败诊断](../../development/processing-failures.md) |
-| `queue_wait_ms` | Processing 本地排队时长（入队到派发的非负毫秒数，单调时钟，不含策略等待与退避） |
+| `queue_wait_ms` | Processing 排队时长（从 Scope 放入处理队列到被登记的非负毫秒数，按数据库时钟计算，不含放入之前的策略等待与退避） |
 | `last_error_code`、`last_error_stage`、`last_error_at` | 进入规则阻止前最近一次失败 attempt 的诊断码、阶段与 ISO-8601 UTC 时间 |
 | `last_error_worker_id`、`last_error_trace_id` | 最近失败 attempt 的 Worker 与 Trace ID，可用于跨日志/链路定位 |
 | `transport`、`status_code` | 访问事件的传输类型与观测到的 HTTP 状态码 |
@@ -86,7 +86,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 
 - **通用 Outcome**：常用值为 `success`、`failure`、`cancelled`、`noop` 与 `blocked`（准入阻塞）。Worker 控制结果还包括 `cursor_conflict`、`head_conflict`、`leadership_lost`。
 - **有限 Error Category**：不适用时省略，取值为 `authentication`、`authorization`、`configuration`、`rate_limit`、`dependency`、`unavailable`、`timeout`、`not_found`、`conflict`、`invalid_request`、`internal`、`cancelled`、`blocked`。数据库连接失败且错误码为 `storage_connection_unavailable` 时，类别为 `unavailable`。Server Span 在 `powercontext.error.category` 中使用同一词表；`blocked` 与 `cancelled` 不标记为错误 Span 状态。
-- **Supervisor 生命周期事件**：入队输出 `artifact_processing.queued`，派发输出 `artifact_processing.dispatched`，结束输出 `artifact_processing.attempt.completed`（控制冲突时 `outcome=conflict`）；子进程返回输出 `artifact_processing.worker.returned`，Supervisor 校验持久化确认后输出 `artifact_processing.worker.acknowledged`（业务完成以此为准）。持久阻塞以 `WARNING` 输出 `artifact_processing.worker.blocked`（含 `source_after` 与已知 `source_through`）；子进程取消时 Supervisor 以 `INFO` 输出 `artifact_processing.failed`（`error_code=worker_cancelled`）。
+- **Supervisor 生命周期事件**：把 Scope 放入处理队列时输出 `artifact_processing.queued`，登记该 Scope 并启动 attempt 时输出 `artifact_processing.dispatched`，结束输出 `artifact_processing.attempt.completed`（控制冲突时 `outcome=conflict`）；`outcome=leadership_lost` 表示 attempt 提交时已不再持有该 Scope 的登记，Scope 属于另一次 attempt，本次没有改动任何内容；结束登记的失败报告写不进去时以 `WARNING` 输出 `artifact_processing.claim_release_failed`，登记保留到到期，在此之前不重试该 Scope；子进程返回输出 `artifact_processing.worker.returned`，Supervisor 校验持久化确认后输出 `artifact_processing.worker.acknowledged`（业务完成以此为准）。持久阻塞以 `WARNING` 输出 `artifact_processing.worker.blocked`（含 `source_after` 与已知 `source_through`）；子进程取消时 Supervisor 以 `INFO` 输出 `artifact_processing.failed`（`error_code=worker_cancelled`）。
 
 #### 领域专用事件
 
@@ -154,7 +154,7 @@ powercontext_server_dependency_state{dependency="artifact_processing_supervisor"
 | `supervisor_role` | 额外 `state`：`leader`、`standby` |
 | `status` | 额外 `state`：`disabled`、`leader`、`standby`、`degraded` |
 | `max_workers`、`available_workers`、`used_workers` | 配置并发上限与当前 Worker 槽位 |
-| `ready`、`retry_wait`、`blocked_wait` | 本地就绪队列、等待重试数（含阻塞项）与被阻塞 Scope 数 |
+| `ready`、`retry_wait`、`blocked_wait` | 处理队列长度、等待退避到期的失败 Scope 数、等待重查的被阻塞 Scope 数，均为 Leader 最近一轮扫描待处理 Scope 时的观察值；Standby 上为 `0` |
 | `unacknowledged_requests` | 最近持久 pending 快照中的待处理 Scope 数（非实时查询） |
 | `requested_snapshot_timestamp_seconds` | 上述 pending 快照的数据库 UTC 时间（UNIX 秒），首次前为 `0` |
 | `pending_observation_failures_total` | 后台 pending 观察失败次数（含超时）；失败保留旧快照 |
@@ -321,10 +321,10 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 | `dependency_state{dependency,state}` | 合并 Runtime 探测与总体检查（runtime、supervisor、access/auth provider）的 one-hot 状态 |
 | `readiness_evaluated_timestamp_seconds` | 最近一次 aggregate 评估时间（UNIX 秒，可能命中 300 秒/30 秒缓存） |
 | `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 逐 Family 的本进程 Supervisor 存活、Leader 持有与发现状态。`artifact_processing_degraded` 在连续 3 次发现失败后置为 `1`，在连续 2 次按调度器 tick 间隔的成功（或一次成功发现填满该 family 的发现容量）后清零。前 2 次失败仍会记录在 `errors_total`、`discovery_duration_seconds` 的 `failure` outcome、`observation.last_failure` 和 `artifact_processing.failed` 日志中，但不会反映到 `artifact_processing_degraded` 或 `/health/ready` |
-| `artifact_processing_blocked` | 本地保留的规则阻止数量 |
+| `artifact_processing_blocked` | Leader 最近一轮扫描中等待重查的被规则阻止的 Scope 数 |
 | `artifact_processing_discovered_timestamp_seconds`、`artifact_processing_unacknowledged_observed_timestamp_seconds` | 最近发现与最近未确认数查询时间（UNIX 秒） |
 | `artifact_processing_last_success_timestamp_seconds` | 最近一次 Supervisor 验证持久化确认的时间 |
-| `artifact_processing_oldest_observed_pending_timestamp_seconds` | 本地保留最早准入时间，无观察时为 `0` |
+| `artifact_processing_oldest_observed_pending_timestamp_seconds` | 当前 Leader 的扫描首次看到仍待处理请求的最早时间，无观察时为 `0` |
 | `artifact_processing_invocation_duration_seconds{family,outcome}` | 已完成 reap 的调用耗时直方图（`success`/`failure`/`blocked`/`cancelled`/`conflict`/`timeout`） |
 | `model_usage_queue_depth`、`model_usage_queue_capacity` | 父进程用量记账队列深度与容量（按原始记录数，不含在写批次与子进程队列） |
 | `model_usage_dropped_records_total`、`model_usage_write_failures_total` | 丢弃或写入失败的原始用量记录数（含子进程上报） |
@@ -344,9 +344,9 @@ Processing 看板顶部展示正在执行、排队等待、并发上限、结果
 
 排查与恢复步骤：
 
-1. 在“被规则阻止”面板读取 `scope`、`source_after`、`source_through`、`attempts`、`requests` 与 `tokens`，展开查看 `last_error_code`、`last_error_stage`、`last_error_worker_id` 与 `last_error_trace_id`（该组字段在重试周期内保持至确认完成、重启或缓存淘汰）。
+1. 在“被规则阻止”面板读取 `scope`、`source_after`、`source_through`、`attempts`、`requests` 与 `tokens`，展开查看 `last_error_code`、`last_error_stage`、`last_error_worker_id` 与 `last_error_trace_id`（该组字段保存在该 Scope 的处理 intent 上，保持至确认完成，重启和更换 Leader 后仍在）。
 2. 用同一 Scope 筛选日志中的 `artifact_processing.failed` 或 `artifact_processing.worker.failed`，对照下表中的错误码和类别定位根因。
-3. 修正源数据或配额边界后，等待约 5 分钟 metadata recheck、下轮自动准入或执行显式 flush 即可恢复（重复 flush 与重启不会自动重置额度）。统计接口的逐 Scope 重试诊断属本地观察，参见[Scope 与业务看板](reference-observability-stack.md#scope-与业务看板)。
+3. 修正源数据或配额边界后，等待约 5 分钟 metadata recheck、下轮自动准入或执行显式 flush 即可恢复（重复 flush 与重启不会自动重置额度）。统计接口的逐 Scope 重试诊断读取自该 Scope 的处理 intent，只保留最近一次失败，参见[Scope 与业务看板](reference-observability-stack.md#scope-与业务看板)。
 
 Worker 将以下访问和数据库错误码传给 Supervisor，不携带 Principal、绑定、异常消息或凭据。
 未分类的失败记为 `processing_failed`。

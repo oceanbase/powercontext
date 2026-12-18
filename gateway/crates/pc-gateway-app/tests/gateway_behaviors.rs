@@ -3302,6 +3302,31 @@ async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
 }
 
 #[tokio::test]
+async fn models_route_does_not_use_legacy_upstream_for_named_channels() {
+    let gateway = Gateway::start_with_env(
+        Vec::new(),
+        None,
+        &[(
+            "PC_GATEWAY_CHANNELS",
+            r#"[{"id":"alpha","upstream_url_chat":"http://127.0.0.1:1/v1/chat/completions"}]"#,
+        )],
+        true,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn legacy_core_with_explicit_urls_keeps_both_model_routes_usable() {
     let gateway = Gateway::start_with_target_support(
         vec![
@@ -3546,14 +3571,34 @@ async fn upgrading_core_does_not_migrate_compatible_destinations() {
 
 #[test]
 fn required_binding_rejects_unobservable_claude_before_listening() {
-    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-        .env_clear()
-        .env("PC_GATEWAY_SUBSCRIPTION", "claude")
-        .env("PC_GATEWAY_TARGET_BINDING", "required")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unobservable internal sends"));
+    for (key, value) in [
+        ("PC_GATEWAY_SUBSCRIPTION", "claude"),
+        ("PC_GATEWAY_CHANNELS", r#"{"claude":{"adapter":"claude"}}"#),
+    ] {
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        core.set_nonblocking(true).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .env_clear()
+            .env(key, value)
+            .env("PC_GATEWAY_TARGET_BINDING", "required")
+            .env(
+                "PC_GATEWAY_CORE_BASE",
+                format!("http://{}", core.local_addr().unwrap()),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{key}: {stderr}");
+        assert!(
+            stderr.contains("unobservable internal sends"),
+            "{key}: {stderr}"
+        );
+        assert_eq!(
+            core.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{key}: Claude rejection must precede Core discovery"
+        );
+    }
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@
 title: Antigravity
 description: 安装 PowerContext Antigravity 插件，并配置召回、提示词采集、Scope 绑定 MCP 工具和认证。
 status: community
+icon: antigravity
 ---
 
 # Antigravity

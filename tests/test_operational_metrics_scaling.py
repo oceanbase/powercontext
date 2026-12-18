@@ -73,12 +73,18 @@ def test_real_backlog_collection_is_passive_and_cardinality_bounded(tmp_path):
             try:
                 await supervisor.start()
                 await asyncio.wait_for(started.wait(), 5)
+                # Scanning stops once the queue is full behind the one busy Worker: the Scopes this process
+                # has seen are then the running one and a queue of the default limit of 100.
+                seen = min(count, 1 + 100)
                 async with asyncio.timeout(5):
-                    while supervisor.family_status["memory"]["unacknowledged_requests"] != count:  # noqa: ASYNC110
+                    while (  # noqa: ASYNC110
+                        supervisor.family_status["memory"]["unacknowledged_requests"] != count
+                        or supervisor.family_status["memory"]["observed_pending_scopes"] != seen
+                    ):
                         await asyncio.sleep(0.001)
                 status = supervisor.family_status["memory"]
                 assert status["used_workers"] == 1
-                assert 0 < int(status["observed_pending_scopes"]) <= min(count, 1000)
+                assert int(status["ready"]) <= 100
                 before = await durable_rows()
                 # The runtime facade supplies only readiness; processing snapshots come
                 # from the real active Supervisor, never a fabricated backlog mapping.
