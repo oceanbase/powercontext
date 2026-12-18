@@ -1,0 +1,18 @@
+plugins/knowledge-base/pc_knowledge_base/content.py
+  h_d8db45f291afbe 2650
+plugins/knowledge-base/pc_knowledge_base/store.py
+  h_d8db45f291afbe 700-704
+tests/knowledge_base/test_retrieval_optimization.py
+  h_d8db45f291afbe 1630-1666
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "ecf2c149671b1000565bfeb96c02df02cc550a11",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
