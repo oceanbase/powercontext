@@ -76,7 +76,9 @@ class Case:
         """SHA-256 of the canonical JSON of every materialized Builder input of this case."""
 
         inputs = {
-            "request": self.request,
+            # The frozen budget-v1 definitions include this retired default in the
+            # input digest. Keep it out of the request passed to the production builder.
+            "request": {"include_reuse": False, **self.request.model_dump(mode="json")},
             "current_scope_id": self.current_scope_id,
             "memory_candidates": self.memory,
             "topic_memory_hits": self.topic_memory,
