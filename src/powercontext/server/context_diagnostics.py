@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -85,6 +86,24 @@ _SWEEP_LOCKS: dict[str, threading.Lock] = {}
 _SWEEP_LOCKS_GUARD = threading.Lock()
 
 
+def _sqlite_lock_path(url) -> Path | None:
+    """Return the effective SQLite filename, or None for in-memory databases."""
+
+    raw = url.database or ""
+    query = {name: str(value).lower() for name, value in url.query.items()}
+    if not raw:
+        return None
+    if raw.startswith("file:"):
+        if query.get("mode") == "memory":
+            return None
+        raw = unquote(raw[5:])
+        if raw in {"", ":memory:"}:
+            return None
+    elif raw == ":memory:":
+        return None
+    return Path(raw).resolve()
+
+
 def _process_sweep_lock(key: str) -> threading.Lock:
     with _SWEEP_LOCKS_GUARD:
         return _SWEEP_LOCKS.setdefault(key, threading.Lock())
@@ -135,8 +154,8 @@ async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]:
 
     dialect = database.engine.dialect.name
     if dialect == "sqlite":
-        raw_path = database.engine.url.database
-        if not raw_path or ":memory:" in raw_path:
+        database_path = _sqlite_lock_path(database.engine.url)
+        if database_path is None:
             lock = _process_sweep_lock(f"memory:{id(database)}")
             while not lock.acquire(blocking=False):  # noqa: ASYNC110
                 await asyncio.sleep(0.05)
@@ -145,7 +164,7 @@ async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]:
             finally:
                 lock.release()
             return
-        lock_path = str(Path(raw_path).with_name(Path(raw_path).name + ".prepare-diagnostics.lock"))
+        lock_path = str(database_path.with_name(database_path.name + ".prepare-diagnostics.lock"))
         handle = _open_sqlite_lock_file(lock_path)
         acquired = False
         try:

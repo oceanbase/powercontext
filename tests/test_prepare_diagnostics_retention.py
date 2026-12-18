@@ -28,6 +28,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
 
 from powercontext.builtin.persistence.context_prepare_diagnostics import ContextPrepareDiagnosticsRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -39,6 +40,7 @@ from powercontext.server.context_diagnostics import (
     DiagnosticsSweep,
     PrepareDiagnosticsRetention,
     _payload_bytes,
+    _sqlite_lock_path,
     retention_monitor,
 )
 from powercontext.server.factory import create_server_app
@@ -275,21 +277,32 @@ def test_one_startup_chunk_deletes_at_most_chunk_size(tmp_path: Path) -> None:
         assert report.remaining_rows == 4
 
 
-def test_sweep_failure_logs_do_not_include_paths(monkeypatch, caplog) -> None:
+def test_sweep_failure_logs_do_not_include_paths(monkeypatch, caplog, tmp_path: Path) -> None:
     async def fail(*args, **kwargs):
         raise PermissionError("/private/tenant/lock")
 
-    async def run() -> None:
-        async with retention_monitor(object(), DiagnosticsConfig(max_records=1, sweep_seconds=3600)):
-            await asyncio.sleep(0.1)
-
     monkeypatch.setattr(PrepareDiagnosticsRetention, "sweep", fail)
-    with caplog.at_level(logging.WARNING):
-        asyncio.run(run())
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+
+        async def run() -> None:
+            async with retention_monitor(database, DiagnosticsConfig(max_records=1, sweep_seconds=3600)):
+                await asyncio.sleep(0.1)
+
+        with caplog.at_level(logging.WARNING):
+            asyncio.run(run())
     messages = [record.getMessage() for record in caplog.records]
     assert "prepare diagnostics startup sweep failed" in messages
     assert "/private/tenant/lock" not in caplog.text
     assert any(getattr(record, "error_category", None) == "configuration" for record in caplog.records)
+
+
+def test_sqlite_lock_path_resolves_uri_and_memory_urls(tmp_path: Path) -> None:
+    file_path = (tmp_path / "pc.db").resolve()
+    assert _sqlite_lock_path(make_url(f"sqlite+aiosqlite:///file:{file_path.as_posix()}?uri=true")) == file_path
+    assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///file::memory:?cache=shared&uri=true")) is None
+    assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///file:memdb1?mode=memory&cache=shared&uri=true")) is None
+    assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///:memory:")) is None
 
 
 def test_sweep_counters_pass_the_logging_allowlist() -> None:
