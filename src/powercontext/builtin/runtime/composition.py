@@ -70,6 +70,7 @@ from powercontext.builtin.inference.usage import (
     UsageReportingStructuredGenerator,
 )
 from powercontext.builtin.persistence.atomic_memory_index import (
+    AtomicMemoryIndex,
     AtomicMemoryIndexCapabilities,
 )
 from powercontext.builtin.persistence.atomic_memory_readiness import (
@@ -1339,9 +1340,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     await connection.exec_driver_sql("BEGIN IMMEDIATE")
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
-                    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    await _validate_managed_vectors(
-                        connection, atomic_index, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery
+                    await _validate_managed_runtime_storage(
+                        connection,
+                        config,
+                        atomic_index,
+                        topic_index,
+                        worker=_topic_memory_worker,
+                        recovery=_archive_recovery,
                     )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
@@ -1449,9 +1454,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             await ensure_supported_atomic_memory_schema(connection)
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
-                await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                await _validate_managed_vectors(
-                    connection, atomic_index, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery
+                await _validate_managed_runtime_storage(
+                    connection,
+                    config,
+                    atomic_index,
+                    topic_index,
+                    worker=_topic_memory_worker,
+                    recovery=_archive_recovery,
                 )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
@@ -1521,23 +1530,6 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             yield contexts
 
 
-async def _validate_managed_vectors(connection, atomic, topic, *, worker, recovery):
-    from powercontext.builtin.persistence.vector_backfill_admission import (
-        admit_pending_vectors,
-        pending_vector_families,
-    )
-
-    if worker:
-        await TopicMemoryRepository(index=topic).check_retrieval_shape(connection)
-        return
-    pending = await connection.run_sync(
-        lambda sync: pending_vector_families(sync, atomic.capabilities.embedding_profile)
-    )
-    with admit_pending_vectors(pending):
-        await atomic.validate_current(connection)
-        await _initialize_archive_aware_topics(connection, topic, worker=worker, recovery=recovery, validate_only=True)
-
-
 async def _load_vector_readiness(contexts, *, managed):
     from powercontext.builtin.persistence.atomic_memory_index import atomic_memory_profile_fingerprint
     from powercontext.builtin.persistence.topic_memory_index import topic_memory_embedding_profile_fingerprint
@@ -1576,6 +1568,44 @@ async def _contexts_lifecycle(contexts: RelationalContexts, /, *, recovery: bool
         yield
     finally:
         await contexts.aclose_usage_recorder()
+
+
+async def _validate_managed_runtime_storage(
+    connection: AsyncConnection,
+    config: BuiltinConfig,
+    atomic_index: AtomicMemoryIndex,
+    topic_index: TopicMemoryIndex,
+    *,
+    worker: bool,
+    recovery: bool,
+) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import startup_data_validated
+    from powercontext.builtin.persistence.vector_backfill_admission import (
+        admit_pending_vectors,
+        pending_vector_families,
+    )
+
+    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
+    if worker:
+        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+        return
+    if not recovery and await connection.run_sync(
+        startup_data_validated,
+        embedding_profile=atomic_index.capabilities.embedding_profile,
+    ):
+        return
+    pending = await connection.run_sync(
+        lambda sync: pending_vector_families(sync, atomic_index.capabilities.embedding_profile)
+    )
+    with admit_pending_vectors(pending):
+        await atomic_index.validate_current(connection)
+        await _initialize_archive_aware_topics(
+            connection,
+            topic_index,
+            worker=worker,
+            recovery=recovery,
+            validate_only=True,
+        )
 
 
 async def _initialize_archive_aware_topics(
