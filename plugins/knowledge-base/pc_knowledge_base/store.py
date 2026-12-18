@@ -56,7 +56,7 @@ from sqlalchemy.dialects.mysql import BINARY, LONGTEXT
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from pc_knowledge_base.content import extract_identifiers, identifier_token
+from pc_knowledge_base.content import build_index_text, extract_identifiers, identifier_token
 from pc_knowledge_base.models import canonical, identity
 
 _LEXICAL_VERSION = 1
@@ -139,11 +139,27 @@ links = Table(
     Column("anchor_identifier", String(256), nullable=False),
     Column("target_path", String(1024), nullable=False),
     Column("target_path_hash", String(64), nullable=False),
-    Column("target_fragment", String(256), nullable=False),
+    Column("target_fragment", body_type, nullable=False),
     Index("kb_links_target_order", "scope_id", "collection_id", "target_path_hash", "link_id"),
     Index("kb_links_anchor", "scope_id", "anchor_identifier", "collection_id"),
     Index("kb_links_source", "scope_id", "source_document_id", "result_id"),
 )
+
+_PUBLIC_CHUNK_DETAILS = {
+    "length",
+    "heading_path",
+    "section_key",
+    "locator",
+    "source_locator",
+    "manually_modified",
+    "table_id",
+    "table_row_mode",
+    "row_id",
+    "part_index",
+    "part_total",
+    "synthetic_prefix",
+    "index_text_hash",
+}
 
 
 def _escape_like(value: str) -> str:
@@ -187,8 +203,11 @@ def _build_prepare_rows(
     search_rows = []
     for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
         row_id = identity(scope, document, result, block["chunk_id"])
-        source_for_tokens = index_texts[ordinal] if index_texts is not None else block["text"]
-        lexical = tokens(source_for_tokens)
+        lexical = tokens(
+            block["text"],
+            index_text=index_texts[ordinal] if index_texts is not None else None,
+            heading_path=block.get("heading_path"),
+        )
         if ordinal == 0 and doc_index_entry:
             lexical = _with_document_identifiers(lexical, doc_index_entry.get("identifiers_json") or ())
         chunk_rows.append({
@@ -227,10 +246,12 @@ def _build_prepare_rows(
     return chunk_rows, search_rows, link_rows
 
 
-def tokens(value):
-    """Dual-track tokenization: jieba natural language tokens + 14-char pure [a-z0-9] identifier hashes."""
-    words = [word.lower() for word in jieba.cut(value) if any(c.isalnum() for c in word)]
-    id_tokens = [identifier_token(ident) for ident in extract_identifiers(value)]
+def tokens(value, *, index_text=None, heading_path=None):
+    """Only natural language segmentation can use the clipped index prefix."""
+    natural_text = index_text if index_text is not None else value
+    words = [word.lower() for word in jieba.cut(natural_text) if any(c.isalnum() for c in word)]
+    source = "\n".join([*heading_path, value]) if heading_path else value
+    id_tokens = [identifier_token(ident) for ident in extract_identifiers(source)]
     return " ".join((*words, *id_tokens))
 
 
@@ -363,11 +384,20 @@ class Store:
         )
 
     async def _upgrade_lexical_index(self):  # noqa: C901
-        # Versions with an existing doc_index already contain every document-level
-        # identifier. Reuse that data and the stored lexical text; no parsing or embedding.
+        # Rebuild the first posting from stored inputs. Appending to legacy tokens
+        # would retain hashes of clipped prefixes.
         key = (doc_index.c.scope_id, doc_index.c.document_id, doc_index.c.result_id)
         pending = (
-            select(*key, doc_index.c.identifiers_json, chunks.c.row_id, chunks.c.tokens)
+            select(
+                *key,
+                doc_index.c.identifiers_json,
+                doc_index.c.relative_path,
+                doc_index.c.doc_title,
+                chunks.c.row_id,
+                chunks.c.tokens,
+                chunks.c.text,
+                chunks.c.details,
+            )
             .select_from(
                 doc_index.outerjoin(
                     chunks,
@@ -407,7 +437,14 @@ class Store:
                 updates = []
                 for row in rows:
                     if row["row_id"] is not None:
-                        lexical = _with_document_identifiers(row["tokens"], row["identifiers_json"])
+                        headings = row["details"].get("heading_path") or []
+                        index_text = row["text"]
+                        if row["details"].get("index_text_hash"):
+                            index_text = build_index_text(row["relative_path"], row["doc_title"], headings, row["text"])
+                        lexical = await asyncio.to_thread(
+                            tokens, row["text"], index_text=index_text, heading_path=headings
+                        )
+                        lexical = _with_document_identifiers(lexical, row["identifiers_json"])
                         if lexical != row["tokens"]:
                             updates.append({"id": row["row_id"], "tokens": lexical})
                 if updates:
@@ -607,7 +644,12 @@ class Store:
         async with self.engine.connect() as connection:
             rows = (await connection.execute(statement)).mappings()
             return [
-                {**row["details"], "ordinal": row["ordinal"], **({"text": row["text"]} if ids is not None else {})}
+                {
+                    "chunk_id": row["chunk_id"],
+                    "ordinal": row["ordinal"],
+                    **{k: v for k, v in row["details"].items() if k in _PUBLIC_CHUNK_DETAILS},
+                    **({"text": row["text"]} if ids is not None else {}),
+                }
                 for row in rows
             ]
 

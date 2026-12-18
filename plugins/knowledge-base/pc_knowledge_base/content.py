@@ -27,6 +27,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from heapq import merge
 from importlib.metadata import version
 from inspect import getsource
 from itertools import groupby
@@ -877,6 +878,7 @@ _MAX_INDEX_PREFIX_CHARS = 120
 _SECTION_PREFIX_CHARS = 40
 _COMMONMARK_MD = MarkdownIt("commonmark")
 _TABLE_MD = MarkdownIt("commonmark").enable("table")
+_TABLE_CELL_MD = MarkdownIt("commonmark", {"store_labels": True})
 
 
 @dataclass(frozen=True)
@@ -1080,6 +1082,30 @@ class _TableText:
         return _TableText(self.text[start:end], kept, cut_tail, continuation)
 
 
+def _table_identifiers(text, budget):
+    """Stream fitting identifiers in source order, including dotted names before their components."""
+    matches = (pattern.finditer(text) for pattern in (_DOTTED_ID_RE, _SNAKE_ID_RE, _NUMERIC_ID_RE))
+    for match in merge(*matches, key=lambda m: m.start()):
+        if match.end() - match.start() <= budget:
+            yield match.span()
+
+
+def _table_cell_parts(value, step):
+    if len(value.text) <= step:
+        yield value
+        return
+    start = 0
+    for left, right in _table_identifiers(value.text, step):
+        while start + step <= left:
+            yield value.cut(start, start + step)
+            start += step
+        if left < start + step < right:
+            yield value.cut(start, left)
+            start = left
+    for offset in range(start, len(value.text), step):
+        yield value.cut(offset, offset + step)
+
+
 def _split_oversized_row(headers, row, maximum):
     """Render bounded row pieces while keeping the origin of each copied label and cell."""
     max_anchor = max(16, maximum // 3)
@@ -1102,8 +1128,8 @@ def _split_oversized_row(headers, row, maximum):
     for label, value in cells[rest_start:]:
         prefix_budget = (len(anchor.text) + 3 if anchor.text else 0) + len(label.text) + 2
         step = max(1, maximum - prefix_budget)
-        for start in range(0, max(1, len(value.text)), step):
-            segment = label.join(": ", value.cut(start, start + step))
+        for part in _table_cell_parts(value, step):
+            segment = label.join(": ", part)
             if current.text and len(current.text) + 3 + len(segment.text) > maximum:
                 grouped.append(current.cut(0, maximum))
                 current = anchor if len(anchor.text) + 3 + len(segment.text) <= maximum else _TableText("")
@@ -1291,6 +1317,21 @@ class TableChunk(TypedDict):
     table_body_links: NotRequired[list[MarkdownLink]]
 
 
+def _table_cell_references(cell, environment, references):
+    """Cells are inline Markdown even when their first tag would start an HTML block."""
+    required = {}
+
+    def visit(tokens):
+        for token in tokens:
+            if (label := token.meta.get("label")) in references:
+                required[label] = references[label]
+            if token.children:
+                visit(token.children)
+
+    visit(_TABLE_CELL_MD.parseInline(cell, environment))
+    return required
+
+
 def _chunk_table(  # noqa: C901
     table: TableBlock,
     maximum: int,
@@ -1351,6 +1392,11 @@ def _chunk_table(  # noqa: C901
                 if start or end < len(part.text):
                     middle = start or end
                 break
+        else:
+            for start, end in _table_identifiers(part.text, maximum):
+                if start < middle < end:
+                    middle = start or end
+                    break
         yield from fit_definitions(part.cut(0, middle))
         yield from fit_definitions(part.cut(middle, len(part.text)))
 
@@ -1481,7 +1527,7 @@ def _chunk_table(  # noqa: C901
         if references:
             for cell in row:
                 if "[" in cell:
-                    row_defs.update(required_references(cell, environment))
+                    row_defs.update(_table_cell_references(cell, environment, references))
         single_defs = header_defs | row_defs
         suffix = "\n\n" + "\n".join(single_defs.values()) if single_defs else ""
         single_len = len(header_md) + 1 + len(row_line) + len(suffix)
@@ -1593,7 +1639,7 @@ def _preceding_headings(blocks, start):
     return stack
 
 
-def _place_section(stack, section, heading, previous):
+def _place_section(stack, section, heading, previous, *, inserted=False):
     if heading:
         while stack and stack[-1][0] >= heading[0]:
             stack.pop()
@@ -1604,6 +1650,9 @@ def _place_section(stack, section, heading, previous):
         # Without its heading, the remaining prose continues the preceding section.
         if heading is None and previous is not None:
             part["section_key"] = previous.get("section_key")
+        elif inserted:
+            # An inserted heading starts a new run even when its path repeats.
+            part.pop("section_key", None)
         if part.get("table_id"):
             if stack:
                 part["heading_level"] = stack[-1][0]
@@ -1728,7 +1777,8 @@ def reconcile_heading_edit(blocks, match, edited_text):
             if level <= stop_level:
                 break
             heading = level, _heading_path(block)[-1]
-        _place_section(stack, section, heading, blocks[start - 1] if start else None)
+        inserted = block is match and new is not None and continuation
+        _place_section(stack, section, heading, blocks[start - 1] if start else None, inserted=inserted)
 
 
 def assign_section_keys(blocks: list[dict[str, object]]) -> None:
@@ -2355,7 +2405,7 @@ def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) ->
                 "anchor_identifier": extract_anchor_identifier(anchor),
                 "target_path": target_path,
                 "target_path_hash": hashlib.sha256(target_path.encode("utf-8")).hexdigest(),
-                "target_fragment": target_fragment[:256],
+                "target_fragment": target_fragment,
             })
     return results
 

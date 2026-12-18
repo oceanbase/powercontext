@@ -49,6 +49,20 @@ def test_replacing_first_slice_of_long_heading_updates_the_whole_section(tmp_pat
     asyncio.run(scenario())
 
 
+def test_inserted_identical_heading_starts_a_new_section(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "# Status\n\nBefore.\n\n| Code |\n| --- |\n| 42 |\n\nAfter. [see](d.md)"
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(kb, store, index=-1, new=lambda text: "# Status\n\n" + text)
+            blocks = await store.blocks("s1", "src", result)
+            assert [b["section_key"] for b in blocks] == ["Status#0", "Status#0", "Status#1"]
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["source_section_key"] == "Status#1"
+
+    asyncio.run(scenario())
+
+
 def test_demoted_title_removes_old_parent_from_peer_and_link(tmp_path):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
@@ -244,9 +258,13 @@ def test_reprocessing_does_not_reuse_truncated_identifier_projection(tmp_path, m
 
 
 def test_synthetic_heading_prefix_is_not_an_exact_mention(tmp_path):
+    from pc_knowledge_base.content import identifier_token
+
     async def scenario():
-        async with indexed_library(tmp_path) as (kb, _, ingest):
+        async with indexed_library(tmp_path) as (kb, store, ingest):
             await ingest("src", "c", "guide.md", "# Title: db.orders_archive_data_release_overview\n\nHistory.")
+            assert await store.fts_rows_for_token(["s1"], identifier_token("db.orders_archive_data_release_overview"))
+            assert not await store.fts_rows_for_token(["s1"], identifier_token("db.orders"))
             _, signals = await kb.search_with_signals(["s1"], "db.orders", "fts", 10, include_identifier_signals=True)
             assert signals[0]["status"] == "not_found"
 

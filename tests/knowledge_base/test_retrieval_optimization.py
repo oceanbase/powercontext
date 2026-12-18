@@ -427,6 +427,40 @@ async def indexed_library(tmp_path, storage=None):
         await storage.aclose()
 
 
+def test_chunk_directory_excludes_split_link_editing_data(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest("src", "c", "guide.md", "[example " + "z" * 400 + "](manual.md)")
+            request = SimpleNamespace(
+                scope_id="s1", path_params={"document_id": "src", "revision": "1"}, query={"limit": ["1"]}, body=None
+            )
+            page = await kb.chunks_list(request)
+            (item,) = page["items"]
+            assert item["ordinal"] == 0 and page["next_offset"] == 1
+            assert {"text", "source_link_fragment", "source_links"}.isdisjoint(item)
+            request.path_params["chunk_id"] = item["chunk_id"]
+            detail = await kb.chunk_get(request)
+            assert detail.pop("text").startswith("[example ")
+            assert detail == item
+
+    asyncio.run(scenario())
+
+
+def test_long_fragments_remain_distinct_in_link_listing_and_expansion(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            fragments = ["x" * 256 + tail for tail in ("a", "b")]
+            body = "\n\n".join(f"[details](manual.md#{fragment})" for fragment in fragments)
+            await ingest("src", "c", "guide.md", body)
+            request = SimpleNamespace(scope_id="s1", path_params={"document_id": "src", "revision": "1"}, query={})
+            page = await kb.kb_list_links(request)
+            assert sorted(link["target_fragment"] for link in page["items"]) == fragments
+            hits, _ = await kb.search_with_signals(["s1"], "details", "fts", 10, expand_links=1)
+            assert sorted(link["target_fragment"] for link in hits[0]["related_links"]) == fragments
+
+    asyncio.run(scenario())
+
+
 def test_tree_and_links_pagination_and_like_escape_and_rrf_contract(tmp_path):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
@@ -510,6 +544,32 @@ def test_oversized_first_cell_preserves_full_value(mode, extra_column):
     assert "".join(v.removeprefix("first: ") for v in values if v.startswith("first: ")) == first
     if extra_column:
         assert "second: tail" in values
+
+
+def test_table_split_keeps_exact_identifier_signals(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            body = "| ID | Detail |\n| --- | --- |\n| A | " + "x" * 334 + " db.orders_archive is active |"
+            await ingest("src", "c", "guide.md", body)
+            _, signals = await kb.search_with_signals(
+                ["s1"], "db.orders_archive db.orders", "fts", 10, include_identifier_signals=True
+            )
+            assert {s["identifier"]: s["status"] for s in signals} == {
+                "db.orders_archive": "text_mention_only",
+                "db.orders": "not_found",
+            }
+
+    asyncio.run(scenario())
+
+
+def test_fitting_reference_definitions_keeps_table_identifier_whole():
+    target = "a" * 60 + ".md"
+    cell = "[ref] " + "x" * 30 + " db.orders_archive " + "y" * 38
+    body = f"| Cell |\n| --- |\n| {cell} |\n\n[ref]: {target}"
+    chunks = parse(body.encode(), "guide.md", {"max_chars": 100, "overlap": 0})
+    assert all(len(c["text"]) <= 100 for c in chunks)
+    assert any("db.orders_archive" in c["text"] for c in chunks)
+    assert [link["target_path"] for link in extract_markdown_links(chunks, "guide.md")] == [target]
 
 
 def test_escaped_table_cells_roundtrip_and_shortcut_links():
@@ -729,6 +789,13 @@ def test_indented_atx_siblings_have_independent_sections(indent):
     sections = {c["section_key"]: c["text"] for c in chunks}
     assert "first" in sections["A > Status#0"] and "second" not in sections["A > Status#0"]
     assert "second" in sections["A > Status#1"] and "first" not in sections["A > Status#1"]
+
+
+def test_packed_table_resolves_references_inside_inline_html():
+    body = b"| Field | Value |\n| --- | --- |\n| Name | <div>[a]</div> |\n\n[a]: notes.md"
+    chunks = parse(body, "guide.md", {"max_chars": 360, "overlap": 40})
+    assert chunks[0]["table_row_mode"] == "packed"
+    assert [link["target_path"] for link in extract_markdown_links(chunks, "guide.md")] == ["notes.md"]
 
 
 @pytest.mark.parametrize("mode", ["per_row", "packed"])
