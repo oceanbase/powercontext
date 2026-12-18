@@ -298,6 +298,7 @@ def apply_one_pass_operations(
             # reply is never returned, so the item cannot publish.
             fabricated.append(ordinal)
             ungrounded_detail = error.detail
+            written.update(resolved)
             continue
         if operation.action == "create":
             created.append(key)
@@ -336,6 +337,7 @@ def apply_one_pass_recheck(
     if operations.keys() != created.keys():
         _invalid("return exactly one operation for every listed memory id")
     written: set[str] = set()
+    ungrounded: UngroundedTimeLiteralError | None = None
     for label, key in created.items():
         operation = operations[label]
         targets = _targets(operation, unseen[label])
@@ -351,21 +353,8 @@ def apply_one_pass_recheck(
         cited = tuple(dict.fromkeys(operation.evidence_ids)) if writes else ()
         if not set(cited) <= evidence.keys():
             _invalid("evidence_ids may contain only the evidence_id values supplied in the first message")
-        if cited:
-            # The decision checks evidence against the proposal's own, so the cited window evidence joins it first.
-            supporting = unique_evidence((*proposal.evidence, *(evidence[identifier] for identifier in cited)))
-            proposal = replace(
-                proposal,
-                evidence=supporting,
-                sources=tuple(
-                    {
-                        item.source_ref.model_dump_json(): item.source_ref
-                        for item in supporting
-                        if isinstance(item, AtomicMemoryEvidence)
-                    }.values()
-                ),
-            )
-            result.items[key] = proposal
+        proposal = _with_recheck_evidence(proposal, evidence, cited)
+        result.items[key] = proposal
         output = AtomicMemoryReconciliationOutput(
             action=operation.action,
             compared_ids=tuple(item.key for item in related),
@@ -382,9 +371,39 @@ def apply_one_pass_recheck(
             # The revision was not written, so the memory keeps only the evidence it was created from.
             result.items[key] = created_item
             result.recover_redundant_revision(key, related, error)
+        except UngroundedTimeLiteralError as error:
+            # Keep validating remaining items so structural or missing-date errors still fail the reply.
+            result.items[key] = created_item
+            written.update(resolved)
+            ungrounded = ungrounded or error
+            continue
         if writes and resolved:
             written.add(result.resolve(key))
+    if ungrounded is not None:
+        raise ungrounded
     return result
+
+
+def _with_recheck_evidence(
+    proposal: AtomicMemoryWorkingItem,
+    evidence: Mapping[str, AtomicMemoryEvidence],
+    cited: tuple[str, ...],
+) -> AtomicMemoryWorkingItem:
+    if not cited:
+        return proposal
+    # The decision checks evidence against the proposal's own, so the cited window evidence joins it first.
+    supporting = unique_evidence((*proposal.evidence, *(evidence[identifier] for identifier in cited)))
+    return replace(
+        proposal,
+        evidence=supporting,
+        sources=tuple(
+            {
+                item.source_ref.model_dump_json(): item.source_ref
+                for item in supporting
+                if isinstance(item, AtomicMemoryEvidence)
+            }.values()
+        ),
+    )
 
 
 def _apply(workset, key, related, output: AtomicMemoryReconciliationOutput) -> None:
