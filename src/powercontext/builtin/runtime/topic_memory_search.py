@@ -83,11 +83,6 @@ class TopicMemorySearcher:
         if capabilities is None:
             raise topic_search_error(("mode",), "Topic search capabilities are not configured")
         embedding = self._embedding
-        if self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending:
-            if request.mode in {"vector", "hybrid"}:
-                raise VectorNotReadyError("topic-memory")
-            request = request.model_copy(update={"mode": "text"})
-            embedding = None
         plan = plan_topic_search(request, capabilities, embedding_available=embedding is not None)
         if (
             plan.mode in {"vector", "hybrid"}
@@ -104,6 +99,10 @@ class TopicMemorySearcher:
             raise topic_search_error(
                 ("query",), f"text search accepts at most {MAX_TOPIC_MEMORY_QUERY_TERMS} analyzed terms"
             )
+        if self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending:
+            if plan.mode != "fts" and not plan.fallback_allowed:
+                raise VectorNotReadyError("topic-memory")
+            embedding = None
         result, fallback = await self._execute(
             scope_id,
             request.query,
