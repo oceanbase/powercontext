@@ -85,7 +85,7 @@ powercontext setup dsh --source ./powercontext-dsh-dev
 
 （直接从已安装 CLI 安装发布源码时，也可运行 `powercontext setup dsh` 或 `powercontext setup dsh --source oceanbase/powercontext --ref master`。）本地目录须包含仓库预构建的 `lib/index.js`。
 
-- **指定目标 profile**：交互模式下可选择 `web` 或 `desktop`（非交互模式默认 `web`），也可显式指定：
+- **指定目标 profile**：未指定 `--profile` 时，setup、doctor 和移除使用当前 DSH 主目录保存的 profile；该主目录没有保存时使用 `web`。也可以显式指定：
 
   ```bash
   powercontext setup dsh --profile web
@@ -94,7 +94,46 @@ powercontext setup dsh --source ./powercontext-dsh-dev
   ```
 
 - **Desktop 要求**：Desktop profile 必须使用桌面版自带的 `dsh` 命令（macOS 位于 `DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`，Windows 可通过 `--dsh-command` 指定）；安装前先完全退出 Desktop，安装后重新打开。
-- **安装输出与 patch 合并**：Web 与 Desktop 共用 `hosts.dsh` 连接配置及 `$DSH_HOME/powercontext/credentials.json`（`DSH_HOME` 默认 `~/.dsh`）。`setup dsh --json` 通过 `hosts.dsh.result.plugin_path` 输出插件路径并报告 `browser_client`、`client_declaration`、`asset_export` 与 `host_bundle` 状态（缺少浏览器入口时仅侧栏控件不可用，工具与生命周期 Hook 照常工作）。既有界面和模型 patch 会保留，冲突与动态结构限制见[远程连接配置](../operate/connect-remote-server.md)。
+- **其他 profile**：每个 profile 安装在 `$DSH_HOME/profiles/<profile>` 下。`desktop` 以外的 profile（例如 `tui` 或其他应用创建的 profile）按 Web 的方式安装：使用 PATH 上的 npm/pnpm 版 `dsh`，或 `--dsh-command` 指定的命令。profile 名称以字母或数字开头，只能包含字母、数字、`.`、`_` 和 `-`。profile 尚不存在时，`dsh plugin` 会用同名 DSH profile 模板的 bundle 创建它；没有同名模板时，使用 DSH 的默认 bundle。在此之前，setup 会把这些 bundle 与 DSH 主目录中已有的 patch 一起检查。
+- **安装输出与 patch 合并**：同一 DSH 主目录下的各个 profile 共用 `hosts.dsh` 连接配置及 `$DSH_HOME/powercontext/credentials.json`（`DSH_HOME` 默认 `~/.dsh`）。`setup dsh --json` 通过 `hosts.dsh.result.plugin_path` 输出插件路径并报告 `browser_client`、`client_declaration`、`asset_export` 与 `host_bundle` 状态（缺少浏览器入口时仅侧栏控件不可用，工具与生命周期 Hook 照常工作）。既有界面和模型 patch 会保留，冲突与动态结构限制见[远程连接配置](../operate/connect-remote-server.md)。
+
+### 其他 DSH 主目录
+
+应用可以用自己的 `DSH_HOME` 运行 DSH。
+用同一个 `DSH_HOME` 运行 setup、doctor 和移除，即可连接、检查或断开该主目录：
+
+```bash
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --profile example-acp
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext doctor dsh
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --remove
+```
+
+每个主目录各自保存 Skill、凭据、profile 和 DSH 命令，连接一个主目录不会替换另一个主目录的连接。
+`hosts.dsh` 中的 Server URL 和 HTTP 许可由所有主目录共用，因为插件读取它们时并不知道自己所在的主目录。
+运行这些命令时，PATH 上应是管理该主目录的 DSH 命令，或者传入 `--dsh-command`。
+不指定 Agent 的 `powercontext doctor` 只在当前主目录有记录时检查 DSH，
+因此其他主目录的连接不会显示为 `~/.dsh` 的失败检查。
+
+Client 设置把默认主目录 `~/.dsh` 记录在 `hosts.dsh` 顶层的 `profile` 和 `dsh_command` 字段中，
+早期版本也读取这两个字段。其他主目录记录在 `hosts.dsh.homes` 下，键为解析后的绝对路径：
+
+```json
+{
+  "server_url": "http://127.0.0.1:8000",
+  "allow_insecure_http": false,
+  "profile": "web",
+  "dsh_command": null,
+  "homes": {
+    "/Users/me/Library/Application Support/Example/dsh": {"profile": "example-acp", "dsh_command": null}
+  }
+}
+```
+
+顶层字段始终属于默认主目录；早期版本保存的记录没有 `homes`，或只有 Server URL，也是如此。
+因此，早期版本在 `DSH_HOME` 指向其他目录时保存的记录，会被当作默认主目录的记录读取；
+要记录那个主目录，请用该 `DSH_HOME` 和相同的 `--profile` 重新运行 `powercontext setup dsh`；
+原来的 setup 用过 `--dsh-command` 时，也要再次传入。
+没有记录的主目录在不带 `--profile` 时会记录为 `web`。
 
 ## 使用自定义的 Responses API provider
 
@@ -503,10 +542,10 @@ powercontext setup dsh --remove
 powercontext setup dsh --remove --profile desktop
 ```
 
-移除命令作用于已保存或 `--profile` 指定的 profile（卸载 Desktop profile 前请先完全退出 DSH Desktop）：
+移除命令作用于当前 DSH 主目录中已保存或 `--profile` 指定的 profile（卸载 Desktop profile 前请先完全退出 DSH Desktop）：
 
-- **注销与清理**：调用 `dsh plugin --profile <profile> remove` 注销 `powercontext-dsh`（及已注册的 `powercontext-dsh-pet`），清理包链接与临时克隆源码目录（若其他 DSH profile、OpenCode 或 Codex/Claude Code 仍在引用，或配置不可读，则保留源码目录）。
-- **保留与离线处理**：`cordis.patch.yml`（含插件登记的 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由)；移除前先运行 `/pc route remove`，patch 中仍留有该路由时移除结果会给出提示，setup 不改写该文件）与 `dsh-pet` 记忆状态会保留；其他 profile 仍使用插件时，共享 Skill、凭据与连接一并保留并列出卸载命令。若 DSH 命令不可用，仍会清理 PowerContext 文件并输出后续 `dsh plugin` 命令（Desktop 请使用内置 `dsh` 或 `--dsh-command`），详见 [CLI](../develop/interfaces.md#cli)。
+- **注销与清理**：调用 `dsh plugin --profile <profile> remove` 注销 `powercontext-dsh`（及已注册的 `powercontext-dsh-pet`），清理包链接与临时克隆源码目录（若当前主目录或其他已保存主目录中的 DSH profile、OpenCode 或 Codex/Claude Code 仍在引用，或配置不可读，则保留源码目录）。
+- **保留与离线处理**：`cordis.patch.yml`（含插件登记的 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由)；移除前先运行 `/pc route remove`，patch 中仍留有该路由时移除结果会给出提示，setup 不改写该文件）与 `dsh-pet` 记忆状态会保留；同一主目录中其他 profile 仍使用插件时，该主目录的 Skill、凭据与记录一并保留并列出卸载命令；移除主目录中最后一个 profile 时删除该主目录的记录，共用的 Server URL 与 HTTP 许可只在最后一个主目录的记录删除时一并删除。若 DSH 命令不可用，仍会清理 PowerContext 文件并输出后续 `dsh plugin` 命令（Desktop 请使用内置 `dsh` 或 `--dsh-command`），详见 [CLI](../develop/interfaces.md#cli)。
 
 ## 环境变量
 
