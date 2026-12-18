@@ -14,7 +14,7 @@
 
 //! Unit-only mixed-channel fixture. Nothing connects to a provider. The real
 //! router, per-channel executor, request rendering, target checks and client
-//! response framing run; OAuth, provider HTTP and real Core are not exercised.
+//! response framing run. Kimi uses a local SSE peer. OAuth and real Core are not exercised.
 
 use crate::{channels::Channel, AppState, TargetPosture};
 use axum::{
@@ -42,14 +42,13 @@ use tower::ServiceExt;
 pub enum ChannelTransport {
     Native(GatewayTransport),
     Synthetic(FixtureTransport),
+    KimiLoopback(std::net::SocketAddr),
 }
 
 impl Transport for ChannelTransport {
     async fn send(&self, send: AdmittedSend) -> SendOutcome {
-        match self {
-            Self::Native(native) => native.send(send).await,
-            Self::Synthetic(fixture) => fixture.send(send).await,
-        }
+        self.send_observed(send, &mut TransportObservation::default())
+            .await
     }
 
     async fn send_observed(
@@ -60,6 +59,20 @@ impl Transport for ChannelTransport {
         match self {
             Self::Native(native) => native.send_observed(send, observation).await,
             Self::Synthetic(fixture) => fixture.send_observed(send, observation).await,
+            Self::KimiLoopback(addr) => {
+                // Only the credential-free fixture can redirect an approved Kimi target.
+                assert!(addr.ip().is_loopback());
+                assert!(send.headers.is_empty());
+                let path = send
+                    .target_url
+                    .strip_prefix("https://api.kimi.com/coding/v1/")
+                    .unwrap();
+                let target_url = format!("http://{addr}/{path}");
+                crate::channel_transport(Some(Subscription::Kimi), Some(None), false)
+                    .with_independent(true)
+                    .send_observed(AdmittedSend { target_url, ..send }, observation)
+                    .await
+            }
         }
     }
 
@@ -302,29 +315,10 @@ async fn run_mixed_gateway_fixture(active: usize) {
             })
         })
         .collect();
-    let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
-    let state = AppState {
-        models_upstream: None,
-        telemetry: Arc::new(crate::telemetry::Telemetry::new(
-            evidence.clone(),
-            None,
-            None,
-        )),
-        models: std::sync::OnceLock::from(crate::ModelRoutes::for_test(
-            crate::channels::ChannelRegistry::new(channels, None).unwrap(),
-        )),
-        evidence,
-        api_key: None,
-        injection: crate::Injection::Off,
-        inject_responses: false,
-        inject_code: false,
-        sediment: false,
-        steering: None,
-        default_scope: "fixture-scope".into(),
-        target_posture: TargetPosture::Bound,
-        degrade: DegradePolicy::Pause,
-    };
-    let gateway = crate::router(Arc::new(state), crate::proxy::ProxyState::from_env());
+    let routes = crate::ModelRoutes::for_test(
+        crate::channels::ChannelRegistry::new(channels, None).unwrap(),
+    );
+    let gateway = fixture_router(routes, TargetPosture::Bound);
     let ids = cases()
         .into_iter()
         .take(active)
@@ -373,4 +367,134 @@ async fn codex_and_opencode_go_complete_in_one_gateway_fixture() {
 #[tokio::test]
 async fn two_api_and_two_subscription_adapters_complete_in_one_gateway_fixture() {
     run_mixed_gateway_fixture(4).await;
+}
+
+fn fixture_router(routes: crate::ModelRoutes, target_posture: TargetPosture) -> Router {
+    let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
+    let state = AppState {
+        models_upstream: None,
+        telemetry: Arc::new(crate::telemetry::Telemetry::new(
+            evidence.clone(),
+            None,
+            None,
+        )),
+        models: std::sync::OnceLock::from(routes),
+        evidence,
+        api_key: None,
+        injection: crate::Injection::Off,
+        inject_responses: false,
+        inject_code: false,
+        sediment: false,
+        steering: None,
+        default_scope: "fixture-scope".into(),
+        target_posture,
+        degrade: DegradePolicy::Pause,
+    };
+    crate::router(Arc::new(state), crate::proxy::ProxyState::from_env())
+}
+
+async fn kimi_stream(route: &str, body: Value, delta: &'static str, terminal: &'static str) {
+    use futures_util::{stream, StreamExt};
+    use tokio::{net::TcpListener, sync::Notify};
+
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = upstream.local_addr().unwrap();
+    let release = Arc::new(Notify::new());
+    let peer = Router::new().route(
+        &format!("/{route}"),
+        post({
+            let release = release.clone();
+            move |Json(request): Json<Value>| async move {
+                assert_eq!(request["stream"], true);
+                let chunks = stream::iter([Ok::<_, std::convert::Infallible>(delta)]).chain(
+                    stream::once(async move {
+                        release.notified().await;
+                        Ok(terminal)
+                    }),
+                );
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    Body::from_stream(chunks),
+                )
+            }
+        }),
+    );
+    let upstream = tokio::spawn(axum::serve(upstream, peer).into_future());
+    let executor = Executor::new(
+        crate::link::CoreLink::Http(HttpGateClient::with_token("http://127.0.0.1:1", None)),
+        ChannelTransport::KimiLoopback(addr),
+        NonZeroU32::MIN,
+    )
+    .with_core_enforcement(false)
+    .with_independent(true);
+    let (chat, responses) = Subscription::Kimi.default_targets();
+    let channel = Arc::new(Channel {
+        id: "kimi".into(),
+        profile: "kimi".into(),
+        responses_profile: "kimi".into(),
+        namespace_conversations: false,
+        upstream_chat: chat.into(),
+        upstream_responses: responses.into(),
+        upstream_chat_api_key: String::new(),
+        upstream_responses_api_key: String::new(),
+        subscription: None,
+        fixture_subscription: Some(Subscription::Kimi),
+        models: Default::default(),
+        prefix_extraction: false,
+        executor: Arc::new(executor),
+    });
+    let mut routes =
+        crate::ModelRoutes::for_test(crate::channels::ChannelRegistry::for_test(channel));
+    routes.independent = true;
+    let app = fixture_router(routes, TargetPosture::Compatible);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/gateway/v1/{route}",
+        listener.local_addr().unwrap()
+    );
+    let gateway = tokio::spawn(crate::connection::serve(
+        listener,
+        app,
+        std::future::pending(),
+    ));
+    let mut reply = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .post(url)
+        .json(&body)
+        .send()
+        .await
+        .expect("Gateway must deliver data before the upstream finishes");
+    assert_eq!(reply.status(), StatusCode::OK);
+    let mut bytes = Vec::new();
+    while bytes.len() < delta.len() {
+        bytes.extend_from_slice(&reply.chunk().await.unwrap().unwrap());
+    }
+    assert_eq!(bytes, delta.as_bytes());
+    release.notify_one();
+    assert_eq!(reply.bytes().await.unwrap().as_ref(), terminal.as_bytes());
+    gateway.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn independent_kimi_chat_delivers_text_before_completion() {
+    kimi_stream(
+        "chat/completions",
+        json!({"model":"kimi-for-coding","stream":true,"messages":[{"role":"user","content":"hello"}]}),
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+    ).await;
+}
+
+#[tokio::test]
+async fn independent_kimi_responses_delivers_text_before_completion() {
+    kimi_stream(
+        "responses",
+        json!({"model":"kimi-for-coding","stream":true,"input":"hello"}),
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    ).await;
 }

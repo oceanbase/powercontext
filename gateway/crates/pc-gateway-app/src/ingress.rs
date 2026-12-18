@@ -743,6 +743,7 @@ async fn ingress_model(
     }
     let subscription_kind = channel.subscription_kind();
     let native_stream = subscription_kind.is_none()
+        || (independent && subscription_kind == Some(pc_gateway_auth::Subscription::Kimi))
         || (matches!(format, Format::Responses)
             && subscription_kind == Some(pc_gateway_auth::Subscription::Codex));
     if independent && native_stream {
