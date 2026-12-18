@@ -630,6 +630,25 @@ jobs:
         if: matrix.migration-shard == 0
         run: make code-seekdb-test
 
+      - name: Test Scope selection with embedded seekdb without skips
+        if: matrix.migration-shard == 0
+        env:
+          POWERCONTEXT_TEST_MIGRATION_SEEKDB: "1"
+        run: |
+          uv run --locked --extra seekdb --extra code python -m pytest \
+            tests/builtin/test_scope_application.py -k seekdb -q -rs \
+            --junitxml="$RUNNER_TEMP/scope-seekdb.xml"
+          uv run --locked --extra seekdb --extra code python - <<'PYCODE'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "scope-seekdb.xml"
+          cases = list(ElementTree.parse(report).getroot().iter("testcase"))
+          if not cases or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("Real seekDB Scope tests must execute without skips.")
+          PYCODE
+
       - name: Test database bootstrap with embedded seekdb without skips
         if: matrix.migration-shard == 0
         # Two 660s native-process deadlines still leave room for the remaining
@@ -1942,7 +1961,7 @@ jobs:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
     runs-on: powercontext-ci-standard
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
