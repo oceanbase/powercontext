@@ -102,10 +102,19 @@ async def _scope(contexts, name, *, enabled=None):
 
 
 async def _dispatch(supervisor, state):
-    await supervisor._dispatch(state)
+    await supervisor._produce(state)
+    await supervisor._consume(state)
     results = await asyncio.gather(*(worker.task for worker in state.running.values()), return_exceptions=True)
     await supervisor._reap(state)
     return results
+
+
+async def _reported(supervisor) -> set[str]:
+    """Scopes whose intent row carries a failure or block report."""
+
+    async with supervisor._database.transaction() as connection:
+        rows = await ArtifactProcessingIntentRepository().scan_schedule(connection, BINDING)
+    return {row.scope_id for row in rows if row.report is not None}
 
 
 async def _scan(supervisor, state):
@@ -115,6 +124,9 @@ async def _scan(supervisor, state):
         async with supervisor._database.transaction() as connection:
             persisted = await ArtifactProcessingBindingStateRepository().load(connection, BINDING)
         if persisted is not None and not persisted.scan_in_progress:
+            # The scan only marks Scopes as requested; run what it left in the queue.
+            while await _dispatch(supervisor, state):
+                pass
             return persisted
     pytest.fail("finite automatic scan did not finish")
 
@@ -161,7 +173,7 @@ def test_profile_cron_skips_ineligible_prefix_across_fires_and_later_consumes_or
                     saved = await _scan(supervisor, state)
                     assert saved.scan_generation == generation
                     assert saved.last_schedule_checkpoint_at == clock.now
-                    assert state.retries == {}
+                    assert await _reported(supervisor) == set()
                     for scope in (missing, disabled):
                         intent = await _intent(profile.database, BINDING, scope)
                         assert intent.requested_generation == intent.handled_generation == 0
@@ -197,7 +209,7 @@ def test_profile_cron_skips_ineligible_prefix_across_fires_and_later_consumes_or
                         assert artifact.content.generation.source_window is not None
                         assert artifact.content.generation.source_window.through == 1
                     assert any(original[scope].model_dump_json() in request.sources for request in generator.inputs)
-                assert state.retries == {}
+                assert await _reported(supervisor) == set()
             finally:
                 await supervisor._lose_leadership()
 
@@ -229,14 +241,14 @@ def test_explicit_profile_request_without_enabled_policy_is_acknowledged_and_rem
             try:
                 async with profile.database.transaction() as connection:
                     await ArtifactProcessingIntentRepository().request(connection, scope, BINDING)
-                await supervisor._discover_requested(state)
+                await supervisor._produce(state)
                 assert await _dispatch(supervisor, state)
                 intent = await _intent(profile.database, BINDING, scope)
                 assert intent.requested_generation == intent.handled_generation == 1
                 assert intent.last_auto_scan_generation == 0
                 assert intent.dirty_generation > intent.clean_generation
                 assert [work.scope_id for work in launcher.assignments] == [scope]
-                assert state.retries == {} and generator.inputs == []
+                assert await _reported(supervisor) == set() and generator.inputs == []
                 assert await _unconsumed(contexts, scope) == original
             finally:
                 await supervisor._lose_leadership()
@@ -294,13 +306,15 @@ def test_enforced_cron_qualifies_before_authorization_but_keeps_explicit_and_ena
                 try:
                     for generation in (1, 2):
                         assert (await _scan(supervisor, state)).scan_generation == generation
-                        assert set(state.retries) == {enabled}
+                        assert await _reported(supervisor) == {enabled}
                         for scope in (missing, disabled):
                             intent = await _intent(profile.database, BINDING, scope)
                             assert intent.requested_generation == intent.handled_generation == 0
                             assert intent.last_auto_scan_generation == 0
                         clock.fire()
-                    assert observed.admissions == [(enabled, 1)]
+                    # The failed Scope stays requested; a later scan finds it again without a second request.
+                    assert {scope for scope, _ in observed.admissions} == {enabled}
+                    assert (await _intent(profile.database, BINDING, enabled)).requested_generation == 1
                     assert authorizations == [enabled]
                     assert policy_reads == []  # Worker denial still precedes business Policy/Source reads.
                     assert [work.scope_id for work in launcher.assignments] == [enabled]
@@ -311,11 +325,11 @@ def test_enforced_cron_qualifies_before_authorization_but_keeps_explicit_and_ena
                         async with profile.database.transaction() as connection:
                             await ArtifactProcessingIntentRepository().request(connection, scope, BINDING)
                     for _ in range(3):
-                        await supervisor._discover_requested(state)
+                        await supervisor._produce(state)
                         results = await _dispatch(supervisor, state)
                         assert all(isinstance(result, AccessDeniedError) for result in results)
                     assert Counter(authorizations) == Counter({missing: 1, disabled: 1, enabled: 1})
-                    assert set(state.retries) == {missing, disabled, enabled}
+                    assert await _reported(supervisor) == {missing, disabled, enabled}
                     assert policy_reads == []
                     for scope in (missing, disabled, enabled):
                         intent = await _intent(profile.database, BINDING, scope)

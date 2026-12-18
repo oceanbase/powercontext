@@ -113,7 +113,7 @@ impl GatewayMiddleware for ResourceLimits {
                     // slot is available. Never trigger a 100 Continue here.
                     if model_route
                         && !messages
-                        && models.is_some_and(|model| model.executor.independent())
+                        && models.is_some_and(|model| model.independent)
                         && !req.headers().contains_key(axum::http::header::EXPECT)
                     {
                         if let Ok(_permit) = self.model_concurrent.try_acquire() {
@@ -156,7 +156,7 @@ impl GatewayMiddleware for ResourceLimits {
             // while it still owns pending writes. The connection is the owner.
             if model_route {
                 if let Some(owner) = req.extensions().get::<crate::connection::ModelConnection>() {
-                    if !messages && models.is_some_and(|model| model.executor.independent()) {
+                    if !messages && models.is_some_and(|model| model.independent) {
                         owner.use_progress_timeouts();
                     }
                     if let Some(permit) = permit.take() {

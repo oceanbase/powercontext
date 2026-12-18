@@ -257,23 +257,24 @@ and treat its retention as the lifetime of stored observations.
 
 ## Usage mapping
 
-`usage_mapping` is `open_ai_chat` or `open_ai_responses`, selected from the actual wire renderer, not the client model. An unrecognized renderer has null mapping and unknown usage.
+`usage_mapping` is `open_ai_chat`, `open_ai_responses`, or `anthropic`, selected from the actual wire renderer, not the client model. An unrecognized renderer has null mapping and unknown usage.
 Each of `usage.input`, `usage.output`, `usage.cache_read`, and `usage.cache_write` has `tokens` (nonnegative integer
 or null) and `completeness` (`known`, `estimated`, `unknown`, `reconciled`). This implementation emits only
 provider-reported `known` values or `unknown`; it performs no estimates or reconciliation.
 
-| Quantity | OpenAI Chat | OpenAI Responses |
-| --- | --- | --- |
-| Input | `usage.prompt_tokens` | `usage.input_tokens` |
-| Output | `usage.completion_tokens` | `usage.output_tokens` |
-| Cache read | `usage.prompt_tokens_details.cached_tokens` | `usage.input_tokens_details.cached_tokens` |
-| Cache write | Unknown | Unknown |
+| Quantity | OpenAI Chat | OpenAI Responses | Anthropic Messages |
+| --- | --- | --- | --- |
+| Input | `usage.prompt_tokens` | `usage.input_tokens` | `usage.input_tokens` plus known cache read and cache write |
+| Output | `usage.completion_tokens` | `usage.output_tokens` | `usage.output_tokens` |
+| Cache read | `usage.prompt_tokens_details.cached_tokens` | `usage.input_tokens_details.cached_tokens` | `usage.cache_read_input_tokens` |
+| Cache write | Unknown | Unknown | `usage.cache_creation_input_tokens` |
 
 Input **includes** cached input: do not add cache reads to input or subtract them from the reported input field.
-The Claude Code print-mode adapter uses `anthropic` when it receives native usage. It uses
+The native Messages route and the Claude Code print-mode adapter use `anthropic` for native usage. The mapping uses
 `cache_read_input_tokens` and `cache_creation_input_tokens` directly, and sums those two counts with uncached
 `input_tokens` when all three are known. It reads `output_tokens` directly. See the
 [Anthropic prompt caching contract](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+The Messages route measures the upstream JSON even when it delivers buffered SSE to the client.
 Other current adapters leave cache writes unknown. Missing, null, malformed or negative counts remain unknown,
 and a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
 SSE uses an explicitly present usage object from a Chat usage chunk or Responses event's `response.usage`.

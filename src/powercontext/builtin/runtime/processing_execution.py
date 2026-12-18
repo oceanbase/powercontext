@@ -24,11 +24,11 @@ from collections.abc import Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError
 from powercontext.builtin.persistence.processing_intents import (
     ArtifactProcessingIntentRepository,
     StoredArtifactProcessingIntent,
 )
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 
 
@@ -37,7 +37,7 @@ class InvocationAlreadyHandled(Exception):
 
 
 class ScopeInvocation:
-    """Bind every processor transaction to its term and accepted request."""
+    """Bind every processor transaction to its claim and accepted request."""
 
     def __init__(
         self,
@@ -45,19 +45,24 @@ class ScopeInvocation:
         *,
         authorize_transaction: Callable[[AsyncConnection], Awaitable[None]] | None = None,
     ) -> None:
-        if assignment.fence.supervisor_group not in {"global", f"artifact:{assignment.artifact_family}"}:
-            raise ValueError("processing fence belongs to another Family")  # noqa: TRY003
         self.assignment = assignment
         self.intents = ArtifactProcessingIntentRepository()
-        self.leases = ArtifactProcessingLeaseRepository()
         self.dirty_generation: int | None = None
         self.authorize_transaction = authorize_transaction
 
     async def guard(self, connection: AsyncConnection) -> StoredArtifactProcessingIntent:
         work = self.assignment
-        await self.leases.require_fence(connection, work.fence)
-        intent = await self.intents.load(connection, work.scope_id, work.binding_name, for_update=True)
-        if intent is None or intent.requested_generation < work.claimed_request_generation:
+        try:
+            # Locks the intent row and fails unless this invocation still holds its claim.
+            intent = await self.intents.require_claim(connection, work.scope_id, work.binding_name, work.worker_id)
+        except ArtifactProcessingClaimLostError:
+            # Acknowledging ends the claim, so a replay of a handled invocation finds none. It has
+            # nothing left to do, which is different from losing an unfinished invocation to a successor.
+            handled = await self.intents.load(connection, work.scope_id, work.binding_name)
+            if handled is not None and handled.handled_generation >= work.claimed_request_generation:
+                raise InvocationAlreadyHandled from None
+            raise
+        if intent.requested_generation < work.claimed_request_generation:
             raise ValueError("processor invocation has no accepted request")  # noqa: TRY003
         if intent.handled_generation >= work.claimed_request_generation:
             raise InvocationAlreadyHandled
@@ -79,5 +84,6 @@ class ScopeInvocation:
             work.claimed_request_generation,
             clean_generation=None if remaining_work else self.dirty_generation,
             dream=dream,
+            # Success ends the claim and the stored report in the statement that acknowledges.
+            claim_token=work.worker_id,
         )
-        await self.leases.require_fence(connection, work.fence)

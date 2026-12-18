@@ -74,11 +74,11 @@ including code stages. Code-specific diagnostic fields are included only for `co
 | `event`, `operation`, `unit`, `outcome` | Event name, declared application operation or stage, work unit, and result |
 | `request_id`, `trace_id`, `span_id` | Bound ingress request and current trace context, when available |
 | `receipt_id` | Opaque UUID for one successfully built, opt-in PreparedContext Receipt; join its event to the bound `request_id` without logging query or evidence text |
-| `worker_id`, `family`, `binding`, `request_generation`, `supervisor_group`, `supervisor_generation` | One worker attempt and its accepted work/fence; correlate child output with supervisor diagnostics |
+| `worker_id`, `family`, `binding`, `request_generation`, `supervisor_group` | One worker attempt and its accepted work; correlate child output with supervisor diagnostics. `worker_id` is also the claim that the attempt holds on the Scope's processing intent |
 | `duration_ms`, `error_code`, `error_category` | Duration in milliseconds, diagnostic code, and bounded operational error classification |
 | `read_started_monotonic`, `read_finished_monotonic` | Start and end of the awaited Dashboard processing read, in monotonic seconds on the emitting process's clock; correlate with pauses in the same clock domain, not calendar time or another host |
 | `stage`, `processing_stage`, `failure_reason`, `input_item_count`, `estimated_input_tokens`, `token_estimator_id`, `effective_budget`, `provider_request_id`, `finish_reason`, `failure_location`, `cause_exception_type` | Processing failure stage/reason and safe accounting fields; `stage` names the emitting boundary or domain location (Worker/supervisor stage, domain block name, or `worker` fallback), `processing_stage` the bounded domain stage. See [Processing failure diagnostics](../../development/processing-failures.md) |
-| `queue_wait_ms` | Processing observation boundary and nonnegative milliseconds from local queue admission to dispatch; an unavailable queue duration is omitted |
+| `queue_wait_ms` | Processing observation boundary and nonnegative milliseconds from the put of the Scope into the processing queue to its claim; an unavailable queue duration is omitted |
 | `last_error_code`, `last_error_stage`, `last_error_at` | Diagnostic code, stage and ISO-8601 UTC time of the most recent failed attempt before a policy block; omitted when there was no prior failure |
 | `last_error_worker_id`, `last_error_trace_id` | Worker and trace from the most recent failed attempt; use them to continue the log or trace investigation, but do not imply the trace was stored |
 | `transport`, `status_code` | Transport kind and observed HTTP response code on access events; code diagnostics can also carry their mapped status |
@@ -134,11 +134,17 @@ Worker control results can also be `cursor_conflict`,
 return does not by itself prove business completion. Forced process termination can prevent a child terminal event;
 the supervisor records interruption or failure instead.
 
-The supervisor emits `artifact_processing.queued` on local queue admission, `artifact_processing.dispatched`
-when it starts an attempt, and `artifact_processing.attempt.completed` when it finalizes that attempt.
+The supervisor emits `artifact_processing.queued` when it puts a Scope into the processing queue,
+`artifact_processing.dispatched` when it has claimed the Scope and starts an attempt, and
+`artifact_processing.attempt.completed` when it finalizes that attempt.
+The outcome `leadership_lost` means that the attempt no longer held its claim on the Scope when it tried to commit:
+another attempt owns the Scope, and this one changed nothing.
+If the failure report that ends a claim cannot be written, the supervisor emits
+`artifact_processing.claim_release_failed` at `WARNING`. The claim then stays until it expires, and the Scope is not
+tried again before that.
 An attempt that ends in a control conflict finalizes with outcome `conflict`; its `error_code` is `cursor_conflict` or
 `head_conflict`.
-`queue_wait_ms` uses a monotonic clock and excludes earlier policy waits and retry backoff before queue admission.
+`queue_wait_ms` is measured on the database clock, from the put to the claim, and excludes earlier policy waits and retry backoff before the put.
 On completion, `duration_ms` measures the supervisor attempt separately from queue time and child execution time.
 These are execution diagnostics, not counts of newly published Artifacts.
 
@@ -328,7 +334,7 @@ request, trace, content, provider error text, or database URL is a metric label.
 | `supervisor_role` | Additional `state`: `leader`, `standby` |
 | `status` | Additional `state`: `disabled`, `leader`, `standby`, `degraded` |
 | `max_workers`, `available_workers`, `used_workers` | Configured capacity and current worker slots |
-| `ready`, `retry_wait`, `blocked_wait` | Local ready queue, retained waiting retries (including blocked entries), and retained blocked scopes |
+| `ready`, `retry_wait`, `blocked_wait` | Length of the processing queue, failed Scopes waiting for their retry backoff, and blocked Scopes waiting for a recheck, as the Leader's latest scan of the pending Scopes observed them; zero on a standby |
 | `unacknowledged_requests` | Pending Scope count from the latest durable pending snapshot, not the number of request generations or a scrape-time query |
 | `requested_snapshot_timestamp_seconds` | Database UTC time of that pending snapshot, in UNIX seconds; `0` before observation |
 | `pending_observation_failures_total` | Failed background pending observations, including timeouts; the previous pending Scope count and snapshot timestamp are retained |
@@ -616,10 +622,10 @@ this timestamp does not bypass or describe the age of an individual cached probe
 | `dependency_state{dependency,state}` | One-hot bounded results merged with detailed Runtime observations described above. Aggregate-only checks include runtime, supervisor, access and authentication providers; config echo such as `access_mode` stays absent. Detailed disabled/unobserved dependencies retain their explicit states |
 | `readiness_evaluated_timestamp_seconds` | Unix seconds of the latest aggregate evaluation, which may use cached probes |
 | `artifact_processing_supervisor_alive`, `artifact_processing_leader`, `artifact_processing_degraded` | Local supervisor task, held fence, and discovery health, by registered family. `artifact_processing_degraded` switches to `1` after 3 consecutive discovery failures and clears after 2 consecutive tick-spaced successes (or immediately after a successful pass that fills the family's discovery capacity). The first 2 failures still appear in `errors_total`, the `failure` outcome of `discovery_duration_seconds`, `observation.last_failure`, and `artifact_processing.failed` logs, but not in `artifact_processing_degraded` or `/health/ready` |
-| `artifact_processing_blocked` | Number of locally retained policy-blocked invocations; not worker failures |
+| `artifact_processing_blocked` | Number of policy-blocked Scopes that the Leader's latest scan found waiting for a recheck; not worker failures |
 | `artifact_processing_discovered_timestamp_seconds`, `artifact_processing_unacknowledged_observed_timestamp_seconds` | Unix time of the last successful discovery pass and last unacknowledged-count query, respectively; they are different observations |
 | `artifact_processing_last_success_timestamp_seconds` | Latest supervisor-verified acknowledgement, not merely child return |
-| `artifact_processing_oldest_observed_pending_timestamp_seconds` | Earliest local admission still retained in ready/running/retry state; zero means none observed |
+| `artifact_processing_oldest_observed_pending_timestamp_seconds` | Earliest time at which this Leader's scans first saw a request that is still pending; zero means none observed |
 | `artifact_processing_invocation_duration_seconds{family,outcome}` | Histogram of finalized invocation attempts including launch, execution and acknowledgement; each retry is another sample |
 | `model_usage_queue_depth`, `model_usage_queue_capacity` | Parent-process recorder queue and capacity in original records; excludes the in-flight batch (up to 32 records) and child queues |
 | `model_usage_dropped_records_total`, `model_usage_write_failures_total` | Original records dropped or whose writes failed/have indeterminate outcomes, including received child counters; a failed batch counts every original record, not one transaction; best-effort statistics, not billing |
@@ -629,7 +635,7 @@ this timestamp does not bypass or describe the age of an individual cached probe
 Processing timestamps use `0` for an observation that has never occurred. All counts, histograms and timestamps belong
 to the current process/supervisor lifetime and reset or disappear on restart/removal. The pending timestamp is a local
 lower bound on unfinished-work age, not the oldest durable Source or a complete database backlog: undiscovered work,
-retry-cache eviction and restart can remove its history. Combine it with backlog counts and observation freshness.
+the bound on retained first sightings, a restart and a change of Leader can remove its history. Combine it with backlog counts and observation freshness.
 A healthy idle worker need not have a recent success. Use pending work plus stalled progress/freshness as alert conditions;
 keep policy blocks separate from outages. Invocation outcomes are `success`, `failure`, `blocked`, `cancelled`, `conflict`
 and `timeout`; a slot retained for leadership cleanup is not counted again as a completed reap.
@@ -693,18 +699,20 @@ For the Memory family, `GET /v1/capabilities` reports the latest observed failur
 Use `stage` to distinguish worker execution, supervision, lease renewal and Scope discovery.
 A later success does not clear this historical observation.
 
-Per-Scope retry diagnostics in the statistics API are local observations, not durable audit history;
+Per-Scope retry diagnostics in the statistics API are read from the Scope's processing intent, which keeps the latest
+failure only; they are not an audit history;
 see [Scope and business dashboards](reference-observability-stack.md#scope-and-business-dashboards).
 
 `last_error_worker_id` identifies the failed execution. Optional `last_error_trace_id` reuses that execution's existing
-trace ID when the tracing adapter exposes one. A retry retains these identities through policy blocks and resumed
-execution until verified acknowledgement; the next running worker does not replace them. Admission failures without
-an execution have neither identity.
-Restart and retry-cache eviction can remove them. A trace ID does not prove sampling or storage. These identities
+trace ID when the tracing adapter exposes one. They are stored with the failure on the Scope's processing intent, so
+they survive restarts and leadership changes and are retained through policy blocks and resumed execution until
+verified acknowledgement; the next running worker does not replace them, and a later failure does. A failure before a
+Worker was started carries the identity of its claim and may have no trace ID.
+A trace ID does not prove sampling or storage. These identities
 are available in the Scope statistics response and evidence links, never as metric labels.
 
 Processing labels use registered family names and bounded outcomes, never scope/worker/request identities. Scrapes read
-in-memory snapshots; local ready/retry/running observation work is bounded by scheduler limits rather than database size.
+in-memory snapshots; the queue, retry and running values are counts the Supervisor already holds, so a scrape does no work that grows with the database.
 Built-in spawned workers return two cumulative loss counters after recorder shutdown, on both success and failure.
 The owning supervisor adds each attempt's counters once, independently of acknowledgement and tracing configuration.
 Multiple recorders opened during one child invocation contribute to the same report. Scrapes do not recount reports.

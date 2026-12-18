@@ -152,12 +152,14 @@ asyncio.run(main())
 
 ### 网关 Anthropic Messages
 
-Messages 入口默认关闭，仅在 API Key 模式下可用。将 `PC_GATEWAY_UPSTREAM_URL_MESSAGES` 设置为
+Messages 入口默认关闭，仅支持旧版 API Key 配置。设置 `PC_GATEWAY_CHANNELS` 或
+`PC_GATEWAY_CHANNELS_FILE` 时，Messages 入口不可用。将 `PC_GATEWAY_UPSTREAM_URL_MESSAGES` 设置为
 服务商完整的 Messages 端点，例如 `https://api.anthropic.com/v1/messages`，并将服务商 key 设置在
 `PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES` 中。除 IP 字面量形式的 loopback HTTP 地址外，必须使用 HTTPS。
 URL 不得包含凭据、查询参数或片段。兼容模式下，Gateway 使用配置的 URL。若启用强制目标绑定，
 Core 必须批准同一端点，Gateway 才会使用专用 key。在 Core 配置匹配的目标 Profile，
 指定 `anthropic-messages` 协议、端点和模型，并将其名称设为 `PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES`。
+在强制目标绑定模式下，向由 `PC_GATEWAY_CORE_TOKEN` 认证的 Core 服务主体授予 Server 上的 `server.observe`，以及每个请求 Scope 上的 `gateway.invoke` 和 `scope.read`；沉淀还需要该 Scope 上的 `scope.contribute`。
 发送及放行前都必须完成 Core 检查；Core 不可用时，即使设置了 `PC_GATEWAY_DEGRADE=passthrough`，此入口也会暂停。
 
 在 Claude Code 中，将 `ANTHROPIC_BASE_URL` 设置为以 `/gateway` 结尾的网关 URL，例如
@@ -192,6 +194,7 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 
 - `login` 命令同样支持 `copilot` 与 `kimi`，创建 `0600` 权限新文件（拒绝覆盖已有文件，重新授权请换新路径）。HTTP 渠道仅接受受支持的 HTTPS 端点，出错或投递不确定时不会自动重放请求。
 - 各渠道约束：`gemini` 关闭 Gateway 上下文注入；`claude` CLI 仅支持单轮新文本请求且要求非 `enforcing` Core 部署；`codex` 端点不强制输出 Token 上限（若 Core 策略强制要求该上限可能会暂缓请求）。详见 [Gateway OAuth 订阅](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md)。
+- **多渠道配置**：一个 Gateway 进程也可同时服务多个 API-key 服务商和订阅渠道。将 `PC_GATEWAY_CHANNELS` 设为 JSON 数组，或将 `PC_GATEWAY_CHANNELS_FILE` 设为 JSON 文件。每一项包含 `id`、可选的 `profile`、endpoint、服务端凭据、可选的 `adapter`（默认 `api_key`，也可为订阅名称）以及可选的 `models` 别名映射。通过 `X-PowerContext-Channel: <id>` 或 `channel/model` 形式的模型 ID 选择渠道；未显式选择时，先使用唯一匹配的别名，再使用 `PC_GATEWAY_DEFAULT_CHANNEL`。多个渠道映射同一模型名，或含斜杠的字面别名与渠道限定模型名指向不同上游时，返回 `ambiguous_model`；请用请求头显式选择渠道。会话标识按命名渠道隔离，同一会话的后续请求应继续使用原渠道。选中渠道的 endpoint、模型转换、adapter、凭据和 Core profile 同时用于两阶段检查与上游发送。旧的 `PC_GATEWAY_SUBSCRIPTION` 配置仍等价于单渠道配置。命名渠道模式下，`GET /gateway/v1/models` 返回空模型列表，不会查询旧配置指定的上游。文档结构和优先级见 [多渠道](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#multiple-channels)。
 - 独立路由中，符合条件的 Codex 流式 Responses 请求默认使用上游 WebSocket，客户端无需调整。Gateway 沿用现有线程或会话标识，按已知任务延续服务端路由状态，仅在完整历史匹配时发送增量。受管请求和前缀抽取沿用 HTTP。网络拒绝升级时，Gateway 可在发送模型消息前改用 HTTP。设置 `PC_GATEWAY_CODEX_WEBSOCKET=off` 可直接使用 HTTP。在[网关证据](gateway-evidence.md)中分别对比 `request_body_bytes` 与模型返回的缓存读取量。
 - 请勿在未设置递归隔离边界时，将 Core 内部模型生成流量导回自动召回或采集对话的 Gateway。
 
@@ -237,7 +240,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 | `x-opencode-session-id` | OpenCode | 会话（子会话独立） |
 | `thread-id`（仅 Responses 入口） | Codex | 线程（子代理使用独立线程 ID） |
 
-- **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 使用 Anthropic Messages API，需前端代理先转换为 Chat/Responses 并转发上述头才生效。缺少请求头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
+- **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 可以在 Messages 入口直接传入专用会话头。Chat/Responses 缺少会话头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
 - **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；准备为空或失败时直接放行）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
 - **代码证据注入**：设置 `PC_GATEWAY_INJECTION_CODE=on`（默认关闭）后，在 Scope 已配置代码仓库的前提下附带代码证据；若重放时因引用文件变更导致校验失败，网关自动丢弃旧重放并重新准备一次，不直接向客户端返回 `withhold`。
 

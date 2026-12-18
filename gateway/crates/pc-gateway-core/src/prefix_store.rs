@@ -72,6 +72,7 @@ impl PrefixEntry {
 struct Kept {
     _memory: Option<OwnedSemaphorePermit>,
     handle: String,
+    owner: Arc<()>,
     entry: Arc<PrefixEntry>,
     bytes: usize,
     expires_ms: u64,
@@ -84,6 +85,10 @@ pub struct SharedMemoryBudget {
 }
 
 impl SharedMemoryBudget {
+    pub(crate) fn channel_prefixes(&self) -> PrefixStore {
+        self.prefixes.for_channel()
+    }
+
     pub fn new(permits: Arc<Semaphore>) -> Self {
         Self {
             prefixes: Arc::new(PrefixStore::with_budget(permits.clone())),
@@ -115,13 +120,32 @@ impl MemoryPool for SharedMemoryBudget {
     }
 }
 
+/// One bounded retention store shared by managed channels.
+#[derive(Clone, Default)]
+pub struct PrefixBudget(Arc<PrefixStore>);
+
+impl PrefixBudget {
+    pub(crate) fn channel_prefixes(&self) -> PrefixStore {
+        self.0.for_channel()
+    }
+}
+
 #[derive(Default)]
 pub struct PrefixStore {
-    entries: Mutex<VecDeque<Kept>>,
+    entries: Arc<Mutex<VecDeque<Kept>>>,
+    owner: Arc<()>,
     budget: Option<Arc<Semaphore>>,
 }
 
 impl PrefixStore {
+    fn for_channel(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            budget: self.budget.clone(),
+            owner: Arc::new(()),
+        }
+    }
+
     pub fn with_budget(budget: Arc<Semaphore>) -> Self {
         Self {
             budget: Some(budget),
@@ -170,6 +194,7 @@ impl PrefixStore {
         entries.push_back(Kept {
             _memory: memory,
             handle: handle.clone(),
+            owner: self.owner.clone(),
             entry: Arc::new(entry),
             bytes,
             expires_ms: now_ms + PREFIX_TTL_MS,
@@ -177,11 +202,15 @@ impl PrefixStore {
         Some(handle)
     }
 
-    /// 句柄对应的前缀；句柄未知、已过期或属于其他 Scope 时为 `None`。
+    /// 句柄对应的前缀；句柄未知、已过期或属于其他执行器或 Scope 时为 `None`。
     pub fn get(&self, handle: &str, scope_id: &str, now_ms: u64) -> Option<Arc<PrefixEntry>> {
         self.prune_expired(now_ms)
             .iter()
-            .find(|kept| kept.handle == handle && kept.entry.scope_id == scope_id)
+            .find(|kept| {
+                Arc::ptr_eq(&kept.owner, &self.owner)
+                    && kept.handle == handle
+                    && kept.entry.scope_id == scope_id
+            })
             .map(|kept| kept.entry.clone())
     }
 }
@@ -220,6 +249,23 @@ mod tests {
         );
         assert!(store.get("unknown", "s", 1).is_none());
         assert!(store.get(&first, "s", PREFIX_TTL_MS).is_none(), "expired");
+    }
+
+    #[test]
+    fn shared_memory_does_not_share_channel_prefix_identity() {
+        let budget = SharedMemoryBudget::new(Arc::new(Semaphore::new(128)));
+        let first = budget.channel_prefixes();
+        let second = budget.channel_prefixes();
+        let one = first.add(entry("same-scope"), 0).unwrap();
+        let two = second.add(entry("same-scope"), 0).unwrap();
+        assert!(first.get(&one, "same-scope", 1).is_some());
+        assert!(second.get(&one, "same-scope", 1).is_none());
+        assert!(first.get(&two, "same-scope", 1).is_none());
+        let other = second.add(entry("other-scope"), 0).unwrap();
+        first.forget_scope("same-scope");
+        assert!(first.get(&one, "same-scope", 1).is_none());
+        assert!(second.get(&two, "same-scope", 1).is_none());
+        assert!(second.get(&other, "other-scope", 1).is_some());
     }
 
     #[test]
@@ -266,26 +312,43 @@ mod tests {
     }
 
     #[test]
-    fn the_store_is_bounded_in_bytes() {
+    fn the_budget_bounds_entries_across_owners() {
+        let budget = PrefixBudget::default();
+        let first = budget.channel_prefixes();
+        let second = budget.channel_prefixes();
+        let oldest = first.add(entry("s"), 0).unwrap();
+        for _ in 1..MAX_PREFIXES {
+            second.add(entry("s"), 0).unwrap();
+        }
+        assert!(first.get(&oldest, "s", 1).is_some());
+        let newest = second.add(entry("s"), 0).unwrap();
+        assert!(first.get(&oldest, "s", 1).is_none());
+        assert!(second.get(&newest, "s", 1).is_some());
+    }
+
+    #[test]
+    fn the_budget_bounds_bytes_across_owners() {
         let sized = |bytes: usize| PrefixEntry {
             request_body: bytes::Bytes::from(vec![b'x'; bytes]),
             ..entry("s")
         };
-        let store = PrefixStore::default();
-        let first = store.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
-        let second = store.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
-        assert!(store.get(&first, "s", 1).is_some(), "both fit the limit");
-        let third = store.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
+        let budget = PrefixBudget::default();
+        let alpha = budget.channel_prefixes();
+        let beta = budget.channel_prefixes();
+        let first = alpha.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
+        let second = beta.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
+        assert!(alpha.get(&first, "s", 1).is_some(), "both fit the limit");
+        let third = beta.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
         assert!(
-            store.get(&first, "s", 1).is_none(),
+            alpha.get(&first, "s", 1).is_none(),
             "the oldest is evicted for room"
         );
-        assert!(store.get(&second, "s", 1).is_some());
-        assert!(store.get(&third, "s", 1).is_some());
+        assert!(beta.get(&second, "s", 1).is_some());
+        assert!(beta.get(&third, "s", 1).is_some());
         assert!(
-            store.add(sized(MAX_PREFIX_BYTES + 1), 0).is_none(),
+            alpha.add(sized(MAX_PREFIX_BYTES + 1), 0).is_none(),
             "a prefix over the limit is not kept"
         );
-        assert!(store.get(&third, "s", 1).is_some(), "and evicts nothing");
+        assert!(beta.get(&third, "s", 1).is_some(), "and evicts nothing");
     }
 }

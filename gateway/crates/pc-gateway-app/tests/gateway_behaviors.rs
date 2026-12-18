@@ -2865,6 +2865,88 @@ async fn messages_routes_through_bound_checks() {
 }
 
 #[tokio::test]
+async fn messages_stream_reports_post_send_protocol_error_without_releasing_json() {
+    let message = json!({
+        "type":"message", "id":"msg_no_usage", "role":"assistant", "model":"claude-test",
+        "content":[{"type":"text","text":"fixture model output"}],
+        "stop_reason":"end_turn"
+    });
+    let reply = || Reply {
+        body: serde_json::to_vec(&message).unwrap(),
+        content_type: "application/json",
+        status: 200,
+    };
+    let gateway = Gateway::start(vec![reply(), reply()], None).await;
+    let mut request = json!({"model":"claude-test","max_tokens":64,"stream":true,
+        "messages":[{"role":"user","content":"hello"}]});
+    let response = gateway.post("messages", &request).await;
+    assert_eq!(response.status(), 502);
+    assert_eq!(response.headers()["x-should-retry"], "false");
+    assert_eq!(response.headers()["content-type"], "application/json");
+    let error = response.json::<Value>().await.unwrap();
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "invalid_upstream_messages_stream");
+    assert_eq!(error["model_send"], "response_received");
+    assert!(!error.to_string().contains("fixture model output"));
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+    {
+        let checks = gateway.peers.checks.lock().unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0]["phase"], "before_send");
+        assert_eq!(checks[1]["phase"], "before_release");
+        assert_eq!(checks[1]["request_binding"], "test-before_send");
+    }
+
+    request["stream"] = false.into();
+    let response = gateway.post("messages", &request).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<Value>().await.unwrap(), message);
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn messages_legacy_configuration_does_not_enter_named_channel_routing() {
+    let request = json!({"model":"claude-test","max_tokens":64,
+        "messages":[{"role":"user","content":"hello"}]});
+    let gateway = Gateway::start(vec![], None).await;
+    let response = gateway
+        .client
+        .post(format!("{}/messages", gateway.base))
+        .header("x-api-key", "gateway-test-key")
+        .header("x-powercontext-channel", "default")
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"],
+        "messages_named_channel_unsupported"
+    );
+    assert!(gateway.peers.checks.lock().unwrap().is_empty());
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+    let gateway = Gateway::start_with_env(
+        vec![],
+        None,
+        &[(
+            "PC_GATEWAY_CHANNELS",
+            r#"[{"id":"named","profile":"chat"}]"#,
+        )],
+        true,
+    )
+    .await;
+    let response = gateway.post("messages", &request).await;
+    assert_eq!(response.status(), 501);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"],
+        "messages_route_disabled"
+    );
+    assert!(gateway.peers.checks.lock().unwrap().is_empty());
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn messages_remains_managed_next_to_independent_chat() {
     let gateway = Gateway::start_with_capabilities(
         vec![
@@ -3967,6 +4049,31 @@ async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
 }
 
 #[tokio::test]
+async fn models_route_does_not_use_legacy_upstream_for_named_channels() {
+    let gateway = Gateway::start_with_env(
+        Vec::new(),
+        None,
+        &[(
+            "PC_GATEWAY_CHANNELS",
+            r#"[{"id":"alpha","upstream_url_chat":"http://127.0.0.1:1/v1/chat/completions"}]"#,
+        )],
+        true,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn legacy_core_with_explicit_urls_keeps_both_model_routes_usable() {
     let gateway = Gateway::start_with_target_support(
         vec![
@@ -4211,14 +4318,34 @@ async fn upgrading_core_does_not_migrate_compatible_destinations() {
 
 #[test]
 fn required_binding_rejects_unobservable_claude_before_listening() {
-    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-        .env_clear()
-        .env("PC_GATEWAY_SUBSCRIPTION", "claude")
-        .env("PC_GATEWAY_TARGET_BINDING", "required")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unobservable internal sends"));
+    for (key, value) in [
+        ("PC_GATEWAY_SUBSCRIPTION", "claude"),
+        ("PC_GATEWAY_CHANNELS", r#"{"claude":{"adapter":"claude"}}"#),
+    ] {
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        core.set_nonblocking(true).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .env_clear()
+            .env(key, value)
+            .env("PC_GATEWAY_TARGET_BINDING", "required")
+            .env(
+                "PC_GATEWAY_CORE_BASE",
+                format!("http://{}", core.local_addr().unwrap()),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{key}: {stderr}");
+        assert!(
+            stderr.contains("unobservable internal sends"),
+            "{key}: {stderr}"
+        );
+        assert_eq!(
+            core.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{key}: Claude rejection must precede Core discovery"
+        );
+    }
 }
 
 #[tokio::test]

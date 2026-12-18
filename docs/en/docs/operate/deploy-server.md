@@ -163,7 +163,8 @@ Before exposing a combined deployment, set `POWERCONTEXT_SERVER_ACCESS_MODE=enfo
 
 ### Gateway Anthropic Messages
 
-The Messages route is disabled by default and available only in API-key mode. Set
+The Messages route is disabled by default and available only in the legacy API-key layout.
+It is disabled when `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE` is configured. Set
 `PC_GATEWAY_UPSTREAM_URL_MESSAGES` to the provider's complete Messages endpoint, for example
 `https://api.anthropic.com/v1/messages`, and set `PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES` to its provider
 key. Use HTTPS except for a literal loopback HTTP address. The URL must not include credentials,
@@ -171,7 +172,10 @@ a query or a fragment. In compatible mode the Gateway uses the configured URL. W
 target binding, Core must approve that same endpoint before the Gateway can use its dedicated key.
 In Core, configure
 a matching target profile with the `anthropic-messages` protocol, endpoint and model, and set
-`PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES` to its name. Both Core checks are required, so the route
+`PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES` to its name. In required mode, grant the Core service principal
+authenticated by `PC_GATEWAY_CORE_TOKEN` `server.observe` on the Server and `gateway.invoke` plus
+`scope.read` on each requested Scope. Capture also requires `scope.contribute` on that Scope.
+Both Core checks are required, so the route
 pauses if Core is unavailable even when `PC_GATEWAY_DEGRADE=passthrough` is configured.
 
 In Claude Code, set `ANTHROPIC_BASE_URL` to the Gateway URL ending in `/gateway`, for example
@@ -207,6 +211,7 @@ Device login also supports `copilot` and `kimi`. It creates a new `0600` file an
 
 Gemini disables Gateway context injection. Claude CLI accepts fresh text-only turns and requires a confirmed non-enforcing Core deployment. Codex can be withheld when Core requires an output token cap its endpoint cannot enforce. See [Gateway OAuth subscriptions](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md) for credentials, routes and Core profile settings.
 
+A single Gateway process can also serve several API-key providers and subscription channels. Set `PC_GATEWAY_CHANNELS` to a JSON array or `PC_GATEWAY_CHANNELS_FILE` to a JSON file. Each entry has an `id`, an optional `profile`, endpoints, server-side credentials, an optional `adapter` (`api_key` by default, or a subscription name) and an optional `models` alias map. Select a channel with `X-PowerContext-Channel: <id>` or a `channel/model` model ID; without explicit selection, a uniquely mapped alias applies, then `PC_GATEWAY_DEFAULT_CHANNEL`. Overlapping model names return `ambiguous_model` instead of choosing an account; the same applies when a literal slash alias and a channel-qualified model disagree. Select the intended channel with the header. Conversation identities are scoped to named channels, so use the same channel for related requests. The selected channel supplies its endpoint, model translation, adapter, credentials and Core profile to both checks and the upstream send. The legacy `PC_GATEWAY_SUBSCRIPTION` layout remains a one-channel configuration. In named-channel mode, `GET /gateway/v1/models` returns an empty discovery list rather than querying a legacy upstream. See [multiple channels](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#multiple-channels) for the document schema and precedence.
 Codex uses an upstream WebSocket by default for eligible independent streaming Responses calls. No client changes
 are needed. The Gateway uses an existing thread or session identity, carries provider routing state within a known
 task and sends a suffix only after matching the complete history. Managed calls and prefix extraction use HTTP.

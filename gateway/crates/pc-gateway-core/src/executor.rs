@@ -24,9 +24,9 @@ use crate::disambiguation::{
 };
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
-use crate::prefix_store::{PrefixEntry, PrefixStore};
+use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
 use crate::replay_cache::{
-    turn_anchor, write_turn_prefix, PreparedBlock, ReplayCache, MAX_REPLAY_MS,
+    message_anchor, turn_anchor, write_turn_prefix, PreparedBlock, ReplayCache, MAX_REPLAY_MS,
 };
 use crate::transcript::{turn_start, turn_transcript};
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
@@ -362,8 +362,13 @@ where
         self.independent && !self.require_target_binding && !self.require_privacy_coverage
     }
 
+    pub fn with_prefix_budget(mut self, budget: PrefixBudget) -> Self {
+        self.prefixes = Arc::new(budget.channel_prefixes());
+        self
+    }
+
     pub fn with_memory_budget(mut self, budget: Arc<crate::SharedMemoryBudget>) -> Self {
-        self.prefixes = budget.prefixes.clone();
+        self.prefixes = Arc::new(budget.channel_prefixes());
         self.captures.budget = Some(budget);
         self
     }
@@ -661,7 +666,13 @@ where
         let turn = identity.and_then(|id| {
             let anchor = match guidance_anchor {
                 Some(anchor) => anchor,
-                None if call.inject_context => turn_anchor(&pristine_request, start?, protocol)?,
+                None if call.inject_context => {
+                    if protocol == OutputProtocol::AnthropicMessages {
+                        turn_anchor(&pristine_request, start?, protocol)?
+                    } else {
+                        message_anchor(&pristine_request)?
+                    }
+                }
                 None => return None,
             };
             Some((id, anchor))
