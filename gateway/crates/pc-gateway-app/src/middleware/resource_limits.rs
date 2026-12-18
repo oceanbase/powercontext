@@ -140,7 +140,7 @@ impl GatewayMiddleware for ResourceLimits {
             // while it still owns pending writes. The connection is the owner.
             if model_route {
                 if let Some(owner) = req.extensions().get::<crate::connection::ModelConnection>() {
-                    if models.is_some_and(|model| model.executor.independent()) {
+                    if models.is_some_and(|model| model.independent) {
                         owner.use_progress_timeouts();
                     }
                     if let Some(permit) = permit.take() {
