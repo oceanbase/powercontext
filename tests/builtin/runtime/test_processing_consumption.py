@@ -1117,6 +1117,31 @@ def test_conflict_retry_keeps_its_short_delay_through_an_earlier_scan(tmp_path):
     asyncio.run(scenario())
 
 
+def test_conflict_retry_after_a_scan_that_outlasts_its_delay_does_not_wait_for_the_scan_interval(tmp_path, monkeypatch):
+    # Five pages take longer than the conflict delay, so the delay ends while the scan is on a later page.
+    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_DELAY_SECONDS", 0.05)
+
+    async def scenario():
+        async with _profile(tmp_path, "conflict-long-scan") as profile:
+            await _request(profile.database, BINDING, "conflicting")
+            await _backing_off(profile.database, [f"waiting-{index:03d}" for index in range(450)])
+            attempts = []
+
+            async def work(assignment):
+                attempts.append(asyncio.get_running_loop().time())
+                if len(attempts) > 1:
+                    return None
+                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
+
+            launcher = _Launcher(profile.database, on_work=work)
+            async with _default_intervals(profile, launcher) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=10)
+                # The scan comes back to the Scope once it wraps, not one scan interval after that.
+                assert attempts[1] - attempts[0] < 0.8
+
+    asyncio.run(scenario())
+
+
 def test_full_queue_does_not_spin_the_scheduling_loop(tmp_path):
     class Counting(ArtifactProcessingSupervisor):
         cycles = 0

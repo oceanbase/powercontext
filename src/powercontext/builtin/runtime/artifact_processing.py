@@ -1295,7 +1295,10 @@ class ArtifactProcessingSupervisor:
     async def _produce_with_health(self, state: _FamilyState, started_at: float) -> bool:
         outcome = "success"
         state.discovery_pending = False
-        state.conflict_holds = [until for until in state.conflict_holds if until > started_at]
+        if state.requested_after == 0:
+            # Only a scan from the start reaches every held Scope. A hold that ends while the scan is on a later
+            # page stays due, so the scan starts over without waiting for the interval once it wraps.
+            state.conflict_holds = [until for until in state.conflict_holds if until > started_at]
         state.next_discovery_at = min((started_at + self._scan_interval, *state.conflict_holds))
         try:
             async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
