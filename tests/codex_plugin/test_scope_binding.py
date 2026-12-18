@@ -447,6 +447,53 @@ def test_pre_tool_hook_reports_a_lookup_timeout(
     assert "private" not in str(result["permissionDecisionReason"])
 
 
+@pytest.mark.parametrize("status", [403, 502])
+def test_pre_tool_hook_reports_timeout_reading_error_body(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+) -> None:
+    class StalledBody(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            raise TimeoutError("private")
+
+    def fail(*_args, **_kwargs):
+        raise HTTPError("http://private/resolve", status, "private", HTTPMessage(), StalledBody())
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
+    result = _run_hook(bind_tools_module, monkeypatch)
+
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
+    assert "private" not in str(result["permissionDecisionReason"])
+
+
+def test_pre_tool_hook_reports_timeout_before_dispatch(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0.0
+
+    def slow_workspace_paths(cwd, **_kwargs):
+        nonlocal now
+        now += 0.6
+        return [Path(cwd)]
+
+    monkeypatch.setenv("POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS", "0.25")
+    monkeypatch.setattr(bind_tools_module, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "workspace_paths", slow_workspace_paths)
+    monkeypatch.setattr(
+        scope_binding_client, "open_bounded", lambda *_args, **_kwargs: pytest.fail("unexpected request")
+    )
+    result = _run_hook(bind_tools_module, monkeypatch)
+
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
+
+
 @pytest.mark.parametrize("body", [b"not JSON", b'{"scope_id":""}'])
 def test_pre_tool_hook_reports_an_invalid_scope_response(
     bind_tools_module: ModuleType,

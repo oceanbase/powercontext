@@ -249,7 +249,7 @@ def read_error_code(error: HTTPError, *, deadline: float) -> str | None:
 def _remaining_time(deadline: float) -> float:
     remaining = deadline - monotonic()
     if remaining <= 0:
-        raise ScopeBindingUnavailableError
+        raise ScopeBindingUnavailableError from TimeoutError
     return remaining
 
 
