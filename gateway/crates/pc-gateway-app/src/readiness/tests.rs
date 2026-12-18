@@ -172,6 +172,23 @@ fn capabilities(target_binding: bool) -> Value {
     })
 }
 
+fn independent_capabilities() -> Value {
+    json!({
+        "context_protection": {
+            "enforcing": false, "reuse_families": [], "reuse_versions": [],
+            "check_versions": [
+                "powercontext.context-check.v1",
+                "powercontext.gateway-independent.v1"
+            ],
+            "payload_versions": ["powercontext.model-json-payload.v1"],
+            "limits": {
+                "payload_bytes": 1024, "binding_bytes": 1024, "prepared_contexts": 1,
+                "dependencies": 1, "send_seconds": 1, "correlate_seconds": 1
+            }
+        }
+    })
+}
+
 fn confirm_capabilities(call: Call, target_binding: bool) {
     call.respond(StatusCode::OK, capabilities(target_binding));
 }
@@ -512,6 +529,52 @@ async fn readiness_keeps_previous_state_during_a_delayed_refresh_and_recovers_wi
         }),
     );
     wait_for_report(&readiness, &expected).await;
+    refresh.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bound_identity_cannot_switch_to_independent_routing_on_refresh() {
+    let (mut core, link) = Core::listen().await;
+    let startup = tokio::spawn(Readiness::start(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Compatible,
+    ));
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
+    core.confirm_server_info().await;
+    core.resolve_scope()
+        .await
+        .respond(StatusCode::OK, json!({"scope_id": "synthetic-scope"}));
+    core.next().await.respond(
+        StatusCode::OK,
+        json!({
+            "allowed": true,
+            "decisions": [
+                {"allowed": true, "reason_code": "scope.read"},
+                {"allowed": true, "reason_code": "gateway.invoke"}
+            ]
+        }),
+    );
+    settle(|| startup.is_finished().then_some(())).await;
+    let (_, readiness, refresh) = startup.await.unwrap().unwrap();
+
+    advance(Duration::from_secs(30)).await;
+    core.start_round()
+        .await
+        .respond(StatusCode::OK, independent_capabilities());
+    wait_for_report(
+        &readiness,
+        &(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "status": "not_ready", "restart_required": false,
+                "reason": "core_identity_rejected",
+                "default_scope": {"status": "not_checked"}
+            }),
+        ),
+    )
+    .await;
     refresh.abort();
 }
 

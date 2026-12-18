@@ -122,6 +122,12 @@ pub async fn discover(
         return Err(ProbeFailure::ContractIncompatible);
     }
     if capabilities.supports_independent() {
+        // A process that has already bound a Core identity may not silently
+        // switch to independent routing: every executor and the fixed Server
+        // ID remain tied to the original deployment generation.
+        if expected.is_some() {
+            return Err(ProbeFailure::IdentityRejected);
+        }
         let capture_batch = capabilities
             .limits
             .capture_batch_sources
