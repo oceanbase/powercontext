@@ -614,11 +614,19 @@ def test_report_rechecks_bound_review_evidence(tmp_path, reviewable_attempt, cha
 
 
 def test_report_rejects_changed_cached_score_without_review_file(tmp_path, reviewable_attempt):
-    record, _, _ = reviewable_attempt
     state = read_json(tmp_path / "state.json")
     state["records"][0]["score"]["retained_atom_hashes"] = []
     core.dump(tmp_path / "state.json", state)
     with pytest.raises(EvaluationError, match="review_score_changed"):
+        report.summarize(tmp_path)
+
+
+def test_report_rejects_changed_preparation_without_updating_state(tmp_path, reviewable_attempt):
+    record, review_file, _ = reviewable_attempt
+    workflow.apply_review(tmp_path, record["call_id"], review_file)
+    manifest = workflow.load(tmp_path)
+    manifest["rows"][-1]["sample"]["preparation"]["required_content_fits"] = False
+    with pytest.raises(EvaluationError, match="v18_preparation_changed"):
         report.summarize(tmp_path)
 
 
@@ -1229,6 +1237,7 @@ def test_nonempty_negative_control_blocks_an_otherwise_passing_follow_up(tmp_pat
     other_state = read_json(negative / "state.json")
     state["records"].extend(other_state["records"])
     state["known_charge_cny"] = str(Decimal(state["known_charge_cny"]) + Decimal(other_state["known_charge_cny"]))
+    state["preparation_hash"] = digest(manifest)
     for folder in ("inputs", "audit", "reviews"):
         shutil.copytree(negative / folder, positive / folder, dirs_exist_ok=True)
     core.dump(positive / "state.json", state)

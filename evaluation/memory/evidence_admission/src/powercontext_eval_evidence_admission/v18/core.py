@@ -81,6 +81,22 @@ def identity():
     }
 
 
+def _identity_scope(name: str) -> bool:
+    path = REPOSITORY / name
+    if not path.is_relative_to(REPOSITORY):
+        return False
+    if path.is_relative_to(REPOSITORY / "src/powercontext") and path.suffix == ".py":
+        return True
+    for directory in (PACKAGE / "src", PACKAGE / "fixtures", PACKAGE / "manifests"):
+        if path.is_relative_to(directory) and path.suffix in {".py", ".json"}:
+            return True
+    if path.parent == PACKAGE / "tests" and path.name.startswith("test_v18") and path.suffix == ".py":
+        return True
+    if name in {"pyproject.toml", "uv.lock", "evaluation/pyproject.toml", "evaluation/uv.lock"}:
+        return True
+    return path == PACKAGE / "V18_PROTOCOL.zh.md"
+
+
 def committed_freeze():
     snapshot = identity()
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPOSITORY, text=True).strip()
@@ -91,6 +107,8 @@ def committed_freeze():
         if entry:
             metadata, name = entry.split(b"\t", 1)
             blobs[name.decode()] = metadata.split()[2].decode()
+    if {name for name in blobs if _identity_scope(name)} != set(snapshot["files"]):
+        raise EvaluationError("v18_dependency_not_committed_at_HEAD")
     for name in snapshot["files"]:
         data = (REPOSITORY / name).read_bytes()
         actual = hashlib.new(algorithm, b"blob " + str(len(data)).encode() + b"\0" + data, usedforsecurity=False)

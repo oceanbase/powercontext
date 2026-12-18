@@ -125,9 +125,17 @@ def test_runtime_file_set_is_discovered_again(identity_repository, operation):
         extra.unlink()
     after = report.code_identity(suite)
     assert after["runtime_code_hash"] != before["runtime_code_hash"]
-    # Preserve the existing definition: remaining files can match HEAD even
-    # after a deletion; the runtime hash binds the changed file set.
-    assert after["frozen_committed"] is (operation == "delete")
+    # Both an extra untracked file and a tracked deletion leave the scoped
+    # working tree different from the recorded commit.
+    assert not after["frozen_committed"]
+
+
+@pytest.mark.parametrize("field", ["python", "runtime", "manifest", "fixture", "dependency"])
+def test_tracked_deletions_are_not_frozen(identity_repository, field):
+    suite, _, files = identity_repository
+    assert report.code_identity(suite)["frozen_committed"]
+    files[field].unlink()
+    assert not report.code_identity(suite)["frozen_committed"]
 
 
 def test_committed_binary_content_and_unusual_names_remain_byte_exact(identity_repository):

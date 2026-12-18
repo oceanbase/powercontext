@@ -28,6 +28,8 @@ from .workflow import calls_for, charge, load, reservation, review_scores
 def summarize(directory):
     manifest = load(directory, committed=False)
     state = read_json(directory / "state.json")
+    if state.get("preparation_hash") != digest(manifest):
+        raise EvaluationError("v18_preparation_changed")
     records = state["records"]
     prepared_rows = {row["row_id"]: row for row in manifest["rows"]}
     expected = {digest(c): c for c in calls_for(manifest)}

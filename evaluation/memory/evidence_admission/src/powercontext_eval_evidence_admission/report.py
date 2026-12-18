@@ -25,6 +25,7 @@ import platform
 import sqlite3
 import subprocess
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -36,8 +37,44 @@ from .replay import MATERIALIZATION_PROTOCOL
 from .runner import instructions_for
 
 
-def _committed_files_match(repository: Path, revision: str, paths: list[Path], roots: list[Path]) -> bool:
-    if any(not path.is_relative_to(repository) for path in paths):
+def _identity_file_scope(
+    repository: Path,
+    package: Path,
+    runtime: Path,
+    root: Path,
+    dependencies: list[Path],
+) -> Callable[[str], bool]:
+    package_rel = package.relative_to(repository) if package.is_relative_to(repository) else None
+    runtime_rel = runtime.relative_to(repository) if runtime.is_relative_to(repository) else None
+    manifests = root / "manifests"
+    fixtures = root / "fixtures"
+    manifests_rel = manifests.relative_to(repository) if manifests.is_relative_to(repository) else None
+    fixtures_rel = fixtures.relative_to(repository) if fixtures.is_relative_to(repository) else None
+    dependency_names = {
+        path.relative_to(repository).as_posix() for path in dependencies if path.is_relative_to(repository)
+    }
+
+    def scoped(name: str) -> bool:
+        path = Path(name)
+        return (
+            (package_rel is not None and path.parent == package_rel and path.suffix == ".py")
+            or (runtime_rel is not None and path.is_relative_to(runtime_rel) and path.suffix == ".py")
+            or (manifests_rel is not None and path.parent == manifests_rel and path.suffix == ".json")
+            or (fixtures_rel is not None and path.parent == fixtures_rel and path.suffix == ".json")
+            or name in dependency_names
+        )
+
+    return scoped
+
+
+def _committed_files_match(
+    repository: Path,
+    revision: str,
+    paths: list[Path],
+    roots: list[Path],
+    scoped: Callable[[str], bool],
+) -> bool:
+    if any(not path.is_relative_to(repository) for path in paths) or any(not path.is_file() for path in paths):
         return False
     # Query the relevant trees together, without putting every source filename on
     # the command line. Literal, NUL-delimited names also support unusual paths.
@@ -71,6 +108,8 @@ def _committed_files_match(repository: Path, revision: str, paths: list[Path], r
             return False
         if fields[1] == b"blob":
             objects[os.fsdecode(name)] = fields[2]
+    if {name for name in objects if scoped(name)} != {path.relative_to(repository).as_posix() for path in paths}:
+        return False
     object_ids = [objects.get(path.relative_to(repository).as_posix()) for path in paths]
     if any(object_id is None for object_id in object_ids):
         return False
@@ -134,6 +173,7 @@ def code_identity(suite: Suite) -> dict:
         revision,
         paths,
         [package, runtime, suite.root / "manifests", suite.root / "fixtures", *dependency_paths],
+        _identity_file_scope(repository, package, runtime, suite.root, dependency_paths),
     )
     if repository is not None:
         current = subprocess.run(
@@ -150,7 +190,9 @@ def code_identity(suite: Suite) -> dict:
         "frozen_hashes": suite.frozen_hashes,
         "instruction_hash": hashlib.sha256(instructions_for(suite).encode()).hexdigest(),
         "estimator": suite.experiment.estimator,
-        "dependency_hashes": {str(path.relative_to(repository)): file_hash(path) for path in dependency_paths}
+        "dependency_hashes": {
+            str(path.relative_to(repository)): file_hash(path) for path in dependency_paths if path.is_file()
+        }
         if repository
         else {},
         "versions": {
