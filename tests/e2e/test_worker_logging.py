@@ -673,7 +673,10 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
     monkeypatch.setattr(parent_logger, "handlers", [handler])
     monkeypatch.setattr(parent_logger, "propagate", False)
 
-    async def run() -> None:
+    log_directory = tmp_path / "logs"
+    log_config = ServerLoggingConfig(file=True, directory=log_directory, format="json")
+
+    async def run(initializer: WorkerLogging | WorkerInitializerPreparation) -> None:
         async with SQLiteProfile.open(
             SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'supervisor-logs.db'}"), tables=SHARED_TABLES
         ) as profile:
@@ -683,9 +686,7 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
             binding = ArtifactProcessingBinding(
                 "memory-source-window",
                 "memory",
-                SpawnArtifactProcessingWorkerLauncher(
-                    _logging_worker, initializer=WorkerLogging(ServerLoggingConfig(format="json"))
-                ),
+                SpawnArtifactProcessingWorkerLauncher(_logging_worker, initializer=initializer),
             )
             token = bind_request_id("unrelated-parent-request")
             try:
@@ -705,20 +706,26 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
             finally:
                 reset_request_id(token)
 
-    with caplog.at_level(logging.INFO, logger="powercontext"):
-        asyncio.run(run())
+    # The receiver outlives the Supervisor and drains each worker stream before we inspect it.
+    with (
+        caplog.at_level(logging.INFO, logger="powercontext"),
+        worker_logging(log_config, role="background") as initializer,
+    ):
+        asyncio.run(run(initializer))
     records = _json_records(output.getvalue())
     failure = next(record for record in records if record.get("event") == "artifact_processing.failed")
     child_output = capfd.readouterr()
-    child_records = _json_records(child_output.out)
+    log_file = log_directory / "background.log"
+    worker_output = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
+    child_records = _json_records(worker_output)
     child = next(
         (record for record in child_records if record.get("event") == "artifact_processing.worker.failed"), None
     )
-    assert child is not None, {
-        "supervisor_failure": failure,
-        "child_stdout": child_output.out,
-        "child_stderr": child_output.err,
-    }
+    assert child is not None, (
+        f"Missing worker failure event for {failure['worker_id']}: "
+        f"{failure.get('error_code')} / {failure.get('exception_type')}; "
+        f"worker events: {[record.get('event') for record in child_records]}"
+    )
 
     if scope_id in _MIGRATION_FAILURES:
         assert failure["error_code"] == child["error_code"] == _MIGRATION_FAILURES[scope_id]
@@ -744,7 +751,7 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
             assert record["failure_location"] == "atomic_memory.extract"
     caller = next(record for record in records if record.get("event") == "caller.observed")
     assert caller["request_id"] == "unrelated-parent-request"
-    assert _PRIVATE not in output.getvalue() + child_output.out + child_output.err
+    assert _PRIVATE not in output.getvalue() + worker_output + child_output.out + child_output.err
 
 
 def test_supervisor_failure_log_limit_preserves_failed_attempt_count(caplog, monkeypatch, tmp_path) -> None:
