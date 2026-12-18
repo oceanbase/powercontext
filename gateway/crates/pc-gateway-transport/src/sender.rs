@@ -24,6 +24,8 @@ use tokio::sync::mpsc;
 /// 一次发送里最多有这么多块响应正文在等调用方取走；取走之前传输器不再读上游。
 const LIVE_CHUNKS: usize = 16;
 
+type ResponseIdentityObserver = dyn Fn(Option<&str>, Option<&str>) + Send + Sync;
+
 /// 独立路由或取得 Core 提前交付许可后，执行器将此出口放进 [`AdmittedSend`]。
 /// 传输器只转发原样交付的 200 SSE 响应；其他响应随 [`SendOutcome`] 整体返回。
 #[derive(Clone)]
@@ -31,6 +33,7 @@ pub struct LiveOutput {
     chunks: mpsc::Sender<(Bytes, bool)>,
     shared: Arc<LiveShared>,
     before_terminal: Option<Arc<dyn Fn() + Send + Sync>>,
+    response_identity: Option<Arc<ResponseIdentityObserver>>,
 }
 
 impl std::fmt::Debug for LiveOutput {
@@ -55,6 +58,7 @@ struct LiveShared {
     content_type: OnceLock<String>,
     tools: OnceLock<Vec<Option<u64>>>,
     terminal_answer: AtomicBool,
+    identity_observed: OnceLock<()>,
     complete: AtomicBool,
 }
 
@@ -67,6 +71,7 @@ impl LiveOutput {
                 chunks: sender,
                 shared: shared.clone(),
                 before_terminal: None,
+                response_identity: None,
             },
             LiveResponse {
                 chunks: receiver,
@@ -80,6 +85,15 @@ impl LiveOutput {
     /// The callback must be nonblocking and may run again for trailing chunks.
     pub fn with_before_terminal(mut self, callback: impl Fn() + Send + Sync + 'static) -> Self {
         self.before_terminal = Some(Arc::new(callback));
+        self
+    }
+
+    /// Observe verified provider IDs before their completed SSE event is forwarded.
+    pub fn with_response_identity(
+        mut self,
+        observer: impl Fn(Option<&str>, Option<&str>) + Send + Sync + 'static,
+    ) -> Self {
+        self.response_identity = Some(Arc::new(observer));
         self
     }
 
@@ -120,6 +134,14 @@ impl LiveOutput {
         if terminal_answer {
             if let Some(callback) = &self.before_terminal {
                 callback();
+            }
+        }
+        if let (Some(observer), Some(stream)) = (&self.response_identity, projection) {
+            let (response, conversation) = stream.response_ids();
+            if response.is_some() || conversation.is_some() {
+                self.shared
+                    .identity_observed
+                    .get_or_init(|| observer(response, conversation));
             }
         }
         let _ = self.chunks.send((chunk, end)).await;
