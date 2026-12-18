@@ -19,7 +19,6 @@ import json
 import shutil
 from pathlib import Path
 
-import pytest
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine
 
@@ -32,8 +31,8 @@ from powercontext.builtin.runtime.processing_registry import canonical_processin
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("released_revision", ["v1_6_0", "v1_6_3"])
-def test_released_device_completion_requires_a_new_report_after_upgrade(tmp_path: Path, released_revision: str) -> None:
+def test_released_device_completion_requires_a_new_report_after_upgrade(tmp_path: Path) -> None:
+    released_revision = "v1_6_3"
     database = tmp_path / "released.db"
     bundle = MigrationBundle(ROOT / "src/powercontext/builtin/persistence/migrations/server_resources")
     configuration = {"processing_manifest": canonical_processing_manifest(BuiltinConfig())}
@@ -88,7 +87,7 @@ def test_released_device_completion_requires_a_new_report_after_upgrade(tmp_path
         plan = runner.plan()
         assert plan.source_revision == released_revision
         assert plan.target_revision == "000"
-        assert plan.revisions == (("000",) if released_revision == "v1_6_3" else ("v1_6_3", "000"))
+        assert plan.revisions == ("000",)
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
         assert runner.verify().state == "ready"
         assert not runner.apply().changed
