@@ -1451,7 +1451,10 @@ class ProcessingObservation(BaseModel):
     dirty_generation: Annotated[StrictInt, Field(ge=0)] = 0
     clean_generation: Annotated[StrictInt, Field(ge=0)] = 0
     pending_since: Annotated[
-        AwareDatetime | None, Field(description="Local lower bound, not the durable age of all pending work.")
+        AwareDatetime | None,
+        Field(
+            description="When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work."
+        ),
     ] = None
     running_seconds: Annotated[StrictFloat | None, Field(ge=0.0)] = None
     next_check_seconds: Annotated[
@@ -1465,7 +1468,7 @@ class ProcessingObservation(BaseModel):
     last_error_code: Annotated[
         StrictStr | None,
         Field(
-            description="Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message."
+            description="Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message."
         ),
     ] = None
     last_error_stage: Annotated[
@@ -1477,19 +1480,19 @@ class ProcessingObservation(BaseModel):
     last_error_at: Annotated[
         AwareDatetime | None,
         Field(
-            description="UTC time the local supervisor observed this failure, not the child event time or a durable history."
+            description="UTC database time at which the failure was reported, not the child event time or a durable history."
         ),
     ] = None
     last_error_worker_id: Annotated[
         StrictStr | None,
         Field(
-            description="Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label."
+            description="Existing execution identity of the invocation that reported the failure. Not a metric label."
         ),
     ] = None
     last_error_trace_id: Annotated[
         StrictStr | None,
         Field(
-            description="Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation."
+            description="Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report."
         ),
     ] = None
 
@@ -5544,13 +5547,18 @@ class ArtifactProcessingExecutor(BaseModel):
     retry_failures: Annotated[StrictInt | None, Field(ge=0)]
     last_error_code: Annotated[
         StrictStr | None,
-        Field(description="Known failure category from the last observed failed attempt for this Scope and binding."),
+        Field(
+            description="Known failure category of the failure report stored on this Scope and binding's processing intent."
+        ),
     ] = None
     last_error_stage: Annotated[
         StrictStr | None, Field(description="Safe observation boundary of that failure, when known.")
     ] = None
     last_error_at: Annotated[
-        AwareDatetime | None, Field(description="Time of that failed attempt in the current local retry cycle.")
+        AwareDatetime | None,
+        Field(
+            description="Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds."
+        ),
     ] = None
 
 
@@ -5674,7 +5682,7 @@ class GetStatsRequest(BaseModel):
     include_processing: Annotated[
         StrictBool,
         Field(
-            description="Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history."
+            description="Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history."
         ),
     ] = False
 

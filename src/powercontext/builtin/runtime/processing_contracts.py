@@ -24,7 +24,6 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from powercontext.builtin.inference.observability import ProviderObservationReport
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
 from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, processing_error_code
 
 
@@ -62,8 +61,10 @@ class ArtifactProcessingWorkAssignment:
     scope_id: str
     artifact_family: str
     claimed_request_generation: int
-    fence: ArtifactProcessingFence
+    # Also the claim token on the intent row: every commit of the invocation requires it.
     worker_id: str
+    # The group of the Supervisor that started the Worker, for log correlation only.
+    supervisor_group: str = "global"
 
 
 @dataclass(frozen=True, slots=True)

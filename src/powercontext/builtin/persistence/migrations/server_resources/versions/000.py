@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Register durable Atomic Memory input-budget recovery."""
+"""Register durable Atomic Memory input-budget recovery and processing-intent claim/report columns."""
 
 import json
 from pathlib import Path

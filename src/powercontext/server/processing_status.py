@@ -134,13 +134,13 @@ def processing_status_response(value: ArtifactProcessingStatus) -> ArtifactProce
             None if block is None else block.blocked_at,
         ),
         ("dream", "dream_records", None),
-        ("executor", "local_supervisor", None if executor is None else executor.observed_at),
+        ("executor", "processing_schedule", None if executor is None else executor.observed_at),
     ):
         if availability[dimension] != "available" or (dimension == "block" and block is None):
             continue
         evidence[dimension] = {
             "origin": origin,
-            "durability": "process_local" if dimension == "executor" else "durable",
+            "durability": "durable",
             "scope_id": value.scope_id,
             "binding": executor.binding if dimension == "executor" and executor is not None else value.binding,
             "observed_at": observation,

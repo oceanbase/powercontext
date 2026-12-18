@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install Atomic Memory input-budget recovery with registered DDL."""
+"""Install Atomic Memory input-budget recovery and processing-intent claim/report columns through the registered MySQL DDL executor."""
 
 from alembic import context
 
