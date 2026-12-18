@@ -546,10 +546,17 @@ def test_oversized_first_cell_preserves_full_value(mode, extra_column):
         assert "second: tail" in values
 
 
-def test_table_split_keeps_exact_identifier_signals(tmp_path):
+@pytest.mark.parametrize(
+    "body",
+    [
+        "| ID | Detail |\n| --- | --- |\n| A | " + "x" * 334 + " db.orders_archive is active |",
+        "x" * 350 + " db.orders_archive",
+    ],
+    ids=["table", "paragraph"],
+)
+def test_split_keeps_exact_identifier_signals(tmp_path, body):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, _, ingest):
-            body = "| ID | Detail |\n| --- | --- |\n| A | " + "x" * 334 + " db.orders_archive is active |"
             await ingest("src", "c", "guide.md", body)
             _, signals = await kb.search_with_signals(
                 ["s1"], "db.orders_archive db.orders", "fts", 10, include_identifier_signals=True

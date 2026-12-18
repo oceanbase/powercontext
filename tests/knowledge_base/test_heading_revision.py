@@ -319,3 +319,33 @@ def test_editing_fenced_heading_continuation_keeps_prose_in_original_section(tmp
             assert hits[0]["section_key"] == f"{title}#0"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("heading", ["# {}", "{}\n==="])
+def test_split_heading_continuation_refreshes_title_and_descendants(tmp_path, heading):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            title = "x" * 400 + " sales_daily"
+            await ingest("src", "c", "guide.md", heading.format(title) + "\n\n## Child\n\n[see](d.md)")
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("sales_daily", "sales_weekly"))
+            updated = "x" * 400 + " sales_weekly"
+            index = await store.doc_index_row("s1", "src", result)
+            assert index["doc_title"] == updated
+            assert "sales_weekly" in index["identifiers_json"]
+            assert "sales_daily" not in index["identifiers_json"]
+            root, child = index["outline_json"]
+            assert root["heading_path"] == [updated] and root["chunk_count"] == 2
+            assert child["heading_path"] == [updated, "Child"]
+            blocks = await store.blocks("s1", "src", result)
+            assert [b["heading_path"] for b in blocks] == [[updated], [updated], [updated, "Child"]]
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["source_section_key"] == child["section_key"]
+            _, signals = await kb.search_with_signals(
+                ["s1"], "sales_daily sales_weekly", "fts", 10, include_identifier_signals=True
+            )
+            assert {s["identifier"]: s["status"] for s in signals} == {
+                "sales_daily": "not_found",
+                "sales_weekly": "resolved_object",
+            }
+
+    asyncio.run(scenario())

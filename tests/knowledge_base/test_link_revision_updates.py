@@ -199,6 +199,58 @@ def test_invalid_continuation_revokes_link_even_when_target_text_remains(tmp_pat
     asyncio.run(scenario())
 
 
+def test_edit_before_copied_link_keeps_one_occurrence(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "a" * 320 + " [ok](d.md) " + "b" * 100)
+            for change in (lambda s: "X" + s[1:], lambda s: s + " more"):
+                result = await edit_chunk(kb, store, index=1, new=change)
+                (edge,) = await store.links_out("s1", "src", result)
+                assert (edge["anchor_text"], edge["target_path"]) == ("ok", "d.md")
+
+    asyncio.run(scenario())
+
+
+def test_edit_target_across_legacy_overlap(tmp_path, monkeypatch):
+    source = "x" * 351 + " [see](old.md)"
+    parse = fixtures.parse
+
+    def old_parse(*args):
+        # Existing documents can have a hard cut after "[see](ol" inside the target.
+        first, second = parse(*args)
+        first["locator"]["block_char_end"] = 360
+        second["locator"]["block_char_start"] = 320
+        first.update(text=source[:360], length=360)
+        second.update(text=source[320:], length=len(source) - 320)
+        return [first, second]
+
+    monkeypatch.setattr(fixtures, "parse", old_parse)
+
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", source)
+            for change in (lambda s: s.replace("old.md", "new.md"), lambda s: s + " more"):
+                result = await edit_chunk(kb, store, index=1, new=change)
+                (edge,) = await store.links_out("s1", "src", result)
+                assert (edge["anchor_text"], edge["target_path"]) == ("see", "new.md")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("closer", ["\n```", ""])
+def test_fenced_definition_does_not_resolve_a_reference_after_edits(tmp_path, closer):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "```\n" + "x" * 400 + " example\n\n[r]: ghost.md" + closer
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(kb, store, new=lambda s: "[r]\n\n" + s)
+            assert not await store.links_out("s1", "src", result)
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("example", "edited"))
+            assert not await store.links_out("s1", "src", result)
+
+    asyncio.run(scenario())
+
+
 def test_shared_definition_and_shortened_overlap_keep_the_link(tmp_path):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
@@ -387,5 +439,64 @@ def test_edit_fenced_code_closing_slice_preserves_link_after_fence(tmp_path, exi
                 new=lambda s: s.replace("real.md", "still-fenced.md"),
             )
             assert [e["target_path"] for e in await store.links_out("s1", "src", result)] == ["ok.md"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fence", ["~~~", "```"])
+@pytest.mark.parametrize(("overlap", "prefix_size"), [(0, 400), (40, 400), (40, 354)])
+def test_paragraph_fence_invalidates_and_restores_later_links(tmp_path, fence, overlap, prefix_size):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "a" * prefix_size + " [see](d.md)", overlap=overlap)
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            (original,) = await store.links_out("s1", "src", prior)
+            _, second = await store.blocks("s1", "src", prior)
+            assert original["source_chunk_id"] == second["chunk_id"]
+            opener = fence + "\n"
+            result = await edit_chunk(kb, store, new=lambda s: opener + s)
+            assert not await store.links_out("s1", "src", result)
+            result = await edit_chunk(kb, store, new=lambda s: s.removeprefix(opener))
+            (restored,) = await store.links_out("s1", "src", result)
+            assert restored["target_path"] == "d.md"
+            assert restored["source_chunk_id"] == original["source_chunk_id"]
+
+    asyncio.run(scenario())
+
+
+def test_restored_link_continuation_tracks_alias_and_target(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "a" * 300 + " [orders_daily " + "x" * 80 + "](d.md)"
+            await ingest("src", "c", "guide.md", source)
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            first, second = await store.blocks("s1", "src", prior)
+            (original,) = await store.links_out("s1", "src", prior)
+            assert original["anchor_identifier"] == "orders_daily"
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.removesuffix("](d.md)"))
+            assert not await store.links_out("s1", "src", result)
+            result = await edit_chunk(kb, store, index=1, new=lambda _: second["text"])
+            (restored,) = await store.links_out("s1", "src", result)
+            assert (restored["anchor_text"], restored["target_path"]) == ("orders_daily " + "x" * 80, "d.md")
+            await edit_chunk(kb, store, new=lambda s: s.replace("orders_daily", "orders_weekly"))
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("d.md", "alt.md"))
+            (updated,) = await store.links_out("s1", "src", result)
+            assert updated["source_chunk_id"] == first["chunk_id"]
+            assert (updated["anchor_identifier"], updated["target_path"]) == ("orders_weekly", "alt.md")
+
+    asyncio.run(scenario())
+
+
+def test_missing_middle_slice_breaks_link_even_after_later_edits(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "a" * 300 + " [orders_daily " + "x" * 500 + "](d.md)"
+            await ingest("src", "c", "guide.md", source)
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            assert len(await store.links_out("s1", "src", prior)) == 1
+            result = await edit_chunk(kb, store, index=1)
+            assert not await store.links_out("s1", "src", result)
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("d.md", "alt.md"))
+            assert not await store.links_out("s1", "src", result)
 
     asyncio.run(scenario())
