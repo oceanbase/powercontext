@@ -20,7 +20,9 @@ processor remains responsible for deciding whether domain work remains.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable
+from typing import TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -30,6 +32,30 @@ from powercontext.builtin.persistence.processing_intents import (
     StoredArtifactProcessingIntent,
 )
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
+
+
+async def bounded_map(limit: int, function: Callable[[_T], Awaitable[_R]], items: Iterable[_T]) -> list[_R]:
+    """Run independent processor work with a fixed concurrency cap while preserving input order."""
+    if limit == 1:
+        return [await function(item) for item in items]
+    slots = asyncio.Semaphore(limit)
+
+    async def run(item: _T) -> _R:
+        async with slots:
+            return await function(item)
+
+    tasks = [asyncio.create_task(run(item)) for item in items]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        # No stage may outlive its window, and callers handle the original domain error, not an ExceptionGroup.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 class InvocationAlreadyHandled(Exception):

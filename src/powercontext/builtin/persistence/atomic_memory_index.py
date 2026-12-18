@@ -19,7 +19,9 @@ from __future__ import annotations
 import json
 import math
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Any, Literal, Protocol
@@ -331,6 +333,9 @@ class AtomicMemoryProjectionPublisher:
             raise AtomicMemoryIndexError("publication", "Atomic Memory index must publish complete projection sets")
         self.index = index
         self._embedding_model = embedding_model
+        self._window_vectors: ContextVar[tuple[str | None, dict[str, tuple[float, ...]]] | None] = ContextVar(
+            "atomic_memory_window_vectors", default=None
+        )
         self._sources = sources
 
     @property
@@ -361,27 +366,49 @@ class AtomicMemoryProjectionPublisher:
         profile = self.index.capabilities.embedding_profile
         if profile is None or not projections:
             return projections
-        model = self._embedding_model
-        if model is None or model.profile != profile:
-            raise AtomicMemoryIndexError("embedding-profile", "Atomic Memory embedding model does not match index")
         inputs = tuple(atomic_memory_embedding_input(item.kind, item.text) for item in projections)
-        try:
-            result = await embed_unique(model, inputs)
-        except InvalidInferenceOutputError as error:
-            raise AtomicMemoryIndexError(
-                "embedding-result", "Embedding model did not return one vector per input"
-            ) from error
+        vectors = await self.embed_documents(inputs)
         fingerprint = atomic_memory_profile_fingerprint(profile)
         return tuple(
             replace(
                 item,
-                embedding=canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization),
+                embedding=vector,
                 embedding_profile=profile.model_copy(deep=True),
                 profile_fingerprint=fingerprint,
                 embedding_input_hash=atomic_memory_embedding_input_hash(item.kind, item.text),
             )
-            for item, vector in zip(projections, result.vectors, strict=True)
+            for item, vector in zip(projections, vectors, strict=True)
         )
+
+    @contextmanager
+    def document_window(self) -> Iterator[None]:
+        """Share verified document vectors only within one preparation attempt."""
+        token = self._window_vectors.set((self.profile_fingerprint, {}))
+        try:
+            yield
+        finally:
+            self._window_vectors.reset(token)
+
+    async def embed_documents(self, inputs: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
+        model = self._embedding_model
+        profile = self.index.capabilities.embedding_profile
+        if model is None or profile is None or model.profile != profile:
+            raise AtomicMemoryIndexError("embedding-profile", "Atomic Memory embedding model does not match index")
+        window = self._window_vectors.get()
+        vectors = window[1] if window is not None and window[0] == self.profile_fingerprint else {}
+        missing = tuple(dict.fromkeys(text for text in inputs if text not in vectors))
+        if missing:
+            try:
+                result = await embed_unique(model, missing)
+            except InvalidInferenceOutputError as error:
+                raise AtomicMemoryIndexError(
+                    "embedding-result", "Embedding model did not return one vector per input"
+                ) from error
+            vectors.update({
+                text: canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization)
+                for text, vector in zip(missing, result.vectors, strict=True)
+            })
+        return tuple(vectors[text] for text in inputs)
 
     @staticmethod
     def _prepare_content(content: BaseModel) -> PreparedAtomicMemoryProjection:

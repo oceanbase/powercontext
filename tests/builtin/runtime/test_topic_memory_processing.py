@@ -1400,7 +1400,24 @@ def test_planner_rejects_unbound_or_inconsistently_split_targets(
 
 
 def test_planner_allows_independent_candidate_components() -> None:
+    from dataclasses import replace
+
     async def scenario() -> None:
+        second_finished = asyncio.Event()
+
+        class Evolver:
+            async def generate(self, value: TopicMemoryEvolveInput, /):
+                item = value.evidence[0]
+                if item.content == "first":
+                    await asyncio.wait_for(second_finished.wait(), timeout=5)
+                else:
+                    second_finished.set()
+                proposal = TopicMemoryProposal(
+                    content=TopicMemoryContent(title=item.content, summary="summary", detail="detail"),
+                    evidence_ids=(item.evidence_id,),
+                )
+                return GenerationResult(output=TopicMemoryEvolveOutput(proposal=proposal))
+
         probes = (
             TopicMemoryProbeCandidates(
                 probe_id="probe-0001",
@@ -1424,13 +1441,13 @@ def test_planner_allows_independent_candidate_components() -> None:
                     TopicMemoryPlanItem(probe_ids=("probe-0002",)),
                 )
             ),
-            evolve=(TopicMemoryEvolveOutput(), TopicMemoryEvolveOutput()),
         )
         processor = TopicMemoryProcessor(
             database=cast(Any, None),
             sources=cast(Any, None),
             topics=cast(Any, None),
-            stages=stages,
+            stages=replace(stages, evolver=Evolver()),
+            generation_concurrency=2,
             publisher=cast(Any, None),
         )
         evidence = (
@@ -1438,15 +1455,10 @@ def test_planner_allows_independent_candidate_components() -> None:
             TopicMemoryEvidence(evidence_id="evidence-0002", source_type="note", content="second"),
         )
 
-        assert (
-            await processor._plan(
-                probes,
-                (),
-                evidence,
-                cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
-            )
-            == ()
+        proposals = await processor._plan(
+            probes, (), evidence, cast(Any, {"candidate-0001": object(), "candidate-0002": object()})
         )
+        assert [item.content.title for item in proposals] == ["first", "second"]
 
     asyncio.run(scenario())
 
