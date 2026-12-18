@@ -1301,11 +1301,12 @@ class ArtifactProcessingSupervisor:
     async def _produce_with_health(self, state: _FamilyState, started_at: float) -> bool:
         outcome = "success"
         state.discovery_pending = False
+        holding = [until for until in state.conflict_holds if until > started_at]
         if state.requested_after == 0:
-            # Only a scan from the start reaches every held Scope. A hold that ends while the scan is on a later
-            # page stays due, so the scan starts over without waiting for the interval once it wraps.
-            state.conflict_holds = [until for until in state.conflict_holds if until > started_at]
-        state.next_discovery_at = min((started_at + self._scan_interval, *state.conflict_holds))
+            # Only a scan from the start reaches every held Scope. A hold that ended while the scan was on a later
+            # page is kept until then; the wrap of that scan starts the next one.
+            state.conflict_holds = holding
+        state.next_discovery_at = min((started_at + self._scan_interval, *holding))
         try:
             async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
                 await self._produce(state)
@@ -1433,9 +1434,11 @@ class ArtifactProcessingSupervisor:
             state.consume_pending = True
             self._log_queued(binding, ready)
         if len(rows) < limit or state.requested_after >= upper:
-            # One pass over the pending Scopes is complete; the next scan starts over.
+            # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
+            # ended while this pass was beyond its Scope.
             state.requested_after = 0
             state.round_upper = None
+            state.next_discovery_at = min((state.next_discovery_at, *state.conflict_holds))
             state.scan_counts, state.round_counts = state.round_counts, {}
             retained = {key for key, seen in state.pending_round.items() if seen == state.scan_round}
             retained |= state.running.keys()

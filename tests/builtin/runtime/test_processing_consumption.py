@@ -1142,6 +1142,40 @@ def test_conflict_retry_after_a_scan_that_outlasts_its_delay_does_not_wait_for_t
     asyncio.run(scenario())
 
 
+def test_failing_scan_on_a_later_page_is_retried_at_its_interval_after_a_conflict_hold_ends(tmp_path, monkeypatch):
+    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_DELAY_SECONDS", 0.05)
+    failing = asyncio.Event()
+    failed_scans = []
+    scan_schedule = ArtifactProcessingIntentRepository.scan_schedule
+
+    async def scan_or_fail(self, connection, binding_name, **options):
+        # Only the pages after the first fail, so the scan stays on a later page while the conflict hold ends.
+        if failing.is_set() and options["after_sequence"] > 0:
+            failed_scans.append(asyncio.get_running_loop().time())
+            raise RuntimeError
+        return await scan_schedule(self, connection, binding_name, **options)
+
+    monkeypatch.setattr(ArtifactProcessingIntentRepository, "scan_schedule", scan_or_fail)
+
+    async def scenario():
+        async with _profile(tmp_path, "conflict-failing-scan") as profile:
+            await _request(profile.database, BINDING, "conflicting")
+            await _backing_off(profile.database, [f"waiting-{index:03d}" for index in range(450)])
+
+            async def work(_assignment):
+                failing.set()
+                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
+
+            launcher = _Launcher(profile.database, on_work=work)
+            async with _default_intervals(profile, launcher):
+                await _wait(lambda: failed_scans)
+                await asyncio.sleep(1)
+                # A failed pass is retried at the scan interval, also once the conflict hold has ended.
+                assert len(failed_scans) <= 4
+
+    asyncio.run(scenario())
+
+
 def test_full_queue_does_not_spin_the_scheduling_loop(tmp_path):
     class Counting(ArtifactProcessingSupervisor):
         cycles = 0
