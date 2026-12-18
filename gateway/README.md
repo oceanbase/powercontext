@@ -12,7 +12,9 @@ The Gateway serves `/gateway/v1/chat/completions`, `/gateway/v1/responses` and o
 
 On an independent route there are no per-request check calls or periodic probes. Optional recall uses a turn-local snapshot from `prepare` with `include_reuse=false`. Concurrent requests for the same turn share preparation. When concurrent requests return distinct tool calls, their continuations share that snapshot even if they arrive one at a time. A tool result followed by a standalone host reminder still belongs to that tool call. The next question can recall fresh memory as soon as all branches finish, even if a consumed parent stream is still open. Tool continuations reuse the same injection and guidance while they fit the rendered input limit. If guidance has to be omitted, guidance and memory stay out of subsequent requests until the last branch finishes, even if the client shortens earlier tool results.
 
-Streaming Chat, Responses and Codex subscription requests can forward SSE as it arrives. The Gateway collects the final output for optional prefix extraction separately from the unmodified conversation saved as a Source. Completed turns queue asynchronously for batch submission in order per Scope and conversation. A live stream reserves its position before delivering the terminal answer, even if the provider keeps the HTTP response open. Only a complete, successful turn can be saved. At most 128 turns can be pending, including active writes. After a definitive size rejection, the Gateway retries transient failures reading the Source character limit with backoff. The turn keeps its queue position while other conversations proceed. The Gateway splits the batch again only after confirming a smaller limit. A connection refusal before handoff leaves that option open. If any attempt could have committed, retries keep the same batch and Source IDs even if a later attempt hits a smaller limit. Queue overflow and a process crash can lose unsaved turns. Missing prefixes fall back to normal extraction.
+On independent routes with `stream: true`, the Gateway forwards model output as it arrives using server-sent events (SSE). API-key channels and Kimi, Copilot and Grok subscriptions can stream both Chat Completions and Responses. Qwen subscriptions can stream only Chat Completions, and Codex subscriptions only Responses.
+
+The Gateway collects the final output for optional prefix extraction separately from the unmodified conversation saved as a Source. Completed turns queue asynchronously for batch submission in order per Scope and conversation. A live stream reserves its position before delivering the terminal answer, even if the provider keeps the HTTP response open. Only a complete, successful turn can be saved. At most 128 turns can be pending, including active writes. After a definitive size rejection, the Gateway retries transient failures reading the Source character limit with backoff. The turn keeps its queue position while other conversations proceed. The Gateway splits the batch again only after confirming a smaller limit. A connection refusal before handoff leaves that option open. If any attempt could have committed, retries keep the same batch and Source IDs even if a later attempt hits a smaller limit. Queue overflow and a process crash can lose unsaved turns. Missing prefixes fall back to normal extraction.
 
 If startup discovery fails, model requests return 503 while discovery retries. Inspect `/healthz` for `model_ready` and `last_recall_succeeded`. A running independent route stays usable during a Core outage. Drain and restart the Gateway when changing Core policy, identity or upstream configuration. Policy changes do not invalidate existing snapshots immediately.
 
@@ -46,8 +48,9 @@ Gateway URL ending in `/gateway` and set `ANTHROPIC_API_KEY` to the Gateway's
 This route uses the API-key upstream channel. It preserves Anthropic version and
 beta headers and replays an approved JSON Message as Anthropic SSE when the
 client requests streaming. If the approved reply cannot be encoded as a stream, the Gateway
-returns an explicit post-send error without asking the SDK to retry. Anthropic token counting
-is optional for Claude Code.
+returns an explicit post-send error without asking the SDK to retry and does not
+save the undelivered reply as a completed turn. Anthropic token counting is optional
+for Claude Code.
 Messages uses standard memory extraction from captured Sources. See
 [deployment settings](../docs/en/docs/operate/deploy-server.md#gateway-anthropic-messages)
 for details.

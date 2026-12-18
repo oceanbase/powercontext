@@ -1186,17 +1186,23 @@ where
                         }
                         // 同一回合的不同终止记录各自沉淀；工具循环的中间响应不沉淀。
                         // 记录取自注入前的请求，不含准备结果（防止旧记忆被当成新用户证据）。
-                        let transcript = (call.sediment && (200..300).contains(&raw.status))
-                            .then(|| {
-                                turn_transcript(
-                                    &pristine_request,
-                                    &release_body,
-                                    &raw.content_type,
-                                    protocol,
-                                    self.source_tokens,
-                                )
-                            })
-                            .flatten();
+                        let transcript = (call.sediment
+                            && (200..300).contains(&raw.status)
+                            && renderer.permits_turn_capture(
+                                raw.status,
+                                &raw.content_type,
+                                &raw.body,
+                            ))
+                        .then(|| {
+                            turn_transcript(
+                                &pristine_request,
+                                &release_body,
+                                &raw.content_type,
+                                protocol,
+                                self.source_tokens,
+                            )
+                        })
+                        .flatten();
                         // 一个回合的各段在一次批量请求里沉淀，Core 在一个事务内全部入库或都不入库。
                         let batch = match (transcript, self.capture_batch) {
                             (None, _) => None,

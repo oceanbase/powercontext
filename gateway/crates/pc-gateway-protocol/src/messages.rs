@@ -109,6 +109,20 @@ pub fn parse_messages(
     ))
 }
 
+/// Frame an approved buffered Messages response using the same rules for
+/// capture eligibility and actual delivery.
+pub fn buffered_messages_sse(status: u16, content_type: &str, body: &[u8]) -> Option<String> {
+    if status != 200
+        || !content_type
+            .split(';')
+            .next()
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return None;
+    }
+    messages_sse(serde_json::from_slice(body).ok()?)
+}
+
 /// Reconstruct an Anthropic event stream from a complete, approved Message.
 pub fn messages_sse(mut response: Value) -> Option<String> {
     let message = response.as_object_mut()?;

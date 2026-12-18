@@ -34,6 +34,10 @@ pub struct SubscriptionRenderer {
 }
 
 impl WireRenderer for SubscriptionRenderer {
+    fn permits_turn_capture(&self, status: u16, content_type: &str, body: &[u8]) -> bool {
+        self.inner.permits_turn_capture(status, content_type, body)
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }

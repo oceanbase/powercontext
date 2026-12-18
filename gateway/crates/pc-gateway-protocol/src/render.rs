@@ -52,6 +52,11 @@ pub trait WireRenderer: Send + Sync {
         cache_render_plan: Option<&serde_json::Value>,
     ) -> Result<RenderedPayload, RenderError>;
 
+    /// Whether this approved reply can be released as a completed turn.
+    fn permits_turn_capture(&self, _status: u16, _content_type: &str, _body: &[u8]) -> bool {
+        true
+    }
+
     /// Restore caller-facing identities before release checking and client framing.
     /// None withholds a response whose identities cannot be recovered safely.
     fn restore_response(
@@ -186,7 +191,7 @@ fn render_message_list(
 pub enum GatewayRenderer {
     Chat(OpenAiChatRenderer),
     Responses(OpenAiResponsesRenderer),
-    Messages,
+    Messages { buffered_stream: bool },
 }
 
 impl Default for GatewayRenderer {
@@ -196,11 +201,20 @@ impl Default for GatewayRenderer {
 }
 
 impl WireRenderer for GatewayRenderer {
+    fn permits_turn_capture(&self, status: u16, content_type: &str, body: &[u8]) -> bool {
+        !matches!(
+            self,
+            Self::Messages {
+                buffered_stream: true
+            }
+        ) || crate::buffered_messages_sse(status, content_type, body).is_some()
+    }
+
     fn name(&self) -> &'static str {
         match self {
             GatewayRenderer::Chat(r) => r.name(),
             GatewayRenderer::Responses(r) => r.name(),
-            GatewayRenderer::Messages => "anthropic-messages",
+            GatewayRenderer::Messages { .. } => "anthropic-messages",
         }
     }
 
@@ -208,7 +222,7 @@ impl WireRenderer for GatewayRenderer {
         match self {
             GatewayRenderer::Chat(r) => r.message_list_key(),
             GatewayRenderer::Responses(r) => r.message_list_key(),
-            GatewayRenderer::Messages => "messages",
+            GatewayRenderer::Messages { .. } => "messages",
         }
     }
 
@@ -216,7 +230,7 @@ impl WireRenderer for GatewayRenderer {
         match self {
             Self::Chat(_) => OutputProtocol::OpenAiChat,
             Self::Responses(_) => OutputProtocol::OpenAiResponses,
-            Self::Messages => OutputProtocol::AnthropicMessages,
+            Self::Messages { .. } => OutputProtocol::AnthropicMessages,
         }
     }
 
@@ -228,7 +242,7 @@ impl WireRenderer for GatewayRenderer {
         match self {
             GatewayRenderer::Chat(r) => r.render(request, cache_render_plan),
             GatewayRenderer::Responses(r) => r.render(request, cache_render_plan),
-            GatewayRenderer::Messages => {
+            GatewayRenderer::Messages { .. } => {
                 render_message_list(self.name(), request, cache_render_plan)
             }
         }

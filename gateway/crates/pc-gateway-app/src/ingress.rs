@@ -771,7 +771,7 @@ async fn ingress_model(
         subscription_kind,
         native_stream,
     ) = if let Some(managed) = messages {
-        let Some(upstream) = messages_channel(&managed.upstream, &headers) else {
+        let Some(upstream) = messages_channel(&managed.upstream, &headers, client_stream) else {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"invalid_anthropic_headers"})),
@@ -800,9 +800,14 @@ async fn ingress_model(
             Err(response) => return *response,
         };
         let subscription_kind = channel.channel.subscription_kind();
-        let native_stream = subscription_kind.is_none()
-            || (matches!(format, Format::Responses)
-                && subscription_kind == Some(pc_gateway_auth::Subscription::Codex));
+        use pc_gateway_auth::Subscription;
+        let native_stream = match subscription_kind {
+            None => true,
+            Some(Subscription::Codex) => matches!(format, Format::Responses),
+            Some(Subscription::Kimi | Subscription::Copilot | Subscription::Grok) => independent,
+            Some(Subscription::Qwen) => independent && matches!(format, Format::Chat),
+            Some(Subscription::Gemini | Subscription::Claude) => false,
+        };
         let session = (subscription_kind == Some(pc_gateway_auth::Subscription::Codex))
             .then(|| upstream_session(&headers, &body))
             .flatten();
@@ -986,7 +991,23 @@ async fn ingress_model(
     if let Some((owner, channel)) = owner.zip(channel.as_ref()).filter(|_| {
         call.request.stream && native_stream && (independent || matches!(format, Format::Chat))
     }) {
-        let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        let (mut output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        if subscription_kind == Some(pc_gateway_auth::Subscription::Grok)
+            && matches!(format, Format::Responses)
+        {
+            match pc_gateway_protocol::GrokToolNames::from_request(&call.request) {
+                Ok(Some(names)) => output = output.with_grok_tools(names),
+                Ok(None) => {}
+                Err(error) => {
+                    return respond(
+                        ManagedOutcome::Blocked {
+                            reason_codes: vec![format!("render_failed:{error}")],
+                        },
+                        OutputProtocol::OpenAiResponses,
+                    )
+                }
+            }
+        }
         let track_links = channel.namespace_conversations && matches!(format, Format::Responses);
         let output = if track_links {
             let state = state.clone();
@@ -1535,25 +1556,16 @@ fn respond_buffered_sse(outcome: ManagedOutcome, protocol: OutputProtocol) -> Re
         } if protocol == OutputProtocol::AnthropicMessages => return invalid_messages_stream(),
         _ => return respond(outcome, protocol),
     };
-    if protocol == OutputProtocol::AnthropicMessages
-        && !content_type
-            .split(';')
-            .next()
-            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
-    {
-        return invalid_messages_stream();
-    }
-    let Ok(resp @ serde_json::Value::Object(_)) = serde_json::from_slice(body) else {
-        return if protocol == OutputProtocol::AnthropicMessages {
-            invalid_messages_stream()
-        } else {
-            respond(outcome, protocol)
-        };
-    };
     let body = match protocol {
-        OutputProtocol::OpenAiResponses => responses_sse(&resp),
+        OutputProtocol::OpenAiResponses => {
+            let Ok(resp @ Value::Object(_)) = serde_json::from_slice(body) else {
+                return respond(outcome, protocol);
+            };
+            responses_sse(&resp)
+        }
         OutputProtocol::AnthropicMessages => {
-            let Some(body) = pc_gateway_protocol::messages_sse(resp) else {
+            let Some(body) = pc_gateway_protocol::buffered_messages_sse(200, content_type, body)
+            else {
                 return invalid_messages_stream();
             };
             body
@@ -2051,6 +2063,7 @@ struct UpstreamChannel {
 fn messages_channel(
     upstream: &crate::MessagesUpstream,
     incoming: &HeaderMap,
+    buffered_stream: bool,
 ) -> Option<UpstreamChannel> {
     let mut headers = Vec::new();
     for name in ["anthropic-version", "anthropic-beta"] {
@@ -2068,7 +2081,7 @@ fn messages_channel(
     Some(UpstreamChannel {
         target_url: upstream.target_url.clone(),
         renderer: pc_gateway_protocol::SubscriptionRenderer {
-            inner: pc_gateway_protocol::GatewayRenderer::Messages,
+            inner: pc_gateway_protocol::GatewayRenderer::Messages { buffered_stream },
             subscription: None,
         },
         headers,
@@ -2472,7 +2485,7 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
 /// developer/system 消息保留原 role 与 type，function_call 等专有 item、以及
 /// Codex 放工具定义的 `additional_tools` 这类不在白名单里的 item 也不被改写。
 fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest, String> {
-    // Responses streaming replays one provider snapshot. It cannot follow a background job.
+    // A streaming request cannot follow a background job.
     if r.stream == Some(true)
         && r.extra
             .get("background")

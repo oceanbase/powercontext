@@ -2876,7 +2876,26 @@ async fn messages_stream_reports_post_send_protocol_error_without_releasing_json
         content_type: "application/json",
         status: 200,
     };
-    let gateway = Gateway::start(vec![reply(), reply()], None).await;
+    let mut valid = message.clone();
+    valid["id"] = json!("msg_stream_ok");
+    valid["usage"] = json!({"input_tokens": 4, "output_tokens": 3});
+    let gateway = Gateway::start_with_env(
+        vec![
+            reply(),
+            reply(),
+            Reply {
+                body: serde_json::to_vec(&valid).unwrap(),
+                ..reply()
+            },
+        ],
+        None,
+        &[
+            ("PC_GATEWAY_STEERING", "off"),
+            ("PC_GATEWAY_SEDIMENT", "on"),
+        ],
+        true,
+    )
+    .await;
     let mut request = json!({"model":"claude-test","max_tokens":64,"stream":true,
         "messages":[{"role":"user","content":"hello"}]});
     let response = gateway.post("messages", &request).await;
@@ -2889,6 +2908,7 @@ async fn messages_stream_reports_post_send_protocol_error_without_releasing_json
     assert_eq!(error["model_send"], "response_received");
     assert!(!error.to_string().contains("fixture model output"));
     assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+    assert!(gateway.peers.captures.lock().unwrap().is_empty());
     {
         let checks = gateway.peers.checks.lock().unwrap();
         assert_eq!(checks.len(), 2);
@@ -2902,6 +2922,19 @@ async fn messages_stream_reports_post_send_protocol_error_without_releasing_json
     assert_eq!(response.status(), 200);
     assert_eq!(response.json::<Value>().await.unwrap(), message);
     assert_eq!(gateway.peers.sent.lock().unwrap().len(), 2);
+    assert_eq!(gateway.peers.captures.lock().unwrap().len(), 1);
+
+    request["stream"] = true.into();
+    let response = gateway.post("messages", &request).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("fixture model output"));
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 3);
+    assert_eq!(gateway.peers.captures.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
