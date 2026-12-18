@@ -27,7 +27,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(not(test))]
@@ -98,6 +98,14 @@ impl Channel {
 
     pub fn responses_enabled(&self) -> bool {
         !self.upstream_responses.is_empty()
+    }
+
+    fn has_subscription_route(&self) -> bool {
+        self.subscription_kind().is_some_and(|kind| {
+            let (chat, responses) = kind.default_targets();
+            (self.chat_enabled() && !chat.is_empty())
+                || (self.responses_enabled() && !responses.is_empty())
+        })
     }
 }
 
@@ -233,6 +241,7 @@ impl ProviderLinks {
 pub struct ChannelRegistry {
     channels: BTreeMap<String, Arc<Channel>>,
     default: Option<String>,
+    subscription_ids: OnceLock<BTreeSet<String>>,
     provider_links: Mutex<ProviderLinks>,
 }
 
@@ -260,6 +269,7 @@ impl ChannelRegistry {
         Ok(Self {
             channels: by_id,
             default,
+            subscription_ids: OnceLock::new(),
             provider_links: Mutex::default(),
         })
     }
@@ -302,6 +312,56 @@ impl ChannelRegistry {
         self.channels
             .values()
             .any(|channel| channel.prefix_extraction)
+    }
+
+    pub fn subscription_model_ids(&self, headers: &HeaderMap) -> Vec<&str> {
+        // With an explicit channel, resolve() gives its literal aliases precedence.
+        match explicit_channel(headers) {
+            Ok(Some(id)) => self
+                .channels
+                .get(id)
+                .filter(|channel| channel.has_subscription_route())
+                .into_iter()
+                .flat_map(|channel| channel.models.keys())
+                .map(String::as_str)
+                .collect(),
+            Err(_) => Vec::new(),
+            // The route snapshot is immutable. Resolve cross-channel conflicts only once.
+            Ok(None) => self
+                .subscription_ids
+                .get_or_init(|| self.discover_subscription_ids())
+                .iter()
+                .map(String::as_str)
+                .collect(),
+        }
+    }
+
+    /// Even a qualified ID can conflict with a literal slash alias. Only advertise
+    /// an ID that selects the intended channel and upstream model on a new request.
+    fn discover_subscription_ids(&self) -> BTreeSet<String> {
+        let headers = HeaderMap::new();
+        let mut ids = BTreeSet::new();
+        for channel in self
+            .iter()
+            .filter(|channel| channel.has_subscription_route())
+        {
+            for (alias, upstream) in &channel.models {
+                let matches = |id: &str| {
+                    self.resolve(&headers, id).is_ok_and(|route| {
+                        route.channel.id == channel.id && route.upstream_model == *upstream
+                    })
+                };
+                if matches(alias) {
+                    ids.insert(alias.clone());
+                } else {
+                    let qualified = format!("{}/{alias}", channel.id);
+                    if matches(&qualified) {
+                        ids.insert(qualified);
+                    }
+                }
+            }
+        }
+        ids
     }
 
     /// Explicit selection takes precedence, then a unique configured alias,
@@ -433,11 +493,8 @@ pub struct ChannelConfig {
     pub output_token_ceilings: BTreeMap<String, NonZeroU32>,
 }
 
-#[derive(Debug, Clone)]
-pub enum ModelsConfig {
-    Map(BTreeMap<String, String>),
-    List(Vec<String>),
-}
+#[derive(Debug, Clone, Default)]
+pub struct ModelsConfig(pub BTreeMap<String, String>);
 
 impl<'de> Deserialize<'de> for ModelsConfig {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -453,21 +510,33 @@ impl<'de> Deserialize<'de> for ModelsConfig {
                 self,
                 mut seq: A,
             ) -> Result<Self::Value, A::Error> {
-                let mut values = Vec::new();
-                while let Some(value) = seq.next_element()? {
-                    values.push(value);
+                let mut models = BTreeMap::new();
+                while let Some(id) = seq.next_element::<String>()? {
+                    if models.insert(id.clone(), id).is_some() {
+                        return Err(serde::de::Error::custom("duplicate model ID"));
+                    }
                 }
-                Ok(ModelsConfig::List(values))
+                Ok(ModelsConfig(models))
             }
 
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
                 map: A,
             ) -> Result<Self::Value, A::Error> {
-                unique_entries(map).map(ModelsConfig::Map)
+                unique_entries(map).map(ModelsConfig)
             }
         }
-        deserializer.deserialize_any(ModelsVisitor)
+        let models = deserializer.deserialize_any(ModelsVisitor)?;
+        if models
+            .0
+            .iter()
+            .any(|(alias, id)| alias.trim().is_empty() || id.trim().is_empty())
+        {
+            return Err(serde::de::Error::custom(
+                "model aliases and IDs must be nonempty",
+            ));
+        }
+        Ok(models)
     }
 }
 
@@ -633,6 +702,16 @@ fn parse_channels(raw: &str) -> Result<Vec<ChannelConfig>, String> {
     }
 }
 
+pub fn subscription_models_from_env() -> Result<Option<ModelsConfig>, &'static str> {
+    match std::env::var("PC_GATEWAY_SUBSCRIPTION_MODELS") {
+        Ok(value) => serde_json::from_str(&value).map(Some).map_err(|_| {
+            "PC_GATEWAY_SUBSCRIPTION_MODELS requires a JSON list of unique model IDs or an alias map with nonempty names"
+        }),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err("PC_GATEWAY_SUBSCRIPTION_MODELS must be UTF-8 JSON"),
+    }
+}
+
 /// Parse the optional channel document. `Ok(None)` means the legacy
 /// single-channel environment layout should be used.
 pub fn configs_from_env() -> Result<Option<Vec<ChannelConfig>>, String> {
@@ -753,6 +832,8 @@ mod conversation_tests {
                 .unwrap_err()
                 .contains("duplicate config key")
         );
+        assert!(parse_channels(r#"{"alpha":{"models":["m","m"]}}"#).is_err());
+        assert!(parse_channels(r#"{"alpha":{"models":{"m":" "}}}"#).is_err());
         assert!(parse_channels(r#"{"alpha": {"id": "beta"}}"#)
             .unwrap_err()
             .contains("conflicting id"));
