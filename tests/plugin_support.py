@@ -23,7 +23,6 @@ from typing import Any
 from powercontext.artifacts.search import ArtifactSearchExecutionContext
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sources import SourceRepository
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.plugins.executor import PluginWorkerSpec, execute_plugin
 from powercontext.builtin.plugins.families import plugin_artifact_repository
 from powercontext.builtin.plugins.manifest import load_plugin
@@ -32,6 +31,7 @@ from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, Art
 from powercontext.builtin.runtime.config import SQLiteConfig
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
+from tests.processing_claims import claim_intent
 
 DECLARATION = """
 
@@ -64,14 +64,13 @@ def _family(manifest) -> str:
 async def invoke(database, directory: Path, scope_id: str):
     manifest, _ = load_plugin(directory)
     async with database.transaction() as connection:
-        lease = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "test-owner")
         intent = await ArtifactProcessingIntentRepository().request(connection, scope_id, manifest.binding_name)
+        await claim_intent(connection, scope_id, manifest.binding_name, "test-worker")
     assignment = ArtifactProcessingWorkAssignment(
         binding_name=manifest.binding_name,
         scope_id=scope_id,
         artifact_family=_family(manifest),
         claimed_request_generation=intent.requested_generation,
-        fence=lease.fence("single-process"),
         worker_id="test-worker",
     )
     # The executor uses the caller's open database instead of the configuration.

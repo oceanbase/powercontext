@@ -159,11 +159,10 @@ impl Trust {
             digest,
         })
     }
-    pub fn connection_qualification(
+    pub fn connection_server_version(
         &self,
         components: &super::OpsComponents,
-        qualifications: &[crate::connections::session::CompatibilityProfile],
-    ) -> Result<(String, String), Error> {
+    ) -> Result<String, Error> {
         let binding = self.binding()?;
         if binding.catalog_digest.is_none() {
             return Err(Error::Unavailable);
@@ -195,28 +194,20 @@ impl Trust {
         }
         let qualification = resource["qualification_ref"]
             .as_str()
+            .filter(|value| !value.is_empty())
             .ok_or(Error::IntegrityFailure)?;
+        let lowered = qualification.to_ascii_lowercase();
+        if ["ci-", "fixture", "unqualified", "candidate"]
+            .iter()
+            .any(|prefix| lowered.starts_with(prefix))
+        {
+            return Err(Error::IntegrityFailure);
+        }
         let version = resource["server_version"]
             .as_str()
+            .filter(|value| !value.is_empty())
             .ok_or(Error::IntegrityFailure)?;
-        if let Some(record) = qualifications
-            .iter()
-            .find(|record| record.id == qualification)
-        {
-            let sources = resource["source_refs"]
-                .as_array()
-                .ok_or(Error::IntegrityFailure)?;
-            let commit_suffix = format!("@{}", record.server_commit);
-            let wheel = format!("wheel-sha256:{}", record.artifact_sha256);
-            let source_matches = sources
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .any(|source| source.starts_with("git+") && source.ends_with(&commit_suffix));
-            if !source_matches || !sources.iter().any(|source| source.as_str() == Some(&wheel)) {
-                return Err(Error::IntegrityFailure);
-            }
-        }
-        Ok((qualification.to_owned(), version.to_owned()))
+        Ok(version.to_owned())
     }
     pub fn launch(&self, binding: &Binding) -> Result<Launch, Error> {
         if self.binding()?.fingerprint != binding.fingerprint {

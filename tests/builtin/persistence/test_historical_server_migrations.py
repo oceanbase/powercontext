@@ -149,6 +149,27 @@ def test_memory_extension_values_cannot_be_silently_lost(tmp_path):
     assert dump(runner.database) == before
 
 
+@pytest.mark.parametrize(
+    "column",
+    ["is_requested", "is_dirty", "IS_DIRTY", "claim_token", "claim_expires_at", "last_report", "report_generation"],
+)
+@pytest.mark.parametrize(("name", "intents"), [("memory-release", 0), ("evolved-atomic", 4)])
+def test_intent_column_named_like_one_the_conversion_adds_is_not_replaced(tmp_path, name, intents, column):
+    # The conversion adds and drops columns of these names. One that is already there is not its own.
+    runner = source(tmp_path, name)
+    with closing(sqlite3.connect(runner.database)) as connection, connection:
+        connection.execute(f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {column} TEXT")
+        connection.execute(f"UPDATE pc_artifact_processing_intents SET {column} = 'keep-me'")  # noqa: S608 -- test identifier
+        assert connection.execute("SELECT count(*) FROM pc_artifact_processing_intents").fetchone() == (intents,)
+    before = dump(runner.database)
+    with pytest.raises(
+        MigrationError, match=f"pc_artifact_processing_intents.{column.lower()} already exists"
+    ) as refused:
+        apply(runner)
+    assert refused.value.code == "data_conversion_required"
+    assert dump(runner.database) == before
+
+
 def test_failed_historical_conversion_rolls_back_and_reuses_backup(tmp_path, monkeypatch):
     runner = source(tmp_path, "memory-release")
     before = dump(runner.database)

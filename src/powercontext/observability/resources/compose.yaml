@@ -126,7 +126,7 @@ services:
     - loki
     - prometheus
   grafana:
-    image: grafana/grafana:12.3.0@sha256:70d9599b186ce287be0d2c5ba9a78acb2e86c1a68c9c41449454d0fc3eeb84e8
+    image: grafana/grafana:12.4.17@sha256:dd99fc996790aa7d70afa503d81df867f5be799277f5b63386a3e94b6f17181b
     restart: unless-stopped
     mem_limit: 384m
     cpus: 1

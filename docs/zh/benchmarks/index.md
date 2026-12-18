@@ -36,7 +36,7 @@ benchmark:
         metric: 开启 PowerContext 后的任务解决率
   orientation:
     title: 三项评测，三个问题。
-    lead: 从事实回忆、隐含约束到真实任务，分别检验上下文的不同作用。
+    lead: 三项评测分别检验事实回忆、隐含约束与真实编码任务中上下文的作用。
     tests:
       - name: LoCoMo
         question: 系统能记住一段长期对话吗？
@@ -139,12 +139,12 @@ benchmark:
             scale: 100
             value: 26000
     scope_title: 结果覆盖范围
-    scope: 90.78% 来自类别 1-4 的 1,540 个问题，其中答对 1,398 个。该结果不代表 LoCoMo 的事件总结或多模态对话生成任务。
+    scope: 90.78% 对应类别 1-4 的 1,540 个问题，其中答对 1,398 题；事件总结与多模态对话生成任务未计入本次统计。
   locomo_plus:
     title: LoCoMo Plus：运用隐含的记忆约束
     lead: 当新问题与早先线索并不相似，系统仍需要记住并运用用户的状态、目标、价值取向与因果背景。这里对比三个模型下，原生 PowerContext 与接入 Jev 候选筛选后的测试得分。
     results_title: 项目方提供的得分：同模型，Jev 接入前后
-    provenance_note: 这六组分数由项目方提供，对应的运行清单、汇总、协议与模型/Judge 配置、运行哈希及原始输出尚未公开供复核。可复现说明针对评测工具，不代表这些具体分数已公开验证。
+    provenance_note: 这六组分数由项目方提供，对应的运行清单、汇总数据、协议、模型与 Judge 配置、运行哈希及原始输出尚未公开供复核；关联链接中的可复现说明仅覆盖评测工具本身。
     table_label: 三个模型下原生 PowerContext 与 PowerContext 加 Jev 的得分对比
     best_label: 本组最高得分
     gain_label: 最大得分差
@@ -191,11 +191,11 @@ benchmark:
         accessible: 开启 PowerContext 时，731 个任务中解决 634 个
         kind: "on"
     delta: "+32"
-    delta_label: 个任务被额外解决
+    delta_label: 个额外解决的任务
     delta_accessible: 开启 PowerContext 后多解决 32 个任务
     caption: ON 运行解决 634 个任务，OFF 运行解决 602 个，相差 32 个任务，即 4.38 个百分点。
     scope_title: 结果范围
-    scope: 这是一组固定任务集上的配对运行，不是 SWE-bench Pro 官方提交。Agent 运行存在随机性，因此分数只描述这两次运行。
+    scope: 这是在固定任务集上的自测配对运行，用于评估同一 Codex 配置开启与关闭 PowerContext 的差异。Agent 运行存在随机性，以上分数对应这两次实测结果。
   leaderboards:
     title: 与公开结果对照
     lead: 汇集 LoCoMo、LoCoMo Plus 的公开评测结果，以及 SWE-bench Pro 官方 Public 榜单。各条目附有评测配置与来源链接。
@@ -216,7 +216,7 @@ benchmark:
         protocol: 公开评测口径
         evidence: 证据类型
       note_title: 对比限制
-      note: 每项引用结果都报告了全部 1,540 道计分题，但 Reader、Judge 与答案判定策略并未统一，因此这不是 LoCoMo 官方排行榜。
+      note: 表中各项均统计全部 1,540 道计分题。由于各系统采用的 Reader、Judge 与答案判定策略不同，此处仅作公开口径汇编，供横向参考。
       rows:
         - rank: 1
           name: Zep
@@ -369,13 +369,13 @@ benchmark:
       lead: 图中展示五个官方条目及其置信区间。PowerContext 使用不同的运行协议，因此单独列出。
       table_label: 包含 25 个条目的 SWE-bench Pro 官方 Public 排行榜
       source: https://labs.scale.com/leaderboard/swe_bench_pro_public
-      note_title: PowerContext 不是官方条目
-      note: Scale 使用置信区间对正式提交进行排名。PowerContext 在相同的 731 个 Public 任务上运行了另一组 Codex 配对测试。86.73% 不是官方提交，因此这里不为它分配名次。
+      note_title: 单独列出的配对实测
+      note: Scale 按置信区间为正式提交分配排名。PowerContext 在同一组 731 个 Public 任务上采用 Codex 配对协议自测，由于运行协议与官方提交不同，此处单独列示，不计入官方名次。
       spotlight:
         label: PowerContext 配对实测
         value: 86.73%
         detail: PowerContext ON 解决 634 / 731 题
-        status: 不是官方排行榜条目
+        status: 配对自测（独立于官方榜单）
       columns:
         rank: 排名上界（Rank UB）
         system: 模型

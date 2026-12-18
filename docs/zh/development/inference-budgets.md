@@ -84,9 +84,10 @@ Topic 的容量判断、证据分批、规划回退和缩减使用各阶段收�
 
 ## Embedding 独立限制
 
-两个 embedding adapter 分别检查单条 token、每批 token、每批条数。未声明的维度不设限；generation 的窗口不保护
-embedding。保留 `embedding_batch_size` 的连续分批，首次发送前验证所有计划批次；超限批次明确拒绝，不自动拆开单条
-文本，也不改变向量数量、顺序或 profile。这不是 token 自适应分批算法。
+两个 embedding adapter 在发送前检查单条 token 和每批 token 上限。未声明的 token 维度不设限；generation 的窗口不保护
+embedding。`embedding_batch_size` 控制单次请求的条数上限，声明 `embedding_input_tokens_per_batch_limit` 时，adapter
+会按两个上限切分连续输入，使每个请求都不超限。首次发送前会先校验每条文本：若单条文本本身超过单条上限或整批 token 上限，
+会直接拒绝且不发出任何请求，不自动拆开单条文本，也不改变向量数量、顺序或 profile。
 
 Embedding 不支持 `extra_body.input` 覆盖，包括 null 或空值。配置会拒绝该字段；直接注入的 Pydantic AI embedder
 也会在首次发送前检查生效的模型与 Embedder 设置，即使未显式设置 token 上限。其他扩展字段仍可使用。
@@ -132,7 +133,7 @@ HTTP/MCP 的 `inference.budget.rejected` 日志通过 allowlist 输出到 JSON�
 
 Embedding (independent limits; unset means unbounded):
 
-- items per batch: not set
+- batch size (items): 10
 - input tokens per text: not set
 - input tokens per batch: not set
 - estimator: `character:weighted@1`

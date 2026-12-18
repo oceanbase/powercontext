@@ -25,14 +25,13 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import insert, select
 
-from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.processing_migration import (
     ProcessingSchemaNotReadyError,
     apply_processing_migration,
     bootstrap_processing_schema,
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_PENDING_TABLE,
     ARTIFACT_PROCESSING_SCHEMA_TABLE,
@@ -95,9 +94,6 @@ def _assignment(family: str) -> ArtifactProcessingWorkAssignment:
         scope_id="project",
         artifact_family=family,
         claimed_request_generation=1,
-        fence=ArtifactProcessingFence(
-            supervisor_group="global", holder_id="stopped-parent", supervisor_generation=1, lease_mode="single-process"
-        ),
         worker_id="composition-worker",
     )
 
@@ -194,11 +190,13 @@ def test_partial_migration_refuses_split_role_startup(
         # Exercise the OceanBase role's real startup gate against a real SQLite
         # transaction. A failed gate must run before dialect-specific indexes.
         @asynccontextmanager
-        async def local_profile(_config, *, tables, _archive_recovery=False):
-            async with SQLiteProfile.open(database, tables=tables, _archive_recovery=_archive_recovery) as profile:
+        async def local_profile(_config, *, tables, _archive_recovery=False, _spawned_worker=False):
+            async with SQLiteProfile.open(
+                database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+            ) as profile:
                 yield profile
 
-        monkeypatch.setattr(composition.OceanBaseProfile, "open", local_profile)
+        monkeypatch.setattr(OceanBaseProfile, "open", local_profile)
         config = BuiltinConfig(database=_OCEANBASE, runtime=RuntimeConfig(artifact_processing_role=role))
         with pytest.raises(ProcessingSchemaNotReadyError, match="not ready"):
             async with open_builtin_runtime(config):
@@ -355,6 +353,29 @@ def test_composition_opens_one_global_or_four_dedicated_controllers(
             )
             assert all(status["used_workers"] == 0 for status in group.family_status.values())
         launch.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+def test_configured_queue_limit_and_intervals_reach_every_supervisor(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        config = BuiltinConfig(
+            database=_sqlite(tmp_path / "queue-settings.db"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(
+                artifact_processing_supervisor_mode="dedicated",
+                artifact_processing_queue_limit=7,
+                artifact_processing_scan_interval_seconds=3,
+                artifact_processing_pop_interval_seconds=0.5,
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            group = runtime.artifact_processing_supervisor
+            assert group is not None and len(group.supervisors) == 4
+            assert {
+                (controller._queue_limit, controller._scan_interval, controller._pop_interval)
+                for controller in group.supervisors
+            } == {(7, 3, 0.5)}
 
     asyncio.run(scenario())
 

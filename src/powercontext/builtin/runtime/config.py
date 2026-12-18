@@ -34,6 +34,7 @@ from pydantic import (
 )
 
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
+from powercontext.builtin.artifacts.prompt.models import SYSTEM_PROMPT_ID_PATTERN, SystemPromptEntry
 from powercontext.builtin.artifacts.search import RecallChannelWeights
 from powercontext.builtin.artifacts.skill import AgentSkillTarget, CodexSkillRoot
 from powercontext.builtin.artifacts.topic_memory import MAX_TOPIC_MEMORY_SEARCH_LIMIT
@@ -313,6 +314,11 @@ class RuntimeConfig(BaseModel):
     artifact_processing_role: Literal["all", "api", "background"] = "all"
     artifact_processing_supervisor_mode: Literal["global", "dedicated"] = "global"
     artifact_processing_families: tuple[str, ...] | None = None
+    worker_reuse: bool = False
+    artifact_processing_queue: Literal["memory"] = "memory"
+    artifact_processing_queue_limit: int = Field(default=100, ge=1)
+    artifact_processing_scan_interval_seconds: float = Field(default=1, gt=0)
+    artifact_processing_pop_interval_seconds: float = Field(default=1, gt=0)
     memory_max_workers: int = Field(default=1, ge=1)
     topic_memory_max_workers: int = Field(default=10, ge=1)
     experience_max_workers: int = Field(default=1, ge=1)
@@ -481,7 +487,6 @@ class InferenceConfig(BaseModel):
     embedding_batch_size: int = Field(default=10, ge=1)
     embedding_input_tokens_per_text_limit: _OptionalPositiveCount = None
     embedding_input_tokens_per_batch_limit: _OptionalPositiveCount = None
-    embedding_batch_items_limit: _OptionalPositiveCount = None
     embedding_estimator: str = "character:weighted"
     rerank_model: str | None = None
     rerank_base_url: AnyHttpUrl | None = None
@@ -507,6 +512,16 @@ class InferenceConfig(BaseModel):
         if operation in {"atomic_memory.extract", "atomic_memory.reconcile"}:
             return self.atomic_memory_input_encoding
         return "off"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_retired_embedding_batch_items_limit(cls, data: object) -> object:
+        if isinstance(data, Mapping) and "embedding_batch_items_limit" in data:
+            raise ValueError(  # noqa: TRY003
+                "embedding_batch_items_limit was removed; set embedding_batch_size "
+                "(POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE) instead"
+            )
+        return data
 
     @model_validator(mode="after")
     def _validate_generation_budgets(self) -> Self:
@@ -686,7 +701,6 @@ class InferenceConfig(BaseModel):
         return EmbeddingBudget(
             max_input_tokens_per_text=self.embedding_input_tokens_per_text_limit,
             max_input_tokens_per_batch=self.embedding_input_tokens_per_batch_limit,
-            max_batch_items=self.embedding_batch_items_limit,
             estimator=estimator.profile,
         )
 
@@ -943,6 +957,9 @@ class BuiltinConfig(BaseModel):
     handoff_report: HandoffReportConfig = Field(default_factory=HandoffReportConfig)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
     external_skills: ExternalSkillsConfig = Field(default_factory=ExternalSkillsConfig)
+    system_prompts: dict[Annotated[str, Field(pattern=SYSTEM_PROMPT_ID_PATTERN)], SystemPromptEntry] = Field(
+        default_factory=dict
+    )
 
     @model_validator(mode="before")
     @classmethod
