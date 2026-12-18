@@ -212,6 +212,9 @@ def _allow(updated_input: dict[str, object]) -> None:
 
 def _unavailable_reason(error: ScopeBindingUnavailableError) -> str:
     cause = error.__cause__
+    # An incomplete HTTP error body wraps the transport failure to preserve the status for retry decisions.
+    if isinstance(cause, ScopeBindingUnavailableError):
+        cause = cause.__cause__
     if isinstance(cause, URLError):
         cause = cause.reason
     if isinstance(cause, TimeoutError):
