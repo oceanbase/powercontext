@@ -40,7 +40,9 @@ struct StoredProfile {
     endpoint: String,
     authentication: Authentication,
     ca_pem: Option<String>,
-    compatibility: Option<String>,
+    /// Tolerate legacy profiles saved before compatibility table removal; never written back.
+    #[serde(default, rename = "compatibility", skip_serializing)]
+    _legacy_compatibility: Option<String>,
     credential_ref: Option<String>,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -69,7 +71,6 @@ pub struct ProfileView {
     pub endpoint: String,
     pub authentication: Authentication,
     pub ca_pem: Option<String>,
-    pub compatibility: Option<String>,
     pub credential_state: CredentialState,
 }
 #[derive(Clone, Copy, Serialize, TS)]
@@ -91,7 +92,6 @@ pub struct ProfileInput {
     pub endpoint: String,
     pub authentication: Authentication,
     pub ca_pem: Option<String>,
-    pub compatibility: Option<String>,
     pub keep_credential: bool,
     pub credential: Option<CredentialWriteRequest>,
 }
@@ -187,7 +187,6 @@ impl ProfileRepository {
                 endpoint: p.endpoint.clone(),
                 authentication: p.authentication,
                 ca_pem: p.ca_pem.clone(),
-                compatibility: p.compatibility.clone(),
                 credential_state: if p.authentication == Authentication::UnauthenticatedLoopback {
                     CredentialState::NotRequired
                 } else if p.credential_ref.is_some() {
@@ -235,9 +234,6 @@ impl ProfileRepository {
             input.authentication,
             input.ca_pem.as_deref(),
         )?;
-        if input.compatibility.as_ref().is_some_and(|v| v.len() > 128) {
-            return Err(SafeError::InvalidInput);
-        }
         let old = input
             .id
             .as_ref()
@@ -319,7 +315,7 @@ impl ProfileRepository {
             endpoint,
             authentication: input.authentication,
             ca_pem: input.ca_pem,
-            compatibility: input.compatibility,
+            _legacy_compatibility: None,
             credential_ref: reference,
         };
         let mut next = self.document.clone();
