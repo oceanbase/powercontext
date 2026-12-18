@@ -389,6 +389,14 @@ def _unicode_characters(textpage, *, allow_unreliable=False):
         yield first, chr(codepoint)
 
 
+def _clip_character_box(box, bounds):
+    if not all(math.isfinite(v) for v in box):
+        raise ValueError("Invalid text geometry")  # noqa: TRY003
+    left, bottom = max(box[0], bounds[0]), max(box[1], bounds[1])
+    right, top = min(box[2], bounds[2]), min(box[3], bounds[3])
+    return (left, bottom, right, top) if left < right and bottom < top else None
+
+
 def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=None):  # noqa: C901
     import ctypes
 
@@ -465,28 +473,39 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 raise
             if abs(raw.FPDFText_GetCharAngle(textpage, index)) > 0.01:
                 raise ValueError("Unsupported text direction")  # noqa: TRY003
-            left, bottom, right, top = textpage.get_charbox(index, loose=True)
-            if not all(math.isfinite(v) for v in (left, bottom, right, top)):
-                raise ValueError("Invalid text geometry")  # noqa: TRY003
-            bounds = geometry.bounds
-            left, bottom, right, top = (
-                max(left, bounds[0]),
-                max(bottom, bounds[1]),
-                min(right, bounds[2]),
-                min(top, bounds[3]),
-            )
-            if left >= right or bottom >= top:
+            loose = textpage.get_charbox(index, loose=True)
+            clipped = _clip_character_box(loose, geometry.bounds)
+            if clipped is None:
                 continue
+            ink_box = clipped
+            partial_glyph = False
+            if clipped != loose and not value.isspace():
+                # Use the glyph itself to check fill pixels. The font's advance
+                # can include ink from a neighbor, while strokes can extend past the glyph.
+                glyph = textpage.get_charbox(index)
+                visible_box = _clip_character_box(glyph, geometry.bounds)
+                if raw.FPDFTextObj_GetTextRenderMode(obj) == raw.FPDF_TEXTRENDERMODE_FILL:
+                    if visible_box is None:
+                        continue
+                    ink_box = visible_box
+                partial_glyph = visible_box != glyph
+                if partial_glyph and text_pixels is None:
+                    raise NativeOcrRequired("Cropped glyph requires visual verification")  # noqa: TRY003
+            left, bottom, right, top = clipped
             polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
             object_id = ctypes.cast(obj.raw, ctypes.c_void_p).value
             if text_pixels is not None and not value.isspace():
                 height, width = text_pixels.shape
-                x1, y1, x2, y2 = geometry.raster_bounds(polygon, width, height)
+                x1, y1, x2, y2 = geometry.raster_bounds((ink_box[:2], ink_box[2:]), width, height)
+                painted = text_pixels[y1:y2, x1:x2].any()
+                if partial_glyph and not painted:
+                    # An empty corner of a cropped glyph does not invalidate its neighbors.
+                    continue
                 shared_pixels = any(
                     other_id != object_id and x1 < right + 1 and x2 > left - 1 and y1 < bottom + 1 and y2 > top - 1
                     for other_id, (left, top, right, bottom) in pixel_bounds.items()
                 )
-                if shared_pixels or not text_pixels[y1:y2, x1:x2].any():
+                if shared_pixels or not painted:
                     unreliable.add(object_id)
                     continue
             chars.append((object_id, TextRegion(value, (left, -top, right, -bottom), polygon)))

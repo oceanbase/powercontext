@@ -125,6 +125,51 @@ def test_cropped_rotated_userunit_geometry_is_physical_points(rotation):
     assert read_parsed_document(serialize_parsed_document(document)) == document
 
 
+@pytest.mark.parametrize(
+    ("glyph", "cropbox"),
+    [
+        ("X", (0, 0, 300, 98)),  # Only the font's descent lies inside the page.
+        ("O", (0, 0, 33, 102)),  # Even the tight box intersects, but only at an unpainted corner.
+    ],
+)
+def test_cropbox_without_visible_glyphs_cannot_supply_document_text(glyph, cropbox):
+    source = pdf_bytes([text(glyph, 30, 100, 24)], cropbox=cropbox)
+    with closing(pdfium.PdfDocument(source)) as doc, closing(doc[0]) as page, closing(page.render(scale=3)) as bitmap:
+        assert bitmap.to_numpy().min() == 255
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(source)
+    assert caught.value.report is not None
+    assert caught.value.report.code == "pdf_no_content"
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_cropbox_excludes_only_the_invisible_character_from_a_native_line(rotation):
+    # The left edge cuts through the advance of the I, between its ink and the V.
+    source = pdf_bytes([text("IVisible", 30, 100, 24)], cropbox=(35, 20, 300, 119), rotation=rotation, unit=2)
+    document = parse_pdf(source)
+    assert [block.text for block in document.blocks] == ["Visible"]
+    assert document.pages[0].method == "native"
+    assert document.coverage.covered == 1
+    region = page_geometry(document.blocks[0])
+    assert min(x for x, _ in region.native_polygon) > region.bounds[0]
+
+
+def test_cropbox_cannot_use_adjacent_ink_to_keep_an_invisible_glyph():
+    # The bottom of X reaches the loose box of O in the same text object.
+    source = pdf_bytes([text("XO", 30, 100, 24)], cropbox=(0, 0, 48, 102))
+    assert [block.text for block in parse_pdf(source).blocks] == ["X"]
+
+
+def test_cropbox_preserves_a_stroke_extending_past_the_fill_bounds():
+    glyph = text("X", 30, 100, 24)
+    source = pdf_bytes([glyph, "q 1 Tr 8 w " + glyph + " Q"], cropbox=(0, 0, 300, 98))
+    document = parse_pdf(source)
+    assert document.pages[0].method == "blank"
+    assert [block.text for block in document.blocks] == ["X"]
+    locator = document.blocks[0].locator
+    assert isinstance(locator, PageLocator) and locator.page == 1
+
+
 def test_compressed_page_dictionary_preserves_physical_bounds():
     builder = PdfBuilder()
     page = builder.page(text("Compressed page", 60, 120), unit=2.5, cropbox=(20, 30, 300, 400))
