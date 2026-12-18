@@ -610,11 +610,14 @@ Different subjects may share search hits or evidence. To create an independent T
 update, omit candidate_id and set create_separately=true. Plan only, no Topic bodies.
 """
 )
+TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS = (
+    "If focus is supplied, limit the change to those queries. Queries are not evidence."
+)
 TOPIC_MEMORY_EVOLVE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Create or revise one concrete Topic using the
+    + f"""Create or revise one concrete Topic using the
 supplied evidence or temporary Topics. Return proposal=null when there is no durable addition or correction.
-If focus is supplied, limit the change to those queries. Queries are not evidence.
+{TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS}
 Omit proposal_id and candidate_id. The work item fixes the target. If the input contains multiple distinct
 evidence IDs, include the supporting evidence_ids. Only omit evidence_ids if the entire input has a single ID.
 An update is a complete rewrite: retain still-valid historical facts, and express corrections and uncertainty
@@ -746,6 +749,7 @@ def validate_topic_memory_stage_capacity(
 __all__ = [
     "MAX_TOPIC_MEMORY_STAGE_ITEMS",
     "TOPIC_MEMORY_CONTENT_INSTRUCTIONS",
+    "TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS",
     "TOPIC_MEMORY_EVOLVE_INSTRUCTIONS",
     "TOPIC_MEMORY_GLOBAL_INSTRUCTIONS",
     "TOPIC_MEMORY_PLANNER_INSTRUCTIONS",

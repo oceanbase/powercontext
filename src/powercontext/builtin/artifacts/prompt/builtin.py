@@ -66,6 +66,7 @@ from powercontext.builtin.artifacts.skill import (
 )
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS,
+    TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS,
     TOPIC_MEMORY_EVOLVE_INSTRUCTIONS,
     TOPIC_MEMORY_GLOBAL_INSTRUCTIONS,
     TOPIC_MEMORY_PLANNER_INSTRUCTIONS,
@@ -299,7 +300,10 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
             "different candidates. For a separate create matching a selected update, omit candidate_id "
             "and set create_separately=true."
         ),
-        "evolve": f"Omit proposal_id and candidate_id. The work item fixes the historical target. {citations}",
+        "evolve": (
+            f"{TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS} "
+            f"Omit proposal_id and candidate_id. The work item fixes the historical target. {citations}"
+        ),
         "temporary": f"Never target history. Omit candidate_id and proposal_id. {citations}",
         "reduce": (
             "Consolidate every supplied input. Return only the matching output kind. "

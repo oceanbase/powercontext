@@ -84,13 +84,30 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
     assert GUIDANCE not in repr(bound.trace_attributes())
 
 
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+@pytest.mark.parametrize("assignment", [None, ENTRY])
+def test_evolve_focus_limits_the_rewrite_without_supplying_evidence(
+    mode: Literal["auto", "custom"], assignment: str | None
+) -> None:
+    key = "topic_memory.evolve"
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    resolved = definition.resolve(
+        "scope-a",
+        _prompt(mode, key),
+        assignment=assignment,
+        system_prompts={ENTRY: SystemPromptEntry(version=2, keys={key: GUIDANCE})},
+    )
+    assert "If focus is supplied, limit the change to those queries." in resolved.compiled_instructions
+    assert "Queries are not evidence." in resolved.compiled_instructions
+
+
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
         ("coding", "auto", "5f296a08a5b8611824a9e3b21b704f4a4af33c293faca17a9094ddf28d71170b"),
-        ("coding", "custom", "d6148b18bcb1f199e95e99e149188b527f4e12b4933134898d2a354783ccefe2"),
+        ("coding", "custom", "b2d3dad980e55d34b984965ec5b750479dcff291c69ec293a3e3f60f4e13089b"),
         ("conversation", "auto", "a13a02a2078249b2c28d52404b953520af984e2679f4e07f1383abac6598af26"),
-        ("conversation", "custom", "81eeabe1dc83f5ddd30d93964b5a7127932156a978fbce0143195c6c0751f657"),
+        ("conversation", "custom", "90ea459f36f16150d4c2f9ed7c2297c0f687dec21cbc0277b946a6b4b1c5b360"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
