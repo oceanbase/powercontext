@@ -18,7 +18,7 @@ For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select
 
 ## Multiple channels
 
-`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model alias map:
+`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model aliases and output-token ceilings:
 
 ```json
 [
@@ -28,7 +28,8 @@ For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select
     "upstream_url_chat": "https://api.example/v1/chat/completions",
     "upstream_url_responses": "https://api.example/v1/responses",
     "upstream_api_key": "provider-secret",
-    "models": {"fast": "provider-fast-model"}
+    "models": {"fast": "provider-fast-model"},
+    "output_token_ceilings": {"provider-fast-model": 4096}
   },
   {
     "id": "codex",
@@ -42,6 +43,8 @@ For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select
 ```
 
 `adapter` is `api_key` by default, or one of `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. A subscription channel requires `subscription_credentials`; Claude uses `cli-managed`. `profile` defaults to the channel ID; `responses_profile` can override it for Responses. `upstream_api_key_chat` and `upstream_api_key_responses` override the shared `upstream_api_key` per route.
+
+The optional `output_token_ceilings` object maps exact upstream model IDs (after alias resolution) to positive integer ceilings for this channel only. Use separate channels for deployments of the same model that have different ceilings. The Gateway returns HTTP 400 `output_token_limit_exceeded` with the client request's `field` and the allowed `maximum` before forwarding a request that exceeds its ceiling. This covers Chat's `max_completion_tokens` (which takes precedence over `max_tokens`) and Responses' `max_output_tokens`. Omitted limits and explicit values within the ceiling or for models without a configured ceiling retain their existing handling, including Core checks where applicable. There is no default, automatic clamping, learning or retry.
 
 Selection precedence is:
 

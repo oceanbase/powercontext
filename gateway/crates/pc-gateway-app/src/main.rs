@@ -540,6 +540,7 @@ async fn main() {
                 upstream_api_key_responses: upstream_responses_api_key,
                 subscription_credentials: None,
                 models: None,
+                output_token_ceilings: Default::default(),
             };
             channel_configs.push((config, legacy_subscription));
         }
@@ -729,6 +730,7 @@ async fn main() {
                 #[cfg(test)]
                 fixture_subscription: None,
                 models,
+                output_token_ceilings: config.output_token_ceilings,
                 prefix_extraction,
                 executor: Arc::new(executor),
             }));

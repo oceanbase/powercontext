@@ -772,6 +772,32 @@ async fn ingress_model(
         )
             .into_response();
     }
+    if let Some((requested, ceiling)) = canonical
+        .output_limits
+        .max_output_tokens
+        .zip(channel.output_token_ceilings.get(&upstream_model).copied())
+    {
+        if requested > ceiling.get() {
+            let field = match format {
+                Format::Chat => canonical
+                    .token_limit_field
+                    .as_deref()
+                    .unwrap_or("max_tokens"),
+                Format::Responses => "max_output_tokens",
+            };
+            let maximum = ceiling.get();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "output_token_limit_exceeded",
+                    "detail": format!("{field} must be at most {maximum}"),
+                    "field": field,
+                    "maximum": maximum
+                })),
+            )
+                .into_response();
+        }
+    }
     let Ok(UpstreamChannel {
         target_url,
         renderer,
@@ -2670,6 +2696,7 @@ pub(crate) mod tests {
             subscription: None,
             fixture_subscription: None,
             models: Default::default(),
+            output_token_ceilings: Default::default(),
             prefix_extraction: false,
             executor,
         });
@@ -3286,6 +3313,7 @@ pub(crate) mod tests {
             subscription,
             fixture_subscription: None,
             models: Default::default(),
+            output_token_ceilings: Default::default(),
             prefix_extraction: true,
             executor,
         });
