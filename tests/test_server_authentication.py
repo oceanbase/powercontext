@@ -14,12 +14,19 @@
 
 import asyncio
 import json
+import os
 import threading
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
-from powercontext.server.authentication import MultiBearerAuthenticationProvider
+from powercontext.server.authentication import (
+    AuthenticationRejectedError,
+    AuthenticationRequest,
+    AuthenticationUnavailableError,
+    MultiBearerAuthenticationProvider,
+)
 
 
 def test_timed_out_identity_probes_share_the_inflight_read_and_observe_rotation(tmp_path, monkeypatch):
@@ -63,5 +70,60 @@ def test_timed_out_identity_probes_share_the_inflight_read_and_observe_rotation(
         assert not (await provider.readiness()).ready
         path.write_text(valid)
         assert (await provider.readiness()).ready
+
+    asyncio.run(scenario())
+
+
+def test_bearer_rotation_and_invalid_files_never_reuse_previous_authority(tmp_path):
+    path = tmp_path / "identities.json"
+
+    def rotate(token):
+        replacement = tmp_path / "new.json"
+        replacement.write_text(
+            json.dumps({
+                "identities": [
+                    {
+                        "credential_id": "client",
+                        "token_digest": sha256(token.encode()).hexdigest(),
+                        "subject": {"type": "service", "id": token},
+                    }
+                ]
+            })
+        )
+        replacement.chmod(0o600)
+        os.utime(replacement, (100, 100))
+        replacement.replace(path)
+
+    async def scenario():
+        rotate("old")
+        provider = MultiBearerAuthenticationProvider(path)
+
+        async def authenticate(token):
+            return await provider.authenticate(
+                AuthenticationRequest("http", {"authorization": f"Bearer {token}"}, None)
+            )
+
+        assert (await authenticate("old")).subject.id == "old"
+        rotate("new")
+        with pytest.raises(AuthenticationRejectedError):
+            await authenticate("old")
+        assert (await authenticate("new")).subject.id == "new"
+        if os.name == "posix":
+            path.chmod(0o644)
+            with pytest.raises(AuthenticationUnavailableError):
+                await authenticate("new")
+            path.chmod(0o600)
+            target = path.rename(tmp_path / "target.json")
+            path.symlink_to(target)
+            with pytest.raises(AuthenticationUnavailableError):
+                await authenticate("new")
+            path.unlink()
+        path.write_text("{}")
+        path.chmod(0o600)
+        with pytest.raises(AuthenticationUnavailableError):
+            await authenticate("new")
+        path.unlink()
+        with pytest.raises(AuthenticationUnavailableError):
+            await authenticate("new")
 
     asyncio.run(scenario())

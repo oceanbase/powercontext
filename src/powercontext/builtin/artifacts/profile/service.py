@@ -22,7 +22,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -44,7 +44,7 @@ from powercontext.builtin.artifacts.profile.models import (
     SourceWindow,
     normalize_profile_markdown,
 )
-from powercontext.builtin.persistence.artifacts import ArtifactRepository
+from powercontext.builtin.persistence.artifacts import ArtifactRepository, with_artifact_content
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase, is_transaction_contention
@@ -52,7 +52,7 @@ from powercontext.builtin.persistence.errors import GenerationConflictError, Rep
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.sources import SourceRepository
-from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE
+from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, PROFILE_POLICIES_TABLE
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -223,6 +223,28 @@ class RelationalProfileService:
                 return updated
         except IntegrityError as error:
             raise BaseValueConflictError("profile_policy", (scope_id,)) from error
+
+    async def context_profiles(self, scope_ids) -> dict[str, Profile]:
+        """Project only the exact revision and body needed for context assembly, not lineage."""
+        heads = ARTIFACT_HEADS_TABLE
+        statement = with_artifact_content(
+            select(heads).where(
+                heads.c.scope_id.in_(scope_ids),
+                heads.c.family == Profile.family,
+                heads.c.artifact_id == PROFILE_ARTIFACT_ID,
+            )
+        )
+        async with self.database.transaction() as connection:
+            rows = (await connection.execute(statement)).mappings()
+            return {
+                row["scope_id"]: Profile(
+                    artifact_id=PROFILE_ARTIFACT_ID,
+                    revision=row["revision"],
+                    content=cast(ProfileContent, self.artifacts.decode_content(row)),
+                )
+                for row in rows
+                if row["content"] is not None
+            }
 
     async def latest(self, connection, scope_id):
         try:

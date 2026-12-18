@@ -320,7 +320,7 @@ from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher, sea
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics, overview_selection
 from powercontext.builtin.runtime.topic_memory_recovery import TopicMemoryRecoveryService
 from powercontext.builtin.runtime.topic_memory_search import TopicMemorySearcher
-from powercontext.builtin.scope import ScopeApplication, ScopeDescriptor, ScopeSelection
+from powercontext.builtin.scope import ScopeApplication, ScopeDescriptor, ScopeNotFoundError, ScopeSelection
 from powercontext.builtin.scope.subject_sources import SubjectSourceService
 from powercontext.builtin.sources import (
     CONTENT_SOURCE_ADAPTER,
@@ -465,17 +465,11 @@ class TopicMemoryRecallOutcome:
 
 
 @dataclass(frozen=True)
-class _ScopeRecallOutcome:
-    """One Scope's recall result: the two candidate containers plus their admission counts.
-
-    A named type rather than a tuple because the count fields are the whole point of this
-    increment and a silent field-order mistake there would be invisible.
-    """
+class _AtomicRecallOutcome:
+    """Atomic candidates and accounting for a single Scope and round."""
 
     memory: PreparedMemoryCandidates
-    experience: PreparedExperienceCandidates
     memory_admission: AdmissionCounts | None = None
-    experience_admission: AdmissionCounts | None = None
     memory_query_embedding: MemoryQueryEmbedding | None = None
     memory_recoverable: bool = False
     #: Non-null only when Atomic Memory wanted a vector and had to fall back to lexical.
@@ -525,6 +519,7 @@ class _RecallRoundOutcome:
 
     memory: tuple[PreparedMemoryCandidates, ...] = ()
     experience: tuple[PreparedExperienceCandidates, ...] = ()
+    profiles: tuple[PreparedProfileCandidate, ...] = ()
     topic_memory: TopicMemoryRecallOutcome = TopicMemoryRecallOutcome()
     admissions: tuple[AdmissionCounts, ...] = ()
     embedding_calls: int = 0
@@ -549,6 +544,26 @@ RecallTokenOffer = Callable[[str, PreparedContextBuild, date], None]
 RecallEffortSink = Callable[[RecallEffort], Awaitable[None]]
 Clock = Callable[[], datetime]
 _MEMORY_SEARCH_ATTEMPTS = 3
+
+
+async def _concurrent_reads(first: Callable[[], Awaitable[Any]], *others: Callable[[], Awaitable[Any]]) -> list[Any]:
+    """Keep the primary Scope lease on its owning task and drain siblings before returning or raising."""
+    if not others:
+        return [await first()]
+    slots = asyncio.Semaphore(2)
+
+    async def read(operation: Callable[[], Awaitable[Any]]) -> Any:
+        async with slots:
+            return await operation()
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(read(operation)) for operation in others]
+            primary = await first()
+    except ExceptionGroup as errors:
+        # The public boundaries handle domain exceptions, not task groups.
+        raise errors.exceptions[0] from None
+    return [primary, *(task.result() for task in tasks)]
 
 
 class _RuntimeConfigurationError(ValueError):
@@ -1152,6 +1167,9 @@ class StatisticsApplication:
 _PREPARE_ATOMIC_CONTEXT: ContextVar[ArtifactSearchExecutionContext | None] = ContextVar(
     "prepare_atomic_context", default=None
 )
+_ADMITTED_OPERATIONS: ContextVar[tuple[tuple[BuiltinRuntime, asyncio.Task[Any]], ...]] = ContextVar(
+    "runtime_admitted_operations", default=()
+)
 
 
 class ScopedContextApplication:
@@ -1469,10 +1487,10 @@ class ScopedContextApplication:
         if request.bootstrap_receipt_id is not None and self._runtime._bootstrap_receipts is not None:
             receipts = self._runtime._bootstrap_receipts
             cutoff = self._runtime._clock().astimezone(UTC) - _BOOTSTRAP_RECEIPT_RETENTION
-            await receipts.delete_before(cutoff)
             injected_memory_keys = await receipts.injected_memory_keys(
                 self.scope_id,
                 request.bootstrap_receipt_id,
+                cutoff=cutoff,
             )
 
         # One budget covers every query embedding this preparation waits for. Each search gets what the earlier ones
@@ -1494,7 +1512,7 @@ class ScopedContextApplication:
         memory_candidates = list(round_zero.memory)
         experience_candidates = list(round_zero.experience)
         topic_memory_hits = round_zero.topic_memory.hits
-        profile_candidates = await self._prepare_profiles(scope_ids, families, evidence)
+        profile_candidates = list(round_zero.profiles)
 
         policy = self._runtime.recall_sufficiency_policy
         recall_effort: RecallEffort | None = None
@@ -1522,8 +1540,13 @@ class ScopedContextApplication:
             )
         if evidence is not None:
             evidence.round = 0
-        memory_candidates = await self._available_atomic_candidates(memory_candidates)
-        code = await self._code_candidates(request) if request.include_code else ()
+        if request.include_code:
+            code, memory_candidates = await _concurrent_reads(
+                partial(self._code_candidates, request), partial(self._available_atomic_candidates, memory_candidates)
+            )
+        else:
+            memory_candidates = await self._available_atomic_candidates(memory_candidates)
+            code = ()
         self._record_unretrieved(
             evidence,
             families,
@@ -1700,48 +1723,49 @@ class ScopedContextApplication:
         )
 
     async def _prepare_profiles(
-        self, scope_ids: Sequence[str], families: set[str], evidence: ReceiptEvidence | None
+        self, scope_ids: Sequence[str], evidence: ReceiptEvidence | None
     ) -> list[PreparedProfileCandidate]:
         candidates: list[PreparedProfileCandidate] = []
         profiles = self._runtime.profiles
-        if "profile" in families and profiles is not None:
-            async with profiles.database.transaction() as connection:
-                for scope_id in scope_ids:
-                    started = perf_counter()
-                    if evidence is not None:
-                        evidence.active_stage = "profile.read"
-                    try:
-                        profile = await profiles.latest(connection, scope_id)
-                    except Exception:
-                        if evidence is not None:
-                            evidence.search(
-                                "profile",
-                                "snapshot",
-                                "failed",
-                                scope_id=scope_id,
-                                configured=True,
-                                duration_ms=(perf_counter() - started) * 1000,
-                            )
-                        raise
-                    if evidence is not None:
-                        evidence.search(
-                            "profile",
-                            "snapshot",
-                            "completed",
-                            scope_id=scope_id,
-                            result_count=int(profile is not None),
-                            configured=True,
-                            duration_ms=(perf_counter() - started) * 1000,
-                        )
-                        evidence.text_snapshot(
-                            "search",
-                            "profile",
-                            scope_id,
-                            lambda profile=profile: () if profile is None else (profile_text(profile),),
-                        )
-                    if profile is not None:
-                        candidates.append(PreparedProfileCandidate(scope_id=scope_id, profile=profile))
-        elif "profile" in families and evidence is not None:
+        if profiles is not None:
+            started = perf_counter()
+            if evidence is not None:
+                evidence.active_stage = "profile.read"
+            try:
+                snapshots = await profiles.context_profiles(scope_ids)
+            except Exception:
+                if evidence is not None:
+                    evidence.search(
+                        "profile",
+                        "snapshot",
+                        "failed",
+                        scope_id=scope_ids[0],
+                        configured=True,
+                        duration_ms=(perf_counter() - started) * 1000,
+                    )
+                raise
+            elapsed = (perf_counter() - started) * 1000
+            for scope_id in scope_ids:
+                profile = snapshots.get(scope_id)
+                if evidence is not None:
+                    evidence.search(
+                        "profile",
+                        "snapshot",
+                        "completed",
+                        scope_id=scope_id,
+                        result_count=int(profile is not None),
+                        configured=True,
+                        duration_ms=elapsed,
+                    )
+                    evidence.text_snapshot(
+                        "search",
+                        "profile",
+                        scope_id,
+                        lambda profile=profile: () if profile is None else (profile_text(profile),),
+                    )
+                if profile is not None:
+                    candidates.append(PreparedProfileCandidate(scope_id=scope_id, profile=profile))
+        elif evidence is not None:
             for scope_id in scope_ids:
                 evidence.search("profile", None, "not_run", scope_id=scope_id, configured=False)
         return candidates
@@ -1782,13 +1806,11 @@ class ScopedContextApplication:
         atomic = self._runtime.atomic_memory
         if atomic is None:
             return candidates
-        available = []
-        for group in candidates:
-            hits = await atomic.for_scope(group.scope_id)._filter_current_candidates(
-                group.hits, context=_PREPARE_ATOMIC_CONTEXT.get()
-            )
-            available.append(replace(group, hits=hits))
-        return available
+        # Expansion, other families and external rerankers can all yield to mutations after search.
+        current = await atomic._application.current_candidates(
+            {group.scope_id: group.hits for group in candidates}, context=_PREPARE_ATOMIC_CONTEXT.get()
+        )
+        return [replace(group, hits=current[group.scope_id]) for group in candidates]
 
     async def _code_candidates(self, request: PrepareContextRequest) -> tuple[PreparedCodeCandidate, ...]:
         evidence = current_receipt_evidence()
@@ -2143,25 +2165,42 @@ class ScopedContextApplication:
         generation_calls = 0
         memory_recoverable = False
         degradation: str | None = None
-        shared_embedding = next((embedding for embedding in reuse.values() if embedding is not None), None)
-        for scope_id in scope_ids:
-            memory_limit = (
-                builder.memory_candidate_limit + sum(identity[0] == scope_id for identity in excluded_memory)
-                if MEMORY_FAMILY in families
-                else 0
-            )
-            outcome = await self._recall_scope(
+        evidence = current_receipt_evidence()
+        vector_reads = partial(
+            self._recall_vectors,
+            request,
+            scope_ids,
+            families,
+            builder,
+            admission=admission,
+            reuse=reuse,
+            topic_reuse=topic_reuse,
+            embedding_budget=embedding_budget,
+            excluded_memory=excluded_memory,
+        )
+        reads: list[Callable[[], Awaitable[Any]]] = [
+            partial(
+                self._recall_experience,
                 scope_id,
-                request,
-                memory_limit=memory_limit,
-                experience_limit=builder.experience_candidate_limit if EXPERIENCE_FAMILY in families else 0,
-                memory_requested=MEMORY_FAMILY in families,
-                experience_requested=EXPERIENCE_FAMILY in families,
-                admission=admission,
-                reuse=reuse.get(scope_id, shared_embedding),
-                allow_embedding=scope_id not in reuse or reuse[scope_id] is not None,
-                embedding_budget=embedding_budget,
+                request.query,
+                builder.experience_candidate_limit,
+                admission,
+                evidence,
             )
+            for scope_id in scope_ids
+            if EXPERIENCE_FAMILY in families
+        ]
+        read_profiles = admission is None and "profile" in families
+        if read_profiles:
+            reads.append(partial(self._prepare_profiles, scope_ids, evidence))
+        try:
+            (topic_outcome, outcomes), *results = await _concurrent_reads(vector_reads, *reads)
+        finally:
+            if evidence is not None and evidence.diagnostics:
+                evidence.order_recall(scope_ids)
+        profiles = results.pop() if read_profiles else ()
+        experiences = results or [ExperienceSearchOutcome() for _ in scope_ids]
+        for scope_id, outcome, experience in zip(scope_ids, outcomes, experiences, strict=True):
             memory_recoverable |= outcome.memory_recoverable
             degradation = _degradation(degradation, outcome.memory_embedding_fallback)
             memory_candidates.append(
@@ -2176,13 +2215,12 @@ class ScopedContextApplication:
                 if excluded_memory
                 else outcome.memory
             )
-            experience_candidates.append(outcome.experience)
+            experience_candidates.append(PreparedExperienceCandidates(scope_id=scope_id, hits=experience.hits))
             reuse[scope_id] = outcome.memory_query_embedding
-            if outcome.memory_query_embedding is not None:
-                shared_embedding = outcome.memory_query_embedding
-            admissions.extend(
-                count for count in (outcome.memory_admission, outcome.experience_admission) if count is not None
-            )
+            if outcome.memory_admission is not None:
+                admissions.append(outcome.memory_admission)
+            if experience.admission is not None:
+                admissions.append(replace(experience.admission, scope_id=scope_id))
             embedding_calls += outcome.embedding_calls
             generation_calls += outcome.generation_calls
         unbounded_memory = memory_candidates
@@ -2192,7 +2230,6 @@ class ScopedContextApplication:
             experience_candidates,
             builder.experience_candidate_limit,
         )
-        evidence = current_receipt_evidence()
         if evidence is not None:
             for family, before, after in (
                 ("atomic-memory", unbounded_memory, memory_candidates),
@@ -2200,33 +2237,12 @@ class ScopedContextApplication:
             ):
                 dropped = sum(len(group.hits) for group in before) - sum(len(group.hits) for group in after)
                 evidence.omitted[(family, "family_limit")] += dropped
-        atomic = self._runtime.atomic_memory
-        query = request.query.strip()
-        topic_embedding = topic_reuse.get(self.scope_id)
-        if (
-            self.scope_id not in topic_reuse
-            and atomic is not None
-            and self._runtime._topic_memory_embedding_model is atomic._application.embedding_model
-            and bounded_topic_memory_query(query) == query
-        ):
-            topic_embedding = shared_embedding
-        topic_outcome = (
-            await self._topic_memory_hits(
-                query,
-                builder.topic_memory_candidate_limit,
-                admission=admission,
-                reuse=topic_embedding,
-                allow_embedding=self.scope_id not in topic_reuse or topic_reuse[self.scope_id] is not None,
-                embedding_budget=embedding_budget,
-            )
-            if TOPIC_MEMORY_FAMILY in families
-            else TopicMemoryRecallOutcome()
-        )
         if TOPIC_MEMORY_FAMILY in families:
             topic_reuse[self.scope_id] = topic_outcome.query_embedding
         return _RecallRoundOutcome(
             memory=tuple(memory_candidates),
             experience=tuple(experience_candidates),
+            profiles=tuple(profiles),
             topic_memory=topic_outcome,
             admissions=tuple(admissions) + (() if topic_outcome.admission is None else (topic_outcome.admission,)),
             embedding_calls=embedding_calls + topic_outcome.embedding_calls,
@@ -2235,22 +2251,102 @@ class ScopedContextApplication:
             degradation=_degradation(degradation, topic_outcome.embedding_fallback),
         )
 
-    async def _recall_scope(
+    async def _recall_vectors(
+        self,
+        request: PrepareContextRequest,
+        scope_ids: Sequence[str],
+        families: set[str],
+        builder: PreparedContextBuilder,
+        *,
+        admission: AdmissionFloor | None,
+        reuse: dict[str, MemoryQueryEmbedding | None],
+        topic_reuse: dict[str, MemoryQueryEmbedding | None],
+        embedding_budget: _EmbeddingBudget,
+        excluded_memory: frozenset[tuple[object, ...]],
+    ) -> tuple[TopicMemoryRecallOutcome, list[_AtomicRecallOutcome]]:
+        query = request.query.strip()
+        atomic = self._runtime.atomic_memory
+        shared_embedding = next((embedding for embedding in reuse.values() if embedding is not None), None)
+
+        # Load referenced Scope descriptors together. The primary lease already belongs to this task.
+        references = {}
+        if len(scope_ids) > 1:
+            if self._runtime.scopes is None:
+                raise _RuntimeStateError("scope")
+            references = {item.scope_id: item for item in await self._runtime.scopes.list(scope_ids=scope_ids[1:])}
+            for scope_id in scope_ids[1:]:
+                if scope_id not in references:
+                    raise ScopeNotFoundError(scope_id)
+
+        async def memory(scope_id: str) -> _AtomicRecallOutcome:
+            return await self._recall_atomic(
+                scope_id,
+                request,
+                registered=references.get(scope_id),
+                memory_limit=(
+                    builder.memory_candidate_limit + sum(identity[0] == scope_id for identity in excluded_memory)
+                    if MEMORY_FAMILY in families
+                    else 0
+                ),
+                memory_requested=MEMORY_FAMILY in families,
+                admission=admission,
+                reuse=reuse.get(scope_id, shared_embedding),
+                allow_embedding=scope_id not in reuse or reuse[scope_id] is not None,
+                embedding_budget=embedding_budget,
+            )
+
+        async def topic() -> TopicMemoryRecallOutcome:
+            topic_embedding = topic_reuse.get(self.scope_id)
+            if (
+                self.scope_id not in topic_reuse
+                and atomic is not None
+                and self._runtime._topic_memory_embedding_model is atomic._application.embedding_model
+                and bounded_topic_memory_query(query) == query
+            ):
+                topic_embedding = shared_embedding
+            return (
+                await self._topic_memory_hits(
+                    query,
+                    builder.topic_memory_candidate_limit,
+                    admission=admission,
+                    reuse=topic_embedding,
+                    allow_embedding=self.scope_id not in topic_reuse or topic_reuse[self.scope_id] is not None,
+                    embedding_budget=embedding_budget,
+                )
+                if TOPIC_MEMORY_FAMILY in families
+                else TopicMemoryRecallOutcome()
+            )
+
+        # Until a vector is available, provider retries must spend the same wait budget in Scope order.
+        pending = iter(scope_ids)
+        outcomes = []
+        needs_vector = (
+            MEMORY_FAMILY in families and atomic is not None and atomic._application.embedding_model is not None
+        )
+        for scope_id in pending:
+            result = await memory(scope_id)
+            outcomes.append(result)
+            shared_embedding = result.memory_query_embedding or shared_embedding
+            if not needs_vector or shared_embedding is not None or embedding_budget.remaining <= 0:
+                break
+        topic_result, *rest = await _concurrent_reads(topic, *(partial(memory, scope_id) for scope_id in pending))
+        return topic_result, outcomes + rest
+
+    async def _recall_atomic(
         self,
         scope_id: str,
         request: PrepareContextRequest,
         *,
+        registered: ScopeDescriptor | None,
         memory_limit: int,
-        experience_limit: int,
         memory_requested: bool,
-        experience_requested: bool,
         admission: AdmissionFloor | None,
         reuse: MemoryQueryEmbedding | None,
         allow_embedding: bool = True,
         embedding_budget: _EmbeddingBudget,
-    ) -> _ScopeRecallOutcome:
+    ) -> _AtomicRecallOutcome:
         evidence = current_receipt_evidence()
-        async with self._runtime._scoped_operation(scope_id, embedding_purpose=ModelUsagePurpose.MEMORY_RECALL):
+        async with self._runtime._scope_operation(scope_id, registered=registered):
             started_memory = perf_counter() if evidence is not None else None
             if evidence is not None and memory_requested:
                 evidence.active_stage = "atomic-memory.search"
@@ -2324,21 +2420,9 @@ class ScopedContextApplication:
                     duration_ms=(perf_counter() - started_memory) * 1000,
                 )
 
-            experience_outcome = await self._recall_experience(
-                scope_id, request.query, experience_limit, admission, evidence, experience_requested
-            )
-        return _ScopeRecallOutcome(
-            memory=PreparedMemoryCandidates(
-                scope_id=scope_id,
-                hits=memory_hits,
-            ),
-            experience=PreparedExperienceCandidates(scope_id=scope_id, hits=experience_outcome.hits),
+        return _AtomicRecallOutcome(
+            memory=PreparedMemoryCandidates(scope_id=scope_id, hits=memory_hits),
             memory_admission=memory_admission,
-            experience_admission=(
-                None
-                if experience_outcome.admission is None
-                else replace(experience_outcome.admission, scope_id=scope_id)
-            ),
             memory_query_embedding=reuse,
             memory_recoverable=memory_recoverable,
             memory_embedding_fallback=memory_embedding_fallback,
@@ -2353,9 +2437,8 @@ class ScopedContextApplication:
         limit: int,
         admission: AdmissionFloor | None,
         evidence: ReceiptEvidence | None,
-        requested: bool,
     ) -> ExperienceSearchOutcome:
-        if evidence is not None and requested:
+        if evidence is not None:
             evidence.active_stage = "experience.search"
         reader = self._runtime._experience_recall
         started = perf_counter() if evidence is not None else None
@@ -2375,7 +2458,7 @@ class ScopedContextApplication:
                     else:
                         outcome = await reader(scope_id, query, limit, admission=admission)
                 except Exception:
-                    if evidence is not None and started is not None and requested:
+                    if evidence is not None and started is not None:
                         evidence.stage("experience.search", (perf_counter() - started) * 1000)
                         evidence.search(
                             "experience",
@@ -2388,7 +2471,7 @@ class ScopedContextApplication:
                     raise
             if span is not None:
                 span.set_attributes({"powercontext.experience.search.result_count": len(outcome.hits)})
-        if evidence is not None and started is not None and requested:
+        if evidence is not None and started is not None:
             evidence.stage("experience.search", (perf_counter() - started) * 1000)
             evidence.search(
                 "experience",
@@ -2399,7 +2482,7 @@ class ScopedContextApplication:
                 configured=reader is not None,
                 duration_ms=(perf_counter() - started) * 1000,
             )
-        if evidence is not None and reader is not None and limit > 0 and requested:
+        if evidence is not None and reader is not None and limit > 0:
             evidence.text_snapshot(
                 "search", "experience", scope_id, lambda: (experience_text(hit) for hit in outcome.hits)
             )
@@ -4095,10 +4178,6 @@ class ScopedAtomicMemoryApplication:
         async with self._runtime._scope_operation(self.scope_id):
             return await self._scoped.read_dependency_snapshot(roots, selected=selected, context=context)
 
-    async def _filter_current_candidates(self, candidates, *, context=None):
-        async with self._runtime._scope_operation(self.scope_id):
-            return await self._scoped._filter_current_candidates(candidates, context=context)
-
     async def manifest(self, **kwargs):
         async with self._runtime._scope_operation(self.scope_id):
             return await self._scoped.manifest(**kwargs)
@@ -4810,16 +4889,25 @@ class BuiltinRuntime:
         task = asyncio.current_task()
         if task is None:
             raise RuntimeError("Runtime operations require an asyncio Task")  # noqa: TRY003
+        token = None
         async with self._lifecycle:
             depth = self._operation_depths.get(task, 0)
             if depth == 0:
-                if self._closing or self._closed:
+                admitted = not self._closed and any(
+                    runtime is self and ancestor in self._operation_depths
+                    for runtime, ancestor in _ADMITTED_OPERATIONS.get()
+                )
+                if self._closed or (self._closing and not admitted):
                     raise _RuntimeStateError("closed")
                 self._active_operations += 1
             self._operation_depths[task] = depth + 1
         try:
+            if depth == 0:
+                token = _ADMITTED_OPERATIONS.set((*_ADMITTED_OPERATIONS.get(), (self, task)))
             yield
         finally:
+            if token is not None:
+                _ADMITTED_OPERATIONS.reset(token)
             async with self._lifecycle:
                 depth = self._operation_depths[task] - 1
                 if depth > 0:
@@ -4831,7 +4919,9 @@ class BuiltinRuntime:
                         self._lifecycle.notify_all()
 
     @asynccontextmanager
-    async def _scope_operation(self, scope_id: str) -> AsyncIterator[ScopeDescriptor]:
+    async def _scope_operation(
+        self, scope_id: str, *, registered: ScopeDescriptor | None = None
+    ) -> AsyncIterator[ScopeDescriptor]:
         scope = validate_scope_id(scope_id)
         async with self._operation():
             key = (asyncio.current_task(), scope)
@@ -4840,7 +4930,8 @@ class BuiltinRuntime:
                 return
             if self.scopes is None:
                 raise _RuntimeStateError("scope")
-            registered = await self.scopes.get(scope)
+            if registered is None:
+                registered = await self.scopes.get(scope)
             with self._scope_cache.lease(scope):
                 self._scope_operations[key] = registered
                 try:

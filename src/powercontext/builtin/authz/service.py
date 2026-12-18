@@ -1575,7 +1575,7 @@ class AccessControlService:
         return self.relationships
 
     @asynccontextmanager
-    async def defer_decision_audit(self) -> AsyncIterator[None]:
+    async def defer_decision_audit(self, *, preserve_ingress: bool = False) -> AsyncIterator[None]:
         """Check current authority inside a business transaction; flush audit after it closes.
 
         The Access store may use a separate connection to the same SQLite file.
@@ -1592,13 +1592,24 @@ class AccessControlService:
         finally:
             self._deferred_decisions.reset(token)
             if events:
-                await _drain_uninterruptible(_access_call(self._flush_decision_audits(events)))
+                await _drain_uninterruptible(
+                    _access_call(self._flush_decision_audits(events, preserve_ingress=preserve_ingress))
+                )
 
-    async def _flush_decision_audits(self, events: Iterable[AccessAuditEvent]) -> None:
+    async def _flush_decision_audits(
+        self, events: Iterable[AccessAuditEvent], *, preserve_ingress: bool = False
+    ) -> None:
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
         if type(self.audit) is RelationalAccessRepository:
-            await self.audit.append_audits(tuple(events))
+            batch = tuple(events)
+            try:
+                await self.audit.append_audits(batch)
+            except Exception:
+                # Keep the ingress decision durable even if a downstream event aborts the HTTP read batch.
+                if preserve_ingress and len(batch) > 1:
+                    await self.audit.append_audit_once(batch[0])
+                raise
         else:
             for event in events:
                 await self.audit.append_audit(event)
