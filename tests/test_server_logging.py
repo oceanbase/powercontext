@@ -846,3 +846,39 @@ def test_application_failure_category_matches_transport_and_trace(caplog, tmp_pa
     finally:
         caplog.handler.removeFilter(filter_)
         provider.shutdown()
+
+
+@pytest.mark.parametrize("log_format", ["json", "console"])
+def test_ungrounded_time_recovery_fields_survive_json_and_console_formats(log_format: str) -> None:
+    fields = {
+        "event": "atomic_memory.ungrounded_time",
+        "operation": "atomic_memory.extract",
+        "unit": "inference",
+        "outcome": "dropped",
+        "dropped_count": 2,
+        "memory_text": "must-never-appear",
+    }
+    script = f"""
+import logging
+from powercontext.server.logging import configure_server_logging
+from powercontext.server.settings import ServerLoggingConfig
+configure_server_logging(ServerLoggingConfig(format={log_format!r}))
+logging.getLogger("powercontext.builtin.runtime.atomic_memory_processing").warning(
+    "Atomic Memory processing continued past unsupported ISO dates",
+    extra={fields!r},
+)
+"""
+    result = subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True, timeout=120)
+    assert "must-never-appear" not in result.stdout + result.stderr
+    assert "memory_text" not in result.stdout + result.stderr
+    if log_format == "json":
+        payload = json.loads(result.stdout)
+        assert payload["event"] == "atomic_memory.ungrounded_time"
+        assert payload["operation"] == "atomic_memory.extract"
+        assert payload["outcome"] == "dropped"
+        assert payload["dropped_count"] == 2
+    else:
+        assert ' event="atomic_memory.ungrounded_time"' in result.stdout
+        assert ' operation="atomic_memory.extract"' in result.stdout
+        assert ' outcome="dropped"' in result.stdout
+        assert " dropped_count=2" in result.stdout

@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
+from itertools import chain
 from typing import Any, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -29,6 +30,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import LANGUAGE_RUL
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent, AtomicMemoryRead
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    check_grounded_time_literals,
     preserves_time_literals,
     source_time_literals,
     text_time_literals,
@@ -291,9 +293,11 @@ class AtomicMemoryWindowWorkset:
         proposal_key: str,
         related: tuple[AtomicMemoryWorkingItem, ...],
         output: AtomicMemoryReconciliationOutput,
+        *,
+        revised_texts: tuple[str, ...] = (),
     ) -> str:
         request = self.request(proposal_key, related)
-        validate_reconciliation_decision(request, output)
+        validate_reconciliation_decision(request, output, revised_texts=revised_texts)
         key = self.resolve(proposal_key)
         proposal = self.items[key]
         supplied = {item.key: item for item in related}
@@ -416,7 +420,10 @@ def validate_reconciliation_output(
 
 
 def validate_reconciliation_decision(
-    request: AtomicMemoryReconciliationInput, output: AtomicMemoryReconciliationOutput
+    request: AtomicMemoryReconciliationInput,
+    output: AtomicMemoryReconciliationOutput,
+    *,
+    revised_texts: tuple[str, ...] = (),
 ) -> None:
     """Also enforce identity retention and reject revisions that can keep unchanged facts through ``noop``.
 
@@ -452,6 +459,23 @@ def validate_reconciliation_decision(
         if evidence.evidence_id in output.evidence_ids
     ):
         _invalid("final text must retain explicit time qualifiers from the selected evidence")
+    if output.content is not None:
+        cited_values = (
+            value
+            for evidence in request.evidence
+            if evidence.evidence_id in output.evidence_ids
+            for value in (
+                (evidence.content, evidence.source_metadata)
+                if isinstance(evidence, AtomicMemoryEvidence)
+                else (evidence.content.text,)
+            )
+        )
+        check_grounded_time_literals(
+            output.content.text,
+            chain(cited_values, revised_texts),
+            "atomic-memory-reconcile",
+            output,
+        )
     proposal_refs = _published(request.proposal)
     if output.action == "noop":
         if not targets and proposal_refs:

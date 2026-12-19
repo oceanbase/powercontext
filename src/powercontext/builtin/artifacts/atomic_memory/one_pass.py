@@ -46,6 +46,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     RedundantAtomicMemoryRevisionError,
     unique_evidence,
 )
+from powercontext.builtin.artifacts.atomic_memory.temporal import UngroundedTimeLiteralError
 from powercontext.builtin.inference import InvalidInferenceOutputError
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
@@ -270,6 +271,8 @@ def apply_one_pass_operations(
         )
     created: list[str] = []
     written: set[str] = set()
+    fabricated: list[int] = []
+    ungrounded_detail = ""
     for ordinal, operation in enumerate(operations):
         targets = _targets(operation, labels)
         if operation.action == "noop":
@@ -286,34 +289,33 @@ def apply_one_pass_operations(
         selected = _selected(operation, evidence, related)
         content = _content(operation)
         sources = tuple(evidence[identifier] for identifier in selected if identifier in evidence)
-        if operation.action == "create":
-            _validate_created(extraction_input, content, selected)
-        key = result.add(
-            AtomicMemoryWorkingItem(
-                key=f"candidate:{ordinal}",
-                content=AtomicMemoryContent(kind=content.kind, text=content.text, description=content.description),
-                evidence=sources,
-                sources=tuple(item.source_ref for item in sources),
-                changed=True,
-            )
-        )
+        try:
+            key = _write_operation(result, operation, ordinal, related, selected, content, sources, extraction_input)
+        except UngroundedTimeLiteralError as error:
+            # Unwritten operations must not reach the final workset; the reply-level error carries the
+            # fabricated positions so a caller whose correction budget ran out can no-op just them. The
+            # in-progress copy may still hold this operation's unvalidated candidate item, but a fabricated
+            # reply is never returned, so the item cannot publish.
+            fabricated.append(ordinal)
+            ungrounded_detail = error.detail
+            written.update(resolved)
+            continue
         if operation.action == "create":
             created.append(key)
-            continue
-        _apply(
-            result,
-            key,
-            related,
-            AtomicMemoryReconciliationOutput(
-                action=operation.action,
-                compared_ids=tuple(item.key for item in related),
-                target_ids=tuple(item.key for item in related),
-                content=content,
-                evidence_ids=selected,
-                reason=operation.reason,
+        else:
+            written.add(result.resolve(key))
+    if fabricated:
+        error = UngroundedTimeLiteralError(_OPERATION, ungrounded_detail)
+        error.operations = operations
+        error.fabricated_ordinals = tuple(fabricated)
+        raise attach_diagnostics(
+            error,
+            ProcessingDiagnostics(
+                stage=ProcessingStage.BUSINESS_VALIDATION,
+                reason=ProcessingFailureReason.INVALID_OUTPUT,
+                failure_location=_OPERATION,
             ),
         )
-        written.add(result.resolve(key))
     return result, tuple(created)
 
 
@@ -335,6 +337,7 @@ def apply_one_pass_recheck(
     if operations.keys() != created.keys():
         _invalid("return exactly one operation for every listed memory id")
     written: set[str] = set()
+    ungrounded: UngroundedTimeLiteralError | None = None
     for label, key in created.items():
         operation = operations[label]
         targets = _targets(operation, unseen[label])
@@ -350,21 +353,8 @@ def apply_one_pass_recheck(
         cited = tuple(dict.fromkeys(operation.evidence_ids)) if writes else ()
         if not set(cited) <= evidence.keys():
             _invalid("evidence_ids may contain only the evidence_id values supplied in the first message")
-        if cited:
-            # The decision checks evidence against the proposal's own, so the cited window evidence joins it first.
-            supporting = unique_evidence((*proposal.evidence, *(evidence[identifier] for identifier in cited)))
-            proposal = replace(
-                proposal,
-                evidence=supporting,
-                sources=tuple(
-                    {
-                        item.source_ref.model_dump_json(): item.source_ref
-                        for item in supporting
-                        if isinstance(item, AtomicMemoryEvidence)
-                    }.values()
-                ),
-            )
-            result.items[key] = proposal
+        proposal = _with_recheck_evidence(proposal, evidence, cited)
+        result.items[key] = proposal
         output = AtomicMemoryReconciliationOutput(
             action=operation.action,
             compared_ids=tuple(item.key for item in related),
@@ -374,21 +364,94 @@ def apply_one_pass_recheck(
             reason=operation.reason,
         )
         try:
-            result.apply(key, related, output)
+            result.apply(
+                key, related, output, revised_texts=tuple(result.items[target].content.text for target in resolved)
+            )
         except RedundantAtomicMemoryRevisionError as error:
             # The revision was not written, so the memory keeps only the evidence it was created from.
             result.items[key] = created_item
             result.recover_redundant_revision(key, related, error)
+        except UngroundedTimeLiteralError as error:
+            # Keep validating remaining items so structural or missing-date errors still fail the reply.
+            result.items[key] = created_item
+            written.update(resolved)
+            ungrounded = ungrounded or error
+            continue
         if writes and resolved:
             written.add(result.resolve(key))
+    if ungrounded is not None:
+        raise ungrounded
     return result
+
+
+def _with_recheck_evidence(
+    proposal: AtomicMemoryWorkingItem,
+    evidence: Mapping[str, AtomicMemoryEvidence],
+    cited: tuple[str, ...],
+) -> AtomicMemoryWorkingItem:
+    if not cited:
+        return proposal
+    # The decision checks evidence against the proposal's own, so the cited window evidence joins it first.
+    supporting = unique_evidence((*proposal.evidence, *(evidence[identifier] for identifier in cited)))
+    return replace(
+        proposal,
+        evidence=supporting,
+        sources=tuple(
+            {
+                item.source_ref.model_dump_json(): item.source_ref
+                for item in supporting
+                if isinstance(item, AtomicMemoryEvidence)
+            }.values()
+        ),
+    )
 
 
 def _apply(workset, key, related, output: AtomicMemoryReconciliationOutput) -> None:
     try:
-        workset.apply(key, related, output)
+        workset.apply(key, related, output, revised_texts=tuple(item.content.text for item in related))
     except RedundantAtomicMemoryRevisionError as error:
         workset.recover_redundant_revision(key, related, error)
+
+
+def _write_operation(
+    workset: AtomicMemoryWindowWorkset,
+    operation: OnePassOperation,
+    ordinal: int,
+    related: tuple[AtomicMemoryWorkingItem, ...],
+    selected: tuple[str, ...],
+    content: AtomicMemoryReconciliationContent,
+    sources: tuple[AtomicMemoryEvidence, ...],
+    extraction_input: AtomicMemoryExtractionInput,
+) -> str:
+    """Validate and write one operation into the workset copy, returning its item key."""
+
+    if operation.action == "create":
+        _validate_created(extraction_input, content, selected)
+    key = workset.add(
+        AtomicMemoryWorkingItem(
+            key=f"candidate:{ordinal}",
+            content=AtomicMemoryContent(kind=content.kind, text=content.text, description=content.description),
+            evidence=sources,
+            sources=tuple(item.source_ref for item in sources),
+            changed=True,
+        )
+    )
+    if operation.action == "create":
+        return key
+    _apply(
+        workset,
+        key,
+        related,
+        AtomicMemoryReconciliationOutput(
+            action=operation.action,
+            compared_ids=tuple(item.key for item in related),
+            target_ids=tuple(item.key for item in related),
+            content=content,
+            evidence_ids=selected,
+            reason=operation.reason,
+        ),
+    )
+    return key
 
 
 def _targets(operation: OnePassOperation, labels: Mapping[str, str]) -> tuple[str, ...]:

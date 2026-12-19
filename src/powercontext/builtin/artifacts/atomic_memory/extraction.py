@@ -32,7 +32,12 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
     prefix_handle,
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
-from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
+from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    UngroundedTimeLiteralError,
+    check_grounded_time_literals,
+    preserves_time_literals,
+    source_time_literals,
+)
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -68,13 +73,17 @@ if TYPE_CHECKING:
 TIME_RULES = """
 Resolve conflicting statements automatically, without approval, conflict markers or pending records.
 Compare explicit effective/event time first, then the source's own recording time, then journal_position.
-Do not invent a timestamp when no timestamp is provided. On equal times prefer new input; within one Source use
-meaningful content order and context, never candidate output order. Preserve future effective conditions and
-different applicability conditions. Late old evidence must not overwrite newer effective facts.
+On equal times prefer new input; within one Source use meaningful content order and context, never candidate
+output order. Preserve future effective conditions and different applicability conditions. Late old evidence
+must not overwrite newer effective facts.
 Artifact publication/revision/migration time does not date its facts. Do not take the largest journal_position
 of all supporting Sources as the date of every statement. Inspect which exact evidence supports each fact.
-For a structured single-statement Source, retain its explicit effective_at or event_at in the fact's text;
-when neither is supplied, retain recorded_at as the Source's recording time, not as an invented effective time.
+A calendar date plainly written in the Source text or metadata is a supplied date and must be kept.
+For a structured single-statement Source, retain its explicit effective_at or event_at in the fact's text.
+Only when the Source supplies an explicit recorded_at field, retain it as the Source's recording time, never as
+an effective time. When the Source supplies no time fields, its facts carry no recording time at all.
+Never invent a timestamp or calendar date that no supplied evidence states. Never convert relative words such as
+"today", "yesterday" or "currently" into a calendar date unless an explicit supplied anchor date fixes them.
 Keep supplied ISO date/time literals or equivalent ISO instants. Midnight UTC may be expressed as its ISO date;
 other time precision must remain. Do not leave these qualifiers only in a reason, description or evidence ID.
 """.strip()
@@ -93,7 +102,7 @@ A language difference alone is not a factual correction and does not authorize r
 def atomic_memory_extraction_instructions_version(profile: MemoryExtractionProfile) -> str:
     """Return the stable built-in instruction identity for one extraction profile."""
 
-    return f"powercontext.atomic-memory.extract.{profile.value}.v4"
+    return f"powercontext.atomic-memory.extract.{profile.value}.v5"
 
 
 def atomic_memory_extraction_instructions(
@@ -254,6 +263,7 @@ def validate_extraction_output(value: AtomicMemoryExtractionInput, output: Atomi
     """Validate supported facts before publication and permit bounded provider correction."""
 
     supplied = {item.evidence_id: item for item in value.evidence}
+    ungrounded: UngroundedTimeLiteralError | None = None
     for candidate in output.candidates:
         try:
             AtomicMemoryContent(
@@ -293,6 +303,19 @@ def validate_extraction_output(value: AtomicMemoryExtractionInput, output: Atomi
                     failure_location="atomic-memory-extract",
                 ),
             )
+        if ungrounded is None:
+            cited = tuple(supplied[identifier] for identifier in candidate.evidence_ids)
+            try:
+                check_grounded_time_literals(
+                    candidate.text,
+                    (entry for item in cited for entry in (item.content, item.source_metadata)),
+                    "atomic-memory-extract",
+                    output,
+                )
+            except UngroundedTimeLiteralError as error:
+                ungrounded = error
+    if ungrounded is not None:
+        raise ungrounded
 
 
 def _duplicates_body(value: JsonValue, body: JsonValue) -> bool:

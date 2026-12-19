@@ -139,6 +139,7 @@ _OPERATIONAL_FIELDS = (
     "fallback_reason",
     "reason",
     "candidate_count",
+    "dropped_count",
     "evidence_count",
     "trace_id",
     "span_id",
