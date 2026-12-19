@@ -74,7 +74,7 @@ PC_GATEWAY_SUBSCRIPTION_MODELS='{"coding":"kimi-for-coding"}' \
 ./target/release/pc-gateway
 ```
 
-Use `PC_GATEWAY_SUBSCRIPTION_MODELS='["kimi-for-coding"]'` to keep the original ID. With `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`, set `models` on each subscription channel in the same format. Named channels ignore the single-subscription settings. Use unique IDs in a list and unique keys in a map. Names must be nonempty.
+Use `PC_GATEWAY_SUBSCRIPTION_MODELS='["kimi-for-coding"]'` to keep the original ID. With `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`, set `models` on each subscription channel in the same format. Named channels ignore the single-subscription settings. Use unique IDs in a list and unique keys in a map. Subscription model IDs and aliases must be nonempty. Named API-key channels can map an empty client model to a provider default, for example `{"":"provider-default"}`. These mappings stay out of subscription discovery.
 
 Query `GET /gateway/v1/models`, `/v1/models` or `/models` with the Gateway key when configured. For the alias example, send `"model":"coding"` in Chat Completions or Responses. If multiple channels define `coding`, discovery uses a qualified ID such as `work/coding` when it resolves unambiguously. If the qualified ID also conflicts, that entry is omitted. To list a single channel's literal aliases, send `X-PowerContext-Channel` on both the list and generation requests.
 
