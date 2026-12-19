@@ -148,6 +148,10 @@ class CodexPluginSettings(BaseSettings):
     include_code: bool = False
     prompt_recall: bool = True
     capture_prompts: bool = True
+    capture_mode: Literal["auto", "intent"] = "auto"
+    capture_user_messages: bool = True
+    capture_agent_replies: bool = False
+    capture_tool_results: bool = False
     flush_on_capture: bool = False
     request_timeout_seconds: float = Field(default=3.0, gt=0)
     http_budget_seconds: float = Field(default=6.0, gt=0)
@@ -238,7 +242,7 @@ class CodexPluginSettings(BaseSettings):
             include_code=self.include_code,
             context_assembly=self.context_assembly,
             prompt_recall=self.prompt_recall,
-            capture_prompts=self.capture_prompts,
+            capture_prompts=self.capture_prompts and self.capture_mode == "auto",
             flush_on_capture=self.flush_on_capture,
             flush_max_calls=self.flush_max_calls,
         )

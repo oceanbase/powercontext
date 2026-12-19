@@ -27,6 +27,29 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "^(mcp__powercontext_intent__mark_turn|mcp__filesystem__read_text_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --quiet --project \"${PLUGIN_ROOT}\" python \"${PLUGIN_ROOT}/hooks/intent.py\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --quiet --project \"${PLUGIN_ROOT}\" python \"${PLUGIN_ROOT}/hooks/intent.py\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [

@@ -31,6 +31,7 @@ export type PowerContextConfig = {
   contextAssembly?: Record<string, unknown>;
   autoRecall: boolean;
   autoCapture: boolean;
+  capture?: { mode: "intent"; userMessages: boolean; agentReplies: boolean; toolResults: boolean };
   captureMaxChars: number;
   flushMaxCalls: number;
 };
@@ -65,6 +66,15 @@ export function resolvePowerContextConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): PowerContextConfig {
   const raw = readPluginConfig(config, fallback);
+  const capture = asOptionalRecord(raw.capture);
+  if (raw.capture !== undefined && (
+    !capture || (capture.mode !== "auto" && capture.mode !== "intent") ||
+    Object.keys(capture).some((key) => key !== "mode" && (
+      !["userMessages", "agentReplies", "toolResults"].includes(key) || typeof capture[key] !== "boolean"
+    ))
+  )) {
+    throw new Error("Invalid PowerContext capture settings");
+  }
   const transport = resolveTransport("openclaw", env, raw.endpoint, raw.allowInsecureHttp);
   const endpoint = transport.baseUrl;
   const assembly = raw.contextAssembly;
@@ -89,6 +99,14 @@ export function resolvePowerContextConfig(
     prepareMaxBytes: boundedInteger(raw.prepareMaxBytes, DEFAULT_CONFIG.prepareMaxBytes, 512, 32768),
     autoRecall: raw.autoRecall !== false,
     autoCapture: raw.autoCapture !== false,
+    ...(capture?.mode === "intent" ? {
+      capture: {
+        mode: "intent" as const,
+        userMessages: capture.userMessages !== false,
+        agentReplies: capture.agentReplies === true,
+        toolResults: capture.toolResults === true,
+      },
+    } : {}),
     captureMaxChars: boundedInteger(raw.captureMaxChars, DEFAULT_CONFIG.captureMaxChars, 128, 20000),
     flushMaxCalls: boundedInteger(raw.flushMaxCalls, DEFAULT_CONFIG.flushMaxCalls, 1, 16),
   };

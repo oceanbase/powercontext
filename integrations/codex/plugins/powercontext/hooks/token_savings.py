@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sys
+from contextlib import suppress
 from decimal import ROUND_HALF_UP, Decimal
 from http.client import HTTPException
 from pathlib import Path
@@ -274,6 +275,11 @@ def main(settings: CodexPluginSettings | None = None) -> int:
         if not isinstance(cwd, str) or not cwd.strip():
             return 0
         settings = CodexPluginSettings() if settings is None else settings
+        if settings.capture_mode == "intent":
+            with suppress(Exception):
+                from intent_capture import finish
+
+                finish(payload, settings)
         http_deadline = monotonic() + host_bounded_http_budget(settings.http_budget_seconds)
         session_id = next(
             (

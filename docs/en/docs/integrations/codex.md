@@ -320,6 +320,33 @@ export POWERCONTEXT_CODEX_FLUSH_ON_CAPTURE=true
 
 This adds inference latency to each prompt and is not the normal interactive setting.
 
+### Select durable turns with the current model
+
+The table above describes the default `auto` mode. To try `intent`, use a trusted plugin checkout and an authenticated Server. Set the following environment variables in the process that starts Codex.
+
+```sh
+export POWERCONTEXT_CODEX_CAPTURE_MODE=intent
+export POWERCONTEXT_CODEX_CAPTURE_USER_MESSAGES=true
+export POWERCONTEXT_CODEX_CAPTURE_AGENT_REPLIES=false
+export POWERCONTEXT_CODEX_CAPTURE_TOOL_RESULTS=false
+```
+
+Register the bundled local tool in the same profile's `config.toml`. Replace both paths with absolute paths to Python 3.11+ and the installed plugin. Keep the existing PowerContext MCP entry. Restart Codex, review the plugin hooks including `PostToolUse`, `Stop` and `Interrupt`, and follow the host's normal approval policy.
+
+```toml
+[mcp_servers.powercontext_intent]
+command = "/absolute/path/to/python"
+args = ["-I", "/absolute/path/to/powercontext/intent_marker.py"]
+```
+
+On a bound turn, the current model receives short selection criteria. “Use calendar-month splits in future reviews” can lead to `mark_turn({"kind":"decision"})`. A training status question normally needs no marker. The local tool accepts only `preference`, `decision` or `finding`. A successful host event associates the selection with the current session, turn, workspace and authenticated Scope. Missing identity, an unavailable tool or an untrusted hook can prevent selection. No additional classifier runs.
+
+`UserPromptSubmit` skips automatic Source writes. `Stop` queues at most one marked Source. Unmarked and interrupted turns are discarded. Session and turn IDs, kind and time accompany enabled text. On Codex CLI 0.171.0 the reply comes from `last_assistant_message`. Tool capture supports only a single successful text block from `mcp__filesystem__read_text_file` via `PostToolUse` (up to eight results of 2,000 characters each). No command arguments or transcript scan are used. Prompts and replies are each limited to 16,000 characters. Recognized credentials suppress the whole prompt turn or the affected optional field before truncation. This filter cannot detect every secret.
+
+Protect the local `intent-v1/capture.sqlite` under `PLUGIN_DATA` or the profile's `powercontext` directory. Enabled inputs, including unmarked prompts, are temporarily stored **in plaintext** across hook processes. Active turns expire after 30 minutes. The local queue holds up to 64 selected payloads for up to 24 hours. Cleanup occurs on access. A detached worker rechecks the binding and retries transient failures with a stable Source ID. After a short retry window, another `Stop` wakes due work. A prior matching Scope can bridge a reported outage for five minutes. Without a verified binding, on denial or when full, the plugin can skip capture. Upload and extraction never hold up the reply. Existing Scope, recall and statistics calls can still run.
+
+Set `POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false` to stop automatic selection and new delivery attempts. Explicit saves, evaluation traces and independent gateway capture have separate controls. To return to the default behavior remove the local MCP entry and unset the four variables above.
+
 ## Leave prompt-time context to the gateway
 
 When Codex sends its model requests through the PowerContext gateway, the gateway prepares and injects context for

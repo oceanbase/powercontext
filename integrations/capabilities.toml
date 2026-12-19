@@ -250,11 +250,17 @@ capabilities = ["context_injection", "persistent_scope_binding"]
 id = "codex:PreToolUse"
 capabilities = ["persistent_scope_binding"]
 [[toolsets.tools]]
+id = "codex:PostToolUse"
+non_profile_reason = "Records local intent selections for authenticated turns."
+[[toolsets.tools]]
+id = "codex:Interrupt"
+non_profile_reason = "Discards interrupted local selections."
+[[toolsets.tools]]
 id = "codex:UserPromptSubmit"
 capabilities = ["source_capture", "context_injection", "flush_or_checkpoint"]
 [[toolsets.tools]]
 id = "codex:Stop"
-non_profile_reason = "Reports scoped recall-token estimates after completed turns."
+capabilities = ["source_capture"]
 [[toolsets.tools]]
 id = "claude-code:SessionStart"
 capabilities = ["context_injection"]
@@ -688,6 +694,9 @@ capabilities = ["memory_write"]
 [[toolsets.tools]]
 id = "powercontext_memory_retire"
 capabilities = ["memory_write"]
+[[toolsets.tools]]
+id = "powercontext_mark_turn"
+non_profile_reason = "Records a local selection only when intent capture is enabled."
 
 [[toolsets]]
 id = "openclaw-lifecycle"
@@ -695,6 +704,9 @@ probe = "openclaw_lifecycle"
 [[toolsets.tools]]
 id = "before_prompt_build:prepare_context"
 capabilities = ["context_injection"]
+[[toolsets.tools]]
+id = "agent_end:select_turn"
+capabilities = ["source_capture"]
 [[toolsets.tools]]
 id = "before_compaction:flush_memory"
 capabilities = ["source_capture", "flush_or_checkpoint", "pre_compaction_capture"]

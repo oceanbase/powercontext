@@ -49,6 +49,7 @@ export type ToolDependencies = {
 };
 
 export const POWERCONTEXT_MEMORY_STORE_TOOL = "powercontext_memory_store";
+export const POWERCONTEXT_MEMORY_MARK_TURN_TOOL = "powercontext_mark_turn";
 export const POWERCONTEXT_MEMORY_REVISE_TOOL = "powercontext_memory_revise";
 export const POWERCONTEXT_MEMORY_RETIRE_TOOL = "powercontext_memory_retire";
 export const POWERCONTEXT_MEMORY_SEARCH_TOOL = "powercontext_memory_search";

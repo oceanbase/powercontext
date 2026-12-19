@@ -60,10 +60,15 @@ def main(settings: CodexPluginSettings | None = None) -> int:
             prompt_id=payload_identifier(payload, "turn_id", "request_id"),
         )
         submitted = run_user_prompt_submit(CODEX, event, settings.prompt_settings(), deadline=http_deadline)
-        if submitted is None:
-            return 0
-        agent_context = submitted.agent_context
-        if agent_context and submitted.scope_id is not None:
+        agent_context = submitted.agent_context if submitted else None
+        if settings.capture_mode == "intent" and settings.capture_prompts:
+            with suppress(Exception):
+                from intent_capture import begin
+
+                guidance = begin(payload, settings, submitted, http_deadline)
+                if guidance:
+                    agent_context = f"{guidance}\n\n{agent_context}" if agent_context else guidance
+        if agent_context and submitted and submitted.scope_id is not None:
             with suppress(Exception):
                 _record_evaluation_trace(
                     event,
@@ -71,7 +76,7 @@ def main(settings: CodexPluginSettings | None = None) -> int:
                     injected_text=agent_context,
                     scope_id=submitted.scope_id,
                 )
-        _write_hook_output(context=agent_context, diagnostic_events=submitted.diagnostics)
+        _write_hook_output(context=agent_context, diagnostic_events=submitted.diagnostics if submitted else [])
     except Exception:
         return 0
     return 0

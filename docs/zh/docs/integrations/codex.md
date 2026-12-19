@@ -176,6 +176,33 @@ codex
 
 采集的提示词会存为 Source 证据，自动生成 Memory 需在 Server 配置 generation 模型（显式 `remember_memory` 不依赖模型）。仅测试需要等待 Source 处理完成时，设置 `export POWERCONTEXT_CODEX_FLUSH_ON_CAPTURE=true`（会增加延时）。
 
+### 由当前模型选择值得长期保留的轮次
+
+上表描述默认的 `auto` 模式。试用 `intent` 时，请使用可信插件副本和已启用鉴权的 Server。在启动 Codex 的进程中设置以下环境变量。
+
+```sh
+export POWERCONTEXT_CODEX_CAPTURE_MODE=intent
+export POWERCONTEXT_CODEX_CAPTURE_USER_MESSAGES=true
+export POWERCONTEXT_CODEX_CAPTURE_AGENT_REPLIES=false
+export POWERCONTEXT_CODEX_CAPTURE_TOOL_RESULTS=false
+```
+
+在同一配置目录的 `config.toml` 注册随插件提供的本地工具。将两处路径替换为 Python 3.11+ 和已安装插件的绝对路径。保留现有 PowerContext MCP 条目。重启 Codex，检查包括 `PostToolUse`、`Stop` 和 `Interrupt` 在内的插件 Hook，并遵循宿主的常规审批策略。
+
+```toml
+[mcp_servers.powercontext_intent]
+command = "/absolute/path/to/python"
+args = ["-I", "/absolute/path/to/powercontext/intent_marker.py"]
+```
+
+在已绑定的轮次，当前模型会收到简短的选择标准。“今后的评审使用自然月切分”可以触发 `mark_turn({"kind":"decision"})`。询问训练状态通常无需标记。本地工具只接受 `preference`、`decision` 或 `finding`。成功的宿主事件将标记关联到当前会话、轮次、工作区和已鉴权的 Scope。缺少身份、工具不可用或 Hook 未获信任时可能无法标记。插件不会另行调用分类模型。
+
+`UserPromptSubmit` 跳过自动写入 Source。`Stop` 仅将已标记轮次作为至多一条 Source 入队。未标记或已中断的轮次会被丢弃。启用的文本附带会话与轮次 ID、类型和时间。Codex CLI 0.171.0 的回复来自 `last_assistant_message`。工具采集仅支持通过 `PostToolUse` 收到的 `mcp__filesystem__read_text_file` 单段成功文本，最多八条，每条 2,000 字符。不会采集命令参数或扫描会话记录。提示词和回复各限 16,000 字符。截断前识别到凭据会跳过提示词所在的整轮，或跳过对应的可选字段。过滤无法识别所有秘密。
+
+请保护 `PLUGIN_DATA` 或配置目录下 `powercontext` 中的 `intent-v1/capture.sqlite`。为供多个 Hook 进程使用，已启用的输入（含未标记的提示词）会暂时以**明文**存放。活动轮次 30 分钟过期。本地队列最多保留 64 条已选内容，有效期 24 小时，访问时清理。独立后台进程会复核绑定，使用固定 Source ID 重试暂时性错误。短期重试结束后，由后续 `Stop` 唤醒到期任务。遇到已确认的服务暂时不可用时，五分钟内可沿用匹配的已验证 Scope。无已验证绑定、鉴权拒绝或队列已满时可能跳过采集。回复无需等待上传和提取。已有的 Scope、召回与统计请求仍可运行。
+
+设置 `POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false` 可停止自动选择和新一轮投递。显式保存、评估跟踪和独立 gateway 采集各有开关。恢复默认行为时移除本地 MCP 条目并取消上述四个环境变量。
+
 ## 把提示词时上下文交给 gateway
 
 当 Codex 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会自动采集完成轮次。Codex 会将此前插件注入的上下文保留在 `developer` 消息中随历史重发，gateway 在准备模型请求前会自动剔除这些插件块。受管路由保留 Core 检查。启动时由 Core 确认独立执行后，gateway 仅因记忆操作访问 Core，免去逐请求检查。
