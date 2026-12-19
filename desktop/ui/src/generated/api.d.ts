@@ -5325,7 +5325,6 @@ export interface components {
             block_id: string;
         };
         AtomicMemoryProcessingBlock: {
-            /** Format: uuid */
             block_id: string;
             scope_id: string;
             binding_name: string;

@@ -31,6 +31,9 @@ reads the agent's prefix and the earlier turns from the prompt cache.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeGuard
 
@@ -64,6 +67,37 @@ _GATEWAY_METADATA_KEYS = {PREFIX_HANDLE_KEY, PREFIX_INPUT_TOKENS_KEY, PREFIX_OUT
 # Part of a turn captured as several Sources: ``{"source_id": <turn>, "part": i, "parts": n}``.
 TURN_KEY = "turn"
 EXTRACT_PATH = "/gateway/v1/extract"
+
+
+@dataclass
+class _DispatchCount:
+    requests: int = 0
+
+
+_DISPATCHES: ContextVar[_DispatchCount | None] = ContextVar("prefixed_extraction_dispatches", default=None)
+
+
+@contextmanager
+def count_prefixed_dispatches() -> Iterator[_DispatchCount]:
+    """Count direct Gateway requests made by one extraction attempt, including fallback attempts."""
+
+    current = _DISPATCHES.get()
+    if current is not None:
+        yield current
+        return
+    count = _DispatchCount()
+    token = _DISPATCHES.set(count)
+    try:
+        yield count
+    finally:
+        _DISPATCHES.reset(token)
+
+
+def _record_dispatch() -> None:
+    current = _DISPATCHES.get()
+    if current is not None:
+        current.requests += 1
+
 
 # Gateway refusals that name their cause; other refusals are reported by kind.
 _GATEWAY_REASONS = {
@@ -167,6 +201,7 @@ class GatewayPrefixedExtractor:
         body: dict[str, Any] = {"handle": handle, "instruction": instruction}
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
+        _record_dispatch()
         try:
             response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(value.scope_id))
         except httpx.HTTPError as error:
@@ -342,6 +377,7 @@ class GatewayPrefixedConversation:
             body["continuation"] = [{"role": role, "text": text} for role, text in continuation]
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
+        _record_dispatch()
         try:
             response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(start.scope_id))
         except httpx.HTTPError as error:

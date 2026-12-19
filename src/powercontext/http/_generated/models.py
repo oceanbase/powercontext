@@ -2793,7 +2793,7 @@ class AtomicMemoryProcessingBlock(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    block_id: UUID
+    block_id: Annotated[StrictStr, Field(max_length=36, min_length=1)]
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
     binding_name: Annotated[StrictStr, Field(max_length=128)]
     source_after: Annotated[StrictInt, Field(ge=0)]

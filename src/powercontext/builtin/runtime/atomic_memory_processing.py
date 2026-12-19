@@ -54,6 +54,7 @@ from powercontext.builtin.artifacts.atomic_memory.one_pass import (
 )
 from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
     PrefixedExtractionUnavailable,
+    count_prefixed_dispatches,
     prefix_handle,
     prefix_start,
     source_records,
@@ -341,40 +342,42 @@ class AtomicMemorySourceWindowProcessor:
     @contextmanager
     def _extraction_budget_errors(self, value, preview):
         """Retain Source-input identity while recording the actual request's rejection facts."""
-        try:
-            yield
-        except InferenceBudgetExceededError as error:
-            decision = error.decision
-            if (
-                error.requests_sent != 0
-                or decision.operation != "atomic_memory.extract"
-                or decision.phase != "initial_dispatch"
-                or decision.dimension not in {"input_tokens", "context_tokens"}
-            ):
-                raise
-            estimate = (
-                decision.estimated_value
-                if error.request_estimate is None
-                else error.request_estimate.estimated_input_tokens
-            )
-            # A separately limited provider may report input plus reserved output.
-            # Persist input-only quantities, as promised by the recovery contract.
-            budget = decision.limit_value - (decision.estimated_value - estimate)
-            if budget <= 0:
-                raise
-            fingerprint = sha256(preview.encode("utf-8")).hexdigest()
-            raise attach_diagnostics(
-                AtomicMemoryInputBudgetError(fingerprint),
-                ProcessingDiagnostics(
-                    stage=ProcessingStage.BUSINESS_VALIDATION,
-                    reason=ProcessingFailureReason.CONTEXT_OVERFLOW,
-                    input_item_count=len(value.evidence),
-                    estimated_input_tokens=estimate,
-                    effective_budget=budget,
-                    token_estimator_id=decision.estimator_id,
-                    failure_location="atomic_memory.extract",
-                ),
-            ) from error
+        with count_prefixed_dispatches() as dispatches:
+            try:
+                yield
+            except InferenceBudgetExceededError as error:
+                error.requests_sent += dispatches.requests
+                decision = error.decision
+                if (
+                    error.requests_sent != 0
+                    or decision.operation != "atomic_memory.extract"
+                    or decision.phase != "initial_dispatch"
+                    or decision.dimension not in {"input_tokens", "context_tokens"}
+                ):
+                    raise
+                estimate = (
+                    decision.estimated_value
+                    if error.request_estimate is None
+                    else error.request_estimate.estimated_input_tokens
+                )
+                # A separately limited provider may report input plus reserved output.
+                # Persist input-only quantities, as promised by the recovery contract.
+                budget = decision.limit_value - (decision.estimated_value - estimate)
+                if budget <= 0:
+                    raise
+                fingerprint = sha256(preview.encode("utf-8")).hexdigest()
+                raise attach_diagnostics(
+                    AtomicMemoryInputBudgetError(fingerprint),
+                    ProcessingDiagnostics(
+                        stage=ProcessingStage.BUSINESS_VALIDATION,
+                        reason=ProcessingFailureReason.CONTEXT_OVERFLOW,
+                        input_item_count=len(value.evidence),
+                        estimated_input_tokens=estimate,
+                        effective_budget=budget,
+                        token_estimator_id=decision.estimator_id,
+                        failure_location="atomic_memory.extract",
+                    ),
+                ) from error
 
     async def _check_extraction_budget(self, pipeline, value):
         preview = self._require_budget(pipeline, value, "atomic_memory.extract")
@@ -729,7 +732,11 @@ class AtomicMemorySourceWindowProcessor:
                     await processing.complete(connection, remaining_work=action.through < high_watermark)
         return finalized
 
-    async def _prepare(self, scope_id, eligible, pipeline, context):  # noqa: C901 - keep recovery in the authorized window
+    async def _prepare(self, scope_id, eligible, pipeline, context):
+        with count_prefixed_dispatches():
+            return await self._prepare_window(scope_id, eligible, pipeline, context)
+
+    async def _prepare_window(self, scope_id, eligible, pipeline, context):  # noqa: C901 - keep recovery in the authorized window
         workset = AtomicMemoryWindowWorkset()
         artifacts: dict[tuple[str, str, int], ArtifactRef] = {}
         compared_keys: set[str] = set()

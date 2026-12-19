@@ -13766,7 +13766,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "AtomicMemoryProcessingBlock": {
                 "properties": {
-                    "block_id": {"type": "string", "format": "uuid"},
+                    "block_id": {"type": "string", "maxLength": 36, "minLength": 1},
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1},
                     "binding_name": {"type": "string", "maxLength": 128},
                     "source_after": {"type": "integer", "minimum": 0.0},
