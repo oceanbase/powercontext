@@ -43,6 +43,7 @@ import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from powercontext.cli.pc import paths
@@ -72,6 +73,17 @@ _METADATA_NAME = re.compile(r"[a-z][a-z0-9-]*")
 
 class ProfileError(Exception):
     """A profile that ``pc`` cannot read or update safely; the message never quotes file contents."""
+
+
+class ProfileConflictError(ProfileError):
+    """Another ``pc`` changed the active profile after this one read it, so this update was not saved."""
+
+
+class _Unset(Enum):
+    UNSET = "unset"
+
+
+_UNSET = _Unset.UNSET
 
 
 class ProfileDamagedError(ProfileError):
@@ -206,10 +218,43 @@ def state_lock(*, timeout: float = LOCK_TIMEOUT) -> Iterator[None]:
             os.close(descriptor)
 
 
-def commit(kind: str, content: str, *, keep: Iterable[Path | None] = ()) -> Path:
-    """Publish ``content``, make it the active ``kind`` profile and prune old revisions, as one locked step."""
+def current_version(kind: str) -> str | None:
+    """Identify the active ``kind`` profile: its revision name, a hash of the plain file, or ``None`` without one.
+
+    Revisions are immutable and named by their content, so the name alone identifies them.
+    """
+
+    revision = paths.active_revision(kind)
+    if revision is not None:
+        return f"revision:{revision.name}"
+    legacy = paths.legacy_env_path(kind)
+    try:
+        content = read_protected_file(legacy).content
+    except FileNotFoundError:
+        return None
+    except (OSError, ProtectedEnvironmentFileError):
+        return f"unreadable:{legacy.name}"
+    return f"file:{hashlib.sha256(content).hexdigest()}"
+
+
+def commit(
+    kind: str,
+    content: str,
+    *,
+    keep: Iterable[Path | None] = (),
+    expected: str | None | _Unset = _UNSET,
+) -> Path:
+    """Publish ``content``, make it the active ``kind`` profile and prune old revisions, as one locked step.
+
+    ``expected`` is the :func:`current_version` the update was based on; when the active profile has changed since,
+    nothing is written and :class:`ProfileConflictError` is raised, so a concurrent change is never undone silently.
+    """
 
     with state_lock():
+        if expected is not _UNSET and current_version(kind) != expected:
+            raise ProfileConflictError(
+                "the settings were changed by another pc command while this one ran; nothing was saved, run it again"
+            )
         revision = publish(kind, content)
         activate(kind, revision)
         prune(kind, keep)
@@ -439,10 +484,12 @@ __all__ = [
     "MANAGED_BEGIN",
     "MANAGED_END",
     "Profile",
+    "ProfileConflictError",
     "ProfileDamagedError",
     "ProfileError",
     "activate",
     "commit",
+    "current_version",
     "ensure_private_config_dir",
     "load_profile",
     "managed_metadata",

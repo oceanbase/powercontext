@@ -23,8 +23,8 @@ onto a configuration whose Processing declaration its existing database would re
 
 Exit codes: ``0`` when everything that was asked for is saved, ``1`` when the Gateway settings were saved but the
 Core part was refused or could not be applied, or when the API rejected the key and nothing was saved, and ``2``
-when nothing was written because the input or the existing files cannot be used (or an unexpected error stopped
-the command first).
+when nothing was written because the input or the existing files cannot be used (or another ``pc`` command changed
+the settings while this one ran, or an unexpected error stopped the command first).
 API keys never appear in output, JSON, or error messages.
 """
 
@@ -75,8 +75,12 @@ ACCESS_KEY_ENV = "PC_GATEWAY_API_KEY"
 CHECK_TIMEOUT = 5.0
 _CHAT_PATH = "/chat/completions"
 _RESPONSES_PATH = "/responses"
-# Per-endpoint keys take precedence over the shared one in the Gateway.
-_OVERRIDING_KEYS = ("PC_GATEWAY_UPSTREAM_API_KEY_CHAT", "PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")
+# Per-endpoint keys take precedence over the shared one in the Gateway; each is sent only to its own endpoint.
+_ROUTE_KEYS = {
+    "PC_GATEWAY_UPSTREAM_API_KEY_CHAT": UPSTREAM_CHAT_ENV,
+    "PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES": UPSTREAM_RESPONSES_ENV,
+}
+_OVERRIDING_KEYS = tuple(_ROUTE_KEYS)
 _DESKTOP_PROGRAMS = ("PowerContextManaged", "programs")
 _ANTHROPIC_DOMAIN = "anthropic.com"
 _HISTORY_WARNING = (
@@ -268,6 +272,18 @@ class _Redactor:
         return text
 
 
+def _redact_values(value: object, redact: _Redactor) -> object:
+    """Redact every string inside a JSON-ready value, so field names and literals stay valid JSON."""
+
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {name: _redact_values(item, redact) for name, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_redact_values(item, redact) for item in value]
+    return value
+
+
 def normalize_base_url(url: str) -> str:
     """Return the API base URL for a pasted base or endpoint URL, or raise :class:`UsageError`.
 
@@ -309,8 +325,8 @@ def _reject_anthropic(base_url: str) -> None:
         )
 
 
-def _saved_base_url(gateway_values: Mapping[str, str]) -> str | None:
-    saved = gateway_values.get(UPSTREAM_CHAT_ENV)
+def _saved_base_url(gateway_values: Mapping[str, str], name: str = UPSTREAM_CHAT_ENV) -> str | None:
+    saved = gateway_values.get(name)
     if not saved:
         return None
     try:
@@ -569,6 +585,7 @@ class _CorePlan:
     current: str
     model: str
     data_dir: Path | None
+    version: str | None
 
 
 def _plan_core(service: CoreService, base_url: str, key: str, model: str, notices: list[str]) -> _CorePlan | CoreResult:
@@ -591,6 +608,8 @@ def _plan_core(service: CoreService, base_url: str, key: str, model: str, notice
         )
     registered = service.definition.env_file if service.definition is not None else None
     source = Path(registered.path) if registered is not None else None
+    # Read before the profile, so a change made by another pc in between is refused at commit.
+    version = profiles.current_version("core")
     current = profiles.load_profile("core", source)
     content = profiles.update_document(
         current.content,
@@ -608,7 +627,7 @@ def _plan_core(service: CoreService, base_url: str, key: str, model: str, notice
         notices.append(detail)
     if storage is StorageState.MIGRATION_REQUIRED:
         return CoreResult(True, CoreOutcome.MIGRATION_REQUIRED, model=adapter_model, detail=_MIGRATION_GUIDANCE)
-    return _CorePlan(current.source, content, current.content, adapter_model, data_dir)
+    return _CorePlan(current.source, content, current.content, adapter_model, data_dir, version)
 
 
 def _leftover_generation_settings(values: Mapping[str, str]) -> list[str]:
@@ -638,7 +657,7 @@ def _apply_core(
     registered_path = Path(registered.path) if registered is not None else None
     try:
         # The revision Core still runs is kept until it is switched away from.
-        revision = profiles.commit("core", plan.content, keep=(registered_path,))
+        revision = profiles.commit("core", plan.content, keep=(registered_path,), expected=plan.version)
     except profiles.ProfileError as error:
         return CoreResult(True, CoreOutcome.FAILED, model=plan.model, detail=redact(str(error)))
     result = CoreResult(True, CoreOutcome.UPDATED, env_file=revision, model=plan.model)
@@ -772,12 +791,11 @@ def _gateway_updates(
         UPSTREAM_RESPONSES_ENV: base_url + _RESPONSES_PATH,
         UPSTREAM_KEY_ENV: key,
     }
-    # The Gateway prefers per-endpoint keys over the shared one; they belong to the API they were set for.
-    moved = base_url != _saved_base_url(gateway_values)
-    for name in _OVERRIDING_KEYS:
+    # The Gateway prefers per-endpoint keys over the shared one; each belongs to the API its own endpoint named.
+    for name, url_name in _ROUTE_KEYS.items():
         if not gateway_values.get(name):
             continue
-        if moved:
+        if base_url != _saved_base_url(gateway_values, url_name):
             updates[name] = None
             notices.append(f"removed {name}: it was set for the previous API and would be sent to {base_url}")
         else:
@@ -942,6 +960,8 @@ class _Progress:
 
 def _run(options: _Options, redact: _Redactor, progress: _Progress) -> Result:  # noqa: C901 - one linear flow.
     notices: list[str] = []
+    # Read before the profile, so a change made by another pc in between is refused at commit.
+    gateway_version = profiles.current_version("gateway")
     gateway_profile, damage = _load_gateway_profile(options)
     if damage is not None:
         notices.append(damage)
@@ -983,7 +1003,7 @@ def _run(options: _Options, redact: _Redactor, progress: _Progress) -> Result:  
     if model is not None:
         metadata["pc-default-model"] = model
     gateway_content = profiles.update_document(gateway_profile.content, updates, metadata)
-    gateway_revision = profiles.commit("gateway", gateway_content)
+    gateway_revision = profiles.commit("gateway", gateway_content, expected=gateway_version)
     progress.written = True
     if generated:
         notices.append(
@@ -1117,7 +1137,7 @@ def gateway(
         code = ExitCode.PARTIAL if progress.written or isinstance(error, KeyRejectedError) else ExitCode.USAGE
         _fail(message, code, json_output=json_output, redact=redact)
     if json_output:
-        typer.echo(redact(json.dumps(result.as_json(), indent=2)))
+        typer.echo(json.dumps(_redact_values(result.as_json(), redact), indent=2))
     else:
         typer.echo(redact(render_text(result)))
     raise typer.Exit(int(result.exit_code))

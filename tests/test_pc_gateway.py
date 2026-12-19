@@ -700,6 +700,34 @@ def test_json_output_keeps_a_stable_shape(env: Path, manager: FakeServiceManager
     assert report["gateway"]["upstream"] == "https://api.example.com"
 
 
+@pytest.mark.parametrize("key", ["ok", "true", "null", "1"])
+def test_json_output_stays_valid_when_the_key_matches_a_field_name_or_literal(
+    env: Path, manager: FakeServiceManager, key: str
+) -> None:
+    code, output = _invoke(
+        "--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", "--json", stdin=key
+    )
+
+    assert code == 0
+    report = json.loads(output)
+    assert set(report) == {"schema_version", "ok", "gateway", "check", "core", "notices"}
+    assert report["schema_version"] == 1
+    assert report["ok"] is True
+    assert report["gateway"]["listen"] is None
+
+    def strings(value: object) -> Iterator[str]:
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from strings(item)
+
+    assert all(key not in text for text in strings(report))
+
+
 def test_errors_in_json_mode_are_json(env: Path) -> None:
     code, report = _json("--base-url", "https://api.anthropic.com", "--api-key", "-", "--no-share-with-core", stdin=KEY)
 
@@ -933,6 +961,33 @@ def test_per_endpoint_keys_are_removed_when_the_api_changes(env: Path, manager: 
     assert old_responses not in output
 
 
+def test_a_per_endpoint_key_for_another_api_is_removed_when_both_endpoints_move_to_one_api(
+    env: Path, manager: FakeServiceManager
+) -> None:
+    # Chat already points at the new API, but the Responses key was set for another provider.
+    write_protected_file(
+        env / "config" / "gateway.env",
+        (
+            b"PC_GATEWAY_UPSTREAM_URL_CHAT=https://a.example/v1/chat/completions\n"
+            b"PC_GATEWAY_UPSTREAM_API_KEY=KEY_A_SHARED\n"
+            b"PC_GATEWAY_UPSTREAM_URL_RESPONSES=https://b.example/v1/responses\n"
+            b"PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=KEY_B_ONLY\n"
+        ),
+    )
+
+    code, report = _json(
+        "--base-url", "https://a.example/v1", "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY
+    )
+
+    assert code == 0
+    values = _values(_active(env, "gateway"))
+    assert values["PC_GATEWAY_UPSTREAM_URL_RESPONSES"] == "https://a.example/v1/responses"
+    assert "PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES" not in values
+    assert "KEY_B_ONLY" not in read_protected_file(_active(env, "gateway")).content.decode()
+    assert any("removed PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES" in notice for notice in report["notices"])
+    assert "KEY_B_ONLY" not in json.dumps(report)
+
+
 def test_per_endpoint_keys_stay_for_the_same_api(env: Path, manager: FakeServiceManager) -> None:
     write_protected_file(
         env / "config" / "gateway.env",
@@ -1123,8 +1178,63 @@ def test_a_damaged_profile_without_every_option_explains_both_ways_out(env: Path
     assert "sk-damaged-SECRET" not in output
 
 
+def test_a_run_never_undoes_settings_another_run_saved_while_it_checked_the_api(
+    env: Path, manager: FakeServiceManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _invoke(
+        "--base-url", BASE, "--api-key", "-", "--model", "m-old", "--no-share-with-core", "--no-check", stdin="OLDKEY"
+    )
+    rotated: list[int] = []
+
+    def check_while_another_run_rotates_the_key(*_arguments: object) -> gateway_module.CheckResult:
+        code, _output = _invoke(
+            "--api-key", "-", "--model", "m-new", "--no-share-with-core", "--no-check", stdin="NEWKEY"
+        )
+        rotated.append(code)
+        return gateway_module.CheckResult("ok", models=("m-old", "m-new"))
+
+    monkeypatch.setattr(gateway_module, "_check_upstream", check_while_another_run_rotates_the_key)
+    code, output = _invoke("--listen", "127.0.0.1:18799", "--no-share-with-core")
+
+    assert rotated == [0]
+    assert code == 2
+    assert "changed by another pc command" in output
+    assert "OLDKEY" not in output
+    active = _active(env, "gateway")
+    values = _values(active)
+    assert values["PC_GATEWAY_UPSTREAM_API_KEY"] == "NEWKEY"
+    assert "PC_GATEWAY_LISTEN" not in values
+    assert "# pc-default-model=m-new" in read_protected_file(active).content.decode()
+
+
+def test_a_core_change_saved_by_another_run_meanwhile_is_kept_and_reported(
+    env: Path, manager: FakeServiceManager, configure: ConfigureCalls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _invoke("--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m-old", "--no-check", stdin=KEY)
+    commit = gateway_module.profiles.commit
+    interleaved: list[int] = []
+
+    def commit_then_let_another_run_change_core(kind: str, content: str, **arguments: Any) -> Path:
+        revision = commit(kind, content, **arguments)
+        if kind == "gateway" and not interleaved:
+            interleaved.append(-1)
+            code, _output = _invoke("--share-with-core", "--model", "m-other", "--no-check")
+            interleaved[0] = code
+        return revision
+
+    monkeypatch.setattr(gateway_module.profiles, "commit", commit_then_let_another_run_change_core)
+    code, report = _json("--share-with-core", "--model", "m-new", "--no-check")
+
+    assert interleaved == [0]
+    assert code == 1
+    assert report["core"]["outcome"] == "failed"
+    assert "changed by another pc command" in report["core"]["detail"]
+    assert _values(_active(env, "core"))[f"{GENERATION}MODEL"] == "openai-chat:m-other"
+
+
 def test_concurrent_runs_never_lose_the_active_revision(env: Path) -> None:
-    # Separate processes race on publish, activate and prune; the active revision must survive every time.
+    # Separate processes race on publish, activate and prune; the active revision must survive every time, and a run
+    # that read settings another run has replaced since saves nothing rather than undoing that run.
     environment = {
         **os.environ,
         "POWERCONTEXT_CONFIG_DIR": str(env / "config"),
@@ -1157,12 +1267,16 @@ def test_concurrent_runs_never_lose_the_active_revision(env: Path) -> None:
     ]
     outputs = [process.communicate(timeout=300)[0] for process in processes]
 
-    assert [process.returncode for process in processes] == [0] * len(listens), outputs
+    codes = [process.returncode for process in processes]
+    assert set(codes) <= {0, 2}, outputs
+    assert 0 in codes, outputs
+    assert all("changed by another pc command" in output for code, output in zip(codes, outputs, strict=True) if code)
+    saved = {listen for listen, code in zip(listens, codes, strict=True) if code == 0}
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("POWERCONTEXT_CONFIG_DIR", str(env / "config"))
         active = paths.active_revision("gateway")
     assert active is not None
-    assert _values(active)["PC_GATEWAY_LISTEN"] in listens
+    assert _values(active)["PC_GATEWAY_LISTEN"] in saved
     assert len(_revisions(env, "gateway")) <= 4
 
 
