@@ -64,9 +64,16 @@ impl GatewayMiddleware for ResourceLimits {
     ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
         Box::pin(async move {
             let model_route = crate::connection::is_model_route(req.uri().path());
+            let messages = req.uri().path() == "/gateway/v1/messages";
             let models = self.state.models.get();
             let body_limit = if model_route {
                 models.map_or(0, |model| {
+                    if messages {
+                        return model
+                            .messages
+                            .as_ref()
+                            .map_or(model.max_body_bytes, |route| route.max_body_bytes);
+                    }
                     model
                         .budget
                         .as_ref()
@@ -105,6 +112,7 @@ impl GatewayMiddleware for ResourceLimits {
                     // reset instead of our 413. Drain without buffering while a
                     // slot is available. Never trigger a 100 Continue here.
                     if model_route
+                        && !messages
                         && models.is_some_and(|model| model.independent)
                         && !req.headers().contains_key(axum::http::header::EXPECT)
                     {
@@ -148,7 +156,7 @@ impl GatewayMiddleware for ResourceLimits {
             // while it still owns pending writes. The connection is the owner.
             if model_route {
                 if let Some(owner) = req.extensions().get::<crate::connection::ModelConnection>() {
-                    if models.is_some_and(|model| model.independent) {
+                    if !messages && models.is_some_and(|model| model.independent) {
                         owner.use_progress_timeouts();
                     }
                     if let Some(permit) = permit.take() {

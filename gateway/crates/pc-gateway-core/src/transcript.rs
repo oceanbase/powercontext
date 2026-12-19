@@ -23,9 +23,10 @@
 //! 每段都是独立的 Source，整个回合在一个批次中提交。
 
 use crate::capture_coverage::declaration;
-use crate::turn_message::last_user_index;
+use crate::turn_message::{is_reminder_only, last_user_index};
 use pc_gateway_protocol::{
-    tool_fingerprint, CanonicalMessage, CanonicalRequest, Role, SseFramer, StreamProjection,
+    tool_fingerprint, CanonicalMessage, CanonicalRequest, OutputProtocol, Role, SseFramer,
+    StreamProjection,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -102,9 +103,39 @@ struct Transcript {
     assistant: String,
 }
 
-/// 渲染后消息列表所在的顶层键决定线格式：Responses 的列表键，其余为 Chat。
-fn is_responses(list_key: &str) -> bool {
-    list_key == pc_gateway_protocol::RESPONSES_LIST_KEY
+/// Anthropic sends tool results in user-role messages, so they cannot start a new turn alone.
+pub(crate) fn turn_start(request: &CanonicalRequest, protocol: OutputProtocol) -> Option<usize> {
+    if protocol != OutputProtocol::AnthropicMessages {
+        return last_user_index(request);
+    }
+    request.messages.iter().rposition(is_anthropic_prompt)
+}
+
+/// Consecutive user messages form one Messages turn. Keep the final prompt as
+/// the injection/replay anchor and look back only within its uninterrupted run.
+pub(crate) fn anthropic_user_run(
+    request: &CanonicalRequest,
+    anchor: usize,
+) -> impl Iterator<Item = &CanonicalMessage> {
+    let prompts = &request.messages[..=anchor];
+    let run_start = prompts
+        .iter()
+        .rposition(|message| message.role != Role::User)
+        .map_or(0, |index| index + 1);
+    prompts[run_start..]
+        .iter()
+        .skip_while(|message| !is_anthropic_prompt(message))
+        .filter(|message| !is_reminder_only(&message.content))
+}
+
+fn is_anthropic_prompt(message: &CanonicalMessage) -> bool {
+    message.role == Role::User
+        && !is_reminder_only(&message.content)
+        && message.content.iter().any(|part| !is_tool_result(part))
+}
+
+fn is_tool_result(part: &Value) -> bool {
+    part.get("type").and_then(Value::as_str) == Some("tool_result")
 }
 
 /// A model step can request several tools in a single reply. Use the last
@@ -236,7 +267,7 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> Res
     let Ok(response) = serde_json::from_slice::<Response>(bytes) else {
         return ResponseState::default();
     };
-    if is_responses(list_key) {
+    if list_key == pc_gateway_protocol::RESPONSES_LIST_KEY {
         let complete = response.status.as_deref().is_none_or(|s| s == "completed")
             && response
                 .output
@@ -315,14 +346,14 @@ pub(crate) fn turn_transcript(
     request: &CanonicalRequest,
     response: &str,
     content_type: &str,
-    list_key: &str,
+    protocol: OutputProtocol,
     source_tokens: usize,
 ) -> Option<TurnProjection> {
     turn_transcript_limited(
         request,
         response,
         content_type,
-        list_key,
+        protocol,
         source_tokens,
         4 * MAX_SOURCE_TOKENS,
     )
@@ -333,12 +364,14 @@ pub(crate) fn turn_transcript_limited(
     request: &CanonicalRequest,
     response: &str,
     content_type: &str,
-    list_key: &str,
+    protocol: OutputProtocol,
     source_tokens: usize,
     max_chars: usize,
 ) -> Option<TurnProjection> {
     let mime = content_type.split(';').next()?.trim();
-    let (final_steps, assistant) = if is_responses(list_key) {
+    let (final_steps, assistant) = if protocol == OutputProtocol::AnthropicMessages {
+        anthropic_final(&serde_json::from_str(response).ok()?)?
+    } else if protocol == OutputProtocol::OpenAiResponses {
         responses_final(&serde_json::from_str(response).ok()?)?
     } else {
         let expected = requested_chat_choices(request).unwrap_or(1);
@@ -349,20 +382,41 @@ pub(crate) fn turn_transcript_limited(
         };
         (Vec::new(), text)
     };
-    let start = last_user_index(request)?;
-    let user = parts_text(&request.messages[start].content);
-    let mut steps: Vec<Step> = request.messages[start + 1..]
-        .iter()
-        // Any user messages after the selected prompt are standalone reminders.
-        .filter(|m| m.role != Role::User)
-        .flat_map(|m| {
-            if is_responses(list_key) {
-                m.content.iter().flat_map(item_steps).collect()
-            } else {
-                chat_steps(m)
-            }
-        })
-        .collect();
+    let start = turn_start(request, protocol)?;
+    let initial = &request.messages[start].content;
+    let (user, mut steps) = if protocol == OutputProtocol::AnthropicMessages {
+        let (results, prompt): (Vec<_>, Vec<_>) = anthropic_user_run(request, start)
+            .flat_map(|message| &message.content)
+            .partition(|part| is_tool_result(part));
+        let prompt: Vec<_> = prompt.into_iter().map(anthropic_content).collect();
+        (
+            parts_text(&prompt),
+            results
+                .into_iter()
+                .filter_map(|part| anthropic_step(part, Role::User))
+                .collect(),
+        )
+    } else {
+        (parts_text(initial), Vec::new())
+    };
+    steps.extend(
+        request.messages[start + 1..]
+            .iter()
+            .filter(|m| {
+                m.role != Role::User
+                    || (protocol == OutputProtocol::AnthropicMessages
+                        && !is_reminder_only(&m.content))
+            })
+            .flat_map(|m| match protocol {
+                OutputProtocol::OpenAiChat => chat_steps(m),
+                OutputProtocol::OpenAiResponses => m.content.iter().flat_map(item_steps).collect(),
+                OutputProtocol::AnthropicMessages => m
+                    .content
+                    .iter()
+                    .filter_map(|part| anthropic_step(part, m.role))
+                    .collect(),
+            }),
+    );
     steps.extend(final_steps);
     let transcript = Transcript {
         kind: "gateway_turn",
@@ -550,6 +604,102 @@ fn chat_message_text(message: &Value) -> Option<String> {
         append(message["refusal"].as_str()?);
     }
     Some(text)
+}
+
+fn anthropic_final(response: &Value) -> Option<(Vec<Step>, String)> {
+    if response.get("type")?.as_str()? != "message"
+        || !matches!(
+            response.get("stop_reason")?.as_str()?,
+            "end_turn" | "stop_sequence" | "refusal"
+        )
+    {
+        return None;
+    }
+    let blocks = response.get("content")?.as_array()?;
+    let assistant: String = blocks.iter().filter_map(anthropic_text).collect();
+    let steps = blocks
+        .iter()
+        .filter(|block| anthropic_text(block).is_none())
+        .filter_map(|part| anthropic_step(part, Role::Assistant))
+        .collect();
+    Some((steps, assistant))
+}
+
+fn anthropic_text(block: &Value) -> Option<&str> {
+    if block.get("type")?.as_str()? != "text" {
+        return None;
+    }
+    block.get("text")?.as_str()
+}
+
+fn anthropic_step(block: &Value, role: Role) -> Option<Step> {
+    if let Some(text) = block.as_str().or_else(|| anthropic_text(block)) {
+        let text = text.into();
+        return Some(if role == Role::Assistant {
+            Step::Assistant { text }
+        } else {
+            Step::Message {
+                role: role_name(&role),
+                text,
+            }
+        });
+    }
+    let kind = block.get("type")?.as_str()?;
+    match kind {
+        "thinking" | "redacted_thinking" => None,
+        "tool_use" | "server_tool_use" | "mcp_tool_use" => Some(Step::ToolCall {
+            name: block.get("name")?.as_str()?.into(),
+            arguments: without_binary(block.get("input")?).to_string(),
+        }),
+        "tool_result" => {
+            let mut fields = keep_keys(block, &["content", "is_error"]);
+            if let Some(Value::Array(content)) = fields.get_mut("content") {
+                *content = content.iter().map(anthropic_content).collect();
+            }
+            Some(Step::ToolOutput {
+                output: fields_text(&fields),
+            })
+        }
+        _ => Some(Step::Item {
+            item_type: kind.into(),
+            content: anthropic_content(&drop_keys(
+                block,
+                &["type", "id", "tool_use_id", "cache_control"],
+            ))
+            .to_string(),
+        }),
+    }
+}
+
+// Anthropic binary sources contain bare base64 instead of a data URL, and nest
+// inside tool results (for example a PDF web_fetch_tool_result under `content.source`).
+fn anthropic_content(block: &Value) -> Value {
+    let mut projected = without_binary(block);
+    scrub_binary_sources(&mut projected);
+    projected
+}
+
+fn scrub_binary_sources(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                if key == "source" {
+                    scrub_base64_source(field);
+                }
+                scrub_binary_sources(field);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(scrub_binary_sources),
+        _ => {}
+    }
+}
+
+fn scrub_base64_source(source: &mut Value) {
+    if source.get("type").and_then(Value::as_str) == Some("base64") {
+        if let Some(length) = source.get("data").and_then(Value::as_str).map(str::len) {
+            source["data"] = format!("[base64 data omitted: {length} bytes]").into();
+        }
+    }
 }
 
 fn chat_has_tool_call(message: &Value) -> bool {
@@ -990,8 +1140,13 @@ mod tests {
                 (json.to_string(), "application/json"),
                 (stream, "text/event-stream"),
             ] {
-                let captured =
-                    turn_transcript(&request, &body, mime, "messages", MAX_SOURCE_TOKENS);
+                let captured = turn_transcript(
+                    &request,
+                    &body,
+                    mime,
+                    OutputProtocol::OpenAiChat,
+                    MAX_SOURCE_TOKENS,
+                );
                 if transcript == Some("spoken answer") {
                     assert_eq!(single(&captured.unwrap())["assistant"], "spoken answer");
                 } else {
@@ -1013,7 +1168,7 @@ mod tests {
                 &request,
                 FINAL,
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS,
             )
             .unwrap(),
@@ -1045,7 +1200,7 @@ mod tests {
                 &chat_turn(&[]),
                 &response.to_string(),
                 "application/json",
-                "input",
+                OutputProtocol::OpenAiResponses,
                 MAX_SOURCE_TOKENS,
             )
             .unwrap(),
@@ -1067,7 +1222,7 @@ mod tests {
             &chat_turn(std::slice::from_ref(&long)),
             FINAL,
             "application/json",
-            "messages",
+            OutputProtocol::OpenAiChat,
             MAX_SOURCE_TOKENS,
         )
         .unwrap();
@@ -1100,7 +1255,7 @@ mod tests {
                 &request,
                 FINAL,
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 source_token_limit(limit),
             )
             .unwrap()
@@ -1123,7 +1278,7 @@ mod tests {
                 &request,
                 FINAL,
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS,
                 chars,
             )
@@ -1150,7 +1305,7 @@ mod tests {
                 &request,
                 FINAL,
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 tokens,
                 512,
             )
@@ -1183,7 +1338,7 @@ mod tests {
                 &request,
                 FINAL,
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS,
                 chars
             )
@@ -1194,7 +1349,7 @@ mod tests {
             &request,
             FINAL,
             "application/json",
-            "messages",
+            OutputProtocol::OpenAiChat,
             MAX_SOURCE_TOKENS,
             104
         )
@@ -1216,7 +1371,7 @@ mod tests {
             &request,
             FINAL,
             "application/json",
-            "messages",
+            OutputProtocol::OpenAiChat,
             MAX_SOURCE_TOKENS,
         )
         .unwrap();
@@ -1295,7 +1450,7 @@ mod tests {
             &request,
             &response,
             "application/json",
-            "input",
+            OutputProtocol::OpenAiResponses,
             MAX_SOURCE_TOKENS,
         )
         .unwrap();
@@ -1337,7 +1492,7 @@ mod tests {
                 &request,
                 RESPONSES_FINAL,
                 "application/json",
-                "input",
+                OutputProtocol::OpenAiResponses,
                 MAX_SOURCE_TOKENS,
             )
             .unwrap(),
@@ -1366,7 +1521,7 @@ mod tests {
             &request,
             RESPONSES_FINAL,
             "application/json",
-            "input",
+            OutputProtocol::OpenAiResponses,
             MAX_SOURCE_TOKENS,
         )
         .unwrap();
@@ -1380,6 +1535,70 @@ mod tests {
     }
 
     #[test]
+    fn anthropic_capture_requires_a_non_truncated_response() {
+        let request = chat_turn(&[]);
+        for (stop_reason, is_complete) in [
+            ("end_turn", true),
+            ("stop_sequence", true),
+            ("refusal", true),
+            ("max_tokens", false),
+            ("model_context_window_exceeded", false),
+        ] {
+            let response = serde_json::json!({
+                "type": "message",
+                "stop_reason": stop_reason,
+                "content": [{"type": "text", "text": "example reply"}],
+            });
+            let captured = turn_transcript(
+                &request,
+                &response.to_string(),
+                "application/json",
+                OutputProtocol::AnthropicMessages,
+                MAX_SOURCE_TOKENS,
+            );
+            if is_complete {
+                assert_eq!(single(&captured.unwrap())["assistant"], "example reply");
+            } else {
+                assert!(captured.is_none(), "unexpected capture for {stop_reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn document_content_projection_keeps_text_and_minimizes_image_data() {
+        let document = serde_json::json!({
+            "type":"document",
+            "source":{"type":"content", "content":[
+                {"type":"text", "text":"diagram caption"},
+                {"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":"YQ=="}}
+            ]}
+        });
+        let projected = anthropic_content(&document);
+        let parts = &projected["source"]["content"];
+        assert_eq!(parts[0]["text"], "diagram caption");
+        assert_eq!(parts[1]["source"]["data"], "[base64 data omitted: 4 bytes]");
+        assert_eq!(document["source"]["content"][1]["source"]["data"], "YQ==");
+    }
+
+    #[test]
+    fn nested_anthropic_binary_sources_are_scrubbed() {
+        let block = serde_json::json!({
+            "type": "web_fetch_tool_result", "tool_use_id": "srv_1",
+            "content": {"type": "web_fetch_result", "url": "https://example.com/a.pdf",
+                "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0"}}
+        });
+        let projected = anthropic_content(&block);
+        assert_eq!(
+            projected["content"]["source"]["data"],
+            serde_json::json!("[base64 data omitted: 7 bytes]")
+        );
+        assert_eq!(
+            projected["content"]["source"]["media_type"],
+            serde_json::json!("application/pdf")
+        );
+    }
+
+    #[test]
     fn chat_calls_of_other_shapes_are_recorded_whole() {
         let mut request = chat_turn(&["done".into()]);
         request.messages[1].tool_calls = Some(vec![
@@ -1390,7 +1609,7 @@ mod tests {
                 &request,
                 FINAL,
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS,
             )
             .unwrap(),
@@ -1417,7 +1636,7 @@ mod tests {
                     &request,
                     &response,
                     "application/json",
-                    "input",
+                    OutputProtocol::OpenAiResponses,
                     MAX_SOURCE_TOKENS
                 ),
                 None,
@@ -1431,7 +1650,7 @@ mod tests {
                 &request,
                 legacy,
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS
             ),
             None
@@ -1463,7 +1682,13 @@ mod tests {
                 } else {
                     choices.to_string()
                 };
-                turn_transcript(&request, &body, mime, "messages", MAX_SOURCE_TOKENS)
+                turn_transcript(
+                    &request,
+                    &body,
+                    mime,
+                    OutputProtocol::OpenAiChat,
+                    MAX_SOURCE_TOKENS,
+                )
             };
             assert!(project(&text, "stop").is_some());
             assert!(project(&tool, "tool_calls").is_none());
@@ -1481,7 +1706,7 @@ mod tests {
                 &request,
                 calling,
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS
             ),
             None
@@ -1491,7 +1716,7 @@ mod tests {
                 &request,
                 "not json",
                 "application/json",
-                "messages",
+                OutputProtocol::OpenAiChat,
                 MAX_SOURCE_TOKENS
             ),
             None
@@ -1503,7 +1728,7 @@ mod tests {
                 &request,
                 responses_calling,
                 "application/json",
-                "input",
+                OutputProtocol::OpenAiResponses,
                 MAX_SOURCE_TOKENS
             ),
             None

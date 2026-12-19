@@ -42,7 +42,7 @@ pub fn text_part(part: &Value) -> Option<&str> {
     }
 }
 
-fn is_reminder_only(content: &[Value]) -> bool {
+pub fn is_reminder_only(content: &[Value]) -> bool {
     match content {
         [Value::String(text)] => is_reminder_text(text),
         [part] => text_part(part).is_some_and(is_reminder_text),

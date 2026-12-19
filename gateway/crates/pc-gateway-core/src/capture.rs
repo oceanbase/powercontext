@@ -451,7 +451,11 @@ impl PendingTurn {
                 &self.call.request,
                 output,
                 "application/json",
-                self.list_key,
+                if self.list_key == pc_gateway_protocol::RESPONSES_LIST_KEY {
+                    pc_gateway_protocol::OutputProtocol::OpenAiResponses
+                } else {
+                    pc_gateway_protocol::OutputProtocol::OpenAiChat
+                },
                 self.source_tokens,
                 max_chars,
             ) else {

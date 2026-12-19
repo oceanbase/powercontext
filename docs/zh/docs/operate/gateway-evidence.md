@@ -86,7 +86,8 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 
 ## 终态与发送事实
 
-调用和尝试记录中的可选 `route` 表示网关入口：`chat`（Chat Completions）或 `responses`（Responses）。证据 sink 无法识别入口时省略该字段。
+调用和尝试记录中的可选 `route` 表示网关入口，取值为 `chat`（Chat Completions）、`responses`（Responses）或 `messages`（Anthropic Messages）。
+证据 sink 无法识别入口时省略此字段。
 
 `call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`early_release`、`core_status`、`core_error_code`、`core_reason`、可选 `interruption` 与计时字段。
 
@@ -129,18 +130,18 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 
 ## Usage 映射
 
-`usage_mapping` 由实际线格式 renderer 决定（`open_ai_chat`、`open_ai_responses` 或无法识别时为 `null`），不依赖客户端模型名。
+`usage_mapping` 由实际线格式 renderer 决定（`open_ai_chat`、`open_ai_responses`、`anthropic`，无法识别时为 `null`），不依赖客户端模型名。
 
 `usage.input`、`usage.output`、`usage.cache_read`、`usage.cache_write` 均包含 `tokens`（非负整数或 `null`）与 `completeness`（仅输出上游明确上报的 `known` 或 `unknown`，不做本地估算）：
 
-| 用量字段 | OpenAI Chat | OpenAI Responses |
-| --- | --- | --- |
-| 输入 | `usage.prompt_tokens` | `usage.input_tokens` |
-| 输出 | `usage.completion_tokens` | `usage.output_tokens` |
-| 缓存读取 | 按顺序取 `usage.prompt_tokens_details.cached_tokens`、`usage.input_tokens_details.cached_tokens`、`usage.prompt_cache_hit_tokens` 中第一个有效数量 | `usage.input_tokens_details.cached_tokens` |
-| 缓存写入 | 未知 | 未知 |
+| 用量字段 | OpenAI Chat | OpenAI Responses | Anthropic Messages |
+| --- | --- | --- | --- |
+| 输入 | `usage.prompt_tokens` | `usage.input_tokens` | `usage.input_tokens` 加已知的缓存读取和写入 |
+| 输出 | `usage.completion_tokens` | `usage.output_tokens` | `usage.output_tokens` |
+| 缓存读取 | 按顺序取 `usage.prompt_tokens_details.cached_tokens`、`usage.input_tokens_details.cached_tokens`、`usage.prompt_cache_hit_tokens` 中第一个有效数量 | `usage.input_tokens_details.cached_tokens` | `usage.cache_read_input_tokens` |
+| 缓存写入 | 未知 | 未知 | `usage.cache_creation_input_tokens` |
 
-- 上述输入数量**包含**缓存读取，不能再把缓存读取加到输入上，也不能从已上报的输入字段中减掉。Claude Code print-mode 适配器收到原生 usage 后使用 `anthropic`：直接读取 `cache_read_input_tokens`、`cache_creation_input_tokens` 和 `output_tokens`；读取、写入以及未缓存 `input_tokens` 三者都已知时才相加得到总输入。契约见 [Anthropic 提示缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。其他当前适配器的缓存写入保持未知。
+- 上述输入数量**包含**缓存读取，不能再把缓存读取加到输入上，也不能从已上报的输入字段中减掉。原生 Messages 入口和 Claude Code print-mode 适配器收到原生 usage 后使用 `anthropic`：直接读取 `cache_read_input_tokens`、`cache_creation_input_tokens` 和 `output_tokens`；读取、写入以及未缓存 `input_tokens` 三者都已知时才相加得到总输入。契约见 [Anthropic 提示缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。Messages 即使向客户端回放 SSE，也按上游 JSON 统计用量。其他当前适配器的缓存写入保持未知。
 - 适用字段均缺失、为 `null`、格式无效或为负数时，数量为未知。明确上报的 `0` 记为已知零。仅有 `total_tokens` 不能确定输入与输出。SSE 只采用 Chat usage chunk 中明确的 usage 对象，或 Responses 事件的 `response.usage`，保留最后一个对象而不累加。SSE usage 缺失或无法解析时保持未知。
 - SSE 媒体类型在去掉参数后按大小写不敏感比较。usage 与首内容检测只跳过流开头的一个 UTF-8 BOM；首内容字节偏移仍按含 BOM 的原始字节计算。响应体与原始 `Content-Type` 原样保留。这不扩大 Core 接受的流式协议范围。
 

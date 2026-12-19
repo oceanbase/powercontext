@@ -4771,6 +4771,11 @@ export interface components {
              */
             phase: "before_send";
             target_profile: string;
+            /**
+             * @description Optional fixed Anthropic Messages beta endpoint variant for authorized target resolution.
+             * @enum {string}
+             */
+            target_variant?: "anthropic_messages_beta";
             payload: components["schemas"]["ModelJsonPayload"];
             prepared_contexts: components["schemas"]["PreparedContextLocation"][];
         };

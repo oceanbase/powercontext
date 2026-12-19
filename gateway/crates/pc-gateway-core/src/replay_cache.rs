@@ -21,8 +21,10 @@
 
 use crate::turn_message::last_user_index;
 use crate::{ExecutionObservation, LocalDeliveryState};
-use pc_gateway_protocol::CanonicalRequest;
+use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, OutputProtocol, Role};
 use pc_gateway_transport::LiveProgress;
+use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -215,6 +217,14 @@ pub(crate) struct ReplayCache {
 /// 消息锚点：截至最后一条用户消息（含）的原始消息摘要；没有用户消息时为 `None`。
 pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
     let last_user = last_user_index(request)?;
+    turn_anchor(request, last_user, OutputProtocol::OpenAiChat)
+}
+
+pub(crate) fn turn_anchor(
+    request: &CanonicalRequest,
+    last_user: usize,
+    protocol: OutputProtocol,
+) -> Option<u64> {
     // Stream the canonical representation into the digest. A second copy of
     // every data URI or tool result would be retained just to hash the prefix.
     struct Digest(DefaultHasher);
@@ -228,7 +238,7 @@ pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
         }
     }
     let mut digest = Digest(DefaultHasher::new());
-    serde_json::to_writer(&mut digest, &request.messages[..=last_user]).ok()?;
+    write_turn_prefix(&mut digest, request, last_user, protocol).ok()?;
     Some(digest.0.finish())
 }
 
@@ -236,6 +246,57 @@ fn fingerprint(id: &str) -> u64 {
     let mut digest = DefaultHasher::new();
     id.hash(&mut digest);
     digest.finish()
+}
+
+// Only identity serialization drops the optional native cache breakpoint.
+pub(crate) fn write_turn_prefix(
+    writer: impl std::io::Write,
+    request: &CanonicalRequest,
+    last_user: usize,
+    protocol: OutputProtocol,
+) -> serde_json::Result<()> {
+    let messages = &request.messages[..=last_user];
+    if protocol == OutputProtocol::AnthropicMessages {
+        let normalized: Vec<_> = messages.iter().map(anthropic_anchor_message).collect();
+        serde_json::to_writer(writer, &normalized)
+    } else {
+        serde_json::to_writer(writer, messages)
+    }
+}
+
+fn anthropic_anchor_message(message: &CanonicalMessage) -> Cow<'_, CanonicalMessage> {
+    if !matches!(message.role, Role::User | Role::Assistant)
+        || !message.content.iter().any(is_anthropic_cache_breakpoint)
+    {
+        return Cow::Borrowed(message);
+    }
+    // A client may move an explicit cache breakpoint between requests. Leave
+    // the native message and its checked outbound representation untouched.
+    let mut normalized = message.clone();
+    for part in &mut normalized.content {
+        if is_anthropic_cache_breakpoint(part) {
+            if let Some(block) = part.as_object_mut() {
+                block.remove("cache_control");
+            }
+        }
+    }
+    Cow::Owned(normalized)
+}
+
+fn is_anthropic_cache_breakpoint(part: &Value) -> bool {
+    if !matches!(
+        part.get("type").and_then(Value::as_str),
+        Some("text" | "image" | "document" | "tool_use" | "tool_result")
+    ) {
+        return false;
+    }
+    let Some(cache) = part.get("cache_control").and_then(Value::as_object) else {
+        return false;
+    };
+    cache.get("type").and_then(Value::as_str) == Some("ephemeral")
+        && (cache.len() == 1
+            || (cache.len() == 2
+                && matches!(cache.get("ttl").and_then(Value::as_str), Some("5m" | "1h"))))
 }
 
 impl ReplayCache {
@@ -429,6 +490,56 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pc_gateway_protocol::parse_messages;
+    use serde_json::json;
+
+    #[test]
+    fn native_messages_anchor_ignores_only_recognized_block_cache_metadata() {
+        let (mut request, _) = parse_messages(
+            &serde_json::to_vec(&json!({
+                "model": "claude-test", "max_tokens": 64,
+                "messages": [
+                    {"role":"assistant","content":[{
+                        "type":"thinking","thinking":"previous answer","signature":"fixture signature"
+                    }]},
+                    {"role":"user","content":[{"type":"text","text":"Look it up"}]}
+                ]
+            }))
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let native =
+            |request: &CanonicalRequest| turn_anchor(request, 1, OutputProtocol::AnthropicMessages);
+        let chat = |request: &CanonicalRequest| turn_anchor(request, 1, OutputProtocol::OpenAiChat);
+        let prior = native(&request);
+        let prior_chat = chat(&request);
+        request.messages[1].content[0]["cache_control"] = json!({"type":"ephemeral","ttl":"1h"});
+        assert_eq!(native(&request), prior);
+        assert_ne!(chat(&request), prior_chat);
+
+        request.messages[1].content[0]["text"] = json!("Look up something else");
+        assert_ne!(
+            native(&request),
+            prior,
+            "changed user text must change the anchor"
+        );
+        request.messages[1].content[0]["text"] = json!("Look it up");
+        request.messages[0].content[0]["signature"] = json!("different fixture signature");
+        assert_ne!(
+            native(&request),
+            prior,
+            "opaque signatures remain part of history"
+        );
+        request.messages[0].content[0]["signature"] = json!("fixture signature");
+
+        request.messages[1].content[0]["cache_control"]["future_field"] = json!(true);
+        assert_ne!(
+            native(&request),
+            prior,
+            "unknown metadata is not normalized"
+        );
+    }
 
     fn block(text: &str) -> Option<PreparedBlock> {
         Some(PreparedBlock {
