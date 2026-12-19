@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import os
+import sys
+from collections.abc import Iterable, Sequence
 from importlib.metadata import PackageNotFoundError, entry_points, requires, version
 from typing import Annotated
 
@@ -37,6 +39,18 @@ _OPTIONAL_COMMAND_ROLES = {
     "powercontext.server.cli:app": "server",
     "powercontext.service.cli:app": "server",
 }
+DEPRECATION_NOTICE_VARIABLE = "POWERCONTEXT_NO_DEPRECATION_NOTICE"
+# Agent connection commands that `pc link` partly covers. Only interactive terminals see the
+# note, so scripts, plugin hooks and JSON consumers keep byte-identical output.
+_AGENT_CONNECTION_COMMANDS = (("setup",), ("config", "agent"))
+# `pc link` writes standard settings for these agents only; it installs no plugins or hooks.
+_PC_LINK_AGENTS = frozenset({"antigravity", "claude-code", "codex"})
+_PC_LINK_NOTICE = (
+    "Note: for Codex, Claude Code and Antigravity, 'pc link <agent>' prints standard settings without "
+    "installing plugins (other agents and plugin features still use 'powercontext setup'). "
+    f"Set {DEPRECATION_NOTICE_VARIABLE}=1 to hide this note."
+)
+_ROOT_OPTIONS_WITH_VALUES = frozenset({"--server-url", "--timeout"})
 
 
 def _role_available(extra: str, requirements: tuple[Requirement, ...]) -> bool:
@@ -170,7 +184,63 @@ def create_cli(commands: Iterable[typer.Typer] | None = None) -> typer.Typer:
     return cli
 
 
+def _other_agents() -> frozenset[str] | None:
+    """Return setup agents that `pc link` does not cover, or None when the registry cannot load."""
+
+    try:
+        from powercontext.cli.installation import installers
+
+        return frozenset(installers()) - _PC_LINK_AGENTS
+    except Exception:
+        # The note is optional; setup itself reports a broken installer registry.
+        return None
+
+
+def _deprecation_notice(arguments: Sequence[str]) -> str | None:
+    """Return the `pc link` note for an agent connection command line, or None when it does not apply."""
+
+    words: list[str] = []
+    skip_value = False
+    for argument in arguments:
+        if skip_value:
+            skip_value = False
+            continue
+        if argument == "--":
+            break
+        # `pc unlink` cannot remove what setup installed, so removal gets no note.
+        if argument in {"--json", "--version", "--remove"}:
+            return None
+        if argument.startswith("-"):
+            skip_value = not words and argument in _ROOT_OPTIONS_WITH_VALUES
+            continue
+        words.append(argument)
+    for command in _AGENT_CONNECTION_COMMANDS:
+        if tuple(words[: len(command)]) == command:
+            # Agents outside `pc link`, or plugin-only features, still need setup.
+            other_agents = _other_agents()
+            if other_agents is None or not other_agents.isdisjoint(words[len(command) :]):
+                return None
+            return _PC_LINK_NOTICE
+    return None
+
+
+def _print_deprecation_notice(arguments: Sequence[str]) -> None:
+    if os.environ.get(DEPRECATION_NOTICE_VARIABLE, "").strip().lower() in {"1", "true", "yes", "on"}:
+        return
+    try:
+        interactive = sys.stderr.isatty()
+    except (AttributeError, ValueError):
+        interactive = False
+    if not interactive:
+        return
+    notice = _deprecation_notice(arguments)
+    if notice is not None:
+        print(notice, file=sys.stderr)
+
+
 def main() -> None:
     """Run the PowerContext CLI."""
 
+    # Only the console entry point prints the note; create_cli() output stays unchanged for CliRunner.
+    _print_deprecation_notice(sys.argv[1:])
     create_cli()()
