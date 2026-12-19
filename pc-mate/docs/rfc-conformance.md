@@ -20,7 +20,10 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 - GitHub issue and comment writes use a per-repository GitHub App installation token. By default,
   queued writes require a configured maintainer to approve the exact text at the current case
   version. The optional `github.issueAutoCreate` setting lets selected Feishu groups create issues
-  without that per-write approval; this explicitly departs from RFC 2919's issue approval rule.
+  without that per-write approval. `github.issueAutoTrack` extends this exception to accepted
+  implementation requests in those groups; both depart from RFC 2919's issue approval rule.
+  When the request identifies an existing open issue in the configured repository, the implementation
+  reuses and links it instead of creating a second issue.
 - PC content writes outside pc-mate's own lesson memory, private Memory, group-message Source
   capture and knowledge ingestion remain out of scope.
 - The implementation stage runs the agent with write access inside a per-case Git worktree
