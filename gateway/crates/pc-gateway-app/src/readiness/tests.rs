@@ -213,13 +213,12 @@ async fn report(readiness: &Readiness, model_ready: bool) -> (StatusCode, Value)
 
 #[tokio::test(start_paused = true)]
 async fn startup_retries_temporary_timeouts_and_rate_limits() {
-    for status in [StatusCode::REQUEST_TIMEOUT, StatusCode::TOO_MANY_REQUESTS] {
+    for (status, posture) in [
+        (StatusCode::REQUEST_TIMEOUT, TargetPosture::Compatible),
+        (StatusCode::TOO_MANY_REQUESTS, TargetPosture::Bound),
+    ] {
         let (mut core, link) = Core::listen().await;
-        let startup = tokio::spawn(Readiness::start_recovering(
-            link,
-            TargetPosture::Compatible,
-            false,
-        ));
+        let startup = tokio::spawn(Readiness::start_recovering(link, posture, false));
         core.capabilities(false).await.respond(status, Value::Null);
         settle(|| startup.is_finished().then_some(())).await;
         let (snapshot, readiness, recovery) = startup.await.unwrap().unwrap();
@@ -231,9 +230,20 @@ async fn startup_retries_temporary_timeouts_and_rate_limits() {
         );
 
         advance(Duration::from_millis(250)).await;
-        core.capabilities(false)
-            .await
-            .respond(StatusCode::OK, independent_capabilities());
+        if posture == TargetPosture::Bound {
+            core.capabilities(false)
+                .await
+                .respond(StatusCode::OK, capabilities(false, true));
+            core.confirm_identity().await;
+            core.capabilities(true)
+                .await
+                .respond(StatusCode::OK, capabilities(false, true));
+            core.confirm_server_info().await;
+        } else {
+            core.capabilities(false)
+                .await
+                .respond(StatusCode::OK, independent_capabilities());
+        }
         settle(|| recovery.is_finished().then_some(())).await;
         let Readiness::Recovering(receiver) = readiness.clone() else {
             panic!("expected a recovery task");

@@ -2606,27 +2606,34 @@ fn degrade_setting_is_accepted_for_backward_compatibility() {
     }
 }
 
-#[test]
-fn required_target_binding_rejects_unbound_startup() {
-    // requirement 模式是显式 fail-closed：Core 不能确认目标解析时必须启动失败，
-    // 而不是启动后在运行时才发现。
-    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-        .env_clear()
-        .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
-        .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:9")
-        .env("PC_GATEWAY_API_KEY", "gateway-test-key")
-        .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
-        .env("PC_GATEWAY_TARGET_BINDING", "required")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
+#[tokio::test]
+async fn required_target_binding_pauses_model_routes_when_core_is_unavailable() {
+    let gateway = Gateway::start_with_env(
+        vec![],
+        None,
+        &[("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:9")],
+        true,
+    )
+    .await;
+    let base = gateway.base.trim_end_matches("/gateway/v1");
+    let readiness = gateway
+        .client
+        .get(format!("{base}/readyz"))
+        .send()
+        .await
         .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("PC_GATEWAY_TARGET_BINDING=required"),
-        "{stderr}"
-    );
+    assert_eq!(readiness.status(), 503);
+    let report = readiness.json::<Value>().await.unwrap();
+    assert_eq!(report["reason"], "core_unavailable");
+    assert_eq!(report["restart_required"], false);
+    let reply = gateway
+        .post(
+            "chat/completions",
+            &json!({"model":"fixture", "messages":[{"role":"user","content":"hi"}]}),
+        )
+        .await;
+    assert_eq!(reply.status(), 503);
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -3802,7 +3809,6 @@ fn required_binding_rejects_unobservable_claude_before_listening() {
 #[tokio::test]
 async fn required_binding_never_downgrades_after_failed_identity_discovery() {
     for (status, identity) in [
-        (500, json!({"detail": "unavailable"})),
         (403, json!({"detail": "forbidden"})),
         (
             200,
