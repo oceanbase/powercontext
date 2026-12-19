@@ -146,14 +146,14 @@ asyncio.run(main())
 
 | 凭据 / 边界 | 保护范围 | 行为说明 |
 | --- | --- | --- |
-| `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses` 和模型发现（`/gateway/v1/models` 及其别名 `/v1/models`、`/models`） | 所有监听（包括回环地址）都需要有效的非空密钥。它不授予 Core API 权限。 |
-| `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 用于认证 Gateway 服务主体，且不能与 `PC_GATEWAY_API_KEY` 相同。 |
+| `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses` 和模型发现（`/gateway/v1/models` 及其别名 `/v1/models`、`/models`） | 启用模型流量时，所有监听（包括回环地址）都需要有效的非空密钥。 |
+| `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 受管部署用它认证 Gateway 服务主体，且不能与 `PC_GATEWAY_API_KEY` 相同。 |
 | Core 认证（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署转发时保留客户端自己的 Core 凭据，不使用 Gateway 的 Core token 替换。UDS 不能替代 Core 认证。 |
 
 托管 Gateway 部署要求 Core 将访问控制设为 `enforced`，并为 Gateway 服务身份配置有效的认证凭据，即使推理隐私保护为
 `disabled`、`shadow` 或 `advisory` 也不例外。启动 Gateway 前，请设置 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`
-并配置受支持的认证 Provider。独立部署是唯一例外：当 Core 明确发布 `powercontext.gateway-independent.v1` 时，
-Gateway 不绑定 Core 身份，也不做逐请求 Core 检查，但仍要求 Gateway API key。
+并配置受支持的认证 Provider。当本机 Core 明确发布 `powercontext.gateway-independent.v1` 时，Gateway 可以独立执行，
+省略 `PC_GATEWAY_CORE_TOKEN`，保留 Gateway API key。
 
 通过 TCP 调用 Core（`PC_GATEWAY_CORE_BASE`）时，请使用 HTTPS 或显式回环 IP 的 HTTP 地址，例如
 `http://127.0.0.1:8000`、`http://[::1]:8000`。普通 HTTP 主机名地址（包括 `http://localhost:8000`）会被拒绝；
@@ -303,48 +303,36 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 
 ### Gateway 健康探测
 
-Gateway 启动时使用其 Core token 认证，在进程生命周期内固定 Core Server ID 和已认证的服务主体。Core 必须在每次探测调用中确认该身份，并在 `/v1/server-info` 中声明兼容 `1.0` 版本的 `gateway.bound-execution`，列出 `prepare_context` 和 `check_context`。Gateway 还使用 `server.observe` 权限查询 `/v1/capabilities`。模型入口要求 OpenAPI 定义的完整 `ContextProtectionCapabilities` DTO：`check_versions`、`payload_versions`、`reuse_versions`、`reuse_families`、`enforcing`，以及包含 `payload_bytes`、`binding_bytes`、`prepared_contexts`、`dependencies`、`send_seconds` 和 `correlate_seconds` 的 `limits`。check/payload 版本必须包含 v1，且列出的六项限额都必须为正数。批量采集还要求契约列出 `capture_content_sources`，且 Core 声明正数的批量上限。
+启动时先读取 `/v1/capabilities`。若 Core 显式声明 `powercontext.gateway-independent.v1`，这一份响应即可配置独立路由。
+受管模式先解析服务身份，再以同一身份读取 `/v1/capabilities` 和 `/v1/server-info`。Core 须声明兼容 `1.0` 的
+`gateway.bound-execution` 契约，包含 `prepare_context` 和 `check_context`。强制目标绑定还需要
+`powercontext.context-target.v1`。受管批量采集需要 `capture_content_sources` 和正数的批量上限。每次受管模型发送和响应释放均由 Core 检查所选 Scope 的权限。
 
-必需探测因 Core 临时不可用而失败时，两个模型入口返回 HTTP 503，Gateway 在后台重试；Gateway 健康探测和已配置的 Core/MCP 转发仍可访问。身份或契约不兼容需要重启。在准备、发送、释放和采集阶段，Core 均在授权所选 Scope 之前再次核对固定身份；独立路由跳过这些逐请求检查。如果 token 改映到另一主体，必须重启 Gateway 才能接受变更。每次受管模型发送和响应释放仍须分别通过 Core 检查。若 Core 收紧限制，重启前也可能被拒绝；增大限制不会在重启前放大 Gateway 启动时确认的额度。启动诊断不输出 Core 错误值。
+每次发现的总预算为十秒。Core 连接失败、超时、HTTP 408、HTTP 429 和 5xx 会暂停模型路由并触发后台重试。
+健康检查和已配置的 Core/MCP 转发仍可用。模型路由配置完成后停止发现。Core 身份或能力变更后，重启 Gateway 使其生效。
 
 两个 Gateway 探测均无需认证，也不占用模型或 fallback 并发许可。`GET /healthz` 只报告进程存活，
 `GET /readyz` 报告模型实例就绪状态。在同机 UDS 部署中，Gateway 仍原样转发 Core 的 `/health/live` 和 `/health/ready`；
 Gateway 就绪探测不会调用这两个端点。
 
-必需实例检查通过时，`GET /readyz` 返回 HTTP 200 和 `status: ready`；否则返回 HTTP 503、`status: not_ready` 和
+模型路由运行时，`GET /readyz` 返回 HTTP 200 和 `status: ready`，Core 后续掉线时也一样。受管请求仍执行 Core 的发送与释放检查。未就绪时返回 HTTP 503、`status: not_ready` 和
 `reason`：
 
 | `reason` | 含义 |
 | --- | --- |
 | `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` 显式禁用模型流量。 |
-| `core_unavailable` | Core 不可用、超时，或诊断快照已过期。 |
+| `core_unavailable` | 初次 Core 发现仍在进行或重试。 |
 | `core_identity_rejected` | Core 拒绝认证，或未确认固定的部署和 service Principal。 |
 | `core_permission_denied` | Core 拒绝了 `server.observe` 等必需权限。 |
 | `core_contract_incompatible` | Core 未声明兼容的必需契约和能力。 |
 
-`restart_required` 为 true 表示模型流量被禁用或必需启动检查失败。请修正配置或恢复 Core 条件后重启 Gateway；
-仅恢复 Core 不会使启动失败的实例恢复接收模型流量。非法本地配置会在监听前退出，只通过启动诊断报告。成功启动后，
-临时 Core 不可用会在后台重试，无需重启。只要恢复同一 Core 身份及必需条件，临时诊断故障便可在后续刷新时清除。
-刷新不会更改冻结的身份或启动时采用的限额。`restart_required: false` 不代表 Gateway 无需重启即可采用另一身份。
-
-`default_scope` 是独立诊断：可以是 `ready`、带原因的 `not_ready`，或实例未就绪时的 `not_checked`。Gateway 显式解析
-配置的 Scope 并检查 `scope.read` 和 `gateway.invoke`，不创建绑定，也不应用静态预设。Core 明确报告 Scope 不存在时显示
-`scope_not_found`，Scope 权限不足时显示 `core_permission_denied`。这些诊断可与 HTTP 200 同时出现，不阻止请求显式选择
-另一个已授权的 Scope。独立路由没有绑定的 Core 身份，因此不调用 Core，直接报告
-`default_scope: {"status": "ready"}`。
-
-启动和每轮刷新各自共享十秒的 Core 调用预算。单个刷新任务启动各轮的间隔至少为 30 秒。轮询 `/readyz` 只读取已完成的
-快照，不调用 Core；快照在完成后 50 秒过期。该有效期为 30 秒刷新间隔加两倍的十秒探测预算，为慢速刷新预留余量。
-在强制目标绑定模式下，启动和每轮刷新都要求 Core 声明 `powercontext.context-target.v1`。如果该能力消失，
-`/readyz` 将报告 `core_contract_incompatible`。两个探测都不验证单个 profile、不访问 provider，也不检查采集资格。
-实例就绪既不意味着模型请求已获准，也不保证请求能发送或响应能释放。
+`restart_required` 为 true 时，修正配置或 Core 条件后重启 Gateway。无效的本地配置和必需启动契约不兼容也可能直接在进程启动时报告。
+`default_scope` 返回 `not_checked`。在部署时授予 Scope 权限，并通过一次模型请求验证。
 
 ### Gateway 字节容量
 
-- **启动校验**：要求 `check_versions`、`payload_versions`、`reuse_versions`、`reuse_families`、`enforcing` 与 `limits` 字段完整、包含 `v1` 且 `limits.payload_bytes` 为正整数。
-- **恢复与生效时机。** 初次能力发现失败时两个模型入口返回 HTTP 503，后台自动重试。成功后通过重启应用配置变化。以下检查容量和绝对期限适用于受管路由。
-
-- **请求输入上限**：`PC_GATEWAY_MAX_BODY_BYTES` 默认 `16 MiB`（`1 MiB = 1,048,576` 字节）。实际输入上限取该配置、Core 声明的 `payload_bytes` 与当前完整正文解析器 `1 MiB` 硬上限三者的最小值（设为 `0` 时禁用模型输入，返回 HTTP 503 `input_capacity_disabled`）。入口 `Content-Length` 与 chunked 读取超限返回 HTTP `413`；注入或重放上下文、加入固定指令并按协议渲染后的 UTF-8 JSON 超限返回 HTTP `403 request_payload_too_large`，不发送给上游。
+- **请求输入上限**：独立路由使用 Gateway 的内存预算，可用 `PC_GATEWAY_MAX_BODY_BYTES` 降低上限。受管路由取 Core 声明的容量、`1 MiB` 解析器上限和配置值（未设置时为 `16 MiB`）三者的最小值。入口 `Content-Length` 和 chunked 读取超限均返回 HTTP 413。受管路由在上下文注入、Steering 和协议渲染后的最终 UTF-8 JSON 超限时返回 HTTP 403 `request_payload_too_large`，请求在发送给上游前终止。
+- **禁用模型**：`PC_GATEWAY_MAX_BODY_BYTES=0` 时模型输入返回 HTTP 503 `input_capacity_disabled`。健康检查和 Core 转发继续可用，转发上限用默认的 `16 MiB`。模型密钥、上游和订阅设置均可省略。
 - **响应缓冲上限**：固定长度与 chunked/SSE 上游响应默认缓冲上限均为 `1 MiB`（传输层显式配置可进一步收紧；输入 `payload_bytes` 不控制输出额度，且 Core 自身检查上限可能更低；UDS 客户端的 `8 MiB` RPC 上限仅用于内部通信）。响应超限时丢弃响应体，返回 HTTP `400 response_buffer_limit_exceeded`，不释放前缀也不重发。已经按[流式回复](#流式回复)提前转发的回复除外：那种回复会转发到结束，缺少的是沉淀和放行记录。执行记录记为 `Withheld` 与 `PossiblySent`，上游仍可能已计费。较小的完整响应仍须通过 `before_release` 后方可释放。
 - **并发、超时与停机排空**：
   - 透明 Core/MCP 转发继续使用部署正文上限，不占用模型输入额度。
@@ -361,7 +349,9 @@ Gateway 就绪探测不会调用这两个端点。
 - **OAuth 订阅限制**：仅 `codex` 订阅支持前缀抽取，且要求 Core 处于非 `enforcing` 模式（消耗订阅账号额度，不传输出上限）。
 
 - **网关配置**：设置 `PC_GATEWAY_SEDIMENT=on` 开启回合沉淀（默认关闭）。网关在内存中缓存每个回合终止响应对应的实际请求与输出（上限 30 分钟、64 个回合或总计 64 MiB，超限淘汰最早回合回退普通抽取），并在沉淀 Source 元数据中记录不透明句柄及终止响应的输入/输出 Token 数（Chat 需要会话 ID 和单条完整文本，独立路由还支持能完整重建并以 `stop` 结束的流式回复；原始请求与响应本身不入 Source/证据/日志）。沉淀 Source（投影 `gateway-turn-text.v2`）完整保留步骤、工具参数/输出/错误及未知条目（剔除推理密文、ID 等传输元数据，二进制记为字节数占位，不含网关注入块）。单段按 Core 字符估算上限为 `50,000` Token（若 Server 的 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` 默认 `64,000` 更低则以其为准；注意不要把 Server 上限设在 50,000 附近或更低，否则加上抽取指令与元数据后必然超限）。超大回合按步骤边界拆段后通过 `POST /v1/sources/content/batch` 原子写入（要求 `/v1/capabilities` 包含 `context_protection.limits.capture_batch_sources`，超段数或缺失能力时不沉淀）。
-- **Server 配置**：设置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 指向网关地址（网关启用密钥时同时配置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='{"Authorization":"Bearer <PC_GATEWAY_API_KEY>"}'`），并保留常规生成模型作为回退路径。配置回连地址后，Server 默认使用 `one_pass` 模式整理 Atomic Memory（可通过 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` 显式设为 `per_candidate` 或 `one_pass`）。
+- **Server 配置**：设置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 指向网关地址，并将 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` 设为 `{"Authorization":"Bearer <PC_GATEWAY_API_KEY>"}`。运行[配置 Gateway 密钥](install-gateway.md#配置-gateway-密钥)即可同步回调头和宿主密钥。保留常规生成模型用于回退。配置回连地址后，Server 默认使用 `one_pass` 模式整理 Atomic Memory（可通过 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` 显式设为 `per_candidate` 或 `one_pass`）。
+
+Server 日志出现 `atomic_memory.prefixed_extraction` 且 `fallback_reason=gateway_key_rejected` 时，将回调 Authorization 头与 `PC_GATEWAY_API_KEY` 对齐，再重新加载 Server 环境。
 
 #### 成本评估、回退与单次整理行为
 

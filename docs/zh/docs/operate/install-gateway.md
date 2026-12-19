@@ -80,6 +80,53 @@ export PATH="$HOME/.local/bin:$PATH"
 - 压缩包内附带记录二进制 SHA256 与平台基线的 `manifest.json`、许可证及 Gateway 文档；Release 页面同时提供覆盖四个平台的 `powercontext-gateway-SHA256SUMS` 与 `powercontext-gateway-manifest.json`。SHA256 校验和仅用于验证文件完整性，不包含代码签名。
 - 若 `$HOME/.local/bin` 尚未加入 `PATH`，请将其添加到 shell 启动配置中。
 
+## 配置 Gateway 密钥
+
+首次启动服务前或升级时运行一次。命令使用 [Agent 安装指南](../get-started/agent-install.md) 中的两个环境文件，已有环境文件路径不同则传入原路径。它复用 `gateway.env` 中的 `PC_GATEWAY_API_KEY`，缺少时自动生成；Server 配置了回调地址时，用同一密钥设置回调的 Authorization 请求头。宿主启动脚本按 Agent 安装指南读取 `gateway.env`。
+
+```bash
+python3 - "$HOME/powercontext/gateway.env" "$HOME/powercontext/.env" <<'PY'
+import json
+import os
+import secrets
+import shlex
+import sys
+from pathlib import Path
+
+gateway, server = map(Path, sys.argv[1:])
+gateway_lines = gateway.read_text(encoding="utf-8").splitlines() if gateway.exists() else []
+server_lines = server.read_text(encoding="utf-8").splitlines()
+
+def name_of(line):
+    return line.partition("=")[0].strip().removeprefix("export ").strip()
+
+def setting(lines, name):
+    for line in reversed(lines):
+        if name_of(line) == name and "=" in line:
+            words = shlex.split(line.partition("=")[2], comments=True)
+            return words[0] if words else ""
+    return ""
+
+def update(path, lines, **values):
+    updated = [line for line in lines if name_of(line) not in values]
+    updated.extend(f"{name}={shlex.quote(value)}" for name, value in values.items())
+    if path.exists():
+        path.chmod(0o600)
+    if updated != lines:
+        path.write_text("\n".join(updated) + "\n", encoding="utf-8")
+
+os.umask(0o077)
+key = setting(gateway_lines, "PC_GATEWAY_API_KEY") or secrets.token_urlsafe(32)
+update(gateway, gateway_lines, PC_GATEWAY_API_KEY=key)
+if setting(server_lines, "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL"):
+    name = "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS"
+    headers = json.loads(setting(server_lines, name) or "{}")
+    headers = {name: value for name, value in headers.items() if name.lower() != "authorization"}
+    headers["Authorization"] = f"Bearer {key}"
+    update(server, server_lines, **{name: json.dumps(headers, ensure_ascii=False)})
+PY
+```
+
 ## 连接 Core 并验证
 
 先按[部署 Server](deploy-server.md) 启动 Core。Gateway 连接 Core 的内部 HTTP RPC 默认忽略 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写变量，避免 Core 凭据经过环境代理；发往上游模型服务的请求仍正常使用环境代理。
@@ -88,7 +135,6 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ```bash
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:8000 \
-PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
 PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
@@ -98,7 +144,7 @@ pc-gateway
 ```
 
 - **同机组合部署**：将 `PC_GATEWAY_CORE_BASE` 替换为 `PC_GATEWAY_CORE_UDS=/path/to/core.sock`，Core 必须已监听该私有 socket。
-- **认证边界**：Gateway 默认监听回环地址。所有监听都需要配置有效的 `PC_GATEWAY_API_KEY` 保护模型路由，且不能与 `PC_GATEWAY_CORE_TOKEN` 相同。转发 Core API、MCP 与 Dashboard 路由仍需客户端自己的 Core 凭据。详见[网关认证边界](deploy-server.md#网关认证边界)。
+- **认证边界**：`PC_GATEWAY_API_KEY` 保护所有监听地址的模型路由，包括回环地址。Core 显式允许独立执行时，和本例一样省略 `PC_GATEWAY_CORE_TOKEN`。受管部署将它设为与 Gateway 密钥独立的服务身份凭据，并[为该身份授予所选 Scope 的权限](deploy-server.md#gateway-服务权限)。转发的 Core API、MCP 与 Dashboard 请求使用客户端自己的 Core 凭据。
 
 在 compatible 模式下，Gateway 使用配置的上游 URL（`PC_GATEWAY_UPSTREAM_URL_CHAT`、
 `PC_GATEWAY_UPSTREAM_URL_RESPONSES`，或旧的 `PC_GATEWAY_UPSTREAM_URL`）。profile 名称仍是 Core 检查中携带的
@@ -106,21 +152,17 @@ pc-gateway
 [可选的 Core 目标绑定](#可选的-core-目标绑定)。`PC_GATEWAY_DEGRADE=passthrough` 仅在 compatible 模式且
 Core 确认部署为非 enforcing 时请求降级发送。
 
-请使用匹配的 Core 版本：该版本须声明兼容 `1.0` 版本的 `gateway.bound-execution`，并在每次探测调用中确认已认证身份。
-Gateway 在启动时固定服务主体和 Server ID；必需探测失败会暂停模型路由，直到重启。`PC_GATEWAY_DEFAULT_SCOPE`
+使用匹配的 Core 版本。受管模式下，Gateway 将 Core 的能力和 `gateway.bound-execution` 契约绑定到同一已认证的服务主体和 Server ID。`PC_GATEWAY_DEFAULT_SCOPE`
 （默认值为 `gateway:default`）仅在未发送 `X-PowerContext-Scope-ID` 时提供 Scope。单个 Gateway 可以服务多个已授权的
 Scope；一把 Gateway key 不构成多用户隔离边界。
 
 `curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 进程存活。使用
-`curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8787/readyz` 查看 HTTP 状态和独立的默认 Scope 诊断，HTTP 503
-也会显示。若 `restart_required` 为 true，请修正配置或恢复 Core 条件后重启 Gateway。该值为 false 不代表运行中的 Gateway
-可以采用新的 Core 身份。同机 UDS 部署会原样转发 Core 的 `/health/live` 和 `/health/ready`；携带 Core 凭据通过 Gateway
-请求 `/v1/server-info` 可核对转发后的 Server 身份。独立 HTTP 模式不转发 Core 路由。故障原因和恢复方式见
+`curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8787/readyz` 查看模型路由是否已启动。发现阶段的临时故障会在后台自动恢复。若 `restart_required` 为 true，请修正配置或 Core 条件后重启 Gateway。同机 UDS 部署会原样转发 Core 的 `/health/live` 和 `/health/ready`。独立 HTTP 模式只服务 Gateway 路由。故障原因和恢复方式见
 [Gateway 健康探测](deploy-server.md#gateway-健康探测)。供应商和模型验收与实例就绪相互独立。
 
 ## 升级与回退
 
-升级时先停止 Gateway，下载并校验与 Core 匹配的新版本，替换可执行文件后使用原配置重启；Core 的数据库迁移需按 Server 规范单独执行。建议保留旧版二进制以便回退进程；回退 Gateway 二进制不会回退 Core 数据库状态。
+升级时先停止 Gateway，替换为与 Core 匹配的新版本，再运行[配置 Gateway 密钥](#配置-gateway-密钥)。把原来使用占位密钥的本机宿主启动脚本改为读取已保存的密钥。开启回调时，重新加载 Server 的环境后再启动 Gateway。已注册的个人 Server 使用原 `--env-file` 重新运行 `powercontext service install`。数据库维护参见[数据库迁移](database-migrations.md)。
 
 ## 从源码构建
 
@@ -136,7 +178,7 @@ cargo build --locked --manifest-path gateway/Cargo.toml --release -p pc-gateway-
 
 ## 可选的 Core 目标绑定
 
-默认的 `PC_GATEWAY_TARGET_BINDING=compatible` 保留已配置的上游 URL 和现有两阶段检查。未配置订阅及任一 Chat URL 设置时，Chat 保留默认地址 `http://127.0.0.1:9000/v1/chat/completions`；显式设置空 Chat URL 会禁用该路由。不设置该项时行为相同。仅升级 Core 不会改变目标。两种模式都要求[部署认证](deploy-server.md#网关认证边界)中规定的固定服务身份和逐 Scope 调用授权。启动告警会说明实际发送尚未与 Core 配置的目标绑定。该告警属于运行日志，不是逐次调用的 evidence 标记。
+默认的 `PC_GATEWAY_TARGET_BINDING=compatible` 保留已配置的上游 URL 和受管路由的两阶段检查。未配置订阅及任一 Chat URL 时，Chat 使用默认地址 `http://127.0.0.1:9000/v1/chat/completions`；显式设置空 Chat URL 会禁用该路由。受管路由需要[部署认证](deploy-server.md#网关认证边界)中规定的固定服务身份和逐 Scope 调用授权。
 
 发送目标来源由部署模式决定：
 
@@ -148,7 +190,7 @@ cargo build --locked --manifest-path gateway/Cargo.toml --release -p pc-gateway-
 兼容告警不证明目标一致。`required` 模式将每次获准发送绑定到 Core 解析的 endpoint；这不证明经代理时仅该目标收到数据，也不证明服务商账号或区域身份。完整契约见[目标绑定要求](https://github.com/oceanbase/powercontext/issues/2460)。
 
 - **`required` 模式准入与权限**：设置 `PC_GATEWAY_TARGET_BINDING=required` 后，Core 成为发送目标来源。Core 必须声明 `powercontext.context-target.v1`，在推理保护配置中具备目标 profile，并启用强制访问控制。`PC_GATEWAY_CORE_TOKEN` 必须认证强制模式下的 service principal，且在 Server 上拥有 `server.observe`（`server.observer`）、在每个请求 Scope 上拥有 `gateway.invoke`（`gateway.user`）；检查还要求在每个请求 Scope 上具备 `scope.read`（例如通过 `scope.viewer` 获得），捕获还需要 `scope.contribute`（例如通过 `scope.contributor` 获得）。在每个 Core profile 中配置匹配的 endpoint、model 和 protocol：Chat 使用 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）；Responses 使用 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`（未设置时复用 Chat profile 名称）；服务不同协议时应使用独立 profile。
-- **传输校验与路由边界**：两种模式都在探测前校验 Core 传输，仅允许私有 UDS、HTTPS，或主机为 `127.0.0.1`、`[::1]` 等字面量回环 IP 的 HTTP。普通 HTTP 主机名（包括 `localhost`）会在监听前被拒绝。`required` 模式在无法确认能力或身份时（含超时、探测被拒与响应格式错误）拒绝启动。首次发送与重试的每次准入都必须返回有效 endpoint 和匹配的渲染协议，缺少目标信息时绝不回退到 Gateway URL，且忽略普通 `PC_GATEWAY_UPSTREAM_URL*` 配置。订阅凭据仍受固定目标约束。Claude CLI 仅在 `compatible` 模式且已确认 Core 不强制保护时可用，其不可观察的内部发送无法满足 `required` 绑定。
+- **传输与路由**：两种模式都使用私有 UDS、HTTPS 或 `127.0.0.1`、`[::1]` 等字面量回环 IP 的 HTTP。`required` 模式在发现阶段遇到临时故障时暂停模型路由，待确认兼容能力和身份后启动。首次发送与重试的每次准入都须返回有效 endpoint 和匹配的渲染协议。该模式忽略普通 `PC_GATEWAY_UPSTREAM_URL*` 配置，订阅凭据仍受固定目标约束。Claude CLI 要求 `compatible` 模式和已确认的非 enforcing Core。
 - **降级策略**：`PC_GATEWAY_DEGRADE=passthrough` 仅在 `compatible` 模式、且启动发现确认 Core 不强制保护时保留现有无记忆降级（不会绕过 Core 的明确拒绝或格式错误的裁决），启动告警会明确说明本次是否允许降级或配置未生效；`required` 模式将其按 `pause` 处理并告警。未知或空的目标绑定配置属于配置错误。
 - **代理行为**：模型 HTTP 请求继续继承环境代理（含绕过规则）。`PC_GATEWAY_UPSTREAM_PROXY=direct` 禁止继承；显式 HTTP/HTTPS 代理 URL 则选择一个受信代理；其他显式代理协议（包括当前构建未启用的 SOCKS）会在监听前被拒绝。存在代理配置时启动会告警但不记录配置值（存在配置不证明某次请求实际经过代理，目标绑定也不批准代理或证明仅 endpoint 收到数据：HTTP 代理可接收模型正文与服务商凭据，HTTPS CONNECT 代理通常观察目标元数据，拦截式代理可观察解密流量）。Core HTTP RPC 继续直连。
-- **监听密钥与凭据隔离**：两种模式下，所有监听都要求有效且相互独立的 `PC_GATEWAY_API_KEY` 和 `PC_GATEWAY_CORE_TOKEN`，在监听前拒绝缺失、空值、非法或共用的凭据。Core 必须确认强制访问控制和固定的已认证服务主体，每次由 Gateway 发起的发现与执行调用都绑定该身份。使用 `/healthz` 检查进程存活，使用 `/readyz` 查看实例就绪状态。每次请求仍须通过权限检查。
+- **禁用模型**：设置 `PC_GATEWAY_MAX_BODY_BYTES=0` 后，仅运行健康检查和已配置的 Core 转发，无需模型密钥、上游或订阅配置。

@@ -159,7 +159,7 @@ Install a [prebuilt Gateway](install-gateway.md) to use the Rust executable with
 
 `PC_GATEWAY_API_KEY` protects `/gateway/v1/chat/completions`, `/gateway/v1/responses`, and model discovery at
 `/gateway/v1/models` and its aliases `/v1/models` and `/models`.
-All Gateway model listeners require a valid, nonempty key; that startup check does not authenticate other routes.
+When model traffic is enabled, every Gateway listener requires a valid, nonempty key.
 In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials.
 Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules.
 The Gateway key does not grant Core API access, and UDS does not replace Core authentication.
@@ -167,10 +167,11 @@ The Gateway key does not grant Core API access, and UDS does not replace Core au
 Managed Gateway deployments require Core access control in `enforced` mode and a valid authentication credential for
 the Gateway service identity, even when inference privacy protection is `disabled`, `shadow`, or `advisory`. Configure
 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and a supported authentication provider before starting the Gateway.
-Independent deployments are the only exception: when Core explicitly advertises
+When Core explicitly advertises
 `powercontext.gateway-independent.v1`, the Gateway forwards model traffic without a bound Core identity or per-request
-Core checks, but still requires the Gateway API key. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls
-and must differ from `PC_GATEWAY_API_KEY`. Clients of protected Core routes must use their own Core credentials; the
+Core checks. Leave `PC_GATEWAY_CORE_TOKEN` unset for that local setup and keep the Gateway API key. In managed
+deployments `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls and must differ from `PC_GATEWAY_API_KEY`.
+Clients of protected Core routes use their own Core credentials. The
 reverse proxy does not substitute the Gateway's Core token for client credentials.
 
 For TCP Core calls (`PC_GATEWAY_CORE_BASE`), use HTTPS or an explicit loopback IP over HTTP, such as
@@ -312,53 +313,48 @@ A forwarded reply that exceeds the response buffer limit is forwarded to its end
 
 ### Gateway health probes
 
-At startup, the Gateway authenticates with its Core token and fixes the Core server ID and authenticated service principal for its lifetime. Core must confirm that identity on each discovery call and advertise `gateway.bound-execution` compatible with version `1.0` in `/v1/server-info`, with `prepare_context` and `check_context`. The Gateway also queries `/v1/capabilities` with `server.observe`. Model routes require the complete `ContextProtectionCapabilities` DTO defined by OpenAPI: `check_versions`, `payload_versions`, `reuse_versions`, `reuse_families`, `enforcing`, and `limits` with `payload_bytes`, `binding_bytes`, `prepared_contexts`, `dependencies`, `send_seconds`, and `correlate_seconds`. The check/payload versions must include v1, and all six listed limits must be positive. Batch capture additionally requires the contract to list `capture_content_sources` and Core to advertise a positive batch limit. Independent deployments are the exception: when Core explicitly advertises `powercontext.gateway-independent.v1`, the Gateway does not bind a Core identity and skips `/v1/connection/identity`, `/v1/server-info` and default Scope diagnostics, while still requiring the input-capacity DTO.
+Discovery first reads `/v1/capabilities`. For independent execution Core explicitly advertises
+`powercontext.gateway-independent.v1`, and that single response configures the routes. For managed execution the Gateway
+resolves the service identity and reads `/v1/capabilities` and `/v1/server-info` bound to the same identity. Core must
+advertise a compatible `gateway.bound-execution` 1.0 contract with `prepare_context` and `check_context`. Required target
+binding also needs `powercontext.context-target.v1`. Managed batch capture needs `capture_content_sources` and a positive
+batch limit. Core authorizes the selected Scope on each managed model send and response release.
 
-If required discovery fails because Core is temporarily unavailable, both model routes return HTTP 503 while the Gateway retries in the background; Gateway health probes and configured Core/MCP forwarding remain available. Identity or contract incompatibility requires a restart. Core checks the fixed identity again on prepare, send, release, and capture, before authorizing the selected Scope. Independent routes skip these per-request checks. If the token is reassigned to another principal, restart the Gateway to accept the change. Every managed model send and response release still requires its own Core check. A lower Core limit can cause rejection before restart; a higher limit does not enlarge the Gateway's startup allowance until restart. Startup diagnostics do not expose Core error values.
+Each discovery attempt has a ten-second budget. Core connection failures, timeouts, HTTP 408, HTTP 429 and 5xx keep
+model routes paused while the Gateway retries. Gateway health and configured Core/MCP forwarding remain available.
+Discovery stops once the model routes are configured. Restart to pick up a new Core identity or changed capabilities.
 
 Both Gateway probes are unauthenticated and exempt from the model and fallback concurrency limits. Use `GET /healthz`
 only for process liveness and `GET /readyz` for model instance readiness. In combined UDS deployments the Gateway still
 forwards Core's `/health/live` and `/health/ready` unchanged; Gateway readiness does not call either endpoint.
 
-`GET /readyz` returns HTTP 200 with `status: ready` when the required instance checks pass. It returns HTTP 503 with
+`GET /readyz` returns HTTP 200 with `status: ready` when model routes are running, including during a later Core outage.
+Managed requests still follow Core's send and release checks. It returns HTTP 503 with
 `status: not_ready` and a `reason` otherwise:
 
 | `reason` | Meaning |
 | --- | --- |
 | `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` explicitly disables model traffic. |
-| `core_unavailable` | Core is unavailable, timed out, or the diagnostic snapshot is stale. |
+| `core_unavailable` | Initial Core discovery is pending or retrying. |
 | `core_identity_rejected` | Core rejected authentication or did not confirm the fixed deployment and service Principal. |
 | `core_permission_denied` | Core denied a required permission such as `server.observe`. |
 | `core_contract_incompatible` | Core did not advertise the required compatible contract and capabilities. |
 
-If `restart_required` is true, model traffic was disabled or a required startup check failed. Correct the configuration
-or Core condition and restart the Gateway; restoring Core alone does not resume a failed startup. Invalid local
-configuration exits before listening and is reported only at startup. A temporary Core outage is retried in the
-background and does not require a restart. After successful startup, a temporary diagnostic failure can clear on a
-later refresh if the same Core identity and required conditions are restored. Refresh does not change the frozen
-identity or the limits adopted at startup. `restart_required: false` does not mean that the Gateway can adopt a
-different identity without restarting.
-
-The `default_scope` diagnostic is separate: `ready`, `not_ready` with a reason, or `not_checked` when the instance is not
-ready. The Gateway resolves the configured Scope explicitly and checks both `scope.read` and `gateway.invoke` without
-creating bindings or applying static presets. An explicitly missing Scope reports `scope_not_found`; denied Scope
-permissions report `core_permission_denied`. This can appear alongside HTTP 200 and does not prevent a request from
-explicitly selecting another authorized Scope. Independent routes have no bound Core identity, so they report
-`default_scope: {"status": "ready"}` without a Core call.
-
-Startup and each refresh have a shared ten-second budget across all Core calls in that round. The single refresh task
-starts rounds at least 30 seconds apart. Polling `/readyz` only reads a finished snapshot and makes no Core calls;
-snapshots expire 50 seconds after completion. This TTL is the 30-second refresh interval plus twice the ten-second probe
-budget, leaving headroom for a slow refresh. In required target binding mode, startup and each refresh require Core
-to advertise `powercontext.context-target.v1`. If the capability disappears, `/readyz` reports
-`core_contract_incompatible`. Neither probe validates individual profiles, contacts a provider, or checks capture
-eligibility. A ready instance does not authorize a model request or guarantee that it can be sent or released.
+If `restart_required` is true, fix the configuration or Core condition and restart the Gateway. Invalid local
+configuration and a required startup incompatibility can also be reported directly at process startup.
+`default_scope` reports `not_checked`. Provision the Scope grants during setup and use a model request to verify them.
 
 ### Gateway byte capacity
 
-The Rust gateway discovers `context_protection` once at startup through `/v1/capabilities`. Model routes require the complete `ContextProtectionCapabilities` DTO defined by OpenAPI: `check_versions`, `payload_versions`, `reuse_versions`, `reuse_families`, `enforcing`, and `limits` with `payload_bytes`, `binding_bytes`, `prepared_contexts`, `dependencies`, `send_seconds`, and `correlate_seconds`. Missing or mistyped required fields pause admission even when the input capacity is present. The check/payload versions must include v1, and `limits.payload_bytes` must be a positive integer. A failed query, incompatible version, incomplete DTO, or invalid capacity pauses both model routes with HTTP 503; `/healthz` and configured Core/MCP forwarding remain available. The Gateway retries unsuccessful discovery. After successful discovery, restart to apply configuration changes. The following check limits and absolute deadlines apply to managed routes.
+Independent routes use the Gateway's memory budget for model input. Set `PC_GATEWAY_MAX_BODY_BYTES` to impose a lower
+limit. Managed routes use the smallest of the Core-advertised capacity, the 1 MiB parser ceiling and the configured
+limit (16 MiB when unset). Both Content-Length and chunked input are limited. Initial-body overflow returns HTTP 413.
+On managed routes the final UTF-8 JSON body includes context injection, steering and protocol rendering. Overflow
+at that stage returns HTTP 403 `request_payload_too_large` before sending to the provider.
 
-`PC_GATEWAY_MAX_BODY_BYTES` defaults to 16 MiB (1 MiB = 1,048,576 bytes). The effective model input limit is the minimum of that setting, the advertised input capacity, and the current 1 MiB complete-body parser ceiling. A zero deployment limit disables model input with HTTP 503 and `input_capacity_disabled`; it does not indicate a Core discovery failure. Both Content-Length and consumed chunked request bytes are limited. The executor also measures the final UTF-8 JSON body after prepared-context injection/replay, steering instructions and protocol rendering. For both Chat and Responses, steering instructions count toward the effective input limit. A client body that fits before injection can exceed that limit after steering is added. Initial-body overflow returns HTTP 413; final-body overflow returns HTTP 403 with `request_payload_too_large`, before any model send. Enlarging configuration cannot bypass the parser ceiling.
+Setting `PC_GATEWAY_MAX_BODY_BYTES=0` disables model input with HTTP 503 `input_capacity_disabled`. Health and Core
+forwarding stay available with the default 16 MiB forwarding limit. Model keys, upstreams and subscriptions are optional
+in this configuration.
 
 Provider response buffering defaults to at most 1 MiB for both fixed-length and chunked/SSE responses. The transport's explicit buffer limit can reduce this ceiling. Input `payload_bytes` does **not** declare an output allowance. Core's response configuration, content checks and the JSON/RPC envelope impose their own limits, so even a body below 1 MiB may be refused. The UDS client's 8 MiB RPC-response parser ceiling is a separate direction and is not model-body capacity.
 
@@ -400,7 +396,11 @@ provider's prompt cache for the agent's conversation instead of sending the tran
   other requests are unaffected. A turn with more parts than that limit is not captured either.
 - **Server:** `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` set to the gateway's listen address, and
   `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` set to `{"Authorization": "Bearer <PC_GATEWAY_API_KEY>"}`
-  when the gateway requires a key. A generation model is still required, because normal extraction is the fallback.
+  for the authenticated callback. [Gateway key setup](install-gateway.md#set-up-the-gateway-key) synchronizes that header
+  with the host's key. Keep a generation model configured for ordinary extraction fallback.
+
+If the Server logs `atomic_memory.prefixed_extraction` with `fallback_reason=gateway_key_rejected`, align the callback
+Authorization header with `PC_GATEWAY_API_KEY` and reload the Server environment.
 
 With `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` configured, the Server defaults Atomic Memory processing to `one_pass` unless a mode was explicitly supplied. Set `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate` to retain per-candidate extraction, or `one_pass` to select one-pass explicitly. A Server without the callback URL and direct SDK configurations keep their existing `per_candidate` default. The gateway cannot discover or configure this URL for a separately started Server.
 

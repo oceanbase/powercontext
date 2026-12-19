@@ -10,9 +10,9 @@ Execute this guide when the user asks you to install PowerContext. Detect the ta
 ## Rules
 
 1. **Detect before asking**. Do not ask the user for facts you can detect on the system. Ask only for information you cannot safely establish and decisions the user needs to make; group the questions in [step 2](#2-ask-the-user).
-2. **Do not handle keys**. Never read, print or copy the contents of key files, such as `~/.codex/auth.json` or the API keys in `.env`; only check whether a file exists. When a key is needed, tell the user which line of which file to fill in, and let the user fill it in.
+2. **Keep keys in local configuration**. Use the Gateway key setup to write local credentials without displaying them. Ask the user to fill in any external provider API key privately. Only check whether the provider's existing credential file is present.
 3. **Confirm before changing things**. Back up an existing configuration file and say what you will change before modifying it. Ask before registering a background service.
-4. **Check every step and stop on failure**. Verify each step against its "Check". When something fails, stop and report the command and its output to the user. Do not work around the failure another way.
+4. **Check the installed workflow**. Use the acceptance check for the chosen path. If a command fails, report the failure and the relevant output.
 5. **Only the acceptance check counts**. A running service or a passing `doctor` only shows that installation and connections work, not that memory works. Do not tell the user the installation is complete before [step 4](#4-acceptance-check) passes.
 
 ## 1. Detect the environment
@@ -86,9 +86,9 @@ Ask these questions at once, and state the default for each:
    - **Benefits:** the Gateway adds cost guidance to model requests, captures completed user turns, and can reuse the Agent's cached prefix for memory generation. In this quick-start, memory generation uses the Codex subscription, so no separate generation API is needed.
    - **Costs:** the Gateway is one more long-running process. This example sends all projects to one default Scope; other deployments can select a Scope per request. Installed plugin tools remain available, with their own Scope binding as described below. Generation with a subscription does not support Topic Memory or Dream, and generation requests count against the subscription's usage limits.
 3. **Which model generates memory**? The Gateway path uses the Codex subscription; do not ask. On the plugin path, the user can configure a model API (protocol, address, model name and API key), or choose basic memory, which generates no memory automatically and supports only explicit saves and searches.
-4. **Which embedding model**? Subscriptions do not include an embedding model, so a separate API is needed.
+4. **Which embedding model**? For the personal Gateway path, reuse any configured embedding model or start with full-text search. Set up a separate embedding API if the user requests one.
    - When the user has an OpenAI-compatible embedding API, ask for the model name and output dimension, for example OpenAI's `text-embedding-3-small` with dimension 1536.
-   - When the user does not want one, state the consequence: only full-text search remains, and longer prompts often recall nothing. Continue after the user confirms.
+   - Without an embedding API, recall uses full-text search.
 
 ## 3a. Gateway path
 
@@ -150,37 +150,27 @@ CODEX_HOME='<CODEX_HOME>'
 POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"disabled","targets":{"approved-codex":{"endpoint":"https://chatgpt.com/backend-api/codex/responses","model":"<model>","protocol":"openai-responses","allow_streaming":true}}}'
 POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787
 POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS=60
-POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL=openai:<embedding-model>
-POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID=<embedding-model>-<dimension>
-POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION=<dimension>
-OPENAI_API_KEY=
 ```
 
 - When the platform does not support seekdb, change `POWERCONTEXT_SERVER_DATABASE_KIND` to `sqlite`. seekdb uses the `seekdb` subdirectory of the user data directory; SQLite uses the default persistent database path. Preserve existing deployments' configuration. seekdb does not accept `POWERCONTEXT_SERVER_DATABASE_URL`; a new seekdb deployment must not retain that variable in either its environment file or the Server process environment.
-- Without an embedding model, delete the last four lines. For an embedding API other than OpenAI, rewrite the embedding lines as described in [Configure models](configure-models.md).
-- Leave the `OPENAI_API_KEY=` line empty and ask the user to fill it in with an editor. Continue after the user confirms.
+- Keep any existing embedding configuration. To add an embedding API, follow [Configure models](configure-models.md).
 - Wrap the JSON value in single quotes; otherwise configuration parsing strips its double quotes.
 - Inference protection must stay `disabled` with the `approved-codex` target. Codex subscription requests carry no output limit, and enabled protection withholds them.
 
-Validate the configuration and register the personal service. The service starts at login: a systemd user service on Linux, a LaunchAgent on macOS.
+Run [Gateway key setup](../operate/install-gateway.md#set-up-the-gateway-key) to prepare the Gateway and Server callback together. Then register the personal Server service so it starts at login.
 
 ```bash
 cd "$HOME/powercontext"
-powercontext config validate --env-file .env
 powercontext service install --env-file .env
-powercontext service status
 export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
-powercontext ready
-powercontext scope create --title personal --summary "Personal coding context"
+powercontext scope resolve --cwd '<workspace>' --integration '<codex-or-opencode>'
 ```
 
-The last command prints a line such as `scp_... personal (version 1)`. The leading `scp_...` is the Scope ID, written `<scope_id>` below.
-
-**Check:** `service status` shows `server liveness: live`. In `ready`, `database`, `inference.generation` and `runtime` are `ready`, and so is `inference.embedding` when an embedding model is configured.
+Use the returned Scope ID as `<scope_id>` below. Resolution uses the chosen workspace's binding or the Server's default Scope. On upgrades, keep the Scope ID already set in `gateway.env`.
 
 ### Configure the Gateway
 
-Write the following to `<HOME>/powercontext/gateway.env`:
+Set these values in `<HOME>/powercontext/gateway.env`, keeping the key already saved there:
 
 ```dotenv
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
@@ -192,16 +182,15 @@ PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
 PC_GATEWAY_UPSTREAM_PROFILE=approved-codex
 ```
 
-The Gateway connects to the Server over HTTP, so it injects context only with `PC_GATEWAY_INJECTION=on`.
+The Gateway connects over HTTP and uses `PC_GATEWAY_INJECTION=on` for recall. This local Core explicitly authorizes independent execution, so it needs no `PC_GATEWAY_CORE_TOKEN`.
 
-Create the launch script `<HOME>/powercontext/run-gateway.sh` and run `chmod 755` on it. It starts the Gateway after the Server is ready:
+Create the launch script `<HOME>/powercontext/run-gateway.sh` and run `chmod 755` on it. The Gateway retries discovery while the Server is starting.
 
 ```sh
 #!/bin/sh
 set -a
 . "$HOME/powercontext/gateway.env"
 set +a
-until curl -sf http://127.0.0.1:17429/health/ready >/dev/null; do sleep 2; done
 exec "<absolute path of pc-gateway>" >>"$HOME/powercontext/gateway.log" 2>&1
 ```
 
@@ -209,7 +198,7 @@ Get the absolute path with `command -v pc-gateway`.
 
 ### Start the Gateway automatically
 
-`powercontext service` manages only the Server, so register the Gateway separately. After the user agrees:
+Register the Gateway as a separate login service.
 
 **Linux:** create `~/.config/systemd/user/powercontext-gateway.service`:
 
@@ -250,8 +239,6 @@ systemctl --user enable --now powercontext-gateway.service
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.oceanbase.powercontext.gateway.plist
 ```
 
-**Check:** `curl -s http://127.0.0.1:8787/healthz` responds. On failure, read `<HOME>/powercontext/gateway.log`.
-
 ### Connect Codex
 
 Write the following to `<CODEX_HOME>/powercontext-gateway.config.toml`. It is a separate file and leaves the user's existing Codex configuration unchanged:
@@ -267,19 +254,19 @@ wire_api = "responses"
 env_key = "PC_GATEWAY_KEY"
 ```
 
-After the user agrees, create the launch script `~/.local/bin/codex-pc` and run `chmod 755` on it:
+Create the launch script `~/.local/bin/codex-pc` and run `chmod 755` on it:
 
 ```sh
 #!/bin/sh
 # Codex through the PowerContext gateway; the gateway owns prompt-time context.
 export CODEX_HOME='<CODEX_HOME>'
-export PC_GATEWAY_KEY=local
+export PC_GATEWAY_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")"
 export POWERCONTEXT_CODEX_PROMPT_RECALL=false
 export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false
 exec codex --profile powercontext-gateway "$@"
 ```
 
-The Gateway listens only on this machine, so `PC_GATEWAY_KEY` can be any value, but it must be set. The last two settings matter only when the plugin is installed and are harmless otherwise.
+The launcher reads the Gateway key from `gateway.env`. The `POWERCONTEXT_CODEX_*` settings apply when the plugin is installed.
 
 ### Connect OpenCode
 
@@ -294,7 +281,7 @@ Write the following to `<HOME>/powercontext/opencode-gateway.json`:
     "powercontext-gateway": {
       "npm": "@ai-sdk/openai",
       "name": "PowerContext gateway",
-      "options": { "baseURL": "http://127.0.0.1:8787/gateway/v1", "apiKey": "local" },
+      "options": { "baseURL": "http://127.0.0.1:8787/gateway/v1", "apiKey": "{env:PC_GATEWAY_KEY}" },
       "models": { "<model>": {} }
     }
   },
@@ -302,12 +289,13 @@ Write the following to `<HOME>/powercontext/opencode-gateway.json`:
 }
 ```
 
-After the user agrees, create the launch script `~/.local/bin/opencode-pc` and run `chmod 755` on it:
+Create the launch script `~/.local/bin/opencode-pc` and run `chmod 755` on it:
 
 ```sh
 #!/bin/sh
 # OpenCode through the PowerContext gateway; the gateway owns prompt-time context.
 export OPENCODE_CONFIG="$HOME/powercontext/opencode-gateway.json"
+export PC_GATEWAY_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")"
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
 export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
@@ -455,7 +443,7 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 
 Without one-pass, append `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate`.
 
-**Check:** `powercontext config validate --env-file "$HOME/powercontext/.env"` passes.
+Before starting the Server, run [Gateway key setup](../operate/install-gateway.md#set-up-the-gateway-key) if you are deploying the Gateway.
 
 ### Initialize OceanBase before starting the Server
 
@@ -493,7 +481,6 @@ Genuinely empty initialization reports backup status `not_required`; a backup fa
 ```bash
 cd "$HOME/powercontext"
 powercontext service install --env-file .env
-powercontext service status
 ```
 
 **Listen on a network address:** the personal service accepts only loopback addresses, so register the Server separately. After the administrator agrees, create `~/.config/systemd/user/powercontext-server.service`:
@@ -519,22 +506,19 @@ loginctl enable-linger "$USER"
 
 `enable-linger` keeps the services running after the administrator logs out. If the command fails, ask the administrator to run it with an account that has permission.
 
-Then check the Server and create the Scope the team uses. With authentication, read the token from `.env` first without showing it:
+Select the team's existing Scope, or create one with the command below. With authentication, read the token from `.env` first without showing it.
 
 ```bash
 export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
 export POWERCONTEXT_CLIENT_API_TOKEN="$(sed -n 's/^POWERCONTEXT_SERVER_AUTH_TOKEN=//p' "$HOME/powercontext/.env")"
-powercontext ready
 powercontext scope create --title team --summary "Team context"
 ```
 
 The last command prints a line such as `scp_... team (version 1)`. The leading `scp_...` is the Scope ID, written `<scope_id>` below.
 
-**Check:** in `ready`, `database`, `inference.generation`, `inference.embedding` and `runtime` are `ready`.
-
 ### Configure the Gateway
 
-Skip this section without the Gateway. Write the following to `<HOME>/powercontext/gateway.env`:
+Skip this section without the Gateway. Set these values in `<HOME>/powercontext/gateway.env`, keeping the key already saved there:
 
 ```dotenv
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
@@ -548,43 +532,19 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
 
 - Leave `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=` empty and ask the administrator to fill in the upstream API key. Start the Gateway only after the administrator confirms.
 - To turn injection off, use `PC_GATEWAY_INJECTION=off`; to turn capture off, delete `PC_GATEWAY_SEDIMENT=on`. To turn Steering off, append `PC_GATEWAY_STEERING=off`; for team instructions, append `PC_GATEWAY_STEERING_FILE=<file path>`. To turn prefix extraction off, append `PC_GATEWAY_PREFIX_EXTRACTION=off`.
-- With authentication, the Gateway needs the same token to call the Server. Copy it with the command below, without showing it:
+- With the single Server token from this guide, set `PC_GATEWAY_CORE_TOKEN` and grant the built-in service principal `gateway.user` once per allowed Scope. For a dedicated Gateway identity, follow [Gateway service permissions](../operate/deploy-server.md#gateway-service-permissions).
 
   ```bash
-  printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$(sed -n 's/^POWERCONTEXT_SERVER_AUTH_TOKEN=//p' "$HOME/powercontext/.env")" >> "$HOME/powercontext/gateway.env"
+  printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$POWERCONTEXT_CLIENT_API_TOKEN" >> "$HOME/powercontext/gateway.env"
+  curl --fail-with-body http://127.0.0.1:17429/v1/access/bindings/create \
+    -H "Authorization: Bearer $POWERCONTEXT_CLIENT_API_TOKEN" -H 'Content-Type: application/json' \
+    -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'
   ```
 
-- Members reach the Gateway through a reverse proxy or the network, so generate the Gateway key they use, without showing it:
-
-  ```bash
-  printf 'PC_GATEWAY_API_KEY=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> "$HOME/powercontext/gateway.env"
-  ```
-
+- With independent execution, leave `PC_GATEWAY_CORE_TOKEN` unset.
 - When listening on a network address, also append `PC_GATEWAY_LISTEN=0.0.0.0:8787`.
 
-With prefix extraction enabled, add the Gateway key to the Server callback headers without displaying it, then validate the configuration:
-
-```bash
-printf 'POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='"'"'{"Authorization":"Bearer %s"}'"'"'\n' "$(sed -n 's/^PC_GATEWAY_API_KEY=//p' "$HOME/powercontext/gateway.env")" >> "$HOME/powercontext/.env"
-powercontext config validate --env-file "$HOME/powercontext/.env"
-```
-
-For the personal service used with a reverse proxy or SSH forwarding, reinstall it so the updated environment file is recorded and loaded:
-
-```bash
-powercontext service install --env-file "$HOME/powercontext/.env"
-powercontext service status
-```
-
-For the separately registered systemd service listening on a network address, restart it instead:
-
-```bash
-systemctl --user restart powercontext-server.service
-```
-
-Run `chmod 600 "$HOME/powercontext/gateway.env"`, then create `run-gateway.sh` and start the Gateway automatically as in [step 3a](#start-the-gateway-automatically).
-
-**Check:** `curl -s http://127.0.0.1:8787/healthz` responds.
+Create `run-gateway.sh` and start the Gateway automatically as in [step 3a](#start-the-gateway-automatically).
 
 ### Acceptance check
 

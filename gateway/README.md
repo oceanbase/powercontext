@@ -83,21 +83,19 @@ cargo build --locked --manifest-path gateway/Cargo.toml --release
 In compatible mode the Gateway sends model requests to the configured upstream URLs; profile names remain labels in Core checks. Required mode resolves each destination through Core. Configure `PC_GATEWAY_DEGRADE=passthrough`
 only when a non-enforcing Core deployment permits degraded sends.
 
-The Gateway checks its Core identity, the `gateway.bound-execution` 1.0 contract, and protection capabilities at startup.
-Required discovery failure pauses model routes until restart. Core verifies the frozen Server ID and service principal on
-each discovery, prepare, check and capture call. Gateway replay is process-local and bound to the deployment generation
-and request Scope. The generation changes only when the Gateway restarts.
+Managed Gateway discovery binds the `gateway.bound-execution` 1.0 contract and protection capabilities to one Core
+Server ID and service principal. Core verifies that identity on prepare, check and capture calls. Gateway replay is
+process-local and bound to the deployment generation and request Scope. The generation changes on restart.
 
-Use `/healthz` for liveness and `/readyz` for the latest instance and default Scope diagnostics. The default Scope check
-does not grant permissions or gate traffic to other Scopes. Neither endpoint checks providers or capture eligibility.
-Combined deployments still forward Core's `/health/live` and `/health/ready`. See [Gateway health probes](../docs/en/docs/operate/deploy-server.md#gateway-health-probes)
+Use `/healthz` for liveness and `/readyz` for model route readiness. Gateway discovery stops once the routes are configured.
+Managed Scope authorization runs on requests. Combined deployments still forward Core's `/health/live` and `/health/ready`.
+See [Gateway health probes](../docs/en/docs/operate/deploy-server.md#gateway-health-probes)
 for response and recovery details.
 
 For a combined deployment, start Core on a private Unix socket and configure an upstream provider and an accessible Scope:
 
 ```bash
 PC_GATEWAY_CORE_UDS=/path/to/core.sock \
-PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
 PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
@@ -108,15 +106,17 @@ PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 
 The Rust process owns the public listener and forwards other routes to Core over UDS. For a standalone Gateway, set `PC_GATEWAY_CORE_BASE` to the Core HTTP URL instead; standalone mode does not reverse-proxy Core routes.
 
-`PC_GATEWAY_API_KEY` authenticates Chat, Responses and model discovery (including its aliases) and is required on every listener, including loopback. It must differ from `PC_GATEWAY_CORE_TOKEN`, which authenticates Gateway-initiated Core calls. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
+`PC_GATEWAY_API_KEY` authenticates Chat, Responses and model discovery on every model listener. The example uses a local
+Core that authorizes independent execution. Managed deployments additionally set `PC_GATEWAY_CORE_TOKEN` to a separate
+service credential. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries).
 
-Request size, response buffering and concurrency have separate limits. Independent routes share a memory budget across requests, responses and background work. They respect an explicit deployment input limit. Managed input remains bounded by the Core and parser ceilings. See [byte capacity](../docs/en/docs/operate/deploy-server.md#gateway-byte-capacity) for limits and failure statuses. Operational JSONL omits request and response bodies; its configuration is in [Gateway evidence](../docs/en/docs/operate/gateway-evidence.md).
+Independent routes share a memory budget across requests, responses and background work. Set `PC_GATEWAY_MAX_BODY_BYTES` to lower the input limit. Set it to `0` to disable model execution while keeping health and configured Core forwarding available. Managed input is bounded by the Core and parser ceilings. See [byte capacity](../docs/en/docs/operate/deploy-server.md#gateway-byte-capacity) for limits and failure statuses. Operational JSONL omits request and response bodies. See [Gateway evidence](../docs/en/docs/operate/gateway-evidence.md) for logging configuration.
 
 ## Target binding and compatibility
 
 Default `PC_GATEWAY_TARGET_BINDING=compatible` preserves existing URL/profile configuration and permitted memory-free degradation, with a startup warning that sends are not Core-bound. Core upgrades never automatically migrate the mode. Opt in with `PC_GATEWAY_TARGET_BINDING=required`: startup requires target capability and an enforced service identity; every send and retry needs Core's endpoint and matching protocol, with no local URL fallback or degraded sends. Configure separate Chat/Responses profiles when their protocols differ. Claude CLI supports only compatible, non-enforcing deployments.
 
-Model HTTP traffic retains environment proxy support; `PC_GATEWAY_UPSTREAM_PROXY=direct` disables it, or a proxy URL names a trusted hop. Proxy configuration produces fixed startup warnings without exposing configuration values. Both target modes require separate valid Gateway/Core credentials and the fixed enforced service identity; compatible mode changes only the destination policy. Explicitly empty API keys and invalid binding/proxy settings fail before listening. These are operational warnings, not per-call binding evidence. See [optional target binding](../docs/en/docs/operate/install-gateway.md#optional-core-target-binding) for role requirements, migration and proxy trust limits.
+Model HTTP traffic retains environment proxy support. `PC_GATEWAY_UPSTREAM_PROXY=direct` disables it, or a proxy URL names a trusted hop. Required target binding always uses a managed Core identity. See [optional target binding](../docs/en/docs/operate/install-gateway.md#optional-core-target-binding) for role requirements and proxy configuration.
 
 ## OAuth subscriptions
 
