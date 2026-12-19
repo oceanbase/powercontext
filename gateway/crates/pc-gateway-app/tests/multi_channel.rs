@@ -188,6 +188,7 @@ enum TestChannels {
     Legacy,
     NamedDefault,
     Multi,
+    MultiWithCeilings,
 }
 
 impl Gateway {
@@ -301,7 +302,10 @@ impl Gateway {
                 .to_string(),
                 "default",
             )),
-            TestChannels::Multi => Some((Self::multi_channel_config(&peer_base), "alpha")),
+            TestChannels::Multi => Some((Self::multi_channel_config(&peer_base, false), "alpha")),
+            TestChannels::MultiWithCeilings => {
+                Some((Self::multi_channel_config(&peer_base, true), "alpha"))
+            }
         };
 
         let client = reqwest::Client::builder()
@@ -375,7 +379,7 @@ impl Gateway {
         }
     }
 
-    fn multi_channel_config(peer_base: &str) -> String {
+    fn multi_channel_config(peer_base: &str, ceilings: bool) -> String {
         let credentials = std::env::temp_dir().join(format!(
             "pc-gateway-multi-channel-{}.json",
             std::process::id()
@@ -385,7 +389,7 @@ impl Gateway {
             r#"{"auth_mode":"chatgpt","tokens":{"access_token":"synthetic","account_id":"acct"}}"#,
         )
         .unwrap();
-        json!([
+        let mut config = json!([
             {"id": "alpha", "profile": "alpha-profile",
              "upstream_url_chat": format!("{peer_base}/alpha/v1/chat/completions"),
              "upstream_url_responses": format!("{peer_base}/alpha/v1/responses"),
@@ -405,8 +409,14 @@ impl Gateway {
              "subscription_credentials": "/synthetic/gemini-never-read.json",
              "upstream_url_chat": "https://cloudcode-pa.googleapis.com/v1internal:generateContent",
              "models": {"gemini-model": "gemini-3"}}
-        ])
-        .to_string()
+        ]);
+        if ceilings {
+            config[0]["models"]["alias"] = json!("same-upstream-model");
+            config[0]["output_token_ceilings"] = json!({"same-upstream-model": 128});
+            config[1]["models"]["alias"] = json!("same-upstream-model");
+            config[1]["output_token_ceilings"] = json!({"same-upstream-model": 256});
+        }
+        config.to_string()
     }
 
     async fn chat(&self, headers: &[(&str, &str)], model: &str) -> reqwest::Response {
@@ -456,10 +466,18 @@ impl Gateway {
     }
 
     async fn extract(&self, handle: &str) -> reqwest::Response {
+        self.extract_with_limit(handle, None).await
+    }
+
+    async fn extract_with_limit(&self, handle: &str, limit: Option<u32>) -> reqwest::Response {
+        let mut body = json!({"handle": handle, "instruction": "Extract fixture memory."});
+        if let Some(limit) = limit {
+            body["max_output_tokens"] = json!(limit);
+        }
         self.client
             .post(format!("{}/extract", self.base))
             .bearer_auth("gateway-test-key")
-            .json(&json!({"handle": handle, "instruction": "Extract fixture memory."}))
+            .json(&body)
             .send()
             .await
             .unwrap()
@@ -479,6 +497,102 @@ impl Gateway {
 
     fn last_check(&self) -> Value {
         self.peers.checks.lock().unwrap().last().cloned().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn configured_output_token_ceilings_reject_locally_without_changing_accepted_calls() {
+    let gateway = Gateway::start_with_channels(false, TestChannels::MultiWithCeilings).await;
+    // The alpha/beta aliases resolve to the same provider model on separate deployments.
+    for (route, model, field, requested, expected_ceiling) in [
+        ("chat", "alpha/alias", "max_tokens", Some(129), Some(128)),
+        (
+            "chat",
+            "alpha/alias",
+            "max_completion_tokens",
+            Some(129),
+            Some(128),
+        ),
+        (
+            "responses",
+            "alpha/alias",
+            "max_output_tokens",
+            Some(129),
+            Some(128),
+        ),
+        ("chat", "beta/alias", "max_tokens", Some(257), Some(256)),
+        ("chat", "beta/alias", "max_tokens", Some(129), None),
+        ("chat", "alpha/alias", "max_tokens", Some(128), None),
+        (
+            "chat",
+            "alpha/alias",
+            "max_completion_tokens",
+            Some(127),
+            None,
+        ),
+        ("chat", "alpha/alias", "max_tokens", None, None),
+        ("chat", "alpha/unconfigured", "max_tokens", Some(999), None),
+        (
+            "responses",
+            "alpha/alias",
+            "max_output_tokens",
+            Some(128),
+            None,
+        ),
+        ("responses", "alpha/alias", "max_output_tokens", None, None),
+    ] {
+        gateway.clear();
+        let mut body = if route == "chat" {
+            json!({"model": model, "messages": [{"role": "user", "content": "hello"}]})
+        } else {
+            json!({"model": model, "input": [{"role": "user", "content": "hello"}]})
+        };
+        if let Some(requested) = requested {
+            body[field] = json!(requested);
+        }
+        let response = if route == "chat" {
+            gateway.chat_with_body(&[], body).await
+        } else {
+            gateway.response_with_body(&[], body).await
+        };
+        let case = format!("{route} {model} {field}={requested:?}");
+        if let Some(ceiling) = expected_ceiling {
+            assert_eq!(response.status(), 400, "{case}");
+            let error: Value = response.json().await.unwrap();
+            assert_eq!(error["error"], "output_token_limit_exceeded", "{case}");
+            assert_eq!(error["field"], field, "{case}");
+            assert_eq!(error["maximum"], ceiling, "{case}");
+            assert!(gateway.peers.sends.lock().unwrap().is_empty(), "{case}");
+            assert!(gateway.peers.checks.lock().unwrap().is_empty(), "{case}");
+        } else {
+            assert_eq!(response.status(), 200, "{case}");
+            let sends = gateway.peers.sends.lock().unwrap();
+            assert_eq!(sends.len(), 1, "{case}");
+            let (provider_path, _, sent) = &sends[0];
+            let (channel, alias) = model.split_once('/').unwrap();
+            assert!(provider_path.starts_with(&format!("/{channel}/")), "{case}");
+            let sent_json: Value = serde_json::from_slice(sent).unwrap();
+            let expected_model = if alias == "alias" {
+                "same-upstream-model"
+            } else {
+                alias
+            };
+            assert_eq!(sent_json["model"], expected_model, "{case}");
+            if let Some(requested) = requested {
+                assert_eq!(sent_json[field], requested, "{case}");
+            } else {
+                assert!(sent_json.get(field).is_none(), "{case}");
+            }
+            let checks = gateway.peers.checks.lock().unwrap();
+            assert_eq!(checks.len(), 2, "{case}");
+            assert_eq!(checks[0]["phase"], "before_send", "{case}");
+            assert_eq!(
+                checks[0]["payload"]["body"].as_str().unwrap().as_bytes(),
+                sent.as_ref(),
+                "{case}"
+            );
+            assert_eq!(checks[1]["phase"], "before_release", "{case}");
+        }
     }
 }
 
@@ -771,6 +885,121 @@ async fn named_channels_keep_recall_capture_and_delayed_prefix_on_the_original_c
     }
     assert_eq!(gateway.peers.prepares.lock().unwrap().len(), 2);
     assert_eq!(gateway.peers.captures.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn retained_prefix_extraction_enforces_the_original_channel_and_model_ceiling() {
+    let gateway = Gateway::start_with_channels(true, TestChannels::MultiWithCeilings).await;
+    for (model, route, field, initial_limit, ceiling) in [
+        (
+            "alpha/alias",
+            "chat/completions",
+            "max_tokens",
+            Some(64),
+            Some(128),
+        ),
+        (
+            "beta/alias",
+            "responses",
+            "max_output_tokens",
+            Some(64),
+            Some(256),
+        ),
+        (
+            "alpha/unconfigured",
+            "chat/completions",
+            "max_completion_tokens",
+            None,
+            None,
+        ),
+    ] {
+        let conversation = model.replace('/', "-");
+        let headers = [("X-PowerContext-Conversation-ID", conversation.as_str())];
+        let mut body = if route == "responses" {
+            json!({"model": model, "input": [{"role": "user", "content": "hello"}], "store": false})
+        } else {
+            json!({"model": model, "messages": [{"role": "user", "content": "hello"}]})
+        };
+        if let Some(initial_limit) = initial_limit {
+            body[field] = json!(initial_limit);
+        }
+        let captured = if route == "responses" {
+            gateway.response_with_body(&headers, body).await
+        } else {
+            gateway.chat_with_body(&headers, body).await
+        };
+        assert_eq!(captured.status(), 200, "{model}");
+        let (channel, _) = model.split_once('/').unwrap();
+        let (n_captures, handle) = {
+            let captures = gateway.peers.captures.lock().unwrap();
+            let handle = captures.last().unwrap()["sources"][0]["metadata"]["prefix_handle"]
+                .as_str()
+                .expect("capture should include a prefix")
+                .to_owned();
+            (captures.len(), handle)
+        };
+        let cases = if let Some(ceiling) = ceiling {
+            vec![
+                (Some(ceiling + 1), Some(ceiling)),
+                (Some(ceiling), None),
+                (None, None),
+            ]
+        } else {
+            vec![(Some(129), None), (None, None)]
+        };
+        for (limit, rejected_maximum) in cases {
+            gateway.clear();
+            let response = gateway.extract_with_limit(&handle, limit).await;
+            let case = format!("{model}, extraction max_output_tokens={limit:?}");
+            if let Some(maximum) = rejected_maximum {
+                assert_eq!(response.status(), 400, "{case}");
+                let body = response.json::<Value>().await.unwrap();
+                assert_eq!(body["error"], "output_token_limit_exceeded", "{case}");
+                assert_eq!(body["field"], "max_output_tokens", "{case}");
+                assert_eq!(body["maximum"], maximum, "{case}");
+                assert!(gateway.peers.sends.lock().unwrap().is_empty(), "{case}");
+                assert!(gateway.peers.checks.lock().unwrap().is_empty(), "{case}");
+            } else {
+                assert_eq!(response.status(), 200, "{case}");
+                assert_eq!(gateway.peers.sends.lock().unwrap().len(), 1, "{case}");
+                let (path, headers, sent) = gateway.last_send();
+                assert_eq!(path, format!("/{channel}/v1/{route}"), "{case}");
+                assert_eq!(
+                    headers["authorization"],
+                    format!("Bearer {channel}-key"),
+                    "{case}"
+                );
+                assert_eq!(
+                    sent["model"],
+                    if ceiling.is_some() {
+                        "same-upstream-model"
+                    } else {
+                        "unconfigured"
+                    },
+                    "{case}"
+                );
+                assert_eq!(
+                    sent.get(field).cloned(),
+                    limit.or(initial_limit).map(|n| json!(n)),
+                    "{case}"
+                );
+                let checks = gateway.peers.checks.lock().unwrap();
+                assert_eq!(checks.len(), 2, "{case}");
+                assert_eq!(checks[0]["phase"], "before_send", "{case}");
+                assert_eq!(
+                    checks[0]["target_profile"],
+                    format!("{channel}-profile"),
+                    "{case}"
+                );
+                assert_eq!(checks[1]["phase"], "before_release", "{case}");
+            }
+            assert_eq!(
+                gateway.peers.captures.lock().unwrap().len(),
+                n_captures,
+                "{case}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -160,6 +160,27 @@ pub(crate) fn unauthorized(state: &AppState, headers: &HeaderMap) -> Option<Resp
     })
 }
 
+fn output_token_ceiling_error(
+    channel: &crate::channels::Channel,
+    upstream_model: &str,
+    requested: Option<u32>,
+    field: &str,
+) -> Option<Response> {
+    let maximum = channel.output_token_ceilings.get(upstream_model)?.get();
+    (requested? > maximum).then(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "output_token_limit_exceeded",
+                "detail": format!("{field} must be at most {maximum}"),
+                "field": field,
+                "maximum": maximum
+            })),
+        )
+            .into_response()
+    })
+}
+
 /// Core 复用会话前缀抽取记忆的请求（#2413）。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -296,6 +317,15 @@ pub async fn extract(
     let Some(canonical) = canonical else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "prefix_invalid");
     };
+    // The retained body already contains the provider model, not the client alias.
+    if let Some(rejected) = output_token_ceiling_error(
+        &channel,
+        &canonical.model,
+        request.max_output_tokens,
+        "max_output_tokens",
+    ) {
+        return rejected;
+    }
     let Ok(upstream) = upstream_channel(&channel, &format, prefix.session_id.as_deref()).await
     else {
         return subscription_auth_failed();
@@ -453,6 +483,13 @@ fn extraction_result(format: &Format, mut response: Value) -> Option<Value> {
     let text = match format {
         Format::Responses => responses_output_text(&response),
         Format::Chat => {
+            let cached_tokens = [
+                "/prompt_tokens_details/cached_tokens",
+                "/input_tokens_details/cached_tokens",
+                "/prompt_cache_hit_tokens",
+            ]
+            .into_iter()
+            .find_map(|path| usage.pointer(path).and_then(Value::as_u64));
             if let Some(fields) = usage.as_object_mut() {
                 for (chat, portable) in [
                     ("prompt_tokens", "input_tokens"),
@@ -463,6 +500,13 @@ fn extraction_result(format: &Format, mut response: Value) -> Option<Value> {
                     if let Some(value) = fields.remove(chat) {
                         fields.insert(portable.into(), value);
                     }
+                }
+                if let Some(cached_tokens) = cached_tokens {
+                    let details = fields.entry("input_tokens_details").or_insert(Value::Null);
+                    if !details.is_object() {
+                        *details = json!({});
+                    }
+                    details["cached_tokens"] = json!(cached_tokens);
                 }
             }
             response
@@ -742,9 +786,16 @@ async fn ingress_model(
             .into_response();
     }
     let subscription_kind = channel.subscription_kind();
-    let native_stream = subscription_kind.is_none()
-        || (matches!(format, Format::Responses)
-            && subscription_kind == Some(pc_gateway_auth::Subscription::Codex));
+    // Managed subscription replies require a complete release check. Only
+    // adapters that speak the client's streaming protocol can forward live.
+    use pc_gateway_auth::Subscription;
+    let native_stream = match subscription_kind {
+        None => true,
+        Some(Subscription::Codex) => matches!(format, Format::Responses),
+        Some(Subscription::Kimi | Subscription::Copilot | Subscription::Grok) => independent,
+        Some(Subscription::Qwen) => independent && matches!(format, Format::Chat),
+        Some(Subscription::Gemini | Subscription::Claude) => false,
+    };
     if independent && native_stream {
         canonical.stream = client_stream;
     }
@@ -771,6 +822,21 @@ async fn ingress_model(
             Json(serde_json::json!({"error":"subscription_requires_chat", "channel": channel.id})),
         )
             .into_response();
+    }
+    let token_limit_field = match format {
+        Format::Chat => canonical
+            .token_limit_field
+            .as_deref()
+            .unwrap_or("max_tokens"),
+        Format::Responses => "max_output_tokens",
+    };
+    if let Some(rejected) = output_token_ceiling_error(
+        &channel,
+        &upstream_model,
+        canonical.output_limits.max_output_tokens,
+        token_limit_field,
+    ) {
+        return rejected;
     }
     let Ok(UpstreamChannel {
         target_url,
@@ -933,7 +999,21 @@ async fn ingress_model(
     if let Some(owner) = owner.filter(|_| {
         call.request.stream && native_stream && (independent || matches!(format, Format::Chat))
     }) {
-        let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        let (mut output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        if subscription_kind == Some(Subscription::Grok) && matches!(format, Format::Responses) {
+            match pc_gateway_protocol::GrokToolNames::from_request(&call.request) {
+                Ok(Some(names)) => output = output.with_grok_tools(names),
+                Ok(None) => {}
+                Err(error) => {
+                    return respond(
+                        ManagedOutcome::Blocked {
+                            reason_codes: vec![format!("render_failed:{error}")],
+                        },
+                        OutputProtocol::OpenAiResponses,
+                    )
+                }
+            }
+        }
         let track_links = channel.namespace_conversations && matches!(format, Format::Responses);
         let output = if track_links {
             let state = state.clone();
@@ -2175,7 +2255,7 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
 /// developer/system 消息保留原 role 与 type，function_call 等专有 item、以及
 /// Codex 放工具定义的 `additional_tools` 这类不在白名单里的 item 也不被改写。
 fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest, String> {
-    // Responses streaming replays one provider snapshot. It cannot follow a background job.
+    // A streaming request cannot follow a background job.
     if r.stream == Some(true)
         && r.extra
             .get("background")
@@ -2673,6 +2753,7 @@ pub(crate) mod tests {
             subscription: None,
             fixture_subscription: None,
             models: Default::default(),
+            output_token_ceilings: Default::default(),
             prefix_extraction: false,
             executor,
         });
@@ -3293,6 +3374,7 @@ pub(crate) mod tests {
             subscription,
             fixture_subscription: None,
             models: Default::default(),
+            output_token_ceilings: Default::default(),
             prefix_extraction: true,
             executor,
         });
