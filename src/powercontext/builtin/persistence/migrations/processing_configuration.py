@@ -23,7 +23,11 @@ from sqlalchemy import Connection, text
 from typing_extensions import override
 
 from powercontext.builtin.persistence import processing_migration
-from powercontext.builtin.persistence.processing_migration import ProcessingSchemaNotReadyError
+from powercontext.builtin.persistence.processing_migration import (
+    ProcessingSchemaNotReadyError,
+    unregistered_families,
+)
+from powercontext.builtin.runtime.processing_registry import REGISTERED_PROCESSING_FAMILIES
 
 from .bundle import sqlite_inventory
 from .connections import BackendIdentity
@@ -32,6 +36,7 @@ from .models import MigrationError, digest
 from .mysql_schema import mysql_inventory
 from .pinned import finish, pinned
 from .server_readiness import check_server_schema
+from .vector_profile import read_embedding_profile
 
 
 class ProcessingConfigurationMigrationRunner(ManagedMaintenanceRunner):
@@ -55,7 +60,36 @@ class ProcessingConfigurationMigrationRunner(ManagedMaintenanceRunner):
         )
 
     @override
+    def _check_vector_profile(self, connection: Connection) -> None:
+        # The switch writes no vectors, but it validates the one layout its bundle was rendered for.
+        configured = self.bundle.vector_profile.profile if self.bundle.vector_profile is not None else None
+        if read_embedding_profile(connection) != configured:
+            raise MigrationError(
+                "embedding_profile_mismatch",
+                "The configured embedding profile differs from the managed database. Every step of the switch must "
+                "load the Embedding settings this database stores.",
+            )
+
+    def _check_registered_families(self) -> None:
+        """Refuse a Family this release registers no Worker for, before the switch writes its journal.
+
+        The runtime refuses such a declaration only when it opens, and the switch's own validation fails after its
+        journal is written. Every later start, with the settings that worked too, would then need a recovery.
+        """
+        unregistered = unregistered_families(self.configuration["processing_manifest"])
+        if unregistered:
+            raise MigrationError(
+                "unsupported_upgrade_configuration",
+                "The Processing configuration declares Families this release does not register: "
+                + ", ".join(unregistered)
+                + ". Check artifact_processing_families; this release registers "
+                + ", ".join(sorted(REGISTERED_PROCESSING_FAMILIES))
+                + ".",
+            )
+
+    @override
     def _state(self, connection: Connection, identity: BackendIdentity) -> tuple[str, bool, bool]:
+        self._check_registered_families()
         check_server_schema(connection)
         marker = dict(
             connection

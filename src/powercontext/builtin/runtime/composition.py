@@ -761,12 +761,12 @@ async def open_builtin_runtime(  # noqa: C901
             artifact_processing_bindings,
             injected_embedding_model=embedding_model,
             injected_token_estimator=token_estimator,
-            injected_pipelines={
-                "memory": candidate_pipeline,
-                "experience": experience_pipeline if experience_pipeline is not None else dream_generator,
-                "profile": profile_generator,
-                "skill": dream_generator,
-            },
+            injected_pipelines=_injected_family_pipelines(
+                candidate_pipeline=candidate_pipeline,
+                experience_pipeline=experience_pipeline,
+                dream_generator=dream_generator,
+                profile_generator=profile_generator,
+            ),
             injected_memory_write_gate=memory_write_gate,
             worker_security=worker_security,
             worker_initializer=worker_initializer,
@@ -998,52 +998,52 @@ def _validate_processing_source_registry(
         raise BuiltinConfigurationError("artifact-processing-source-registry")
 
 
-def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one registration per Family
+def _automatic_schedules(runtime: RuntimeConfig) -> dict[str, float | None]:
+    """The automatic processing interval of each Family that is scheduled by one; None leaves it unscheduled."""
+
+    return {
+        "memory": runtime.memory_schedule_seconds,
+        "topic-memory": runtime.topic_memory_schedule_seconds,
+        "experience": runtime.experience_schedule_seconds,
+        "profile": runtime.profile_schedule_enabled or None,
+        "skill": None,
+        "handoff": None,
+        "prompt": None,
+    }
+
+
+def _validate_processing_bindings(  # noqa: C901 - one rule set for the preflight and for the open
     config: BuiltinConfig,
-    contexts: RelationalContexts,
     bindings: Sequence[ArtifactProcessingBinding],
     *,
     injected_embedding_model: EmbeddingModel | None = None,
     injected_token_estimator: TokenEstimator | None = None,
     injected_pipelines: Mapping[str, object | None] | None = None,
     injected_memory_write_gate: MemoryWriteGate | None = None,
-    worker_security: dict[str, Any] | None = None,
-    worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
-    worker_entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
-    worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None,
     source_registry: SourceDefinitionRegistry = BUILTIN_SOURCE_REGISTRY,
-    worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None,
-) -> tuple[ArtifactProcessingBinding, ...]:
+) -> None:
+    """Refuse a Processing configuration the runtime could not register. Nothing here needs storage.
+
+    A Server start runs it before storage records a capability widening, and ``config validate`` through the
+    preflight, so a configuration that only the open would refuse leaves no declaration behind.
+    """
+
     from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
     from powercontext.builtin.artifacts.topic_memory.generation import (
         TopicMemoryGenerationError,
         topic_memory_stage_budget,
         validate_topic_memory_stage_capacity,
     )
-    from powercontext.builtin.runtime.topic_memory_processing import (
-        TopicMemoryWorkerSpec,
-        run_topic_memory_worker,
-        validate_topic_memory_provider_settings,
-    )
+    from powercontext.builtin.runtime.topic_memory_processing import validate_topic_memory_provider_settings
 
-    configured = list(bindings)
-    _validate_processing_registrations(configured)
+    _validate_processing_registrations(bindings)
     capabilities = processing_capabilities(config)
     canonical = {**FAMILY_BINDINGS, "topic-memory": TOPIC_MEMORY_SOURCE_WINDOW_BINDING}
-    registered = {binding.artifact_family for binding in configured}
+    registered = {binding.artifact_family for binding in bindings}
     declared = set(capabilities)
     if declared - (set(canonical) | registered):
         raise BuiltinConfigurationError("artifact-processing-families")
-    automatic = {
-        "memory": config.runtime.memory_schedule_seconds,
-        "topic-memory": config.runtime.topic_memory_schedule_seconds,
-        "experience": config.runtime.experience_schedule_seconds,
-        "profile": config.runtime.profile_schedule_enabled or None,
-        "skill": None,
-        "handoff": None,
-        "prompt": None,
-    }
-    for family, schedule in automatic.items():
+    for family, schedule in _automatic_schedules(config.runtime).items():
         if schedule is not None and family not in declared | registered:
             if (
                 family == "topic-memory"
@@ -1059,9 +1059,9 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
             }[family]
             raise BuiltinConfigurationError(issue)
     if config.runtime.artifact_processing_role == "api":
-        return tuple(configured)
-    _validate_processing_source_registry(config, configured, source_registry)
-    injected_pipelines = injected_pipelines or {}
+        return
+    _validate_processing_source_registry(config, bindings, source_registry)
+    pipelines = injected_pipelines or {}
     for family in capabilities:
         if family in registered:
             continue
@@ -1070,13 +1070,12 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
         if (
             injected_embedding_model is not None
             or injected_token_estimator is not None
-            or injected_pipelines.get(family) is not None
+            or pipelines.get(family) is not None
             or (family == "memory" and injected_memory_write_gate is not None)
         ):
             raise BuiltinConfigurationError("artifact-processing-child-resources")
         if isinstance(config.database, SQLiteConfig) and not config.database.is_persistent:
             raise BuiltinConfigurationError("topic-memory-database")
-        prefix = family.replace("-", "_")
         if family == "topic-memory":
             validate_topic_memory_provider_settings(config.inference)
             try:
@@ -1085,9 +1084,70 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                     max_requests=config.inference.generation_max_requests,
                     model_settings=config.inference.generation_model_settings,
                 )
-                validate_topic_memory_stage_capacity(budget, contexts.token_estimator)
+                # The estimator the contexts would use when the host injects none.
+                validate_topic_memory_stage_capacity(budget, injected_token_estimator or character_token_estimator())
             except TopicMemoryGenerationError as error:
                 raise BuiltinConfigurationError("topic-memory-generation-budget") from error
+
+
+def _injected_family_pipelines(
+    *,
+    candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None,
+    experience_pipeline: ExperienceCandidatePipeline | None,
+    dream_generator: DreamGenerator | None,
+    profile_generator: ProfileGenerator | None,
+) -> dict[str, object | None]:
+    """What the host supplied for each Family that a Worker would otherwise reconstruct from the models."""
+
+    return {
+        "memory": candidate_pipeline,
+        "experience": experience_pipeline if experience_pipeline is not None else dream_generator,
+        "profile": profile_generator,
+        "skill": dream_generator,
+    }
+
+
+def _artifact_processing_bindings(
+    config: BuiltinConfig,
+    contexts: RelationalContexts,
+    bindings: Sequence[ArtifactProcessingBinding],
+    *,
+    injected_embedding_model: EmbeddingModel | None = None,
+    injected_token_estimator: TokenEstimator | None = None,
+    injected_pipelines: Mapping[str, object | None] | None = None,
+    injected_memory_write_gate: MemoryWriteGate | None = None,
+    worker_security: dict[str, Any] | None = None,
+    worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
+    worker_entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
+    worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None,
+    source_registry: SourceDefinitionRegistry = BUILTIN_SOURCE_REGISTRY,
+    worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None,
+) -> tuple[ArtifactProcessingBinding, ...]:
+    """Register one binding per Family that gets a spawned Worker, after the declaration is validated."""
+
+    from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+    from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWorkerSpec, run_topic_memory_worker
+
+    _validate_processing_bindings(
+        config,
+        bindings,
+        injected_embedding_model=injected_embedding_model,
+        injected_token_estimator=injected_token_estimator,
+        injected_pipelines=injected_pipelines,
+        injected_memory_write_gate=injected_memory_write_gate,
+        source_registry=source_registry,
+    )
+    if config.runtime.artifact_processing_role == "api":
+        return tuple(bindings)
+    canonical = {**FAMILY_BINDINGS, "topic-memory": TOPIC_MEMORY_SOURCE_WINDOW_BINDING}
+    registered = {binding.artifact_family for binding in bindings}
+    automatic = _automatic_schedules(config.runtime)
+    configured = list(bindings)
+    for family in processing_capabilities(config):
+        if family in registered:
+            continue
+        prefix = family.replace("-", "_")
+        if family == "topic-memory":
             entrypoint = partial(
                 run_topic_memory_worker, TopicMemoryWorkerSpec(config=config, worker_security=worker_security)
             )
@@ -2328,10 +2388,23 @@ def _composed_model_settings(
 async def preflight_builtin_runtime(
     config: BuiltinConfig,
     *,
+    candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
+    experience_pipeline: ExperienceCandidatePipeline | None = None,
+    profile_generator: ProfileGenerator | None = None,
+    dream_generator: DreamGenerator | None = None,
+    embedding_model: EmbeddingModel | None = None,
+    token_estimator: TokenEstimator | None = None,
     decision_request_sanitizer: DecisionRequestProjectionSanitizer | None = None,
     memory_write_gate: MemoryWriteGate | None = None,
+    artifact_processing_bindings: Sequence[ArtifactProcessingBinding] = (),
+    source_registry: SourceDefinitionRegistry | None = None,
 ) -> None:
-    """Validate Runtime composition without opening persistence or making requests."""
+    """Validate Runtime composition without opening persistence or making requests.
+
+    What a host would inject into ``open_builtin_runtime`` can be passed here as well. The Processing registration
+    is then checked against the same resources, so this refuses what that open would refuse, before storage
+    records a declaration the runtime cannot start with.
+    """
 
     async with AsyncExitStack() as resources:
         generated_pipelines = await _generation_pipelines(
@@ -2361,6 +2434,20 @@ async def preflight_builtin_runtime(
             config.inference.generation_model is None and config.inference.decision_model is None
         ):
             raise BuiltinConfigurationError("decision-model")
+        _validate_processing_bindings(
+            config,
+            artifact_processing_bindings,
+            injected_embedding_model=embedding_model,
+            injected_token_estimator=token_estimator,
+            injected_pipelines=_injected_family_pipelines(
+                candidate_pipeline=candidate_pipeline,
+                experience_pipeline=experience_pipeline,
+                dream_generator=dream_generator,
+                profile_generator=profile_generator,
+            ),
+            injected_memory_write_gate=memory_write_gate,
+            source_registry=source_registry or BUILTIN_SOURCE_REGISTRY,
+        )
 
 
 def _validate_generation_endpoint(

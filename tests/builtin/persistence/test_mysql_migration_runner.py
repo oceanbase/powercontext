@@ -29,12 +29,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import AnyHttpUrl, SecretStr, ValidationError
 from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -988,6 +988,98 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
     assert {
         path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")
     } == original_evidence
+
+
+def _processing_declaration(backend: _BackendTarget) -> tuple[str, dict[str, Any]]:
+    """The migration ID and the Processing declaration a managed database stores."""
+
+    def inspect(connection, _identity, _guard):
+        migration_id, manifest = connection.exec_driver_sql(
+            "SELECT migration_id,config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
+        ).one()
+        return migration_id, json.loads(manifest)
+
+    return backend.connections().run(inspect)
+
+
+def _widened(config: SeekDBConfig | OceanBaseConfig) -> ServerSettings:
+    """The settings of a deployment that configured its first generation model."""
+    from powercontext.builtin.runtime.config import InferenceConfig
+
+    return ServerSettings(
+        database=config,
+        inference=InferenceConfig(
+            generation_model="openai-chat:test-model", generation_base_url=AnyHttpUrl("http://127.0.0.1:9/v1")
+        ),
+    )
+
+
+@pytest.mark.parametrize("backend", ("seekdb",), indirect=True)
+def test_embedded_seekdb_adopts_a_capability_widening_at_startup(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+
+    prepare_server_storage(ServerSettings(database=backend.config))
+    assert _processing_declaration(backend)[1]["capabilities"] == []
+
+    # A first generation model only adds capabilities, so the embedded engine records them at its next start.
+    widened = _widened(backend.config)
+    prepare_server_storage(widened)
+
+    migration_id, declaration = _processing_declaration(backend)
+    assert migration_id.startswith("startup-") and {"experience", "memory", "profile"} <= set(
+        declaration["capabilities"]
+    )
+    # Startup keeps its evidence beside the database: no operator selects a directory for an embedded engine.
+    target = cast(SeekDBConfig, backend.config).path.resolve()
+    (recorded,) = (target.with_name(target.name + ".pc-migration-state") / "processing_configuration").glob(
+        "*/maintenance.json"
+    )
+    evidence = json.loads(recorded.read_text())
+    # No operator is present to declare a backup, and this switch has no recovery point of its own.
+    assert (evidence["state"], evidence["backup_policy"], evidence["backup_state"]) == ("complete", "skip", "skipped")
+
+    # The next start finds the declaration adopted and records nothing new.
+    prepare_server_storage(widened)
+    assert _processing_declaration(backend) == (migration_id, declaration)
+    assert json.loads(recorded.read_text()) == evidence
+
+
+@pytest.mark.parametrize("backend", ("oceanbase",), indirect=True)
+def test_oceanbase_keeps_a_capability_widening_for_the_offline_switch(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.builtin.persistence.processing_migration import ProcessingSchemaNotReadyError
+    from powercontext.builtin.runtime.composition import open_builtin_runtime
+
+    _apply(_full_server_runner(backend), policy="manual")
+    model_free = ServerSettings(database=backend.config)
+    prepare_server_storage(model_free)
+    before = _processing_declaration(backend)
+    assert before[1]["capabilities"] == []
+    recorded = {path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")}
+    widened = _widened(backend.config)
+
+    # Storage admission checks the layout, the Embedding profile and the schema of a shared database. It records
+    # nothing: one instance cannot prove that every other instance stopped for the switch. The runtime open is
+    # what compares the configured Processing declaration with the one the database stores.
+    prepare_server_storage(widened)
+
+    async def start() -> None:
+        async with open_builtin_runtime(
+            BuiltinConfig(
+                runtime=widened.runtime,
+                database=widened.database,
+                handoff_report=widened.handoff_report,
+                inference=widened.inference,
+                external_skills=widened.external_skills,
+            )
+        ):
+            pytest.fail("a shared database keeps a capability widening for the offline switch")
+
+    with pytest.raises(ProcessingSchemaNotReadyError, match="completed maintenance manifest"):
+        asyncio.run(start())
+
+    assert _processing_declaration(backend) == before
+    assert {path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")} == recorded
 
 
 def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(

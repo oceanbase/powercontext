@@ -63,7 +63,7 @@ powercontext server run --env-file powercontext.env
 ```
 
 > [!TIP]
-> 对已有持久化数据库首次开启 Generation 处理时，若启动提示 `incompatible_processing_configuration`，请先执行只读 `powercontext server processing-migrate --action plan --env-file powercontext.env`，备份数据库并停止旧 Server/Worker 后按[后台处理状态迁移](../operate/artifact-processing-migration.md)完成 `apply` 与 `verify`（`ready: true` 后再启动）。
+> 对已有持久化数据库首次开启 Generation 处理时，Server 会在下次启动时记录新能力。若启动反而提示 `incompatible_processing_configuration`，说明这次变更撤回了数据库已拥有的能力、切换到了另一个 Supervisor 模式，或者数据库是通过 OceanBase 共享的；请先执行只读 `powercontext server processing-migrate --action plan --env-file powercontext.env`，备份数据库并停止旧 Server/Worker 后按[后台处理状态迁移](../operate/artifact-processing-migration.md)完成 `apply` 与 `verify`（`ready: true` 后再启动）。
 
 未配置生成或向量模型时，Server 仍支持显式 `remember_memory` 写入与全文检索；配置后可在 `/health/ready` 确认 `inference.generation: ready`，详见[配置模型与完整记忆](../get-started/configure-models.md)。
 
