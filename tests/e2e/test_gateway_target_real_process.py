@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import os
 import shutil
 import socket
@@ -375,10 +376,9 @@ async def test_legacy_gateway_destination_configuration_still_starts():
 @pytest.mark.parametrize(
     ("gateway_key", "core_token", "listen_host", "reason"),
     [
-        # Every listener requires separate valid deployment credentials.
+        # Model listeners require a valid Gateway key distinct from any Core token.
         (None, "core-token", "0.0.0.0", "PC_GATEWAY_API_KEY is required"),  # noqa: S104 - non-loopback listener is the point
         ("same-token", "same-token", "127.0.0.1", "must differ"),
-        ("gateway-key", None, "127.0.0.1", "PC_GATEWAY_CORE_TOKEN is required"),
         ("gateway-key", "legacy:core-token", "127.0.0.1", "PC_GATEWAY_CORE_TOKEN must be a valid Bearer token"),
     ],
 )
@@ -681,8 +681,11 @@ async def _verify_extraction(core, gw, core_calls, provider, scenario, prefixed,
 
 
 @pytest.mark.anyio
-async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(tmp_path, monkeypatch, gateway_binary):
-    """Only the model provider is scripted. Core selects and calls the Gateway over HTTP, then persists the result."""
+@pytest.mark.parametrize("callback_matches_gateway", [False, True], ids=["missing-callback-key", "shared-key"])
+async def test_gateway_key_upgrade_preserves_prefix_reuse_and_memory_readback(
+    tmp_path, monkeypatch, gateway_binary, caplog, callback_matches_gateway
+):
+    """Real Core and Gateway exercise both the legacy callback and the synchronized key."""
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
@@ -690,6 +693,7 @@ async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(
     core_calls = []
     port = _free_port()
     gateway_url = f"http://127.0.0.1:{port}"
+    gateway_key = "upgrade-gateway-key"
     async with _http_listener(provider.app) as endpoint:
         settings = ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'capture.db'}"),
@@ -700,7 +704,9 @@ async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(
                 generation_model="openai-chat:gpt-4o-mini",
                 generation_base_url=AnyHttpUrl(f"{endpoint}/v1"),
                 prefix_extraction_gateway_url=AnyHttpUrl(gateway_url),
-                prefix_extraction_gateway_headers={"Authorization": SecretStr("Bearer gateway-key")},
+                prefix_extraction_gateway_headers=(
+                    {"Authorization": SecretStr(f"Bearer {gateway_key}")} if callback_matches_gateway else {}
+                ),
             ),
         )
         app = create_server_app(settings=settings)
@@ -714,15 +720,14 @@ async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(
             _http_listener(observe) as core_url,
             httpx.AsyncClient(base_url=core_url, trust_env=False, timeout=30) as core,
             httpx.AsyncClient(
-                base_url=gateway_url, headers={"Authorization": "Bearer gateway-key"}, trust_env=False
+                base_url=gateway_url, headers={"Authorization": f"Bearer {gateway_key}"}, trust_env=False
             ) as gw,
         ):
             env = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
             env.update({
                 "PC_GATEWAY_CORE_BASE": core_url,
-                "PC_GATEWAY_CORE_TOKEN": "core-token",
                 "PC_GATEWAY_LISTEN": f"127.0.0.1:{port}",
-                "PC_GATEWAY_API_KEY": "gateway-key",
+                "PC_GATEWAY_API_KEY": gateway_key,
                 "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"{endpoint}/responses",
                 "PC_GATEWAY_UPSTREAM_API_KEY": "fixture-key",
                 "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "responses",
@@ -736,8 +741,22 @@ async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(
             try:
                 await _wait_until_listening(process, port)
                 assert core_calls == ["/v1/capabilities"]
-                for scenario, prefixed, fallback in (("multipart", 2, 0), ("failed-prefix", 1, 2), ("costly", 0, 2)):
-                    await _verify_extraction(core, gw, core_calls, provider, scenario, prefixed, fallback)
+                if callback_matches_gateway:
+                    for scenario, prefixed, fallback in (
+                        ("upgrade", 2, 0),
+                        ("multipart", 2, 0),
+                        ("failed-prefix", 1, 2),
+                        ("costly", 0, 2),
+                    ):
+                        await _verify_extraction(core, gw, core_calls, provider, scenario, prefixed, fallback)
+                else:
+                    with caplog.at_level(logging.INFO):
+                        await _verify_extraction(core, gw, core_calls, provider, "upgrade", 0, 2)
+                    assert any(
+                        getattr(record, "fallback_reason", None) == "gateway_key_rejected"
+                        for record in caplog.records
+                        if getattr(record, "event", None) == "atomic_memory.prefixed_extraction"
+                    )
             finally:
                 if process.returncode is None:
                     process.terminate()

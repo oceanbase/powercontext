@@ -133,9 +133,11 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
         app = create_server_app(settings=settings, authentication_provider=authentication)
 
         async def remap_on_rpc(scope: Scope, receive: Receive, send: Send) -> None:
-            # Capabilities are discovered before any identity is bound, so the
-            # remap must happen on the first identity-confirmed discovery call.
-            if scope["type"] == "http" and scope["path"] == "/v1/server-info" and auth_phase == "discover":
+            if (
+                scope["type"] == "http"
+                and auth_phase == scope["path"]
+                and b"x-powercontext-expected-gateway-identity" in dict(scope["headers"])
+            ):
                 authentication.principals[credential] = replacement
                 try:
                     await app(scope, receive, send)
@@ -219,18 +221,23 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
                     "PC_GATEWAY_INJECTION": "on",
                     "PC_GATEWAY_SEDIMENT": "on",
                 }
-                auth_phase = "discover"
-                async with _live_gateway(gateway_binary, env, tmp_path) as gateway:
+                for discovery_path in ("/v1/capabilities", "/v1/server-info"):
+                    auth_phase = discovery_path
+                    async with _live_gateway(gateway_binary, env, tmp_path) as gateway:
+                        rejected = await gateway.get("/readyz")
+                        assert rejected.status_code == 503, rejected.text
+                        assert rejected.json()["reason"] == "core_identity_rejected"
+                        assert provider.received == []
+                async with _live_gateway(gateway_binary, env | {"PC_GATEWAY_CORE_TOKEN": ""}, tmp_path) as gateway:
                     rejected = await gateway.get("/readyz")
                     assert rejected.status_code == 503, rejected.text
                     assert rejected.json()["reason"] == "core_identity_rejected"
-                    assert provider.received == []
                 auth_phase = ""
                 async with _live_gateway(gateway_binary, env, tmp_path) as gateway:
                     ready = {
                         "status": "ready",
                         "restart_required": False,
-                        "default_scope": {"status": "not_ready", "reason": "scope_not_found"},
+                        "default_scope": {"status": "not_checked"},
                     }
                     await _wait_for_readiness(gateway, 200, ready)
                     path = "/gateway/v1/chat/completions"
@@ -285,16 +292,16 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
                         assert len(stored.json()["items"]) == sources
 
                     authentication.principals[credential] = replacement
-                    await _wait_for_readiness(
-                        gateway,
-                        503,
-                        {
-                            "status": "not_ready",
-                            "restart_required": False,
-                            "reason": "core_identity_rejected",
-                            "default_scope": {"status": "not_checked"},
+                    rejected = await gateway.post(
+                        path,
+                        headers=headers,
+                        json={
+                            "model": "test",
+                            "max_tokens": 64,
+                            "messages": [{"role": "user", "content": "remapped principal"}],
                         },
                     )
+                    assert rejected.status_code == 503, rejected.text
                     authentication.principals[credential] = initial
                     await _wait_for_readiness(gateway, 200, ready)
                     assert len(provider.received) == 3
@@ -308,7 +315,6 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
     ("gateway_key", "core_token", "reason"),
     [
         (None, "core-token", "PC_GATEWAY_API_KEY is required"),
-        ("gateway-key", None, "PC_GATEWAY_CORE_TOKEN is required"),
         ("same-token", "same-token", "must differ"),
     ],
 )

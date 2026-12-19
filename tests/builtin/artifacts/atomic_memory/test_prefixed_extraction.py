@@ -214,6 +214,8 @@ def test_a_gateway_turn_is_extracted_over_its_prefix_without_resending_the_trans
 @pytest.mark.parametrize(
     ("status", "payload", "reason"),
     [
+        (401, {"error": "invalid_gateway_key"}, "gateway_key_rejected"),
+        (401, {"error": {"message": "provider rejected its key"}}, "provider_error"),
         (404, {"error": "prefix_unavailable"}, "prefix_unavailable"),
         (409, {"error": "target_mismatch"}, "target_mismatch"),
         (400, {"error": "output_limit_unsupported"}, "output_limit_unsupported"),
@@ -243,6 +245,12 @@ def test_a_failed_prefixed_extraction_falls_back_with_its_reason(tmp_path, caplo
         for record in caplog.records
         if getattr(record, "event", None) == "atomic_memory.prefixed_extraction"
     ] == [reason]
+    if reason == "gateway_key_rejected":
+        record = next(
+            record for record in caplog.records if getattr(record, "event", None) == "atomic_memory.prefixed_extraction"
+        )
+        assert "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS" in record.message
+        assert "PC_GATEWAY_API_KEY" in record.message
 
 
 @pytest.mark.parametrize(

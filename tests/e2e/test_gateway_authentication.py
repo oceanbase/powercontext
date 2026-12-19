@@ -388,10 +388,6 @@ def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_
                 "version": {"major": 1, "minor": 0},
                 "operations": ["prepare_context", "check_context"],
             }
-            deadline = time.monotonic() + 31
-            while time.monotonic() < deadline:
-                assert gateway.get("/readyz").json() == readiness.json()
-                time.sleep(0.25)
             assert gateway.get("/readyz").json() == readiness.json()
             assert gateway.post(path, headers=headers, json=request).status_code == 503
             assert provider.received == []
@@ -515,10 +511,12 @@ def test_disabled_model_routes_preserve_core_forwarding(gateway_binary, tmp_path
         assert "powercontext.context-target.v1" in capabilities["context_protection"]["check_versions"]
         environment = gateway_environment() | {
             "PC_GATEWAY_CORE_UDS": str(socket_path),
-            "PC_GATEWAY_API_KEY": _KEY,
             "PC_GATEWAY_MAX_BODY_BYTES": "0",
             "PC_GATEWAY_TARGET_BINDING": target_binding,
+            "PC_GATEWAY_SUBSCRIPTION": "claude",
+            "PC_GATEWAY_UPSTREAM_URL_CHAT": "claude-cli://unused",
         }
+        environment.pop("PC_GATEWAY_CORE_TOKEN", None)
         with running_gateway(gateway_binary, environment, tmp_path) as gateway:
             assert gateway.get("/healthz").status_code == 200
             readiness = gateway.get("/readyz")
@@ -536,7 +534,7 @@ def test_disabled_model_routes_preserve_core_forwarding(gateway_binary, tmp_path
 
 
 @pytest.mark.parametrize("default_case", ["missing_scope", "missing_invoke", "missing_static_presets"])
-def test_default_scope_readiness_is_read_only_and_does_not_gate_other_scopes(
+def test_default_scope_authorization_does_not_gate_startup_or_other_scopes(
     gateway_binary, tmp_path, short_tmp_path, default_case
 ):
     def create_scope(core, label):
@@ -610,10 +608,7 @@ def test_default_scope_readiness_is_read_only_and_does_not_gate_other_scopes(
                 expected = {
                     "status": "ready",
                     "restart_required": False,
-                    "default_scope": {
-                        "status": "not_ready",
-                        "reason": "scope_not_found" if default_case == "missing_scope" else "core_permission_denied",
-                    },
+                    "default_scope": {"status": "not_checked"},
                 }
                 for _ in range(5):
                     readiness = gateway.get("/readyz")

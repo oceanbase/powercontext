@@ -267,7 +267,6 @@ impl Gateway {
             .env_clear()
             .env("PC_GATEWAY_CORE_BASE", &url)
             .env("PC_GATEWAY_API_KEY", "independent-gateway-key")
-            .env("PC_GATEWAY_CORE_TOKEN", "independent-core-token")
             .env("PC_GATEWAY_UPSTREAM_PROXY", proxy)
             .env("PC_GATEWAY_UPSTREAM_URL_CHAT", format!("{url}/chat"))
             .env(
@@ -449,6 +448,47 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
     assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
     assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 0);
     assert_eq!(gw.peer.discoveries.load(Ordering::SeqCst), probes);
+}
+
+#[tokio::test]
+async fn independent_core_needs_no_core_token_and_gateway_auth_stays_enabled() {
+    let gateway = Gateway::configured(None, "direct", "off", "off", false).await;
+    gateway.peer.ready.store(true, Ordering::SeqCst);
+    timeout(Duration::from_secs(5), async {
+        while !gateway.ready().await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let probes = gateway.peer.discoveries.load(Ordering::SeqCst);
+
+    gateway.peer.ready.store(false, Ordering::SeqCst);
+    let readiness = gateway
+        .client
+        .get(format!("{}/readyz", gateway.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(readiness.status(), 200);
+    let reply = gateway
+        .request("chat/completions")
+        .json(&json!({"model":"test-model","messages":[{"role":"user","content":"hello"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+
+    let unauthorized = gateway
+        .client
+        .post(format!("{}/gateway/v1/chat/completions", gateway.base))
+        .bearer_auth("incorrect-gateway-key")
+        .json(&json!({"model":"test-model","messages":[{"role":"user","content":"hello"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), 401);
+    assert_eq!(gateway.peer.discoveries.load(Ordering::SeqCst), probes);
 }
 
 #[tokio::test]

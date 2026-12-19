@@ -27,7 +27,7 @@
 //! PC_GATEWAY_CHANNELS / PC_GATEWAY_CHANNELS_FILE（命名通道）。
 //!
 //! 默认 compatible 使用部署的上游地址；required 请求 Core 解析目标。
-//! 两种模式均绑定 enforced service 身份，并在每次 Core 调用中校验。
+//! 受管部署绑定 enforced service 身份，并在每次 Core 调用中校验。
 
 mod authentication;
 mod capacity;
@@ -109,6 +109,14 @@ pub struct AppState {
     /// 部署选择的目标绑定模式；`bound` 时 Core 是唯一目标来源。
     pub target_posture: TargetPosture,
     pub degrade: pc_gateway_core::DegradePolicy,
+}
+
+impl AppState {
+    fn model_ready(&self) -> bool {
+        self.models
+            .get()
+            .is_some_and(|routes| routes.max_body_bytes != 0)
+    }
 }
 
 /// Deployment-selected destination policy, independent of the fixed Core identity.
@@ -201,7 +209,12 @@ async fn main() {
     }
     let configured_body_limit = config.max_body_bytes;
     let max_body_bytes = configured_body_limit.unwrap_or(config::DEFAULT_MAX_BODY_BYTES);
-    let proxy_state = proxy::ProxyState::from_config(config.proxy_socket(), max_body_bytes);
+    let fallback_body_bytes = if max_body_bytes == 0 {
+        config::DEFAULT_MAX_BODY_BYTES
+    } else {
+        max_body_bytes
+    };
+    let proxy_state = proxy::ProxyState::from_config(config.proxy_socket(), fallback_body_bytes);
 
     // Named channels take precedence over the legacy single-provider layout.
     let configured_channels = config.channels.take();
@@ -271,23 +284,14 @@ async fn main() {
         }
     };
 
-    let (snapshot, readiness, refresh, snapshot_receiver) = if max_body_bytes == 0 {
-        (None, Readiness::disabled(), None, None)
+    let (snapshot, readiness, discovery_task) = if max_body_bytes == 0 {
+        (None, Readiness::disabled(), None)
     } else {
-        match Readiness::start_recovering(
-            core_link.clone(),
-            config.default_scope.clone(),
-            target_posture,
-            has_claude,
-        )
-        .await
-        {
-            Ok((snapshot, readiness, refresh, snapshot_receiver)) => {
-                (snapshot, readiness, Some(refresh), Some(snapshot_receiver))
-            }
+        match Readiness::start_recovering(core_link.clone(), target_posture, has_claude).await {
+            Ok(startup) => startup,
             Err(reason) => {
                 eprintln!("{}; model routes paused until restart", reason.code());
-                (None, Readiness::startup_failed(reason), None, None)
+                (None, Readiness::StartupFailed(reason), None)
             }
         }
     };
@@ -295,7 +299,7 @@ async fn main() {
     // Upgrading Core alone must not migrate existing model routes. Required mode
     // confirms capability and identity and stays required for every admission.
     if target_posture == TargetPosture::Bound {
-        if max_body_bytes != 0 && snapshot.is_none() {
+        if matches!(readiness, Readiness::StartupFailed(_)) {
             eprintln!("PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted");
             std::process::exit(2);
         }
@@ -323,7 +327,7 @@ async fn main() {
             "PC_GATEWAY_SEDIMENT=on, but Core does not offer batch Source capture; turns are not sedimented until Core is upgraded and the gateway restarted"
         );
     }
-    if has_claude && !degradation_allowed {
+    if has_claude && !degradation_allowed && discovery_task.is_none() {
         eprintln!(
             "Claude CLI requires confirmed non-enforcing Core; internal sends cannot be observed"
         );
@@ -465,7 +469,7 @@ async fn main() {
                 ),
         ),
         evidence,
-        api_key: Some(config.api_key),
+        api_key: config.api_key,
         models_upstream,
         injection: config.injection,
         inject_code: config.inject_code,
@@ -645,27 +649,31 @@ async fn main() {
     };
     // The worker exists only while the process has never confirmed Core.
     // Success publishes all route dependencies together, then stops discovery.
-    let recovery = match snapshot {
-        Some(snapshot) => {
-            let _ = state.models.set(configure(snapshot));
-            None
-        }
-        None => snapshot_receiver.map(|mut receiver| {
+    let recovery = if let Some(snapshot) = snapshot {
+        let _ = state.models.set(configure(snapshot));
+        None
+    } else if let Readiness::Recovering(receiver) = readiness.clone() {
+        Some({
             let state = state.clone();
             tokio::spawn(async move {
-                if receiver.changed().await.is_ok() {
-                    if let Some(snapshot) = receiver.borrow().clone() {
-                        let _ = state.models.set(configure(snapshot));
-                    }
+                if let Some(snapshot) = Readiness::recovered(receiver).await {
+                    let _ = state.models.set(configure(snapshot));
                 }
             })
-        }),
+        })
+    } else {
+        None
     };
     let router = router(state.clone(), proxy_state, readiness);
 
     // 中间件链：按序注册，前者为外层。新增功能 = 实现 GatewayMiddleware + 此处一行。
     let chain: Vec<std::sync::Arc<dyn middleware::GatewayMiddleware>> = vec![
-        middleware::ResourceLimits::new(state.clone(), max_body_bytes, max_concurrent),
+        middleware::ResourceLimits::new(
+            state.clone(),
+            fallback_body_bytes,
+            configured_body_limit == Some(0),
+            max_concurrent,
+        ),
         std::sync::Arc::new(middleware::RequestId),
     ];
     for mw in &chain {
@@ -684,8 +692,8 @@ async fn main() {
     let serving = connection::serve(listener, app, async {
         let deadlines = shutdown.signalled().await;
         admission.close();
-        if let Some(refresh) = &refresh {
-            refresh.abort();
+        if let Some(discovery_task) = &discovery_task {
+            discovery_task.abort();
         }
         deadlines
     })
@@ -751,7 +759,14 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState, readiness: Readi
     }
     routes
         .route("/healthz", get(healthz))
-        .route("/readyz", get(move || async move { readiness.response() }))
+        .route(
+            "/readyz",
+            get(
+                move |axum::extract::State((state, _)): axum::extract::State<
+                    proxy::SharedProxy,
+                >| async move { readiness.response(state.model_ready()) },
+            ),
+        )
         .route(
             "/gateway/v1/chat/completions",
             post(ingress::chat_completions),
@@ -768,11 +783,10 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState, readiness: Readi
 async fn healthz(
     axum::extract::State((state, _)): axum::extract::State<proxy::SharedProxy>,
 ) -> axum::Json<serde_json::Value> {
-    let routes = state.models.get();
     axum::Json(serde_json::json!({
         "status": "ok",
         "service": "pc-gateway",
-        "model_ready": routes.is_some_and(|route| route.max_body_bytes != 0),
+        "model_ready": state.model_ready(),
         "last_recall_succeeded": state.telemetry.last_recall_succeeded(),
     }))
 }

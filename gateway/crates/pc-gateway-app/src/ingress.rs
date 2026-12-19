@@ -2704,7 +2704,7 @@ pub(crate) mod tests {
                 crate::Readiness::disabled(),
             ),
             vec![
-                crate::middleware::ResourceLimits::new(state, 1024 * 1024, 1),
+                crate::middleware::ResourceLimits::new(state, 1024 * 1024, false, 1),
                 Arc::new(crate::middleware::RequestId),
             ],
         );

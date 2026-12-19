@@ -90,44 +90,21 @@ struct ContractVersion {
     _minor: u64,
 }
 
-pub async fn discover(
-    link: &CoreLink,
-    expected: Option<&ExpectedGatewayIdentity>,
-) -> Result<CoreSnapshot, ProbeFailure> {
+pub async fn discover(link: &CoreLink) -> Result<CoreSnapshot, ProbeFailure> {
     // Capabilities come first: independent routing is an explicit Core
     // decision, and an independent Core need not expose identity discovery.
-    let mut response = link.capabilities().await?;
-    let capability = response
-        .get_mut("context_protection")
-        .ok_or(ProbeFailure::ContractIncompatible)?;
-    let capabilities: ContextProtectionCapabilities = serde_json::from_value(capability.take())
-        .map_err(|_| ProbeFailure::ContractIncompatible)?;
-    if capabilities.input_payload_limit().is_none()
-        || capabilities.limits.binding_bytes == 0
-        || capabilities.limits.prepared_contexts == 0
-        || capabilities.limits.dependencies == 0
-        || capabilities.limits.send_seconds == 0
-        || capabilities.limits.correlate_seconds == 0
-    {
-        return Err(ProbeFailure::ContractIncompatible);
-    }
+    let capabilities = parse_capabilities(link.capabilities().await?)?;
     // A Core that advertises both independent routing and enforcement is
     // contradictory; neither mode may silently win.
-    if capabilities.enforcing
-        && capabilities
-            .check_versions
+    let advertises_independent = |caps: &ContextProtectionCapabilities| {
+        caps.check_versions
             .iter()
             .any(|version| version == "powercontext.gateway-independent.v1")
-    {
+    };
+    if capabilities.enforcing && advertises_independent(&capabilities) {
         return Err(ProbeFailure::ContractIncompatible);
     }
     if capabilities.supports_independent() {
-        // A process that has already bound a Core identity may not silently
-        // switch to independent routing: every executor and the fixed Server
-        // ID remain tied to the original deployment generation.
-        if expected.is_some() {
-            return Err(ProbeFailure::IdentityRejected);
-        }
         let capture_batch = capabilities
             .limits
             .capture_batch_sources
@@ -160,11 +137,11 @@ pub async fn discover(
         server_id: connection.server_id,
         principal,
     };
-    if expected.is_some_and(|expected| expected != &identity) {
-        return Err(ProbeFailure::IdentityRejected);
-    }
-
     let link = link.bind_identity(identity.clone());
+    let capabilities = parse_capabilities(link.capabilities().await?)?;
+    if advertises_independent(&capabilities) {
+        return Err(ProbeFailure::ContractIncompatible);
+    }
     let server: ServerInfo =
         serde_json::from_value(link.discover(CoreDiscovery::ServerInfo).await?)
             .map_err(|_| ProbeFailure::ContractIncompatible)?;
@@ -197,62 +174,22 @@ pub async fn discover(
     })
 }
 
-#[derive(Clone, Copy)]
-pub enum ScopeFailure {
-    NotFound,
-    Core(ProbeFailure),
-}
-
-impl ScopeFailure {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::NotFound => "scope_not_found",
-            Self::Core(reason) => reason.code(),
-        }
+fn parse_capabilities(
+    mut response: serde_json::Value,
+) -> Result<ContextProtectionCapabilities, ProbeFailure> {
+    let capability = response
+        .get_mut("context_protection")
+        .ok_or(ProbeFailure::ContractIncompatible)?;
+    let capabilities: ContextProtectionCapabilities = serde_json::from_value(capability.take())
+        .map_err(|_| ProbeFailure::ContractIncompatible)?;
+    if capabilities.input_payload_limit().is_none()
+        || capabilities.limits.binding_bytes == 0
+        || capabilities.limits.prepared_contexts == 0
+        || capabilities.limits.dependencies == 0
+        || capabilities.limits.send_seconds == 0
+        || capabilities.limits.correlate_seconds == 0
+    {
+        return Err(ProbeFailure::ContractIncompatible);
     }
-}
-
-impl From<GateError> for ScopeFailure {
-    fn from(error: GateError) -> Self {
-        Self::Core(error.into())
-    }
-}
-
-pub async fn check_default_scope(link: &CoreLink, scope: &str) -> Result<(), ScopeFailure> {
-    let resolved = match link.discover(CoreDiscovery::ResolveScope(scope)).await {
-        Err(GateError::GateRejected(rejection)) if rejection.status == 404 => {
-            return Err(ScopeFailure::NotFound)
-        }
-        result => result?,
-    };
-    if resolved.get("scope_id").and_then(serde_json::Value::as_str) != Some(scope) {
-        return Err(ScopeFailure::Core(ProbeFailure::ContractIncompatible));
-    }
-
-    #[derive(Deserialize)]
-    struct AccessCheck {
-        allowed: bool,
-        decisions: [AccessDecision; 2],
-    }
-
-    #[derive(Deserialize)]
-    struct AccessDecision {
-        allowed: bool,
-        reason_code: String,
-    }
-
-    let response = link
-        .discover(CoreDiscovery::CheckScopeAccess(scope))
-        .await?;
-    let access: AccessCheck = serde_json::from_value(response)
-        .map_err(|_| ScopeFailure::Core(ProbeFailure::ContractIncompatible))?;
-    if access.decisions.iter().any(|decision| {
-        decision.reason_code.is_empty() || decision.reason_code.chars().count() > 64
-    }) {
-        return Err(ScopeFailure::Core(ProbeFailure::ContractIncompatible));
-    }
-    if !access.allowed || !access.decisions.iter().all(|decision| decision.allowed) {
-        return Err(ScopeFailure::Core(ProbeFailure::PermissionDenied));
-    }
-    Ok(())
+    Ok(capabilities)
 }

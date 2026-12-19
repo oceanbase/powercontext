@@ -36,8 +36,8 @@ enum CoreEndpoint {
 pub struct DeploymentConfig {
     pub listen: SocketAddr,
     core: CoreEndpoint,
-    core_token: String,
-    pub api_key: String,
+    core_token: Option<String>,
+    pub api_key: Option<String>,
     pub upstream_profile: String,
     pub responses_profile: String,
     pub target_binding_required: bool,
@@ -83,14 +83,36 @@ impl DeploymentConfig {
             .unwrap_or("127.0.0.1:8787")
             .parse()
             .map_err(|_| "PC_GATEWAY_LISTEN must be an IP address:port")?;
-        let (api_key, core_token) = credentials(
-            setting("PC_GATEWAY_API_KEY")?,
-            setting("PC_GATEWAY_CORE_TOKEN")?,
-        )?;
+        let max_body_bytes = number("PC_GATEWAY_MAX_BODY_BYTES");
+        let models_enabled = max_body_bytes != Some(0);
+        let model_setting = |name| {
+            if models_enabled {
+                setting(name)
+            } else {
+                Ok(None)
+            }
+        };
+        let (api_key, core_token) = if models_enabled {
+            let (api_key, core_token) = credentials(
+                setting("PC_GATEWAY_API_KEY")?,
+                setting("PC_GATEWAY_CORE_TOKEN")?,
+            )?;
+            (Some(api_key), core_token)
+        } else {
+            (None, None)
+        };
         let core = core_endpoint()?;
-        let injection = injection_mode(env::var("PC_GATEWAY_INJECTION").ok().as_deref(), &core);
-        let channels = channels::configs_from_env()?;
-        let default_channel = setting("PC_GATEWAY_DEFAULT_CHANNEL")?;
+        let injection = if models_enabled {
+            injection_mode(env::var("PC_GATEWAY_INJECTION").ok().as_deref(), &core)
+        } else {
+            Injection::Off
+        };
+        let channels = if models_enabled {
+            channels::configs_from_env()?
+        } else {
+            None
+        };
+        let default_channel = model_setting("PC_GATEWAY_DEFAULT_CHANNEL")?;
         if let Some(configs) = &channels {
             for config in configs {
                 config.subscription()?;
@@ -98,7 +120,7 @@ impl DeploymentConfig {
             }
         }
         let default_scope =
-            setting("PC_GATEWAY_DEFAULT_SCOPE")?.unwrap_or_else(|| "gateway:default".into());
+            model_setting("PC_GATEWAY_DEFAULT_SCOPE")?.unwrap_or_else(|| "gateway:default".into());
         if default_scope.trim().is_empty() || default_scope.chars().count() > 256 {
             return Err("PC_GATEWAY_DEFAULT_SCOPE must be a valid Scope ID".into());
         }
@@ -108,14 +130,22 @@ impl DeploymentConfig {
         if max_concurrent > tokio::sync::Semaphore::MAX_PERMITS {
             return Err("PC_GATEWAY_MAX_CONCURRENT is outside the supported range".into());
         }
-        let max_attempts = NonZeroU32::new(number("PC_GATEWAY_MAX_ATTEMPTS").unwrap_or(2))
-            .ok_or("PC_GATEWAY_MAX_ATTEMPTS must be positive")?;
-        let max_body_bytes = number("PC_GATEWAY_MAX_BODY_BYTES");
+        let max_attempts = if models_enabled {
+            number("PC_GATEWAY_MAX_ATTEMPTS").unwrap_or(2)
+        } else {
+            2
+        };
+        let max_attempts =
+            NonZeroU32::new(max_attempts).ok_or("PC_GATEWAY_MAX_ATTEMPTS must be positive")?;
 
         // Named channels take precedence over the legacy single-provider layout.
         let legacy = channels.is_none();
-        let subscription = if legacy { subscription()? } else { None };
-        let target_binding_required = match setting("PC_GATEWAY_TARGET_BINDING")?.as_deref() {
+        let subscription = if models_enabled && legacy {
+            subscription()?
+        } else {
+            None
+        };
+        let target_binding_required = match model_setting("PC_GATEWAY_TARGET_BINDING")?.as_deref() {
             Some("required") => true,
             Some("compatible") | None => false,
             _ => return Err("PC_GATEWAY_TARGET_BINDING must be compatible or required".into()),
@@ -131,23 +161,31 @@ impl DeploymentConfig {
         if target_binding_required && has_claude {
             return Err("Claude CLI has unobservable internal sends and cannot use PC_GATEWAY_TARGET_BINDING=required".into());
         }
-        let upstream_proxy = match setting("PC_GATEWAY_UPSTREAM_PROXY")? {
-            Some(value) if value.trim().eq_ignore_ascii_case("direct") => Some(None),
-            Some(value) => Some(Some(
-                reqwest::Url::parse(value.trim())
-                    .ok()
-                    .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
-                    .and_then(|url| reqwest::Proxy::all(url).ok())
-                    .ok_or("PC_GATEWAY_UPSTREAM_PROXY must be direct or an HTTP/HTTPS proxy URL")?,
-            )),
-            None => None,
+        let upstream_proxy = if models_enabled {
+            match setting("PC_GATEWAY_UPSTREAM_PROXY")? {
+                Some(value) if value.trim().eq_ignore_ascii_case("direct") => Some(None),
+                Some(value) => Some(Some(
+                    reqwest::Url::parse(value.trim())
+                        .ok()
+                        .filter(|url| {
+                            matches!(url.scheme(), "http" | "https") && url.host().is_some()
+                        })
+                        .and_then(|url| reqwest::Proxy::all(url).ok())
+                        .ok_or(
+                            "PC_GATEWAY_UPSTREAM_PROXY must be direct or an HTTP/HTTPS proxy URL",
+                        )?,
+                )),
+                None => None,
+            }
+        } else {
+            None
         };
-        let upstream_profile = if legacy {
+        let upstream_profile = if models_enabled && legacy {
             profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?.unwrap_or_else(|| "default".into())
         } else {
             "default".into()
         };
-        let responses_profile = if legacy {
+        let responses_profile = if models_enabled && legacy {
             profile("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", true)?
                 .unwrap_or_else(|| upstream_profile.clone())
         } else {
@@ -157,14 +195,14 @@ impl DeploymentConfig {
             .as_ref()
             .map(|auth| auth.kind().default_targets())
             .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
-        let explicit_chat_url = legacy
+        let explicit_chat_url = (models_enabled && legacy)
             .then(|| {
                 env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
                     .or_else(|_| env::var("PC_GATEWAY_UPSTREAM_URL"))
                     .ok()
             })
             .flatten();
-        let explicit_responses_url = legacy
+        let explicit_responses_url = (models_enabled && legacy)
             .then(|| env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES").ok())
             .flatten();
         let upstream_chat_explicit = explicit_chat_url.is_some();
@@ -172,13 +210,13 @@ impl DeploymentConfig {
         let upstream_chat = explicit_chat_url.unwrap_or_else(|| default_chat.into());
         let upstream_responses = explicit_responses_url.unwrap_or_else(|| default_responses.into());
         let (upstream_chat_api_key, upstream_responses_api_key) =
-            if legacy && max_body_bytes != Some(0) && subscription.is_none() {
+            if models_enabled && legacy && subscription.is_none() {
                 provider_keys(target_binding_required || !upstream_responses.is_empty())?
             } else {
                 (String::new(), String::new())
             };
 
-        let steering = if switch("PC_GATEWAY_STEERING")?.unwrap_or(true) {
+        let steering = if models_enabled && switch("PC_GATEWAY_STEERING")?.unwrap_or(true) {
             steering::load(setting("PC_GATEWAY_STEERING_FILE")?.as_deref())
                 .map_err(|reason| format!("PC_GATEWAY_STEERING_FILE: {reason}"))?
         } else {
@@ -219,14 +257,16 @@ impl DeploymentConfig {
             assembly_limit: number("PC_GATEWAY_ASSEMBLY_LIMIT").unwrap_or(8),
             sediment: matches!(env::var("PC_GATEWAY_SEDIMENT").as_deref(), Ok("on")),
             steering,
-            prefix_extraction: switch("PC_GATEWAY_PREFIX_EXTRACTION")?.unwrap_or(true),
-            context_disambiguation: switch("PC_GATEWAY_CONTEXT_DISAMBIGUATION")?.unwrap_or(false),
+            prefix_extraction: models_enabled
+                && switch("PC_GATEWAY_PREFIX_EXTRACTION")?.unwrap_or(true),
+            context_disambiguation: models_enabled
+                && switch("PC_GATEWAY_CONTEXT_DISAMBIGUATION")?.unwrap_or(false),
             evidence: !matches!(env::var("PC_GATEWAY_EVIDENCE").as_deref(), Ok("off")),
         })
     }
 
     pub fn core_link(&self) -> CoreLink {
-        let token = Some(self.core_token.clone());
+        let token = self.core_token.clone();
         match &self.core {
             CoreEndpoint::Uds(path) => CoreLink::Uds(UdsGateClient::with_token(path, token)),
             CoreEndpoint::Tcp(url) => {
@@ -289,10 +329,13 @@ fn setting(name: &str) -> Result<Option<String>, String> {
 fn credentials(
     api_key: Option<String>,
     core_token: Option<String>,
-) -> Result<(String, String), String> {
+) -> Result<(String, Option<String>), String> {
     let api_key = bearer_value("PC_GATEWAY_API_KEY", api_key)?;
-    let core_token = bearer_value("PC_GATEWAY_CORE_TOKEN", core_token)?;
-    if api_key == core_token {
+    let core_token = core_token
+        .filter(|value| !value.is_empty())
+        .map(|value| bearer_value("PC_GATEWAY_CORE_TOKEN", Some(value)))
+        .transpose()?;
+    if core_token.as_deref() == Some(api_key.as_str()) {
         return Err("PC_GATEWAY_API_KEY must differ from PC_GATEWAY_CORE_TOKEN".into());
     }
     Ok((api_key, core_token))
@@ -407,12 +450,18 @@ mod tests {
     }
 
     #[test]
-    fn gateway_and_core_require_separate_credentials() {
-        assert!(credentials(None, Some("core".into())).is_err());
-        assert!(credentials(Some("gateway".into()), None).is_err());
+    fn gateway_authentication_is_required_but_independent_core_authentication_is_optional() {
+        assert!(credentials(None, None).is_err());
+        assert_eq!(
+            credentials(Some("gateway".into()), None).unwrap(),
+            ("gateway".into(), None)
+        );
         assert!(credentials(Some(String::new()), Some("core".into())).is_err());
-        assert!(credentials(Some("same".into()), Some("same".into())).is_err());
-        assert!(credentials(Some("gateway".into()), Some("core".into())).is_ok());
+        assert!(credentials(Some("gateway".into()), Some("gateway".into())).is_err());
+        assert_eq!(
+            credentials(Some("gateway".into()), Some("core".into())).unwrap(),
+            ("gateway".into(), Some("core".into()))
+        );
     }
 
     #[test]

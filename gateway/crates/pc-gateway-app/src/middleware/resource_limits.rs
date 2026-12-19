@@ -28,6 +28,7 @@ use tokio::sync::Semaphore;
 pub struct ResourceLimits {
     state: Arc<crate::AppState>,
     fallback_body_bytes: usize,
+    model_input_disabled: bool,
     model_concurrent: Arc<Semaphore>,
     fallback_concurrent: Arc<Semaphore>,
     /// 被拒计数（无正文证据）。
@@ -39,11 +40,13 @@ impl ResourceLimits {
     pub fn new(
         state: Arc<crate::AppState>,
         fallback_body_bytes: usize,
+        model_input_disabled: bool,
         max_concurrent: usize,
     ) -> Arc<Self> {
         Arc::new(Self {
             state,
             fallback_body_bytes,
+            model_input_disabled,
             model_concurrent: Arc::new(Semaphore::new(max_concurrent)),
             fallback_concurrent: Arc::new(Semaphore::new(max_concurrent)),
             rejected_body: AtomicU64::new(0),
@@ -77,7 +80,7 @@ impl GatewayMiddleware for ResourceLimits {
             } else {
                 self.fallback_body_bytes
             };
-            if model_route && self.fallback_body_bytes == 0 {
+            if model_route && self.model_input_disabled {
                 return reject(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "input_capacity_disabled",
