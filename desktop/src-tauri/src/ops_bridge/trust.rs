@@ -463,6 +463,8 @@ fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<PathBuf,
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|_| Error::Storage)?;
         }
+        #[cfg(all(test, target_os = "linux"))]
+        let _write = super::tests::HELPER_ACCESS.write().unwrap();
         fs::copy(source.join(&name), &target).map_err(|_| Error::Storage)?;
     }
     verify_bundle(temporary.path(), pin)?;
