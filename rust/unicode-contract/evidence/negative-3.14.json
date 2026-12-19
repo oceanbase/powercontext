@@ -1,0 +1,102 @@
+{
+  "schema": "powercontext.unicode-contract.negative-controls.v1",
+  "evidence_kind": "REAL_TARGETED_ASSERTION_FAILURES_IN_DISPOSABLE_COPIES",
+  "python": "3.14.10 (main, Oct 26 2026, 14:10:46) [MSC v.1944 64 bit (AMD64)]",
+  "executable": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-314\\Scripts\\python.exe",
+  "unchanged_reference_baseline": {
+    "command": [
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-314\\Scripts\\python.exe",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py",
+      "--fixtures",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\baseline\\cases.json",
+      "--output",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\baseline\\actual.json",
+      "--check",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\baseline\\reference.json"
+    ],
+    "exit_code": 0,
+    "stdout": "recorded 26 cases; CPython 3.14.10; UCD 16.0.0; output=C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\baseline\\actual.json\n",
+    "stderr": "",
+    "mismatch_location": null,
+    "mismatch_path": null,
+    "target_assertion_failed": false
+  },
+  "fixture_binding_matches": true,
+  "pair_merge": {
+    "command": [
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-314\\Scripts\\python.exe",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py",
+      "--fixtures",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\pair\\cases.json",
+      "--output",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\pair\\actual.json",
+      "--check",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\pair\\reference.json"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "Traceback (most recent call last):\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 374, in <module>\n    main()\n    ~~~~^^\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 366, in main\n    check(actual, json.loads(arguments.check.read_text(encoding=\"utf-8\")))\n    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 354, in check\n    raise AssertionError(message)\nAssertionError: target mismatch at cases[19].observations.spans.normalized.value.codepoints: length 2 != 1\n",
+    "mismatch_location": "cases[19].observations.spans.normalized.value.codepoints: length 2 != 1",
+    "mismatch_path": "cases[19].observations.spans.normalized.value.codepoints",
+    "target_assertion_failed": true,
+    "merged_codepoints": [
+      128512
+    ],
+    "mutated_case": "pair_only",
+    "mutated_field": "observations.spans.normalized.value.codepoints",
+    "expected_mismatch_path": "cases[19].observations.spans.normalized.value.codepoints",
+    "exact_target_failure": true
+  },
+  "wrong_ucd": {
+    "command": [
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-314\\Scripts\\python.exe",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py",
+      "--fixtures",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\ucd\\cases.json",
+      "--output",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\ucd\\actual.json",
+      "--check",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-ecjp0dm9\\ucd\\reference.json"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "Traceback (most recent call last):\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 374, in <module>\n    main()\n    ~~~~^^\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 366, in main\n    check(actual, json.loads(arguments.check.read_text(encoding=\"utf-8\")))\n    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 354, in check\n    raise AssertionError(message)\nAssertionError: target mismatch at cases[23].observations.character_properties[1].assigned_by_generator_rule: True != False\n",
+    "mismatch_location": "cases[23].observations.character_properties[1].assigned_by_generator_rule: True != False",
+    "mismatch_path": "cases[23].observations.character_properties[1].assigned_by_generator_rule",
+    "target_assertion_failed": true,
+    "mutated_case": "ucd_105d2_combining",
+    "expected_mismatch_path": "cases[23].observations.character_properties[1].assigned_by_generator_rule",
+    "wrong_expectation": {
+      "codepoint": "U+105D2",
+      "field": "assigned_by_generator_rule",
+      "reference_value": true,
+      "wrong_value": false
+    },
+    "exact_target_failure": true
+  },
+  "reference_before": {
+    "fixtures": {
+      "bytes": 5070,
+      "sha256": "1614e0f1b809ed6e305e0d212af6dc25c196af7321418d0a1f053ae033e60d53"
+    },
+    "reference": {
+      "bytes": 324988,
+      "sha256": "739f8e81fd21af556359d476f748115bb09383275c286e5e22b445820f3c50ab"
+    }
+  },
+  "reference_after": {
+    "fixtures": {
+      "bytes": 5070,
+      "sha256": "1614e0f1b809ed6e305e0d212af6dc25c196af7321418d0a1f053ae033e60d53"
+    },
+    "reference": {
+      "bytes": 324988,
+      "sha256": "739f8e81fd21af556359d476f748115bb09383275c286e5e22b445820f3c50ab"
+    }
+  },
+  "reference_unchanged": true,
+  "status": "PASS",
+  "native_execution": "NOT_RUN",
+  "snapshot_id": "1751255699029bfc227cdcbc4b4587d33071a9144935d8ab1ddc5f91b01b5083",
+  "snapshot_manifest": "snapshot.json"
+}
