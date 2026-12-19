@@ -149,7 +149,7 @@ impl RequestLifecycle {
         }
     }
 
-    /// Call after normal HTTP completion, or after flushing the complete independent protocol terminator to the local socket.
+    /// Call after normal HTTP completion or after flushing the live protocol terminator to the local socket.
     /// This does not claim the client application read or accepted the response.
     pub fn complete_local_delivery(&self) {
         let mut snapshot = self.shared.snapshot();

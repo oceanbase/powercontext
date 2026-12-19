@@ -920,9 +920,14 @@ async fn retained_prefix_extraction_enforces_the_original_channel_and_model_ceil
                 let checks = gateway.peers.checks.lock().unwrap();
                 assert_eq!(checks.len(), 2, "{case}");
                 assert_eq!(checks[0]["phase"], "before_send", "{case}");
+                assert!(checks
+                    .iter()
+                    .all(|check| check.get("target_profile").is_none()));
+                let sends = gateway.peers.sends.lock().unwrap();
+                assert_eq!(sends.len(), 1, "{case}");
                 assert_eq!(
-                    checks[0]["target_profile"],
-                    format!("{channel}-profile"),
+                    checks[0]["payload"]["body"].as_str().unwrap().as_bytes(),
+                    sends[0].2.as_ref(),
                     "{case}"
                 );
                 assert_eq!(checks[1]["phase"], "before_release", "{case}");
