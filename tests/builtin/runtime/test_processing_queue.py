@@ -15,34 +15,132 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.processing_intents import BlockedReport, FailureReport
-from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue, QueuedScope
+from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.tables import SHARED_TABLES
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import (
+    ArtifactProcessingQueue,
+    InMemoryArtifactProcessingQueue,
+    QueuedScope,
+)
 from powercontext.builtin.runtime.processing_schedule import next_attempt_at, retry_delay_seconds, retry_jitter
 
 NOW = datetime(2026, 1, 1, 12, tzinfo=UTC).replace(tzinfo=None)
 
 
-def test_memory_queue_pops_oldest_first_and_keeps_the_first_put_of_a_scope() -> None:
-    async def scenario() -> None:
-        queue = InMemoryArtifactProcessingQueue()
-        later = NOW + timedelta(seconds=5)
-        await queue.put("memory", [QueuedScope("a", 1), QueuedScope("b", 0)], NOW)
-        # A Scope that is already queued keeps its position, time and generation.
-        await queue.put("memory", [QueuedScope("a", 2), QueuedScope("c", 0)], later)
-        await queue.put("profile", [QueuedScope("a", 7)], later)
-        assert await queue.size("memory") == 3
+@asynccontextmanager
+async def _open_queue(kind: str, tmp_path: Path) -> AsyncIterator[Callable[[], ArtifactProcessingQueue]]:
+    """Yield a factory of handles on one queue. Handles of a shared queue stand for different nodes."""
 
-        assert await queue.pop("memory", 2) == (QueuedScope("a", 1, NOW), QueuedScope("b", 0, NOW))
-        assert await queue.pop("memory", 5) == (QueuedScope("c", 0, later),)
-        assert await queue.pop("memory", 5) == ()
-        assert await queue.size("memory") == 0
-        # Bindings do not share a queue, and a popped Scope can be put again.
-        assert await queue.pop("profile", 1) == (QueuedScope("a", 7, later),)
-        await queue.put("memory", [QueuedScope("a", 3)], later)
-        assert await queue.pop("memory", 0) == ()
-        assert await queue.pop("memory", 1) == (QueuedScope("a", 3, later),)
+    if kind == "memory":
+        queue = InMemoryArtifactProcessingQueue()
+        yield lambda: queue
+        return
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}")
+    async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        yield lambda: DatabaseArtifactProcessingQueue(profile.database)
+
+
+@pytest.mark.parametrize("kind", ["memory", "database"])
+def test_queue_pops_oldest_first_and_keeps_the_first_put_of_a_scope(tmp_path, kind) -> None:
+    async def scenario() -> None:
+        async with _open_queue(kind, tmp_path) as handle:
+            queue = handle()
+            later = NOW + timedelta(seconds=5)
+            await queue.put("memory", [QueuedScope("a", 1), QueuedScope("b", 0)], NOW)
+            # A Scope that is already queued keeps its position, time and generation.
+            await queue.put("memory", [QueuedScope("a", 2), QueuedScope("c", 0)], later)
+            await queue.put("profile", [QueuedScope("a", 7)], later)
+            await queue.put("profile", [], later)
+            assert await queue.size("memory") == 3
+
+            assert await queue.pop("memory", 2) == (QueuedScope("a", 1, NOW), QueuedScope("b", 0, NOW))
+            assert await queue.pop("memory", 5) == (QueuedScope("c", 0, later),)
+            assert await queue.pop("memory", 5) == ()
+            assert await queue.size("memory") == 0
+            # Bindings do not share a queue, and a popped Scope can be put again.
+            assert await queue.pop("profile", 1) == (QueuedScope("a", 7, later),)
+            await queue.put("memory", [QueuedScope("a", 3)], later)
+            assert await queue.pop("memory", 0) == ()
+            assert await queue.pop("memory", 1) == (QueuedScope("a", 3, later),)
+
+    asyncio.run(scenario())
+
+
+def test_nodes_popping_the_database_queue_at_once_each_get_different_messages(tmp_path) -> None:
+    async def scenario() -> None:
+        async with _open_queue("database", tmp_path) as handle:
+            scopes = [f"scope-{index:03d}" for index in range(60)]
+            await handle().put("memory", [QueuedScope(scope, 1) for scope in scopes], NOW)
+
+            async def node() -> list[str]:
+                queue, taken = handle(), []
+                # Reading the same head, a node can come away with fewer than it asked for, or with nothing.
+                while await queue.size("memory"):
+                    taken += [item.scope_id for item in await queue.pop("memory", 4)]
+                return taken
+
+            taken = await asyncio.gather(*(node() for _ in range(4)))
+            delivered = [scope for node_taken in taken for scope in node_taken]
+            assert sorted(delivered) == scopes
+            assert await handle().size("memory") == 0
+
+    asyncio.run(scenario())
+
+
+class _OutpacedDatabase(AsyncDatabase):
+    """The database of a node that other nodes outpace: they act after each of its transactions."""
+
+    def __init__(self, database: AsyncDatabase, others: Callable[[], Awaitable[None]]) -> None:
+        super().__init__(database.engine, owns_engine=False)
+        self.others = others
+
+    @asynccontextmanager
+    async def transaction(self, *, consistent_snapshot: bool = False) -> AsyncIterator[AsyncConnection]:
+        async with super().transaction(consistent_snapshot=consistent_snapshot) as connection:
+            yield connection
+        await self.others()
+
+
+def test_a_database_queue_pop_returns_while_faster_nodes_take_every_message_it_reads(tmp_path) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            master, faster = (DatabaseArtifactProcessingQueue(profile.database) for _ in range(2))
+            scans = 0
+
+            async def outpace() -> None:
+                # A faster node takes every queued message, and the master's next scan fills the queue again.
+                nonlocal scans
+                await faster.pop("memory", 100)
+                scans += 1
+                put_at = NOW + timedelta(seconds=scans)
+                await master.put("memory", [QueuedScope(f"scope-{scans}-{index}", 1) for index in range(8)], put_at)
+
+            async def idle() -> None:
+                pass
+
+            await outpace()
+            database = _OutpacedDatabase(profile.database, outpace)
+            node = DatabaseArtifactProcessingQueue(database)
+            # The node comes away with nothing while messages remain, instead of chasing the faster node.
+            async with asyncio.timeout(10):
+                assert await node.pop("memory", 4) == ()
+            assert await master.size("memory") == 8
+            # Once no node outpaces it, its next pop takes the oldest messages.
+            database.others = idle
+            popped = await node.pop("memory", 4)
+            assert [item.scope_id for item in popped] == [f"scope-{scans}-{index}" for index in range(4)]
 
     asyncio.run(scenario())
 
