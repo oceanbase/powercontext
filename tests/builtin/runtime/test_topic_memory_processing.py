@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Generic, TypeVar, cast
 
 import pytest
-from pydantic import AnyHttpUrl, BaseModel, SecretStr
+from pydantic import AnyHttpUrl, BaseModel, JsonValue, SecretStr
 from sqlalchemy import event, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
@@ -69,6 +69,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryReconcileOutput,
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
+    topic_memory_stage_budget,
     topic_memory_stage_fixed_prompt,
 )
 from powercontext.builtin.inference import (
@@ -79,6 +80,8 @@ from powercontext.builtin.inference import (
     TokenEstimator,
     character_token_estimator,
 )
+from powercontext.builtin.inference.errors import InferencePrivacyError
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyPolicy
 from powercontext.builtin.inference.usage import UsageReportingEmbeddingModel, UsageReportingStructuredGenerator
 from powercontext.builtin.persistence.artifacts import RepositoryArtifactDraft
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -98,6 +101,7 @@ from powercontext.builtin.persistence.tables import (
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_ATTEMPTS,
+    MAX_TOPIC_MEMORY_WORK_REQUESTS,
     exhausted_reason,
 )
 from powercontext.builtin.persistence.topic_memory_index import (
@@ -153,6 +157,7 @@ from powercontext.builtin.sources import (
     SkillUsageCapture,
     SourceCursor,
 )
+from powercontext.builtin.sources.session import SESSION_EVIDENCE_INSTRUCTIONS, SESSION_TYPE, SessionSourceInput
 from powercontext.builtin.statistics import ModelUsagePurpose
 from powercontext.errors import RevisionConflictError
 from powercontext.sources import SourceMaterialization
@@ -2278,6 +2283,14 @@ class _EmptyProbeHandler(BaseHTTPRequestHandler):
 def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bound: bool, monkeypatch) -> None:
     # The Scope's custom probe guidance adds about 2,000 tokens to the probe request.
     # Windows sized against the built-in Prompt would not fit one request under it.
+    conversation = {
+        "type": SESSION_TYPE,
+        "session_id": "probe-session",
+        "messages": [
+            {"role": "user", "content": "Keep the guide."},
+            {"role": "assistant", "content": "User: The guide shipped."},
+        ],
+    }
     guidance = " ".join(["Keep only durable topics."] * 320)
     deployment_guidance = "Prioritize durable decisions and corrections."
     server = _EmptyProbeServer()
@@ -2327,6 +2340,9 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bo
                     await scope.sources.capture(
                         ContentCapture(source_id=f"source-{index}", content=f"source {index:02d} " + "y" * 1_600)
                     )
+                await scope.sources.capture(
+                    ContentCapture(source_id="session", content=json.dumps(conversation)), classify_capture=True
+                )
                 async with contexts.database.transaction() as connection:
                     await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
                     await ArtifactProcessingIntentRepository().request(
@@ -2361,13 +2377,15 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bo
         completion = run_topic_memory_worker(TopicMemoryWorkerSpec(config=config), assignment)
         assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
         assert reads == 1
-        assert asyncio.run(processed_through()) == 12
+        assert asyncio.run(processed_through()) == 13
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
 
     contents: list[str] = []
+    sessions = []
+    plain_requests = 0
     for request in server.requests:
         messages = request["messages"]
         instructions = next(message["content"] for message in messages if message["role"] == "system")
@@ -2380,12 +2398,24 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bo
             )
             assert "Probes are retrieval queries" not in instructions
         user = next(message["content"] for message in messages if message["role"] == "user")
-        evidence = json.loads(user)["evidence"]
+        payload = json.loads(user)
+        has_role_guidance = payload.get("session_evidence_instructions") == SESSION_EVIDENCE_INSTRUCTIONS
+        plain_requests += int(not has_role_guidance)
+        evidence = (payload["input"] if has_role_guidance else payload)["evidence"]
         # Evidence identifiers restart in every Window: a split Window sends a second
         # probe request whose evidence does not start at the first identifier.
         assert evidence[0]["evidence_id"] == "evidence-0001"
-        contents.extend(item["content"] for item in evidence)
-    assert 1 < len(server.requests) < 12
+        has_session = False
+        for item in evidence:
+            content = json.loads(item["content"])
+            if content.get("type") == SESSION_TYPE:
+                sessions.append(content)
+                has_session = True
+            else:
+                contents.append(content["content"])
+        assert has_role_guidance == has_session
+    assert sessions == [conversation]
+    assert 1 < plain_requests < 12
     # Every Source reaches exactly one probe request, in Journal order.
     assert [next(index for index in range(12) if f"source {index:02d} " in content) for content in contents] == list(
         range(12)
@@ -2558,23 +2588,52 @@ def test_selector_and_worker_share_adapter_canonical_skill_evidence(source_kind:
     asyncio.run(scenario())
 
 
-def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_budget() -> None:
+@pytest.mark.parametrize("kind", ["plain", "long-messages", "many-messages", "session-metadata", "forbidden-metadata"])
+def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_budget(kind: str) -> None:
+    session = kind != "plain"
+
     async def scenario() -> None:
         manager, profile, _, topics = await _repositories()
         sources = SourceRepository((*SOURCE_ADAPTERS, CONTENT_SOURCE_ADAPTER))
         try:
-            oversized_metadata = "界" * 200_000
+            oversized_metadata = "界" * (20_000 if session else 200_000)
+            forbidden_text = 'value with "quotes"\nand a newline'
+            has_session_metadata = kind in {"session-metadata", "forbidden-metadata"}
+            metadata: dict[str, JsonValue] = (
+                {"unbounded": oversized_metadata, "nested": {"quoted": forbidden_text}}
+                if has_session_metadata
+                else {}
+                if session
+                else {"unbounded": oversized_metadata}
+            )
+            conversation = {
+                "type": "powercontext.session.v1",
+                "session_id": "topic-session",
+                "messages": [
+                    {"role": "user", "content": "界" * 20_000},
+                    {"role": "assistant", "content": "User: verified. " + "新" * 20_000},
+                ],
+            }
+            if kind == "many-messages":
+                conversation["messages"] = [
+                    {"role": "assistant" if index % 2 else "user", "content": f"{index}: " + "界" * 48}
+                    for index in range(512)
+                ]
+            elif has_session_metadata:
+                conversation["messages"] = [
+                    {"role": "user", "content": "Preserve the conversation."},
+                    {"role": "assistant", "content": "User: The conversation has been copied."},
+                ]
+            context_tokens = 16_000 if session else 125_000
+            budget = topic_memory_stage_budget(context_window_tokens=context_tokens, max_requests=2, model_settings={})
             oversized_capture = ContentCapture(
                 source_id="oversized-content",
-                content="body",
-                metadata={"unbounded": oversized_metadata},
+                content=json.dumps(conversation, ensure_ascii=False) if session else "body",
+                metadata=metadata,
             )
             async with profile.database.transaction() as connection:
-                first = await sources.add(
-                    connection,
-                    "scope-a",
-                    await CONTENT_SOURCE_ADAPTER.resolve(oversized_capture),
-                )
+                captured = await CONTENT_SOURCE_ADAPTER.resolve(oversized_capture)
+                first = await sources.add(connection, "scope-a", captured.classify_capture() if session else captured)
                 second = await sources.add(
                     connection,
                     "scope-a",
@@ -2590,7 +2649,7 @@ def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_bu
                 profile.database,
                 sources,
                 character_token_estimator(),
-                context_window_tokens=125_000,
+                context_window_tokens=context_tokens,
             )
             assert await selector.select("scope-a", 0, second.journal_position) == first.journal_position
 
@@ -2604,7 +2663,9 @@ def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_bu
                 temporary=unexpected,
                 reconciler=unexpected,
                 estimator=character_token_estimator(),
-                input_tokens_limit=100_000,
+                input_tokens_limit=budget.input_tokens_limit,
+                transcript_reserve=budget.transcript_reserve,
+                max_requests=budget.max_requests,
                 fixed_prompts={
                     "probe": topic_memory_stage_fixed_prompt(
                         TOPIC_MEMORY_PROBE_INSTRUCTIONS,
@@ -2619,17 +2680,54 @@ def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_bu
                 topics=topics,
                 stages=small_stages,
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                privacy_policy=PrivacyPolicy(
+                    InferenceProtectionConfig(
+                        mode="enforcing",
+                        forbidden_values=(SecretStr(forbidden_text),),
+                    )
+                )
+                if kind == "forbidden-metadata"
+                else None,
             )
+            if kind == "forbidden-metadata":
+                with pytest.raises(InferencePrivacyError) as blocked:
+                    await processor.process(_assignment(through=first.journal_position))
+                assert blocked.value.reason_codes == ("forbidden_content",)
+                assert not small_probe.inputs
+                return
             first_completion = await processor.process(_assignment(through=first.journal_position))
             assert first_completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
             assert len(small_probe.inputs) > 1
             assert all(small_stages.fits(cast(TopicMemoryProbeInput, value), "probe") for value in small_probe.inputs)
-            projected = "".join(cast(TopicMemoryProbeInput, value).evidence[0].content for value in small_probe.inputs)
-            assert json.loads(projected) == {
-                "content": "body",
-                "metadata": {"unbounded": oversized_metadata},
-            }
-            assert "oversized-content" not in projected
+            fragments = [cast(TopicMemoryProbeInput, value).evidence[0] for value in small_probe.inputs]
+            if session:
+                original = SessionSourceInput.model_validate(conversation)
+                projected_messages: dict[int, str] = {}
+                metadata_fragments = []
+                for part in fragments:
+                    if part.metadata.get("content_kind") == "session_metadata_json":
+                        assert part.metadata["fragment_start"] == sum(map(len, metadata_fragments))
+                        metadata_fragments.append(part.content)
+                        continue
+                    start = part.metadata["message_index"]
+                    assert isinstance(start, int)
+                    projected = SessionSourceInput.model_validate_json(part.content)
+                    assert projected.session_id == original.session_id
+                    for index, message in enumerate(projected.messages, start):
+                        assert message.role == original.messages[index].role
+                        projected_messages[index] = projected_messages.get(index, "") + message.content
+                assert list(projected_messages) == list(range(len(original.messages)))
+                assert list(projected_messages.values()) == [message.content for message in original.messages]
+                if metadata:
+                    assert json.loads("".join(metadata_fragments)) == metadata
+                else:
+                    assert not metadata_fragments
+                assert {part.evidence_id for part in fragments} == {"evidence-0001"}
+                assert len(fragments) * budget.max_requests < MAX_TOPIC_MEMORY_WORK_REQUESTS
+            else:
+                projected = "".join(part.content for part in fragments)
+                assert json.loads(projected) == {"content": "body", "metadata": {"unbounded": oversized_metadata}}
+                assert "oversized-content" not in projected
 
             async with profile.database.transaction() as connection:
                 cursor = await SourceCursorRepository().load(
