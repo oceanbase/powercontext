@@ -15,13 +15,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.processing_intents import BlockedReport, FailureReport
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.tables import SHARED_TABLES
@@ -83,18 +85,62 @@ def test_nodes_popping_the_database_queue_at_once_each_get_different_messages(tm
 
             async def node() -> list[str]:
                 queue, taken = handle(), []
-                while True:
-                    items = await queue.pop("memory", 4)
-                    taken += [item.scope_id for item in items]
-                    if len(items) < 4:
-                        # Nodes read the same head, yet one comes away short only when no message is left.
-                        assert await queue.size("memory") == 0
-                        return taken
+                # Reading the same head, a node can come away with fewer than it asked for, or with nothing.
+                while await queue.size("memory"):
+                    taken += [item.scope_id for item in await queue.pop("memory", 4)]
+                return taken
 
             taken = await asyncio.gather(*(node() for _ in range(4)))
             delivered = [scope for node_taken in taken for scope in node_taken]
             assert sorted(delivered) == scopes
             assert await handle().size("memory") == 0
+
+    asyncio.run(scenario())
+
+
+class _OutpacedDatabase(AsyncDatabase):
+    """The database of a node that other nodes outpace: they act after each of its transactions."""
+
+    def __init__(self, database: AsyncDatabase, others: Callable[[], Awaitable[None]]) -> None:
+        super().__init__(database.engine, owns_engine=False)
+        self.others = others
+
+    @asynccontextmanager
+    async def transaction(self, *, consistent_snapshot: bool = False) -> AsyncIterator[AsyncConnection]:
+        async with super().transaction(consistent_snapshot=consistent_snapshot) as connection:
+            yield connection
+        await self.others()
+
+
+def test_a_database_queue_pop_returns_while_faster_nodes_take_every_message_it_reads(tmp_path) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            master, faster = (DatabaseArtifactProcessingQueue(profile.database) for _ in range(2))
+            scans = 0
+
+            async def outpace() -> None:
+                # A faster node takes every queued message, and the master's next scan fills the queue again.
+                nonlocal scans
+                await faster.pop("memory", 100)
+                scans += 1
+                put_at = NOW + timedelta(seconds=scans)
+                await master.put("memory", [QueuedScope(f"scope-{scans}-{index}", 1) for index in range(8)], put_at)
+
+            async def idle() -> None:
+                pass
+
+            await outpace()
+            database = _OutpacedDatabase(profile.database, outpace)
+            node = DatabaseArtifactProcessingQueue(database)
+            # The node comes away with nothing while messages remain, instead of chasing the faster node.
+            async with asyncio.timeout(10):
+                assert await node.pop("memory", 4) == ()
+            assert await master.size("memory") == 8
+            # Once no node outpaces it, its next pop takes the oldest messages.
+            database.others = idle
+            popped = await node.pop("memory", 4)
+            assert [item.scope_id for item in popped] == [f"scope-{scans}-{index}" for index in range(4)]
 
     asyncio.run(scenario())
 

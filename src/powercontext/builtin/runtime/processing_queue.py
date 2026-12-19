@@ -56,10 +56,7 @@ class ArtifactProcessingQueue(ABC):
 
     @abstractmethod
     async def pop(self, binding_name: str, limit: int) -> tuple[QueuedScope, ...]:
-        """Remove and return up to ``limit`` of the oldest messages without waiting.
-
-        Fewer than ``limit`` means the queue held no more messages.
-        """
+        """Remove and return up to ``limit`` of the oldest messages without waiting."""
 
     @abstractmethod
     async def size(self, binding_name: str) -> int:

@@ -222,16 +222,13 @@ async def _pop_until(node, done):
 
 async def _drain(node):
     taken = []
-    while True:
-        items = await node.pop(BINDING, 8)
-        taken += [item.scope_id for item in items]
-        if len(items) < 8:
-            # Nodes read the same head, yet one comes away short only when no message is left.
-            assert await node.size(BINDING) == 0
-            return taken
+    # Reading the same head, a node can come away with fewer than it asked for, or with nothing.
+    while await node.size(BINDING):
+        taken += [item.scope_id for item in await node.pop(BINDING, 8)]
+    return taken
 
 
-def test_nodes_pop_a_backlog_that_the_master_puts_again_and_come_away_short_only_from_an_empty_queue(oceanbase_url):
+def test_nodes_pop_a_backlog_that_the_master_puts_again_and_each_message_goes_to_one_node(oceanbase_url):
     scopes = [f"scope-{index:03d}" for index in range(200)]
     start = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
 
