@@ -14,7 +14,8 @@
 
 //! Unit-only mixed-channel fixture. Nothing connects to a provider. The real
 //! router, per-channel executor, request rendering, target checks and client
-//! response framing run; OAuth, provider HTTP and real Core are not exercised.
+//! response framing run. Streaming tests use a local SSE peer. OAuth and real
+//! Core are not exercised.
 
 use crate::{channels::Channel, AppState, TargetPosture};
 use axum::{
@@ -42,14 +43,13 @@ use tower::ServiceExt;
 pub enum ChannelTransport {
     Native(GatewayTransport),
     Synthetic(FixtureTransport),
+    SubscriptionLoopback(Subscription, std::net::SocketAddr),
 }
 
 impl Transport for ChannelTransport {
     async fn send(&self, send: AdmittedSend) -> SendOutcome {
-        match self {
-            Self::Native(native) => native.send(send).await,
-            Self::Synthetic(fixture) => fixture.send(send).await,
-        }
+        self.send_observed(send, &mut TransportObservation::default())
+            .await
     }
 
     async fn send_observed(
@@ -60,6 +60,23 @@ impl Transport for ChannelTransport {
         match self {
             Self::Native(native) => native.send_observed(send, observation).await,
             Self::Synthetic(fixture) => fixture.send_observed(send, observation).await,
+            Self::SubscriptionLoopback(kind, addr) => {
+                // Only the credential-free fixture can redirect an approved subscription target.
+                assert!(addr.ip().is_loopback());
+                assert!(send.headers.is_empty());
+                let (chat, responses) = kind.default_targets();
+                let path = if send.target_url == chat {
+                    "chat/completions"
+                } else {
+                    assert_eq!(send.target_url, responses);
+                    "responses"
+                };
+                let target_url = format!("http://{addr}/{path}");
+                crate::channel_transport(Some(*kind), Some(None), false)
+                    .with_independent(true)
+                    .send_observed(AdmittedSend { target_url, ..send }, observation)
+                    .await
+            }
         }
     }
 
@@ -297,34 +314,16 @@ async fn run_mixed_gateway_fixture(active: usize) {
                 subscription: None,
                 fixture_subscription: subscription,
                 models,
+                output_token_ceilings: Default::default(),
                 prefix_extraction: false,
                 executor: Arc::new(executor),
             })
         })
         .collect();
-    let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
-    let state = AppState {
-        models_upstream: None,
-        telemetry: Arc::new(crate::telemetry::Telemetry::new(
-            evidence.clone(),
-            None,
-            None,
-        )),
-        models: std::sync::OnceLock::from(crate::ModelRoutes::for_test(
-            crate::channels::ChannelRegistry::new(channels, None).unwrap(),
-        )),
-        evidence,
-        api_key: None,
-        injection: crate::Injection::Off,
-        inject_responses: false,
-        inject_code: false,
-        sediment: false,
-        steering: None,
-        default_scope: "fixture-scope".into(),
-        target_posture: TargetPosture::Bound,
-        degrade: DegradePolicy::Pause,
-    };
-    let gateway = crate::router(Arc::new(state), crate::proxy::ProxyState::from_env());
+    let routes = crate::ModelRoutes::for_test(
+        crate::channels::ChannelRegistry::new(channels, None).unwrap(),
+    );
+    let gateway = fixture_router(routes, TargetPosture::Bound);
     let ids = cases()
         .into_iter()
         .take(active)
@@ -373,4 +372,202 @@ async fn codex_and_opencode_go_complete_in_one_gateway_fixture() {
 #[tokio::test]
 async fn two_api_and_two_subscription_adapters_complete_in_one_gateway_fixture() {
     run_mixed_gateway_fixture(4).await;
+}
+
+fn fixture_router(routes: crate::ModelRoutes, target_posture: TargetPosture) -> Router {
+    let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
+    let state = AppState {
+        models_upstream: None,
+        telemetry: Arc::new(crate::telemetry::Telemetry::new(
+            evidence.clone(),
+            None,
+            None,
+        )),
+        models: std::sync::OnceLock::from(routes),
+        evidence,
+        api_key: None,
+        injection: crate::Injection::Off,
+        inject_responses: false,
+        inject_code: false,
+        sediment: false,
+        steering: None,
+        default_scope: "fixture-scope".into(),
+        target_posture,
+        degrade: DegradePolicy::Pause,
+    };
+    crate::router(Arc::new(state), crate::proxy::ProxyState::from_env())
+}
+
+async fn subscription_stream(
+    kind: Subscription,
+    route: &str,
+    body: Value,
+    delta: &'static str,
+    terminal: &'static str,
+) -> (Vec<u8>, bytes::Bytes) {
+    use futures_util::{stream, StreamExt};
+    use tokio::{net::TcpListener, sync::Notify};
+
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = upstream.local_addr().unwrap();
+    let release = Arc::new(Notify::new());
+    let peer = Router::new().route(
+        &format!("/{route}"),
+        post({
+            let release = release.clone();
+            move |Json(request): Json<Value>| async move {
+                assert_eq!(request["stream"], true, "{kind:?}");
+                let chunks = stream::iter([Ok::<_, std::convert::Infallible>(delta)]).chain(
+                    stream::once(async move {
+                        release.notified().await;
+                        Ok(terminal)
+                    }),
+                );
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    Body::from_stream(chunks),
+                )
+            }
+        }),
+    );
+    let upstream = tokio::spawn(axum::serve(upstream, peer).into_future());
+    let executor = Executor::new(
+        crate::link::CoreLink::Http(HttpGateClient::with_token("http://127.0.0.1:1", None)),
+        ChannelTransport::SubscriptionLoopback(kind, addr),
+        NonZeroU32::MIN,
+    )
+    .with_core_enforcement(false)
+    .with_independent(true);
+    let (chat, responses) = kind.default_targets();
+    let channel = Arc::new(Channel {
+        id: "fixture".into(),
+        profile: "fixture".into(),
+        responses_profile: "fixture".into(),
+        namespace_conversations: false,
+        upstream_chat: chat.into(),
+        upstream_responses: responses.into(),
+        upstream_chat_api_key: String::new(),
+        upstream_responses_api_key: String::new(),
+        subscription: None,
+        fixture_subscription: Some(kind),
+        models: Default::default(),
+        prefix_extraction: false,
+        executor: Arc::new(executor),
+    });
+    let mut routes =
+        crate::ModelRoutes::for_test(crate::channels::ChannelRegistry::for_test(channel));
+    routes.independent = true;
+    let app = fixture_router(routes, TargetPosture::Compatible);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/gateway/v1/{route}",
+        listener.local_addr().unwrap()
+    );
+    let gateway = tokio::spawn(crate::connection::serve(
+        listener,
+        app,
+        std::future::pending(),
+    ));
+    let mut reply = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .post(url)
+        .json(&body)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("{kind:?} must deliver data before the upstream finishes: {e}"));
+    assert_eq!(reply.status(), StatusCode::OK, "{kind:?}");
+    assert_eq!(reply.headers()[header::CONTENT_TYPE], "text/event-stream");
+    let mut bytes = Vec::new();
+    while !bytes.ends_with(b"\n\n") {
+        bytes.extend_from_slice(&reply.chunk().await.unwrap().unwrap());
+    }
+    release.notify_one();
+    let tail = reply.bytes().await.unwrap();
+    gateway.abort();
+    upstream.abort();
+    (bytes, tail)
+}
+
+#[tokio::test]
+async fn independent_subscription_chat_delivers_text_before_completion() {
+    for kind in [
+        Subscription::Kimi,
+        Subscription::Copilot,
+        Subscription::Grok,
+        Subscription::Qwen,
+    ] {
+        let delta = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n";
+        let terminal = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let (first, tail) = subscription_stream(
+            kind,
+            "chat/completions",
+            json!({"model":"fixture-model","stream":true,"messages":[{"role":"user","content":"hello"}]}),
+            delta,
+            terminal,
+        )
+        .await;
+        assert_eq!(first, delta.as_bytes(), "{kind:?}");
+        assert_eq!(tail.as_ref(), terminal.as_bytes(), "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn independent_subscription_responses_delivers_text_before_completion() {
+    for kind in [
+        Subscription::Kimi,
+        Subscription::Copilot,
+        Subscription::Grok,
+    ] {
+        let delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
+        let terminal = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n";
+        let (first, tail) = subscription_stream(
+            kind,
+            "responses",
+            json!({"model":"fixture-model","stream":true,"input":"hello"}),
+            delta,
+            terminal,
+        )
+        .await;
+        assert_eq!(first, delta.as_bytes(), "{kind:?}");
+        assert_eq!(tail.as_ref(), terminal.as_bytes(), "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn grok_restores_namespaced_tools_before_the_client_can_call_them() {
+    let (first, tail) = subscription_stream(
+        Subscription::Grok,
+        "responses",
+        json!({"model":"test","stream":true,"input":"hello","tools":[
+            {"type":"namespace","name":"fs","tools":[{"type":"function","name":"read"}]}
+        ]}),
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"name\":\"fs__read\",\"call_id\":\"call1\"}}\n\n",
+        concat!(
+            "data: {\"type\":\"response.function_call_arguments.done\",\"name\":\"fs__read\",\"arguments\":\"{}\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"name\":\"fs__read\",\"call_id\":\"call1\",\"arguments\":\"{}\"}]}}\n\n"
+        ),
+    ).await;
+    let events = [first.as_slice(), tail.as_ref()]
+        .into_iter()
+        .flat_map(|bytes| {
+            std::str::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+        })
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 3);
+    for item in [&events[0]["item"], &events[2]["response"]["output"][0]] {
+        assert_eq!(item["name"], "read");
+        assert_eq!(item["namespace"], "fs");
+        assert_eq!(item["call_id"], "call1");
+        assert_eq!(item["encrypted_function_args"], json!([]));
+    }
+    assert_eq!(events[1]["name"], "read");
+    assert_eq!(events[1]["namespace"], "fs");
+    assert_eq!(events[1]["arguments"], "{}");
 }

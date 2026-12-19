@@ -84,10 +84,19 @@ impl UsageEvidence {
             }
             UsageMapping::Anthropic => return Self::anthropic(raw),
         };
+        let mut cache_read =
+            TokenUsage::observed(raw.get(details).and_then(|v| v.get("cached_tokens")));
+        if mapping == UsageMapping::OpenAiChat && cache_read.tokens.is_none() {
+            cache_read = TokenUsage::observed(
+                raw.pointer("/input_tokens_details/cached_tokens")
+                    .filter(|count| count.is_u64())
+                    .or_else(|| raw.get("prompt_cache_hit_tokens")),
+            );
+        }
         Self {
             input: TokenUsage::observed(raw.get(input)),
             output: TokenUsage::observed(raw.get(output)),
-            cache_read: TokenUsage::observed(raw.get(details).and_then(|v| v.get("cached_tokens"))),
+            cache_read,
             // These OpenAI contracts expose no cache-write token count.
             cache_write: TokenUsage::default(),
         }
