@@ -204,7 +204,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 | 配置项 | 默认行为 | 说明 |
 | --- | --- | --- |
 | 同机 UDS（`PC_GATEWAY_CORE_UDS`） | 默认开启 | 为可识别会话的请求注入上下文；每条新用户消息准备一次，工具循环后续请求精确重放。 |
-| 独立 HTTP（`PC_GATEWAY_CORE_BASE`） | 默认关闭 | 需显式设置 `PC_GATEWAY_INJECTION=on` 才会注入。 |
+| 独立 HTTP（`PC_GATEWAY_CORE_BASE`） | 默认关闭 | 需显式设置 `PC_GATEWAY_INJECTION=on` 或 `conversations` 才会注入；`conversations` 与组合部署的默认行为一致。 |
 | `PC_GATEWAY_INJECTION=off` | 关闭注入 | 全局禁用上下文注入。 |
 | `PC_GATEWAY_INJECTION_RESPONSES=off` | 仅关 Responses | 仅关闭 Responses 入口的上下文注入。 |
 
