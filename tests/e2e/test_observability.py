@@ -52,17 +52,12 @@ from powercontext.builtin.artifacts.memory import (
 from powercontext.builtin.authz.worker import open_worker_security
 from powercontext.builtin.inference import GenerationResult
 from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
-from powercontext.builtin.persistence.atomic_memory_evidence import AtomicMemoryEvidenceRepository
 from powercontext.builtin.persistence.atomic_memory_index import (
-    AtomicMemoryIndexCapabilities,
     AtomicMemorySearchChannels,
     AtomicMemorySearchRequest,
 )
-from powercontext.builtin.persistence.atomic_memory_index_schema import (
-    ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE,
-    atomic_memory_current_table,
-)
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
 from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, open_builtin_runtime
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
@@ -239,65 +234,13 @@ class _ScopeLockTeardownFailingTracing:
         return _StageTeardown(failing=name == "scope.lock")
 
 
-class _VectorMemoryIndex:
-    """Expose deterministic Atomic vector capability without a platform extension."""
-
-    capabilities = AtomicMemoryIndexCapabilities(fts=False, vector=True, embedding_profile=_VECTOR_PROFILE)
-    table = atomic_memory_current_table()
-    tables = (ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE,)
-
-    def __init__(self, profile=None):
-        self._evidence = AtomicMemoryEvidenceRepository()
-
-    async def initialize(self, connection: AsyncConnection, /):
-        pass
-
-    async def save_evidence(self, connection, scope_id, artifact_ref, sources, /):
-        return await self._evidence.save(connection, scope_id, artifact_ref, sources)
-
-    async def read_evidence(self, connection, scope_id, artifact_ref, /):
-        return await self._evidence.read(connection, scope_id, artifact_ref)
-
-    async def project_evidence(self, connection, annotation, /):
-        await self._evidence.replace_projection(connection, annotation)
-
-    async def read_evidence_projections(self, connection, scope_id, references, /):
-        return await self._evidence.read_projections(connection, scope_id, references)
-
-    async def read_evidence_projection(self, connection, scope_id, artifact_ref, /):
-        return await self._evidence.read_projection(connection, scope_id, artifact_ref)
-
-    async def validate_current(self, connection: AsyncConnection, /):
-        pass
-
-    async def replace_many(self, connection: AsyncConnection, scope_id: str, projections, /):
-        pass
-
-    async def delete(self, connection: AsyncConnection, scope_id: str, artifact_id: str, /):
-        pass
+class _VectorMemoryIndex(SQLiteAtomicMemoryIndex):
+    """Keep storage and readiness real while giving traces a deterministic empty result."""
 
     async def search(self, connection: AsyncConnection, scope_id: str, request: AtomicMemorySearchRequest, /):
         assert request.mode == "vector"
         assert request.query_vector is not None
         return AtomicMemorySearchChannels()
-
-    async def probe_recoverable(self, connection, scope_id, request, floor, /):
-        return False
-
-    async def related_ranks(self, connection: AsyncConnection, scope_id: str, request, /):
-        return ()
-
-    async def capture_evidence_many(self, connection, scope_id, revisions, /, *, sources):
-        pass
-
-    async def related_page(self, connection: AsyncConnection, scope_id: str, request, cursor=None, /):
-        return None
-
-    async def enumerate_related_with_heads(self, connection: AsyncConnection, scope_id: str, request, /):
-        return (), {}
-
-    async def refresh_tags(self, connection: AsyncConnection, scope_id: str, artifact_id: str, tag_keys, /):
-        pass
 
 
 def test_observability_signals_correlate_without_counting_the_mcp_bridge(caplog, tmp_path) -> None:
@@ -521,7 +464,7 @@ def test_memory_write_stage_spans_are_bounded_and_nested(monkeypatch, tmp_path) 
     )
     monkeypatch.setattr(
         "powercontext.builtin.runtime.composition.SQLiteAtomicMemoryIndex",
-        lambda _profile: _VectorMemoryIndex(),
+        _VectorMemoryIndex,
     )
 
     exporter = InMemorySpanExporter()
@@ -1300,7 +1243,7 @@ def test_vector_search_exports_embedding_under_memory_search_without_recording_t
     )
     monkeypatch.setattr(
         "powercontext.builtin.runtime.composition.SQLiteAtomicMemoryIndex",
-        lambda _profile: _VectorMemoryIndex(),
+        _VectorMemoryIndex,
     )
 
     exporter = InMemorySpanExporter()

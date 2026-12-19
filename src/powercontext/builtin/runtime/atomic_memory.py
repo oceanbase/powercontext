@@ -381,6 +381,9 @@ class AtomicMemoryApplication:
         self.index = index
         self.security = AtomicMemoryAccess()
         self.embedding_model = embedding_model
+        from .vector_readiness import VectorReadiness
+
+        self.vector_readiness = VectorReadiness(enabled=embedding_model is not None)
         self.restore_retry_budget = restore_retry_budget
         self.id_factory = id_factory or (lambda _kind: f"art_{uuid4().hex}")
         self.cursor = SignedCursorCodec(secret=cursor_secret)
@@ -885,6 +888,14 @@ class ScopedAtomicMemory:
         artifact_request: AtomicArtifactSearchRequest | None = None,
     ) -> AtomicMemorySearchPage:
         application = self.application
+        from .vector_readiness import VectorNotReadyError
+
+        readiness = application.vector_readiness.snapshot.atomic_memory
+        requested_mode = mode if artifact_request is None else artifact_request.mode
+        if readiness.pending and requested_mode in {"vector", "hybrid"}:
+            raise VectorNotReadyError("atomic-memory")
+        if readiness.pending and mode == "auto":
+            mode = "text"
         plan = None
         if artifact_request is not None:
             model = application.embedding_model

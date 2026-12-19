@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -48,6 +49,16 @@ class _Span:
     start: int
     end: int
     forced: bool = False
+
+
+def chunks_cover_detail(detail: str, spans: Iterable[tuple[int, int]]) -> bool:
+    """Saved windows may overlap or omit whitespace, but cannot skip content."""
+    covered = 0
+    for start, end in spans:
+        if not 0 <= start < end <= len(detail) or detail[covered:start].strip():
+            return False
+        covered = max(covered, end)
+    return not detail[covered:].strip()
 
 
 def prepare_topic_memory_projection(

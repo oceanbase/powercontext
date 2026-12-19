@@ -611,6 +611,9 @@ class RelationalContexts:
                     None if embedding_model is None else embedding_model.profile
                 )
         self.atomic_memory_index = atomic_memory_index
+        from .vector_readiness import VectorReadiness
+
+        self.vector_readiness = VectorReadiness(enabled=embedding_model is not None)
         from powercontext.builtin.artifacts.atomic_memory.restoration import AtomicMemoryPreviewSigner
 
         preview_signer = (
@@ -818,6 +821,7 @@ class RelationalContexts:
         self.external_skill_registry = external_skill_provider is not None
         self._handoff_pipeline = handoff_pipeline
         self.handoff_generation = handoff_pipeline is not None
+        self.atomic_memory.vector_readiness = self.vector_readiness
         self._embedding_model = embedding_model
         self._token_estimator = token_estimator
         self._memory_reranker = memory_reranker
@@ -1236,6 +1240,16 @@ class RelationalContexts:
         if query_embedding is not None:
             query_vector = query_embedding.query_vector
             embedding_profile = query_embedding.embedding_profile
+        from .vector_readiness import VectorNotReadyError
+
+        pending = self.vector_readiness.snapshot.topic_memory.pending
+        requested_mode = mode if artifact_request is None else artifact_request.mode
+        if pending and requested_mode in {"vector", "hybrid"}:
+            raise VectorNotReadyError("topic-memory")
+        if pending:
+            mode, query_vector, embedding_profile, query_embedding = "fts", None, None, None
+            if artifact_request is not None:
+                artifact_request = artifact_request.model_copy(update={"mode": "text"})
         scope = validate_scope_id(scope_id)
         access = None if execution_context is None else execution_context.access
         if execution_context is not None and access is None and not execution_context.trusted_local:

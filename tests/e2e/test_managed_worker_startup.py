@@ -23,6 +23,7 @@ from functools import partial
 from multiprocessing import get_context
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import Engine, event
 from sqlalchemy.engine import make_url
 
@@ -44,6 +45,7 @@ from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS, FamilyWorkerSpec, run_family_worker
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWorkerSpec, run_topic_memory_worker
+from powercontext.server.factory import create_server_app
 from powercontext.server.settings import ServerSettings
 from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding, profile
 from tests.e2e.server_storage import prepare_server_database
@@ -167,9 +169,10 @@ def test_worker_rejects_unready_database(tmp_path, sql, error, match):
 
 def _observe_admission(config, embedding, error, match):
     # Stop at admission so legitimate queries for an assigned job are outside the observation.
+    snapshot = None
     with _worker_table_reads(config) as reads, pytest.raises(error, match=match) if error else nullcontext():
-        asyncio.run(_open_worker(config, embedding=embedding))
-    return reads
+        snapshot = asyncio.run(_open_worker(config, embedding=embedding))
+    return reads, snapshot
 
 
 @pytest.mark.parametrize(
@@ -209,9 +212,27 @@ def test_spawned_worker_checks_shape_without_business_table_reads(tmp_path, vect
         with closing(sqlite3.connect(path)) as connection, connection:
             connection.execute(sql)
     with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as executor:
-        reads = executor.submit(_observe_admission, config, embedding, error, match).result(timeout=60)
+
+        def invoke():
+            return executor.submit(_observe_admission, config, embedding, error, match).result(timeout=60)
+
+        reads, snapshot = invoke()
+        if vector and error is None:
+            assert snapshot.atomic_memory.pending and snapshot.topic_memory.pending
+            # The Server verifies both empty families while the spawned worker stays alive.
+            with TestClient(
+                create_server_app(settings=ServerSettings(database=config.database), embedding_model=embedding)
+            ):
+                next_reads, refreshed = invoke()
+            assert refreshed.atomic_memory.status == refreshed.topic_memory.status == "ready"
+            reads |= next_reads
 
     assert "pc_topic_memory_retrieval_shape" in reads
+    # Each vector-enabled invocation needs the current per-family readiness
+    # snapshot. Projection and Artifact tables must still remain untouched.
+    if vector and error is None:
+        assert "pc_vector_backfill_state" in reads
+        reads = reads - {"pc_vector_backfill_state"}
     assert reads <= {
         "pc_schema_revision",
         "pc_server_storage_profile",
@@ -227,11 +248,28 @@ def test_spawned_worker_checks_shape_without_business_table_reads(tmp_path, vect
     }
 
 
+def test_storage_only_worker_validates_shape_without_reading_backfill_progress(tmp_path):
+    config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker.db'}"))
+    embedding_profile = profile(3)
+    prepare_server_database(ServerSettings(database=config.database), embedding_profile=embedding_profile)
+
+    async def open_worker():
+        async with open_builtin_contexts(
+            config, _topic_memory_worker=True, _storage_embedding_profile=embedding_profile
+        ):
+            pass
+
+    with _worker_table_reads(config) as reads:
+        asyncio.run(open_worker())
+    assert "pc_topic_memory_retrieval_shape" in reads
+    assert "pc_vector_backfill_state" not in reads
+
+
 async def _open_worker(config, *, recovery=False, embedding=None):
     async with open_builtin_contexts(
         config, embedding_model=embedding, _topic_memory_worker=True, _archive_recovery=recovery
-    ):
-        pass
+    ) as contexts:
+        return contexts.vector_readiness.snapshot
 
 
 def test_worker_rejects_incomplete_maintenance_history(tmp_path):

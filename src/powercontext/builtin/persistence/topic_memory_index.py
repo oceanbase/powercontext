@@ -20,7 +20,7 @@ import hashlib
 from collections.abc import Sequence
 from typing import Protocol
 
-from sqlalchemy import Table, and_, or_, select, true
+from sqlalchemy import Table, and_, false, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import ColumnElement
 
@@ -274,11 +274,36 @@ async def validate_current_topic_vectors(
         .correlate(active)
         .exists()
     )
+    from .vector_backfill_admission import permits_missing_vectors
+
+    invalid_condition = or_(~topic_complete, ~has_chunks, missing_chunk, extra_chunk)
+    if permits_missing_vectors("topic-memory"):
+        # Absence is backfillable. A present vector must still name the exact
+        # current revision/profile and have its backend helper entry.
+        existing_topic = (
+            select(topic_vectors.c.artifact_id)
+            .where(topic_vectors.c.scope_id == active.c.scope_id, topic_vectors.c.artifact_id == active.c.artifact_id)
+            .correlate(active)
+            .exists()
+        )
+        invalid_chunk = (
+            select(chunk_vectors.c.chunk_ordinal)
+            .where(
+                chunk_vectors.c.scope_id == active.c.scope_id,
+                chunk_vectors.c.artifact_id == active.c.artifact_id,
+                or_(
+                    chunk_vectors.c.revision != active.c.revision,
+                    chunk_vectors.c.profile_fingerprint != fingerprint,
+                    false() if chunk_present is None else ~chunk_present,
+                ),
+            )
+            .correlate(active)
+            .exists()
+        )
+        invalid_condition = or_(~has_chunks, extra_chunk, existing_topic & ~topic_complete, invalid_chunk)
     invalid = (
         await connection.execute(
-            select(active.c.scope_id, active.c.artifact_id, active.c.revision)
-            .where(or_(~topic_complete, ~has_chunks, missing_chunk, extra_chunk))
-            .limit(1)
+            select(active.c.scope_id, active.c.artifact_id, active.c.revision).where(invalid_condition).limit(1)
         )
     ).one_or_none()
     if invalid is not None:

@@ -192,14 +192,16 @@ powercontext server run
 1. 停止 Server 及所有写入该数据库的进程。
 2. 按 OceanBase 标准备份流程创建并验证完整物理备份。
 3. 使用 `obdumper` 以 CSV 或 SQL 数据模式导出 PowerContext 表数据（**不要加 `--ddl`**），迁移确认前保留原库与导出文件。
-4. 创建新的空 OceanBase MySQL-mode 数据库并将 `POWERCONTEXT_SERVER_DATABASE_URL` 指向它；启动一次当前 PowerContext 生成使用 `utf8mb4_bin` 的全新表结构，然后再次停止 Server。
+4. 创建新的空 OceanBase MySQL-mode 数据库并将 `POWERCONTEXT_SERVER_DATABASE_URL` 指向它。按[数据库迁移](database-migrations.md)使用 `db-migrate` 初始化采用 `utf8mb4_bin` 的表结构。恢复完成前保持 Server 停止，避免它为空库创建补算状态。
 5. 使用 `obloader` 关闭 `--ddl`、保持外键检查开启，按以下**四层顺序**分步导入数据（若导出格式为 SQL，将 `--csv` 替换为 `--sql`）。运行前先比对导出文件与新库 `SHOW TABLES`：目标表须全部存在；仅当源导出不包含某张表时才可从对应层命令中剔除。由于 `pc_scopes.parent_scope_id` 自引用自身，导出的 `pc_scopes` 须确保父 Scope 记录排在子记录之前；若同时存在 `pc_topic_memory_work_budgets` 与 `pc_topic_memory_work_blocks`，须与 Cursor 表一同恢复以保留失败配额与阻塞记录。
+
+   恢复 `pc_vector_backfill_state` 时，必须同时使用同一份备份中匹配的 embedding profile 和向量数据。如果源库尚无此表，导入时将其略去，Server 会在启动时检查历史向量。
 
    第 1 层包含父表和无外键的表：
 
    ```bash
    obloader <connection-options> -D <new-database> --csv \
-     --table 'pc_scopes,pc_source_journal_heads,pc_sources,pc_context_prepare_diagnostics,pc_artifacts,pc_portable_restore_receipts,pc_source_cursors,pc_memory_source_windows,pc_artifact_processing_leases,pc_artifact_processing_binding_states,pc_artifact_processing_pending,pc_artifact_processing_auto_wave_targets,pc_artifact_processing_sequences,pc_artifact_processing_intents,pc_topic_memory_processing_targets,pc_artifact_processing_schema,pc_artifact_processing_migration_receipts,pc_topic_memory_work_budgets,pc_topic_memory_work_blocks,pc_topic_memory_retrieval_shape,pc_connector_checkpoints,pc_source_definition_manifests,pc_source_runners,pc_source_collect_targets,pc_external_skill_registrations,pc_skill_packages,pc_agent_skill_targets,pc_skill_publications,pc_model_usage_daily,pc_recall_token_daily,pc_recall_effort_daily,pc_receipt_migration_review,pc_decision_observations,pc_lexical_projection_versions' \
+     --table 'pc_scopes,pc_source_journal_heads,pc_sources,pc_context_prepare_diagnostics,pc_artifacts,pc_portable_restore_receipts,pc_source_cursors,pc_memory_source_windows,pc_artifact_processing_leases,pc_artifact_processing_binding_states,pc_artifact_processing_pending,pc_artifact_processing_auto_wave_targets,pc_artifact_processing_sequences,pc_artifact_processing_intents,pc_topic_memory_processing_targets,pc_artifact_processing_schema,pc_artifact_processing_migration_receipts,pc_topic_memory_work_budgets,pc_topic_memory_work_blocks,pc_topic_memory_retrieval_shape,pc_connector_checkpoints,pc_source_definition_manifests,pc_source_runners,pc_source_collect_targets,pc_external_skill_registrations,pc_skill_packages,pc_agent_skill_targets,pc_skill_publications,pc_model_usage_daily,pc_recall_token_daily,pc_recall_effort_daily,pc_receipt_migration_review,pc_decision_observations,pc_lexical_projection_versions,pc_vector_backfill_state' \
      -f <export-directory>
    ```
 

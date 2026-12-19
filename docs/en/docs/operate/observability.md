@@ -784,3 +784,13 @@ Source text, generated bodies and provider responses must not be added to operat
 LangChain adapter-owned Client spans additionally use content-free GenAI attributes: `gen_ai.provider.name=powercontext`; `gen_ai.operation.name=retrieval` plus logical `gen_ai.data_source.id=powercontext` for prepare-context; bounded custom `powercontext.<operation_id>` operation names for supporting context-service calls. The context is task-local and reset on exit. It changes neither global provider/export configuration nor standalone SDK telemetry. See the LangChain integration guide.
 Rust Gateway call/attempt/usage and HTTP-framework observations use a separate
 [bounded evidence output](gateway-evidence.md); they do not add Python log fields or establish client receipt.
+
+`vector_backfill.failed` reports a stopped historical vector backfill with `operation=vector_backfill`,
+`unit=stage`, `outcome=failure`, `family` and a sanitized `error_code`. It includes no model response
+or database exception text. The family status is available through `/v1/capabilities`; this event does
+not send an alert or change `/health/ready`.
+
+`vector_backfill.started` records background execution beginning, `vector_backfill.retry` records an
+automatic retry of a failed task on restart, and `vector_backfill.completed` records committed completeness
+verification. They use the same operation, unit and family fields, with `outcome=success`; a start or retry
+event does not mean the family is ready. Already-completed tasks do not emit another completion event.

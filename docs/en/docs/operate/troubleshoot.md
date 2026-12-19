@@ -257,8 +257,9 @@ so the previous database remains available for recovery:
 3. Export the PowerContext table data with OceanBase `obdumper` in CSV or SQL data mode **without `--ddl`**. Keep the
    export and the original database unchanged until the migration is verified. Supply credentials through your
    approved secret-handling process rather than placing them in logs or documentation.
-4. Create a new empty OceanBase MySQL-mode database and point `POWERCONTEXT_SERVER_DATABASE_URL` at it. Start the
-   current PowerContext version once to create tables with `utf8mb4_bin`, then stop it before restoring data.
+4. Create a new empty OceanBase MySQL-mode database and point `POWERCONTEXT_SERVER_DATABASE_URL` at it. Follow
+   [Database migrations](database-migrations.md) to initialize the `utf8mb4_bin` schema with `db-migrate`.
+   Keep the Server stopped until the restore is complete so it cannot create backfill state for an empty database.
 5. Import only the exported row data into the existing new tables with OceanBase `obloader`, again **without
    `--ddl`**. Keep foreign-key enforcement enabled and run these four layers separately. The examples use CSV; if
    you exported SQL data, replace `--csv` with `--sql` in all four commands. Fill in `<connection-options>` through
@@ -276,11 +277,14 @@ so the previous database remains available for recovery:
    When a work-budget table exists, restore it together with Cursors so failure allowances survive the migration.
    Restore work-attempt records as well to preserve block identities, diagnostics and accepted retry receipts.
 
+   Restore `pc_vector_backfill_state` only with the matching embedding profile and vector data from the same backup.
+   If the source predates this table, omit it from the import. The Server checks historical vectors at startup.
+
    Layer 1 contains parents and tables without foreign keys:
 
    ```bash
    obloader <connection-options> -D <new-database> --csv \
-     --table 'pc_scopes,pc_source_journal_heads,pc_sources,pc_context_prepare_diagnostics,pc_artifacts,pc_portable_restore_receipts,pc_source_cursors,pc_memory_source_windows,pc_artifact_processing_leases,pc_artifact_processing_binding_states,pc_artifact_processing_pending,pc_artifact_processing_auto_wave_targets,pc_artifact_processing_sequences,pc_artifact_processing_intents,pc_topic_memory_processing_targets,pc_artifact_processing_schema,pc_artifact_processing_migration_receipts,pc_topic_memory_work_budgets,pc_topic_memory_work_blocks,pc_topic_memory_retrieval_shape,pc_connector_checkpoints,pc_source_definition_manifests,pc_source_runners,pc_source_collect_targets,pc_external_skill_registrations,pc_skill_packages,pc_agent_skill_targets,pc_skill_publications,pc_model_usage_daily,pc_recall_token_daily,pc_recall_effort_daily,pc_receipt_migration_review,pc_decision_observations,pc_lexical_projection_versions' \
+     --table 'pc_scopes,pc_source_journal_heads,pc_sources,pc_context_prepare_diagnostics,pc_artifacts,pc_portable_restore_receipts,pc_source_cursors,pc_memory_source_windows,pc_artifact_processing_leases,pc_artifact_processing_binding_states,pc_artifact_processing_pending,pc_artifact_processing_auto_wave_targets,pc_artifact_processing_sequences,pc_artifact_processing_intents,pc_topic_memory_processing_targets,pc_artifact_processing_schema,pc_artifact_processing_migration_receipts,pc_topic_memory_work_budgets,pc_topic_memory_work_blocks,pc_topic_memory_retrieval_shape,pc_connector_checkpoints,pc_source_definition_manifests,pc_source_runners,pc_source_collect_targets,pc_external_skill_registrations,pc_skill_packages,pc_agent_skill_targets,pc_skill_publications,pc_model_usage_daily,pc_recall_token_daily,pc_recall_effort_daily,pc_receipt_migration_review,pc_decision_observations,pc_lexical_projection_versions,pc_vector_backfill_state' \
      -f <export-directory>
    ```
 

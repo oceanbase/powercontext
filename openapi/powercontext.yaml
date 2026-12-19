@@ -8560,12 +8560,34 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MemorySearchMode"
+        vector_backfill:
+          type: object
+          nullable: true
+          additionalProperties:
+            $ref: "#/components/schemas/FamilyVectorBackfill"
+          description: >-
+            In-memory historical vector readiness keyed by Artifact family name. Clients must accept
+            new family names. A missing or null map or an omitted family means its state is unreported.
+            Only an explicit absent status means embeddings are not configured. This observation does
+            not change Server health readiness.
         context_versions:
           type: array
           items:
             $ref: "#/components/schemas/PreparedContextSchema"
         context_protection:
           $ref: '#/components/schemas/ContextProtectionCapabilities'
+    FamilyVectorBackfill:
+      type: object
+      additionalProperties: false
+      required: [status, last_error_code]
+      properties:
+        status:
+          type: string
+          enum: [absent, running, verifying, failed, ready]
+        last_error_code:
+          type: string
+          nullable: true
+          description: Sanitized failure category when status is failed, otherwise null.
     ExtractionStatus:
       type: object
       additionalProperties: false

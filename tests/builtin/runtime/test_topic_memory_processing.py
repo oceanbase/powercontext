@@ -350,11 +350,23 @@ def test_processor_create_and_noop_advance_cursor_atomically() -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("with_vectors", [False, True])
+@pytest.mark.parametrize("vector_status", ["absent", "running", "ready"])
 @pytest.mark.parametrize("bound_candidate", [False, True])
-def test_processor_publishes_stopword_only_content(with_vectors, bound_candidate) -> None:
+def test_processor_publishes_stopword_only_content(vector_status, bound_candidate) -> None:
+    from powercontext.builtin.persistence.vector_backfill import BackfillState
+    from powercontext.builtin.runtime.vector_readiness import VectorReadiness
+
+    with_vectors = vector_status != "absent"
+    readiness = VectorReadiness(enabled=with_vectors)
+    if vector_status == "running":
+        readiness.publish(BackfillState(family="topic-memory", profile_fingerprint="fixture", status="running"))
+
     class Embedding:
         profile = EmbeddingProfile(profile_id="empty-lexical", model="fixture", dimension=2)
+
+        async def embed_query(self, texts, /):
+            assert vector_status == "ready"
+            return await self.embed(texts)
 
         async def embed(self, texts, /):
             return EmbeddingResult(vectors=tuple((1.0, 0.0) for _ in texts))
@@ -427,18 +439,32 @@ def test_processor_publishes_stopword_only_content(with_vectors, bound_candidate
                 stages=stages,
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
                 embedding_model=embedding,
+                vector_readiness=readiness,
                 id_factory=lambda: "created",
             )
 
             assert (await processor.process(_assignment())).outcome.value == "succeeded"
             async with profile.database.transaction() as connection:
                 current = await topics.browse_current(connection, "scope-a", limit=10)
-                ref = current[0].artifact_ref
+                # A vector-only match cannot bind an unrelated old Topic during backfill.
+                updated = bound_candidate or vector_status == "ready"
+                expected_id = "history" if updated else "created"
+                assert len(current) == (2 if historical is not None and not updated else 1)
+                ref = next(item.artifact_ref for item in current if item.artifact_ref.artifact_id == expected_id)
                 published = await topics.get_exact(connection, "scope-a", ref)
-            assert len(current) == 1
+                if embedding is not None:
+                    result = await topics.search(
+                        connection,
+                        "scope-a",
+                        "query",
+                        limit=10,
+                        mode="vector",
+                        query_vector=(1.0, 0.0),
+                        embedding_profile=embedding.profile,
+                    )
+                    assert ref in [hit.artifact_ref for hit in result.hits]
             assert published.topic.content == content
-            assert ref.artifact_id == ("history" if historical is not None else "created")
-            assert ref.revision == (2 if historical is not None else 1)
+            assert ref.revision == (2 if updated else 1)
         finally:
             await manager.__aexit__(None, None, None)
 

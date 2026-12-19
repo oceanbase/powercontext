@@ -165,6 +165,7 @@ class MySQLSchema:
         manifest = json.loads((bundle.snapshot_directory / "manifest.json").read_text())
         self.optional_table_options = {}
         self.affected_objects = bundle.affected_objects
+        self.vector_tables: dict[str, str] = {}
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -255,7 +256,13 @@ class MySQLSchema:
             ):
                 raise MigrationError("invalid_bundle", "Each MySQL operation requires its exact schema transition.")
             prefixes = [_layout_snapshot(inventory)]
-            for change in changes:
+            selected = []
+            for statement, change in zip(statements, changes, strict=True):
+                if len(change) == 1 and (name := next(iter(change))) in entry.get("vector_tables", ()):
+                    if self.bundle.vector_profile is None:
+                        continue
+                    self.vector_tables[name] = statement
+                selected.append(statement)
                 for name, table in change.items():
                     if table is None:
                         if name not in inventory["tables"]:
@@ -270,7 +277,7 @@ class MySQLSchema:
                                 self._removed_columns.setdefault(name, set()).update(removed)
                         inventory["tables"][name] = table
                 prefixes.append(_layout_snapshot(inventory))
-            self._statements[revision] = tuple(statements)
+            self._statements[revision] = tuple(selected)
             self._prefixes[revision] = prefixes
             self._schemas[revision] = _layout_snapshot(inventory)
 

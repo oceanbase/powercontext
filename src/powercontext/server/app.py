@@ -8095,6 +8095,10 @@ def _observe_inference_budget_rejection(error: InferenceBudgetExceededError) -> 
 
 
 def _map_artifact_merge_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:
+    from powercontext.builtin.runtime.vector_readiness import VectorNotReadyError
+
+    if isinstance(error, VectorNotReadyError):
+        return 503, error.code, str(error), {"family": error.family}
     if isinstance(error, AtomicMemoryIndexError):
         return 503, error.code, str(error), None
     if isinstance(error, AtomicMemoryError):
