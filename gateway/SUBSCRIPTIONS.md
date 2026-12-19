@@ -20,7 +20,7 @@ With `stream: true` on an [independent route](#configure-core-protection), the G
 
 ## Multiple channels
 
-`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model aliases and output-token ceilings:
+`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Gateway profile and optional model aliases and output-token ceilings:
 
 ```json
 [
@@ -61,7 +61,7 @@ A bare model mapped by two channels is rejected as `ambiguous_model` even when a
 
 The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Gateway profile. Named channels namespace Gateway-generated conversation identities for Core capture, and each channel owns its prepared-context replay, prefix retention and renewal state, so one expired login does not prevent another channel from serving requests. Each channel follows the same deployment privacy mode.
 
-For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed, Core-released response registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
+For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed response delivered by the Gateway registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
 
 ## Model discovery
 

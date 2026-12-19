@@ -142,15 +142,13 @@ impl ModelConnection {
     }
 
     /// Hyper flushes the socket only after draining its pending body frames.
-    /// A Responses client can then close at response.completed, before HTTP
-    /// EOF. No remote receipt is inferred, and the execution still owns capture.
+    /// Chat and Responses clients can act on the flushed terminal event before
+    /// HTTP EOF. A request deadline does not change when that delivery occurred.
     fn flushed(&self) {
         let state = self.state.lock().unwrap();
         if state.reply_complete {
             if let Some(lifecycle) = &state.lifecycle {
-                if lifecycle.observation().absolute_deadline().is_none() {
-                    lifecycle.complete_local_delivery();
-                }
+                lifecycle.complete_local_delivery();
             }
         }
     }

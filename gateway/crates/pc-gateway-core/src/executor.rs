@@ -941,12 +941,22 @@ where
         }
 
         if (200..300).contains(&raw.status) {
-            let state = crate::transcript::response_state(
-                &raw.body,
-                list_key,
-                requested_choices.unwrap_or(1),
-            );
-            evidence.record_protocol_completion(state.complete);
+            let state = match recording.stream_complete() {
+                Some(complete) => crate::transcript::ResponseState {
+                    complete,
+                    terminal: recording.stream_terminal().unwrap_or(false),
+                    tools: recording.take_stream_tools(),
+                },
+                None => {
+                    let state = crate::transcript::response_state(
+                        &raw.body,
+                        list_key,
+                        requested_choices.unwrap_or(1),
+                    );
+                    evidence.record_protocol_completion(state.complete);
+                    state
+                }
+            };
             if state.complete {
                 if let Some(branch) = &mut branch {
                     branch.finish(state.terminal, state.tools);

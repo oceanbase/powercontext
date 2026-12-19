@@ -348,6 +348,12 @@ pub struct Continuation {
 }
 
 impl TransportObservation {
+    pub(crate) fn record_stream_state(&mut self, stream: &pc_gateway_protocol::StreamProjection) {
+        self.stream_complete = Some(stream.completed());
+        self.stream_terminal = stream.terminal();
+        self.stream_tools = stream.replay_tools();
+    }
+
     pub fn transport(&self) -> Option<TransportEvidence> {
         self.progress.as_ref().map(TransportProgress::snapshot)
     }
