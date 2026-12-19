@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from powercontext import PowerContext
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryCandidate,
@@ -203,7 +205,8 @@ def test_overlapping_same_runtime_flushes_publish_the_window_once(tmp_path: Path
     asyncio.run(scenario())
 
 
-def test_overlapping_runtimes_recheck_the_cursor_before_publication(tmp_path: Path) -> None:
+@pytest.mark.parametrize("group_count", [1, 2])
+def test_overlapping_runtimes_recheck_the_cursor_before_publication(tmp_path: Path, group_count: int) -> None:
     async def scenario() -> None:
         first_extractor = _PausedExtractor()
         second_extractor = _PausedExtractor()
@@ -217,13 +220,21 @@ def test_overlapping_runtimes_recheck_the_cursor_before_publication(tmp_path: Pa
             scope = await first_runtime.scopes.create(
                 ScopeDraft(title="Shared database", summary="Cursor CAS", idempotency_key="shared")
             )
-            source = await first_runtime.sources.for_scope(scope.scope_id).capture(
-                CaptureSource(source_id="one", content="One shared fact.", metadata={})
-            )
+            sources = first_runtime.sources.for_scope(scope.scope_id)
+            captures = [
+                await sources.capture(
+                    CaptureSource(
+                        source_id=f"capture-{group}",
+                        content=f"Group {group} deploys on its own schedule.",
+                        metadata={"origin": "codex", "session_id": str(group)},
+                    )
+                )
+                for group in range(group_count)
+            ]
             memory = first_runtime.atomic_memory.for_scope(scope.scope_id)
             other_memory = second_runtime.atomic_memory.for_scope(scope.scope_id)
-            first = asyncio.create_task(memory.flush(limit=1))
-            second = asyncio.create_task(other_memory.flush(limit=1))
+            first = asyncio.create_task(memory.flush(limit=group_count))
+            second = asyncio.create_task(other_memory.flush(limit=group_count))
             try:
                 await asyncio.wait_for(
                     asyncio.gather(first_extractor.entered.wait(), second_extractor.entered.wait()), timeout=3
@@ -237,13 +248,18 @@ def test_overlapping_runtimes_recheck_the_cursor_before_publication(tmp_path: Pa
                 second_result = await second
             assert first_result.processed
             assert not second_result.processed
-            assert (await memory.cursor()).sequence == source.sequence
-            assert (await other_memory.cursor()).sequence == source.sequence
-            (record,) = (await memory.list()).items
-            assert record.ref.revision == 1
-            assert record.artifact.lineage.sources == (
-                source.source_ref.model_copy(update={"locator": SourceSequenceLocator(sequence=source.sequence)}),
-            )
+            assert (await memory.cursor()).sequence == captures[-1].sequence
+            assert (await other_memory.cursor()).sequence == captures[-1].sequence
+            records = (await memory.list()).items
+            assert len(records) == group_count
+            assert all(record.ref.revision == 1 for record in records)
+            assert sorted(
+                (record.artifact.lineage.sources for record in records),
+                key=lambda refs: tuple(ref.source_id for ref in refs),
+            ) == [
+                (source.source_ref.model_copy(update={"locator": SourceSequenceLocator(sequence=source.sequence)}),)
+                for source in captures
+            ]
 
     asyncio.run(scenario())
 
