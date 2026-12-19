@@ -1047,16 +1047,36 @@ def test_embedded_seekdb_adopts_a_capability_widening_at_startup(backend: _Backe
 @pytest.mark.parametrize("backend", ("oceanbase",), indirect=True)
 def test_oceanbase_keeps_a_capability_widening_for_the_offline_switch(backend: _BackendTarget) -> None:
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.builtin.persistence.processing_migration import ProcessingSchemaNotReadyError
+    from powercontext.builtin.runtime.composition import open_builtin_runtime
 
     _apply(_full_server_runner(backend), policy="manual")
-    prepare_server_storage(ServerSettings(database=backend.config))
+    model_free = ServerSettings(database=backend.config)
+    prepare_server_storage(model_free)
     before = _processing_declaration(backend)
     assert before[1]["capabilities"] == []
     recorded = {path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")}
+    widened = _widened(backend.config)
 
-    # One instance of a shared database cannot prove that every other instance stopped for the switch.
-    with pytest.raises(MigrationError, match="incompatible_processing_configuration"):
-        prepare_server_storage(_widened(backend.config))
+    # Storage admission checks the layout, the Embedding profile and the schema of a shared database. It records
+    # nothing: one instance cannot prove that every other instance stopped for the switch. The runtime open is
+    # what compares the configured Processing declaration with the one the database stores.
+    prepare_server_storage(widened)
+
+    async def start() -> None:
+        async with open_builtin_runtime(
+            BuiltinConfig(
+                runtime=widened.runtime,
+                database=widened.database,
+                handoff_report=widened.handoff_report,
+                inference=widened.inference,
+                external_skills=widened.external_skills,
+            )
+        ):
+            pytest.fail("a shared database keeps a capability widening for the offline switch")
+
+    with pytest.raises(ProcessingSchemaNotReadyError, match="completed maintenance manifest"):
+        asyncio.run(start())
 
     assert _processing_declaration(backend) == before
     assert {path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")} == recorded
