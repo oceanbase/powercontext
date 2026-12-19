@@ -1,0 +1,109 @@
+# PowerContext Server (Core) and Gateway on one host, connected through a private Unix domain socket.
+#
+#   cd docker
+#   cp .env.example .env      # then set PC_GATEWAY_API_KEY and the upstream provider
+#   docker compose up -d
+#
+# Core listens only on /run/powercontext/core.sock and publishes no port. The Gateway owns the single published port:
+# it serves /gateway/* model routes and forwards every other request (API, MCP, Dashboard) to Core over the socket.
+# The socket path appears in POWERCONTEXT_SERVER_HTTP_UDS, the core health check and PC_GATEWAY_CORE_UDS; change all
+# three together. Upgrade, backup and rollback steps are in docker/README.md.
+
+name: powercontext
+
+# Core and the maintenance service must share one configuration, otherwise a migration plan is reviewed against a
+# different deployment than the one that runs. Keys without a value are forwarded only when set in .env or the shell;
+# unset keys stay absent so the Server keeps its own defaults.
+x-core-environment: &core-environment
+  POWERCONTEXT_SERVER_HTTP_UDS: /run/powercontext/core.sock
+  POWERCONTEXT_SERVER_ACCESS_MODE:
+  POWERCONTEXT_SERVER_AUTH_TOKEN:
+  POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL:
+  POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL:
+  POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS:
+  POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL:
+  POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BASE_URL:
+  POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_HEADERS:
+  POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID:
+  POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION:
+  POWERCONTEXT_SERVER_INFERENCE_PROTECTION:
+
+services:
+  core:
+    image: ${PC_IMAGE_REGISTRY:-ghcr.io/oceanbase}/powercontext:${PC_VERSION:?set PC_VERSION in docker/.env}
+    restart: unless-stopped
+    user: "10001:10001"
+    # The database stays on the image default, embedded seekdb under /data/seekdb.
+    environment: *core-environment
+    volumes:
+      - pc-data:/data
+      - pc-run:/run/powercontext
+    # The image's own health check probes TCP, which is closed while UDS is selected. The first start initializes
+    # embedded seekdb and can take several minutes; one passing check during start_period marks Core healthy.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket, sys;
+          s = socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/run/powercontext/core.sock');
+          s.sendall(b'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n');
+          sys.exit(0 if s.makefile('rb').readline().split()[1:2] == [b'200'] else 1)
+      interval: 10s
+      timeout: 5s
+      start_period: 10m
+      retries: 5
+    # Compose stops the Gateway first; this leaves Core time to finish requests and close seekdb before SIGKILL.
+    stop_grace_period: 40s
+
+  gateway:
+    image: ${PC_IMAGE_REGISTRY:-ghcr.io/oceanbase}/powercontext-gateway:${PC_VERSION:?set PC_VERSION in docker/.env}
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      core:
+        condition: service_healthy
+    # Only Gateway settings are forwarded; upstream provider keys never enter the Core container.
+    environment:
+      PC_GATEWAY_LISTEN: 0.0.0.0:8787
+      PC_GATEWAY_CORE_UDS: /run/powercontext/core.sock
+      PC_GATEWAY_API_KEY: ${PC_GATEWAY_API_KEY:?set PC_GATEWAY_API_KEY in docker/.env}
+      PC_GATEWAY_CORE_TOKEN:
+      PC_GATEWAY_DEFAULT_SCOPE:
+      PC_GATEWAY_UPSTREAM_URL_CHAT:
+      PC_GATEWAY_UPSTREAM_URL_RESPONSES:
+      PC_GATEWAY_UPSTREAM_API_KEY:
+      PC_GATEWAY_UPSTREAM_PROXY:
+    ports:
+      - "${PC_GATEWAY_BIND:-127.0.0.1}:${PC_GATEWAY_PORT:-8787}:8787"
+    volumes:
+      - pc-run:/run/powercontext
+    # The Gateway drains for up to 25 seconds and exits within 30 seconds of SIGTERM.
+    stop_grace_period: 35s
+
+  # One-off maintenance container for schema checks, migration and cold backups. It never starts with a plain `up`.
+  # Stop core and gateway first: embedded seekdb admits a single process.
+  migrate:
+    profiles: ["maintenance"]
+    image: ${PC_IMAGE_REGISTRY:-ghcr.io/oceanbase}/powercontext:${PC_VERSION:?set PC_VERSION in docker/.env}
+    restart: "no"
+    user: "10001:10001"
+    environment: *core-environment
+    volumes:
+      - pc-data:/data
+      - ${PC_BACKUP_DIR:-./backups}:/backup
+    healthcheck:
+      disable: true
+    command: ["server", "db-migrate", "status"]
+
+volumes:
+  pc-data: {}
+  # Memory-backed and recreated empty on every first mount. The owner and mode satisfy Core's private-directory check
+  # (owned by the Server user, no group or other access); both services run as that user.
+  pc-run:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=10001,gid=10001,mode=0700"
