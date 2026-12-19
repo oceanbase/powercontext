@@ -1478,23 +1478,21 @@ test.each([
       }),
     );
     const dialog = screen.getByRole("dialog");
-    await user.type(
-      within(dialog).getByLabelText("Connection name"),
-      "Memory service",
-    );
-    await user.type(
-      within(dialog).getByLabelText("Credential"),
-      "fixture-token",
-    );
+    await user.click(within(dialog).getByLabelText("Connection name"));
+    await user.paste("Memory service");
+    const credential = within(dialog).getByLabelText(
+      "Credential",
+    ) as HTMLInputElement;
+    await user.click(credential);
+    await user.paste("fixture-token");
     if (outcome === "restricted" || outcome === "dismissed") {
-      const credential = within(dialog).getByLabelText(
-        "Credential",
-      ) as HTMLInputElement;
+      expect(credential.value).toBe("fixture-token");
       fireEvent.change(within(dialog).getByLabelText("Server address"), {
         target: { value: "https://restricted.example.com" },
       });
       expect(credential.value).toBe("");
-      await user.type(credential, "fixture-token-for-restricted-target");
+      await user.click(credential);
+      await user.paste("fixture-token-for-restricted-target");
     }
     expect(
       within(dialog).queryByRole("combobox", {
@@ -1505,8 +1503,19 @@ test.each([
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );
     expect(desktopApi.save).toHaveBeenCalledWith(
-      expect.objectContaining({ caPem: null }),
+      expect.objectContaining({ name: "Memory service", caPem: null }),
     );
+    if (outcome === "restricted" || outcome === "dismissed") {
+      expect(desktopApi.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: "https://restricted.example.com",
+          credential: {
+            secret: "fixture-token-for-restricted-target",
+            storage: "persistent",
+          },
+        }),
+      );
+    }
     expect(
       within(dialog).getByRole<HTMLButtonElement>("button", {
         name: "Connecting…",
@@ -1552,15 +1561,6 @@ test.each([
         screen.queryByRole("button", { name: "View connection" }),
       ).toBeNull();
       expect(desktopApi.selectScope).not.toHaveBeenCalled();
-      expect(desktopApi.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          endpoint: "https://restricted.example.com",
-          credential: {
-            secret: "fixture-token-for-restricted-target",
-            storage: "persistent",
-          },
-        }),
-      );
     } else {
       expect(
         await within(dialog).findByText(
