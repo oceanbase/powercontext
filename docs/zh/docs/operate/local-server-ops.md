@@ -58,11 +58,11 @@ python -m powercontext.ops --target-file /absolute/target.json --state-dir /abso
 
 | action | 其他输入 | 行为 |
 | --- | --- | --- |
-| `inspect` | 无 | 观察已绑定服务状态，不修改状态、不主动探测 readiness。 |
-| `config_validate` | 无 | 校验绑定配置有效性，不应用修改。 |
-| `preflight` | `operation`、`options` | 生成含 `plan_id` 的执行计划，不执行修改。 |
-| `apply` | `operation_id`、完整 `plan`、`authorization` | 复核并执行已批准的计划；重复请求幂等返回已有操作。 |
-| `operation_status` | `operation_id` | 读取持久尝试记录与结果，不自动恢复执行。 |
+| `inspect` | 无 | 观察绑定的服务，不修改状态、不主动探测 readiness。 |
+| `config_validate` | 无 | 校验绑定的配置，不应用修改。 |
+| `preflight` | `operation`、`options`、可选 `setup` | 返回含 `plan_id` 的计划。托管设置可对 `install` 指定 `setup: true`，准备对应操作。指定 `operation_id` 时，先检查该操作的上一次尝试，再准备新操作。 |
+| `apply` | `operation_id`、完整 `plan`、`authorization` | 复核并执行准确批准的计划；重复请求返回已有操作。 |
+| `operation_status` | `operation_id`、可选 `observe` | 读取持久尝试及结果，不自动恢复执行。`observe: false` 跳过实时服务检查，返回空的 `observation`。 |
 | `cancel` | `operation_id`、`attempt` | 请求指定尝试在安全边界取消。 |
 | `resume` | `operation_id`、`expected_attempt`、完整恢复 `plan`、`authorization` | 核对先前尝试与当前事实后继续剩余受支持步骤。 |
 
@@ -91,6 +91,10 @@ python -m powercontext.ops --target-file /absolute/target.json --state-dir /abso
   - 若操作在启动原生服务命令与保存进程身份之间中断，状态将标记为不确定，只读查询与取消仍可用，新的修改（含停止和移除注册）会被阻止，直到确认记录中的原生命令进程已退出。状态查询分别返回已保存结果与当前观察，后续观察失败不会抹除持久结果。
   - 每次尝试都会记录执行者 PID，状态查询同时返回执行者观察与 `execution_state`（`finished`、`interrupted` 或 `unknown`）。由于 PID 可能复用且旧版记录缺少执行者字段，执行修改前仍以服务锁与原生命令实际状态为准。
 - **配置恢复与归属保护**：若配置切换已完成但停止保护仍未解除且进程仍在运行，恢复流程将返回不确定状态，需先通过显式 `stop` 操作确认服务停止；对无保护记录且运行中的目标执行允许启动的恢复计划时，会补做 readiness 检查而不重复拉起进程（收窄为不允许启动的计划不会静默探测 readiness）。Server 环境缺失或变化不会授权覆盖外部配置、接管未知注册或删除数据。
+
+如果安装在准备配置前以 `cancelled` 结束，设置流程可携带原 `operation_id` 请求不同的 `http_port`。
+确认新计划后，使用新的操作 ID 调用 `apply`。端口不变或已准备好配置时，沿用原操作的恢复流程。
+仅发出取消请求不足以启动新尝试。
 
 ## 构建独立分发包
 
@@ -137,7 +141,7 @@ Desktop 仅向主窗口开放类型化的 Ops 命令，前端通过 `desktop/ui/
 
 ### 配置桥接资源
 
-产品构建可通过[桌面端产品资源](../../development/desktop-product-resources.md)随包携带 helper，并自动部署至 `PowerContext/Ops/bundles/<清单SHA-256>`。
+产品构建通过[桌面端产品资源](../../development/desktop-product-resources.md)将随包携带的 helper 部署到 `PowerContext/Ops/bundles/<清单 SHA-256>`。Windows 在 NSIS 安装时部署，macOS 在首次使用时部署。外部部署的构建使用下述固定 `bundle` 目录。两种布局均在卸载 Desktop 时保留独立 Ops。
 
 不含 `ops/` 的旧包使用以下固定目录（随包资源损坏不会降级，两种布局均在卸载 Desktop 时保留独立 Ops）：
 

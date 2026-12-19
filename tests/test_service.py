@@ -37,6 +37,7 @@ import powercontext_service_bootstrap.__main__ as service_bootstrap
 from powercontext.paths import POWERCONTEXT_HOME_ENV, powercontext_data_dir
 from powercontext.service import launcher as service_launcher
 from powercontext.service import probe as service_probe
+from powercontext.service.adapters import windows as service_windows
 from powercontext.service.adapters.base import decode_metadata, definition_state, encode_metadata
 from powercontext.service.adapters.launchd import LaunchdUserAdapter
 from powercontext.service.adapters.systemd import SystemdUserAdapter
@@ -124,14 +125,11 @@ def test_windows_support_preserves_native_command_error(tmp_path: Path, monkeypa
         output = message.encode("oem")
     except UnicodeEncodeError:
         pytest.skip("The system OEM code page cannot represent this diagnostic")
-    identity = b'"test\\user","S-1-5-21-1000"\r\n'
-    adapter = WindowsTaskSchedulerAdapter(home=tmp_path, user_account="test\\user", user_sid="S-1-5-21-1000")
+    account, sid = "test\\user", "S-1-5-21-1000"
+    adapter = WindowsTaskSchedulerAdapter(home=tmp_path, user_account=account, user_sid=sid)
+    monkeypatch.setattr(service_windows, "current_windows_user", lambda: (account, sid))
 
     def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        # ``support`` resolves the current user before it queries the task, so
-        # whoami must succeed for this to exercise the scheduler command.
-        if command[0] == "whoami.exe":
-            return subprocess.CompletedProcess(command, 0, identity, b"")
         return subprocess.CompletedProcess(command, 5, b"", output)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -991,6 +989,27 @@ def test_windows_definition_round_trips_with_task_scheduler_logs(tmp_path: Path)
         r"--stderr " + str(Path(definition.data_dir) / "logs" / "server.stderr.log")
     )
     assert (Path(definition.data_dir) / "logs").is_dir()
+
+
+def test_windows_inspection_accepts_the_previous_priority_without_accepting_other_changes(tmp_path: Path) -> None:
+    adapter = WindowsTaskSchedulerAdapter(
+        config_home=tmp_path,
+        identifier=r"\PowerContext Test",
+        user_account=r"CONTOSO\alice",
+        user_sid="S-1-5-21-100-200-300-1001",
+    )
+    definition = _definition(tmp_path)
+    rendered = adapter.render(definition).decode("utf-16")
+    assert "<Priority>6</Priority>" in rendered
+    legacy = rendered.replace("<Priority>6</Priority>", "<Priority>7</Priority>")
+
+    adapter.write(legacy.encode("utf-16"))
+    assert adapter.inspect().state is RegistrationState.INSTALLED
+    assert adapter.inspect().definition == definition
+
+    changed = legacy.replace("<Hidden>true</Hidden>", "<Hidden>false</Hidden>")
+    adapter.write(changed.encode("utf-16"))
+    assert adapter.inspect().state is RegistrationState.INVALID
 
 
 def test_windows_definition_can_disable_login_trigger(tmp_path: Path) -> None:
