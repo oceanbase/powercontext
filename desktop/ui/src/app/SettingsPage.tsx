@@ -14,14 +14,7 @@
  * limitations under the License.
  */
 
-/*
- * Copyright (c) 2026 OceanBase.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- */
-
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, ChevronRight } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -31,6 +24,7 @@ import {
 } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import type { ActiveView } from "../generated/ipc";
 import { Button } from "../components/ui/button";
 import {
   Select,
@@ -48,7 +42,9 @@ import {
   type useServiceNotifications,
   type DesktopPreferences,
 } from "./desktop-preferences";
+import { diagnosticsMessages } from "./diagnostics-messages";
 import { messages } from "./messages";
+import { RuntimeDiagnostics } from "./RuntimeDiagnostics";
 
 const docs = {
   zh: "https://github.com/oceanbase/powercontext/blob/master/desktop/README.zh.md",
@@ -65,11 +61,21 @@ export function SettingsPage({
   systemNotifications,
   zoomFailed = false,
   preview = false,
+  active = null,
+  contextPending = false,
+  diagnosticsOpen,
+  onDiagnosticsOpenChange,
+  onManageServices,
 }: {
   preferences: DesktopPreferences;
   systemNotifications?: ReturnType<typeof useServiceNotifications>;
   zoomFailed?: boolean;
   preview?: boolean;
+  active?: ActiveView | null;
+  contextPending?: boolean;
+  diagnosticsOpen?: boolean;
+  onDiagnosticsOpenChange?: (open: boolean) => void;
+  onManageServices?: () => void;
   onPreferenceChange: <Key extends keyof DesktopPreferences>(
     key: Key,
     value: DesktopPreferences[Key],
@@ -78,9 +84,21 @@ export function SettingsPage({
   const { language, theme, zoom, notificationsEnabled, openDesktopAtLogin } =
     preferences;
   const zh = language === "zh";
+  const dt = diagnosticsMessages[language];
   const unavailable = zh ? "当前版本暂不可用" : "Unavailable in this build";
   const zoomLabel = zh ? "界面缩放" : "Interface zoom";
   const [supportLinkFailed, setSupportLinkFailed] = useState(false);
+  const [internalDiagnosticsOpen, setInternalDiagnosticsOpen] = useState(false);
+  const isDiagnosticsOpen = diagnosticsOpen ?? internalDiagnosticsOpen;
+  const setDiagnosticsOpen = useCallback(
+    (next: boolean) => {
+      if (diagnosticsOpen === undefined) setInternalDiagnosticsOpen(next);
+      onDiagnosticsOpenChange?.(next);
+    },
+    [diagnosticsOpen, onDiagnosticsOpenChange],
+  );
+  const diagnosticsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDiagnosticsFocusRef = useRef(false);
   const nativeSettings = !preview && supportsNativeDesktopPreferences();
   const [nativeLogin, setNativeLogin] = useState<boolean | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
@@ -96,6 +114,13 @@ export function SettingsPage({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isDiagnosticsOpen && restoreDiagnosticsFocusRef.current) {
+      restoreDiagnosticsFocusRef.current = false;
+      diagnosticsTriggerRef.current?.focus();
+    }
+  }, [isDiagnosticsOpen]);
 
   const runLoginRequest = useCallback(
     async (
@@ -168,6 +193,22 @@ export function SettingsPage({
     setSupportLinkFailed(false);
     void openUrl(event.currentTarget.href).catch(() =>
       setSupportLinkFailed(true),
+    );
+  }
+
+  if (isDiagnosticsOpen) {
+    return (
+      <RuntimeDiagnostics
+        active={active}
+        contextPending={contextPending}
+        language={language}
+        preview={preview}
+        onBack={() => {
+          restoreDiagnosticsFocusRef.current = true;
+          setDiagnosticsOpen(false);
+        }}
+        onManageServices={onManageServices}
+      />
     );
   }
 
@@ -372,6 +413,17 @@ export function SettingsPage({
       <section className="settings-section" aria-labelledby="support-settings">
         <h3 id="support-settings">{zh ? "帮助与关于" : "Help and about"}</h3>
         <div className="settings-link-list settings-panel">
+          <button
+            ref={diagnosticsTriggerRef}
+            type="button"
+            onClick={() => setDiagnosticsOpen(true)}
+          >
+            <span>
+              <strong>{dt.entryTitle}</strong>
+              <small>{dt.entryDescription}</small>
+            </span>
+            <ChevronRight aria-hidden="true" />
+          </button>
           <a
             href={docs[language]}
             target="_blank"
