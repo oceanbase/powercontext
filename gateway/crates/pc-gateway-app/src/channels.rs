@@ -25,6 +25,7 @@ use pc_gateway_core::Executor;
 use pc_gateway_transport::GatewayTransport;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -67,6 +68,8 @@ pub struct Channel {
     pub fixture_subscription: Option<Subscription>,
     /// Client-visible model/alias to upstream model translation.
     pub models: BTreeMap<String, String>,
+    /// Explicit ceilings keyed by the resolved provider model, not client aliases.
+    pub output_token_ceilings: BTreeMap<String, NonZeroU32>,
     pub prefix_extraction: bool,
     pub executor: Arc<ChannelExecutor>,
 }
@@ -426,6 +429,8 @@ pub struct ChannelConfig {
     pub subscription_credentials: Option<PathBuf>,
     #[serde(default)]
     pub models: Option<ModelsConfig>,
+    #[serde(default, deserialize_with = "output_token_ceilings")]
+    pub output_token_ceilings: BTreeMap<String, NonZeroU32>,
 }
 
 #[derive(Debug, Clone)]
@@ -481,6 +486,30 @@ where
         result.insert(key, map.next_value()?);
     }
     Ok(result)
+}
+
+fn output_token_ceilings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, NonZeroU32>, D::Error> {
+    struct CeilingsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for CeilingsVisitor {
+        type Value = BTreeMap<String, NonZeroU32>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an object of unique upstream model IDs and positive token counts")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            let ceilings = unique_entries(map)?;
+            if ceilings.keys().any(|model| model.trim().is_empty()) {
+                return Err(serde::de::Error::custom("empty output token ceiling model"));
+            }
+            Ok(ceilings)
+        }
+    }
+
+    deserializer.deserialize_map(CeilingsVisitor)
 }
 
 impl ChannelConfig {
@@ -728,6 +757,28 @@ mod conversation_tests {
             .unwrap_err()
             .contains("conflicting id"));
         assert!(parse_channels(r#"{"alpha": {"models": {"literal/name": "upstream"}}}"#).is_ok());
+    }
+
+    #[test]
+    fn configuration_requires_unique_nonempty_models_and_positive_token_ceilings() {
+        let config = parse_channels(
+            r#"{"alpha": {"output_token_ceilings": {"provider/model": 128}}, "beta": {}}"#,
+        )
+        .unwrap();
+        assert_eq!(config[0].output_token_ceilings["provider/model"].get(), 128);
+        assert!(config[1].output_token_ceilings.is_empty());
+        for invalid in [
+            r#"{"model": 0}"#,
+            r#"{"model": -1}"#,
+            r#"{"model": 4294967296}"#,
+            r#"{"model": "128"}"#,
+            r#"{"model": 128, "model": 256}"#,
+            r#"{" ": 128}"#,
+            "null",
+        ] {
+            let raw = format!(r#"{{"alpha": {{"output_token_ceilings": {invalid}}}}}"#);
+            assert!(parse_channels(&raw).is_err(), "{raw}");
+        }
     }
 
     #[test]
