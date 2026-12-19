@@ -22,7 +22,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { resolveScopeId } from '../src/scope.ts'
 
-type BindingInput = { binding_keys: { external_id: string }[] }
+type BindingInput = { binding_keys: { integration: string; kind: string; external_id: string }[] }
 
 // A checkout and a linked worktree of it, each with the same subdirectory, under a real temporary directory.
 function gitLayout(): { root: string; checkout: string; worktree: string } {
@@ -43,18 +43,24 @@ const pathHash = (path: string) => createHash('sha256').update(path).digest('hex
 
 describe('Scope binding', () => {
   it('resolves explicit, durable, and default precedence on the Server', async () => {
-    const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scp_00000000000000000000000000' } })
-    const client = { request } as never
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pc-pi-scope-')))
+    try {
+      const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scp_00000000000000000000000000' } })
+      const client = { request } as never
 
-    await expect(resolveScopeId(client, '/workspace/powercontext', 'explicit-scope')).resolves.toBe(
-      'scp_00000000000000000000000000',
-    )
-    const [operation, input] = request.mock.calls[0]
-    expect(operation).toBe('resolve_scope_binding')
-    expect(input.explicit_scope_id).toBe('explicit-scope')
-    expect(input.binding_keys).toHaveLength(1)
-    expect(input.binding_keys[0]).toMatchObject({ integration: 'pi', kind: 'workspace' })
-    expect(input.binding_keys[0].external_id).not.toContain('/workspace/powercontext')
+      await expect(resolveScopeId(client, dir, 'explicit-scope')).resolves.toBe(
+        'scp_00000000000000000000000000',
+      )
+      const [operation, input] = request.mock.calls[0]
+      expect(operation).toBe('resolve_scope_binding')
+      expect(input.explicit_scope_id).toBe('explicit-scope')
+      expect(input.binding_keys).toHaveLength(2)
+      expect(input.binding_keys[0]).toMatchObject({ integration: 'shared', kind: 'workspace' })
+      expect(input.binding_keys[1]).toMatchObject({ integration: 'pi', kind: 'workspace' })
+      expect(input.binding_keys[0].external_id).not.toContain(dir)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('rejects an invalid resolver response', async () => {
@@ -67,22 +73,28 @@ describe('Scope binding', () => {
     try {
       const checkoutSub = join(checkout, 'sub')
       const worktreeSub = join(worktree, 'sub')
-      const bindings = new Map<string, string>([[pathHash(checkoutSub), 'checkout-scope']])
+      const keyOf = (integration: string, id: string) => `${integration}:${id}`
+      const bindings = new Map<string, string>([[keyOf('pi', pathHash(checkoutSub)), 'checkout-scope']])
       const request = vi.fn(async (_operation: string, input: BindingInput) => ({
-        value: { scope_id: input.binding_keys.map(key => bindings.get(key.external_id)).find(Boolean) ?? 'default' },
+        value: {
+          scope_id: input.binding_keys.map(key => bindings.get(keyOf(key.integration, key.external_id))).find(Boolean) ?? 'default',
+        },
       }))
       const resolveIn = (cwd: string) => resolveScopeId({ request } as never, cwd)
 
       await expect(resolveIn(worktreeSub)).resolves.toBe('checkout-scope')
-      // The first key is still the hash of path.resolve(cwd), so bindings made before keep matching.
       expect(request.mock.calls[0]?.[1].binding_keys).toEqual([
+        { integration: 'shared', kind: 'workspace', external_id: pathHash(worktree) },
         { integration: 'pi', kind: 'workspace', external_id: pathHash(worktreeSub) },
+        { integration: 'shared', kind: 'workspace', external_id: pathHash(checkout) },
         { integration: 'pi', kind: 'workspace', external_id: pathHash(checkoutSub) },
       ])
-      bindings.set(pathHash(worktreeSub), 'worktree-scope')
+      bindings.set(keyOf('pi', pathHash(worktreeSub)), 'worktree-scope')
       await expect(resolveIn(worktreeSub)).resolves.toBe('worktree-scope')
+      bindings.set(keyOf('shared', pathHash(worktree)), 'shared-worktree-scope')
+      await expect(resolveIn(worktreeSub)).resolves.toBe('shared-worktree-scope')
       await expect(resolveIn(checkoutSub)).resolves.toBe('checkout-scope')
-      expect(request.mock.calls.at(-1)?.[1].binding_keys).toHaveLength(1)
+      expect(request.mock.calls.at(-1)?.[1].binding_keys).toHaveLength(2)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

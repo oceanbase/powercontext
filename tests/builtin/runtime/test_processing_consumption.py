@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 
+import fakeredis
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import event
 
 from powercontext.builtin.persistence.errors import (
@@ -41,7 +44,9 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
-from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue, QueuedScope
+from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
 from tests.builtin.runtime.test_processing_scheduler import (
     _elapse,
     _Handle,
@@ -133,6 +138,132 @@ def test_node_without_the_term_runs_what_a_shared_queue_holds(tmp_path):
             for scope in ("a", "b"):
                 row = await _schedule(profile.database, BINDING, scope)
                 assert row.handled_generation == 1 and row.claim_token is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_removing_a_binding_leaves_a_shared_queue_to_the_other_nodes(tmp_path, shared):
+    async def scenario():
+        async with _profile(tmp_path, f"remove-shared-{shared}") as profile:
+            await _request(profile.database, BINDING, "a")
+            queue = _SharedQueue() if shared else InMemoryArtifactProcessingQueue()
+            launcher = _Launcher(profile.database, gates={"a": asyncio.Event()})
+            async with _supervisor(profile, launcher, queue=queue) as supervisor:
+                await _wait(lambda: len(launcher.assignments) == 1)
+                # The node's only slot is taken, so it cannot pop what another node would.
+                await queue.put(BINDING, [QueuedScope("b", 0), QueuedScope("c", 0)], datetime.now(UTC))
+                await supervisor.replace_binding(BINDING, None)
+                assert await queue.size(BINDING) == (2 if shared else 0)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_nodes_sharing_a_queue_each_run_different_scopes(tmp_path, monkeypatch, kind):
+    # Each node has its own client of one fake Redis server.
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
+    async def scenario():
+        async with _profile(tmp_path, f"{kind}-queue") as profile:
+            scopes = [f"scope-{index}" for index in range(6)]
+            for scope in scopes:
+                await _request(profile.database, BINDING, scope)
+            hold = asyncio.Event()
+            launchers = [_Launcher(profile.database, gates=dict.fromkeys(scopes, hold)) for _ in range(2)]
+
+            def node(launcher):
+                return _supervisor(
+                    profile,
+                    launcher,
+                    lease_mode="oceanbase",
+                    queue=(
+                        DatabaseArtifactProcessingQueue(profile.database)
+                        if kind == "database"
+                        else RedisArtifactProcessingQueue("redis://queue.test")
+                    ),
+                    binding=ArtifactProcessingBinding(BINDING, "memory", launcher, max_workers=3),
+                )
+
+            async with node(launchers[0]) as master, node(launchers[1]) as worker:
+                # Each node fills its own Worker slots from the one queue.
+                await _wait(lambda: all(len(launcher.assignments) == 3 for launcher in launchers))
+                assert master.family_status["memory"]["supervisor_role"] == "leader"
+                assert worker.family_status["memory"]["supervisor_role"] == "standby"
+                hold.set()
+                await _wait(
+                    lambda: (
+                        master.family_status["memory"]["completed"] + worker.family_status["memory"]["completed"] == 6
+                    )
+                )
+                assert sorted(work.scope_id for launcher in launchers for work in launcher.assignments) == scopes
+            for scope in scopes:
+                row = await _schedule(profile.database, BINDING, scope)
+                assert row.handled_generation == 1 and row.claim_token is None
+
+    asyncio.run(scenario())
+
+
+class _ClosableQueue(InMemoryArtifactProcessingQueue):
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def test_supervisor_closes_its_queue_when_it_stops(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "queue-close") as profile:
+            queue = _ClosableQueue()
+            async with _supervisor(profile, _Launcher(profile.database), queue=queue):
+                await asyncio.sleep(0.05)
+                assert not queue.closed
+            assert queue.closed
+
+    asyncio.run(scenario())
+
+
+def test_term_change_leaves_work_claimed_through_the_database_queue_running(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "database-queue-term") as profile:
+            await _request(profile.database, BINDING, "scope")
+            gate = asyncio.Event()
+            first_launcher = _Launcher(profile.database, gates={"scope": gate})
+            first = _supervisor(
+                profile,
+                first_launcher,
+                lease_mode="oceanbase",
+                oceanbase_lease_seconds=0.6,
+                queue=DatabaseArtifactProcessingQueue(profile.database),
+            )
+            try:
+                await first.start()
+                await _wait(lambda: len(first_launcher.assignments) == 1)
+                second_launcher = _Launcher(profile.database)
+                second_intents = _ObservedIntents()
+                # Another process takes the term. The queue is shared, so the claim may belong to a Worker
+                # that is still running elsewhere: the new term keeps it.
+                async with _supervisor(
+                    profile,
+                    second_launcher,
+                    queue=DatabaseArtifactProcessingQueue(profile.database),
+                    intents=second_intents,
+                ):
+                    await _wait(lambda: first.family_status["memory"]["supervisor_role"] == "standby")
+                    await second_intents.more_request_scans()
+                    assert not second_launcher.assignments
+                    gate.set()
+                    await _wait(lambda: first.family_status["memory"]["completed"] == 1)
+                    row = await _schedule(profile.database, BINDING, "scope")
+                    assert row.handled_generation == 1 and row.report is None and row.claim_token is None
+                    assert not second_launcher.assignments and first_launcher.terminated == []
+            finally:
+                await first.close()
 
     asyncio.run(scenario())
 
@@ -1062,6 +1193,33 @@ def test_conflict_retry_follows_its_short_delay_with_default_intervals(tmp_path)
     asyncio.run(scenario())
 
 
+class _TimedQueue(InMemoryArtifactProcessingQueue):
+    def __init__(self) -> None:
+        super().__init__()
+        self.pops: list[float] = []
+
+    async def pop(self, binding_name, limit):
+        self.pops.append(asyncio.get_running_loop().time())
+        return await super().pop(binding_name, limit)
+
+
+def test_pops_follow_their_interval_when_scans_wake_the_node_in_between(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "pop-interval") as profile:
+            queue = _TimedQueue()
+            launcher = _Launcher(profile.database)
+            # Each scan wakes the node shortly before its next pop is due.
+            async with _default_intervals(
+                profile, launcher, queue=queue, scan_interval_seconds=0.45, pop_interval_seconds=0.5
+            ):
+                await _wait(lambda: len(queue.pops) >= 4, timeout_seconds=10)
+            gaps = [later - earlier for earlier, later in pairwise(queue.pops[:4])]
+            # A pop waiting for the wake after the scan would follow the previous one after 0.9 seconds.
+            assert max(gaps) < 0.7
+
+    asyncio.run(scenario())
+
+
 def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path, monkeypatch):
     # Longer than a scheduling cycle, so the loop waits for the delay instead of finding it already passed.
     monkeypatch.setattr(processing, "_DISCOVERY_PAGE_DELAY_SECONDS", 0.2)
@@ -1113,6 +1271,65 @@ def test_conflict_retry_keeps_its_short_delay_through_an_earlier_scan(tmp_path):
             async with _default_intervals(profile, launcher) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 2)
                 assert attempts[1] - attempts[0] < 0.5
+
+    asyncio.run(scenario())
+
+
+def test_conflict_retry_after_a_scan_that_outlasts_its_delay_does_not_wait_for_the_scan_interval(tmp_path, monkeypatch):
+    # Five pages take longer than the conflict delay, so the delay ends while the scan is on a later page.
+    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_DELAY_SECONDS", 0.05)
+
+    async def scenario():
+        async with _profile(tmp_path, "conflict-long-scan") as profile:
+            await _request(profile.database, BINDING, "conflicting")
+            await _backing_off(profile.database, [f"waiting-{index:03d}" for index in range(450)])
+            attempts = []
+
+            async def work(assignment):
+                attempts.append(asyncio.get_running_loop().time())
+                if len(attempts) > 1:
+                    return None
+                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
+
+            launcher = _Launcher(profile.database, on_work=work)
+            async with _default_intervals(profile, launcher) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=10)
+                # The scan comes back to the Scope once it wraps, not one scan interval after that.
+                assert attempts[1] - attempts[0] < 0.8
+
+    asyncio.run(scenario())
+
+
+def test_failing_scan_on_a_later_page_is_retried_at_its_interval_after_a_conflict_hold_ends(tmp_path, monkeypatch):
+    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_DELAY_SECONDS", 0.05)
+    failing = asyncio.Event()
+    failed_scans = []
+    scan_schedule = ArtifactProcessingIntentRepository.scan_schedule
+
+    async def scan_or_fail(self, connection, binding_name, **options):
+        # Only the pages after the first fail, so the scan stays on a later page while the conflict hold ends.
+        if failing.is_set() and options["after_sequence"] > 0:
+            failed_scans.append(asyncio.get_running_loop().time())
+            raise RuntimeError
+        return await scan_schedule(self, connection, binding_name, **options)
+
+    monkeypatch.setattr(ArtifactProcessingIntentRepository, "scan_schedule", scan_or_fail)
+
+    async def scenario():
+        async with _profile(tmp_path, "conflict-failing-scan") as profile:
+            await _request(profile.database, BINDING, "conflicting")
+            await _backing_off(profile.database, [f"waiting-{index:03d}" for index in range(450)])
+
+            async def work(_assignment):
+                failing.set()
+                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
+
+            launcher = _Launcher(profile.database, on_work=work)
+            async with _default_intervals(profile, launcher):
+                await _wait(lambda: failed_scans)
+                await asyncio.sleep(1)
+                # A failed pass is retried at the scan interval, also once the conflict hold has ended.
+                assert len(failed_scans) <= 4
 
     asyncio.run(scenario())
 
