@@ -314,6 +314,7 @@ async fn run_mixed_gateway_fixture(active: usize) {
                 subscription: None,
                 fixture_subscription: subscription,
                 models,
+                output_token_ceilings: Default::default(),
                 prefix_extraction: false,
                 executor: Arc::new(executor),
             })
