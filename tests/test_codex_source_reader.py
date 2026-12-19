@@ -14,13 +14,88 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 from pathlib import Path
 
 import pytest
 
+from integrations.codex.source_plugin.plugin import CodexHistoryCollector
 from integrations.codex.source_plugin.reader import read_codex_prompts
+from powercontext.plugins import CollectRequest, CollectTarget
+
+
+def test_collector_handles_malformed_blocks_and_tracks_original_prompts(tmp_path, monkeypatch):
+    home = tmp_path / "codex"
+    path = home / "sessions" / "history.jsonl"
+    path.parent.mkdir(parents=True)
+    fixture_value = "synthetic-credential-for-session-test"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CODEX_TEST_API_KEY", fixture_value)
+    records: list[dict[str, object]] = [
+        {"type": "session_meta", "payload": {"cwd": "/project"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": [], "text": "Ignore malformed block"},
+                    {"type": {}, "text": "Ignore malformed block"},
+                    {"type": "input_text", "text": f"Retained prompt: {fixture_value}"},
+                ],
+            },
+        },
+    ]
+    _write_jsonl(path, records)
+    _write_jsonl(
+        path.with_name("other.jsonl"),
+        [
+            {"type": "session_meta", "payload": {"cwd": "/other"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": "Another target"}},
+        ],
+    )
+    collector = CodexHistoryCollector()
+
+    def collect(checkpoint=None):
+        request = CollectRequest(
+            scope_id="scope",
+            max_items=10,
+            targets=(
+                CollectTarget(target_id="history", parameters={"session_file": path.name}, checkpoint=checkpoint),
+                CollectTarget(target_id="other", parameters={"session_file": "other.jsonl"}),
+            ),
+        )
+        return asyncio.run(collector.collect(request)).targets
+
+    first = collect()
+    assert len(first["other"].items) == 1
+    initial = first["history"]
+    assert len(initial.items) == 1
+    capture = initial.items[0].value.model_dump()
+    assert capture["content"] == "Retained prompt: [REDACTED]"
+    legacy = [capture["source_id"]]
+    upgraded = collect(legacy)["history"]
+    assert upgraded.items == [] and upgraded.error_code is None
+
+    monkeypatch.delenv("CODEX_TEST_API_KEY")
+    records.append({
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": "A newly appended prompt",
+        },
+    })
+    _write_jsonl(path, records)
+    for checkpoint in (initial.checkpoint, upgraded.checkpoint):
+        repeated = collect(checkpoint)["history"]
+        assert repeated.error_code is None
+        assert [item.value.model_dump()["content"] for item in repeated.items] == ["A newly appended prompt"]
+    ambiguous = collect(legacy)
+    assert ambiguous["history"].error_code == "session_checkpoint_unverified"
+    assert len(ambiguous["other"].items) == 1
 
 
 def test_codex_reader_imports_only_real_user_prompts_with_workspace(tmp_path: Path) -> None:

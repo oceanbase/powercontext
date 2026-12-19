@@ -249,7 +249,8 @@ def _message_text(content: object) -> str | None:
         if not isinstance(item, Mapping):
             continue
         text = item.get("text")
-        if item.get("type") in {"input_text", "text"} and isinstance(text, str):
+        kind = item.get("type")
+        if isinstance(kind, str) and kind in {"input_text", "text"} and isinstance(text, str):
             parts.append(text)
     rendered = "\n".join(parts)
     return rendered if rendered.strip() else None

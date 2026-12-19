@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from hashlib import sha256
 
 import pytest
@@ -23,6 +24,8 @@ from pydantic import ValidationError
 
 from integrations.codex.memory_source_plugin.definition import MEMORY_DEFINITION
 from integrations.codex.memory_source_plugin.files import Config, MemoryFileError, MemoryInput, scan, selection
+from integrations.codex.memory_source_plugin.plugin import CodexMemoryCollector
+from powercontext.plugins import CollectRequest, CollectTarget
 from powercontext.sources import TEXT_EVIDENCE_PROJECTION_KEY, SourceDefinitionRegistry, TextEvidence
 
 
@@ -37,6 +40,47 @@ def put(config, path, value):
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(value if isinstance(value, bytes) else value.encode())
     return destination
+
+
+def test_collection_tracks_original_bytes_across_redaction_changes(tmp_path, monkeypatch):
+    config = memory_config(tmp_path)
+    monkeypatch.setenv("CODEX_HOME", str(config.codex_home))
+    fixture_value = "synthetic-credential-for-memory-test"
+    monkeypatch.setenv("CODEX_TEST_API_KEY", fixture_value)
+    path = put(config, "MEMORY.md", f"Retained note: {fixture_value}")
+    collector = CodexMemoryCollector()
+
+    def collect(checkpoint=None):
+        request = CollectRequest(
+            scope_id="scope",
+            max_items=1,
+            targets=(CollectTarget(target_id="memory", parameters={"path": "MEMORY.md"}, checkpoint=checkpoint),),
+        )
+        return asyncio.run(collector.collect(request)).targets["memory"]
+
+    initial = collect()
+    assert len(initial.items) == 1
+    assert fixture_value not in initial.items[0].value.model_dump_json()
+    legacy = {
+        "schema_version": "codex-memory.v1",
+        "snapshots": {
+            "MEMORY.md": MEMORY_DEFINITION.input_class.model_validate(
+                initial.items[0].value.model_dump()
+            ).snapshot_id(),
+        },
+    }
+    upgraded = collect(legacy)
+    assert upgraded.items == [] and upgraded.error_code is None
+
+    monkeypatch.delenv("CODEX_TEST_API_KEY")
+    for checkpoint in (initial.checkpoint, upgraded.checkpoint):
+        repeated = collect(checkpoint)
+        assert repeated.items == [] and repeated.error_code is None
+    assert collect(legacy).error_code == "memory_checkpoint_unverified"
+
+    path.write_text("Updated note without credentials", encoding="utf-8")
+    changed = collect(initial.checkpoint)
+    assert changed.error_code is None and len(changed.items) == 1
 
 
 def test_directory_import_preserves_derived_material_and_relative_provenance(tmp_path):

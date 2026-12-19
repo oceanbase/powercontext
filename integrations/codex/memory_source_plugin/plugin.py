@@ -22,7 +22,7 @@ import os
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -35,6 +35,10 @@ from powercontext.plugins import (
     SourcePlugin,
     TargetSpec,
 )
+
+if TYPE_CHECKING:
+    from .definition import MemoryCapture
+
 
 _package_name = "powercontext_codex_memory_plugin"
 if _package_name not in sys.modules:
@@ -73,6 +77,17 @@ class MemoryCheckpoint(BaseModel):
     schema_version: Literal["codex-memory.v1"] = "codex-memory.v1"
     snapshots: dict[str, str] = Field(default_factory=dict)
 
+    def reconcile(self, captures: tuple[MemoryCapture, ...]) -> dict[str, str] | None:
+        """Convert provably unchanged legacy entries before preparing any submissions."""
+        snapshots = dict(self.snapshots)
+        for capture in captures:
+            previous = snapshots.get(capture.relative_path, "")
+            if previous.startswith("codex-memory:"):
+                if previous != capture.snapshot_id():
+                    return None
+                snapshots[capture.relative_path] = f"sha256:{capture.original_sha256}"
+        return snapshots
+
 
 class CodexMemoryCollector:
     def __init__(self):
@@ -104,18 +119,25 @@ class CodexMemoryCollector:
                 result.fail(target, code="memory_unreadable", message="One or more selected files could not be read")
                 continue
             checkpoint = MemoryCheckpoint.model_validate(target.checkpoint or {})
+            snapshots = checkpoint.reconcile(scanned.captures)
+            if snapshots is None:
+                result.fail(
+                    target,
+                    code="memory_checkpoint_unverified",
+                    message="An older checkpoint cannot be verified; restore the original input and redaction settings",
+                )
+                continue
             items = []
-            snapshots = dict(checkpoint.snapshots)
             has_more = False
             for capture in scanned.captures:
-                snapshot_id = capture.snapshot_id()
-                if snapshots.get(capture.relative_path) == snapshot_id:
+                original = f"sha256:{capture.original_sha256}"
+                if snapshots.get(capture.relative_path) == original:
                     continue
                 if len(items) == remaining:
                     has_more = True
                     break
                 items.append(CollectedItem(definition=MEMORY_DEFINITION.name, value=capture))
-                snapshots[capture.relative_path] = snapshot_id
+                snapshots[capture.relative_path] = original
             result.add(
                 target,
                 items,
@@ -131,8 +153,8 @@ async def setup(ctx):
 
 
 plugin = SourcePlugin(
-    version="2.0.0",
-    min_compatible_version="2.0.0",
+    version="2.1.0",
+    min_compatible_version="2.1.0",
     definitions=(MEMORY_DEFINITION,),
     collect=Collect(schedule=Interval(seconds=60)),
     target=TargetSpec(

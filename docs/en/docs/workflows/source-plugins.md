@@ -263,6 +263,13 @@ From a checkout, you can instead copy `integrations/codex/source_plugin/` and
 `integrations/codex/memory_source_plugin/` to those destination directories. Device runners that collect from another
 machine need the same plugins. Set `CODEX_HOME` on the collection process to that machine's Codex home.
 
+The Codex history and Memory plugins require version 2.1.0 on the Server and runner. With a retained target checkpoint,
+collection skips previously accepted original prompts or file bytes even when the runner sees a different set of
+credentials. If an older checkpoint cannot be matched to the selected input, the target reports
+`session_checkpoint_unverified` or `memory_checkpoint_unverified` without submitting new evidence. Restore the
+original input and redaction settings to let collection verify the older entries. Keep the target checkpoint when
+transferring a target that reads the same input.
+
 The removed `powercontext import-sessions` command is replaced by these plugins and explicit Source targets.
 Existing local import checkpoints are not migrated; select the intended files and destination Scope again.
 A session with a user prompt exceeding 200,000 characters after redaction is rejected with

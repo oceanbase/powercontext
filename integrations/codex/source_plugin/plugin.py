@@ -21,7 +21,7 @@ import importlib.util
 import os
 import sys
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -36,6 +36,9 @@ from powercontext.plugins import (
 )
 from powercontext.redaction import known_secret_values, redact_known_secrets
 from powercontext.sources import TEXT_EVIDENCE_PROJECTION_KEY, Source, SourceMaterialization, TextEvidence
+
+if TYPE_CHECKING:
+    from .reader import ImportedPrompt
 
 
 def _sibling(filename: str, module_name: str):
@@ -128,25 +131,28 @@ class CodexHistoryCollector:
             except (SessionImportError, OSError, ValueError) as error:
                 result.fail(target, code="session_unreadable", message=type(error).__name__)
                 continue
-            contents = [redact_known_secrets(prompt.content, secrets=secrets).strip() for prompt in prompts]
-            if any(len(content) > 200_000 for content in contents):
+            checkpoint = _checkpoint_ids(target.checkpoint)
+            pending = _pending_prompts(prompts, request.scope_id, secrets, checkpoint)
+            if pending is None:
+                result.fail(
+                    target,
+                    code="session_checkpoint_unverified",
+                    message="An older checkpoint cannot be verified; restore the original input and redaction settings",
+                )
+                continue
+            if any(len(content) > 200_000 for _, content, _ in pending.values()):
                 result.fail(
                     target,
                     code="session_prompt_too_large",
                     message="A user prompt exceeds 200000 characters after redaction; select a session with supported prompt sizes",
                 )
                 continue
-            checkpoint = _checkpoint_ids(target.checkpoint)
             items = []
             queued: set[str] = set()
             has_more = False
-            for prompt, content in zip(prompts, contents, strict=True):
-                if not content:
-                    continue
-                # Hash the captured content: if redaction changes a prompt already stored by
-                # the live hook, retain both immutable records instead of conflicting writes.
-                source_id = prompt.source_id_for_scope(request.scope_id, content=content)
-                if source_id in checkpoint or source_id in queued:
+            for original, (prompt, content, source_id) in pending.items():
+                if source_id in queued:
+                    checkpoint.add(original)
                     continue
                 if len(items) == remaining:
                     has_more = True
@@ -159,13 +165,39 @@ class CodexHistoryCollector:
                         ),
                     )
                 )
-                checkpoint.add(source_id)
+                checkpoint.add(original)
                 queued.add(source_id)
             result.add(target, items, checkpoint=sorted(checkpoint), has_more=has_more)
             remaining -= len(items)
             if remaining <= 0:
                 break
         return result
+
+
+def _pending_prompts(
+    prompts: tuple[ImportedPrompt, ...], scope_id: str, secrets: frozenset[str], checkpoint: set[str]
+) -> dict[str, tuple[ImportedPrompt, str, str]] | None:
+    legacy_ids = {item for item in checkpoint if not item.startswith("original:")}
+    unverified = legacy_ids.copy()
+    pending: dict[str, tuple[ImportedPrompt, str, str]] = {}
+    for prompt in prompts:
+        original = f"original:{prompt.source_id_for_scope(scope_id)}"
+        if original in checkpoint or original in pending:
+            continue
+        content = redact_known_secrets(prompt.content, secrets=secrets).strip()
+        if not content:
+            continue
+        # Keep captured identities compatible with existing Sources and track progress by original input.
+        source_id = prompt.source_id_for_scope(scope_id, content=content)
+        if source_id in legacy_ids:
+            unverified.discard(source_id)
+            checkpoint.add(original)
+        else:
+            pending[original] = (prompt, content, source_id)
+    if pending and unverified:
+        return None
+    checkpoint.difference_update(legacy_ids - unverified)
+    return pending
 
 
 async def setup(ctx):
@@ -191,8 +223,8 @@ def _checkpoint_ids(value: JsonValue | None) -> set[str]:
 
 
 plugin = SourcePlugin(
-    version="2.0.0",
-    min_compatible_version="2.0.0",
+    version="2.1.0",
+    min_compatible_version="2.1.0",
     definitions=(SESSION_DEFINITION,),
     collect=Collect(schedule=Interval(seconds=30)),
     target=TargetSpec(

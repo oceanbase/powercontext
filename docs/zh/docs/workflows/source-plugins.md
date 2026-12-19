@@ -226,6 +226,11 @@ PY
 在源码仓库中，也可以将 `integrations/codex/source_plugin/` 和 `integrations/codex/memory_source_plugin/` 复制到对应目标目录。
 若由另一台设备采集，该设备 Runner 也要安装相同插件。执行采集的进程必须设置 `CODEX_HOME`，指向该机器的 Codex 主目录。
 
+Server 和 Runner 均需安装 2.1.0 版 Codex 历史插件和 Memory 插件。保留目标 checkpoint 时，即使 Runner 可见的凭据
+发生变化，采集也会跳过已接受的原始 Prompt 或文件字节。如果无法将旧 checkpoint 与所选输入匹配，目标会报告
+`session_checkpoint_unverified` 或 `memory_checkpoint_unverified`，并停止提交新证据。请恢复原始输入和脱敏配置，
+让采集验证旧条目。转移读取同一份输入的目标时，请保留目标 checkpoint。
+
 已移除的 `powercontext import-sessions` 命令由这些插件和显式 Source 目标替代。已有本地导入 checkpoint 不会迁移，
 需要重新选择文件和目标 Scope。此前采集的 Source 会继续保留。会话历史现在保存为 `codex-session-prompt` Source，
 因此已经实时采集为 `content` Source 的 Prompt 可能另行保留一份证据。
