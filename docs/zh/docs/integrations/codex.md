@@ -261,7 +261,11 @@ codex
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 将完成轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE`：设为默认 Scope（如需使用插件为当前工作区解析的 Scope，按[一句话交接当前工作](#一句话交接当前工作)不带 `--bind-scope` 运行 `scope_binding.py` 即可查看）。
 
-gateway 在启动时读取上述配置，详细鉴权与单请求 1 MiB 上限见[部署 Server](../operate/deploy-server.md#网关认证边界)与[Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。注意关闭插件召回后：
+gateway 在启动时读取上述配置，鉴权设置见[部署 Server](../operate/deploy-server.md#网关认证边界)。
+
+受管路由的请求 JSON 默认上限为 1 MiB，最高可调至 8 MiB，见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。入站时超限返回 HTTP 413。若加入可选召回内容后超限，gateway 会移除这部分内容并将请求交给 Core 重新检查。若含成本指引的请求或检查报文仍超出各自的字节上限，则返回 HTTP 403 `request_payload_too_large`。
+
+注意关闭插件召回后：
 
 - gateway 使用 `X-PowerContext-Scope-ID` 指定的 Scope（未携带时使用该默认 Scope），独立于插件自身的 Session/workspace binding，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - gateway 不读取启动上下文的 delivery receipt，因此[启动上下文](#选择启用-session-启动上下文)已注入的 Memory 仍可能在 gateway 上下文中出现。

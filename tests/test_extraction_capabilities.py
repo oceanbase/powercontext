@@ -42,7 +42,7 @@ from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProces
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkerCompletion
 from powercontext.client import PowerContextClient
 from powercontext.server.factory import create_server_app
-from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext.server.settings import HttpConfig, McpConfig, ServerSettings
 
 
 class _RecoveringExtractor:
@@ -94,6 +94,27 @@ def test_capabilities_reports_unconfigured_extraction_without_claiming_health(tm
 
         assert client.portal is not None
         client.portal.call(read_with_sdk)
+
+
+def test_capabilities_only_advertise_the_http_check_limit_to_opted_in_callers(tmp_path) -> None:
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'check-limit.db'}"),
+            http=HttpConfig(max_request_body_bytes=321_000),
+            mcp=McpConfig(enabled=False),
+        )
+    )
+    with TestClient(app) as client:
+        for headers in ({}, {"X-PowerContext-Check-Limits": "1"}, {}):
+            response = client.get("/v1/capabilities", headers=headers)
+            assert response.status_code == 200
+            assert "x-powercontext-check-limits" in response.headers["vary"].lower()
+            limits = response.json()["context_protection"]["limits"]
+            assert limits["payload_bytes"] == 1_048_576
+            if headers:
+                assert limits["check_request_bytes"] == 321_000
+            else:
+                assert "check_request_bytes" not in limits
 
 
 @pytest.mark.parametrize("configured", [None, 24_000])

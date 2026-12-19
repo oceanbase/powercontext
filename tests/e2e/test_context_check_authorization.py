@@ -17,6 +17,7 @@
 import asyncio
 import json
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from hashlib import sha256
 from typing import Any
@@ -24,6 +25,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.runtime import InferenceConfig
@@ -33,17 +35,18 @@ from tests.e2e.test_access_control_regressions import _grant, _scope, _server
 from tests.e2e.test_atomic_memory_prepare_lifecycle import _change, _remember, _revoke
 
 
-def _inference(mode="enforcing"):
+def _inference(mode="enforcing", *, max_payload_bytes=1_048_576, context_window_tokens=65536):
     return InferenceConfig(
         protection=InferenceProtectionConfig(
             mode=mode,
+            max_payload_bytes=max_payload_bytes,
             forbidden_values=(SecretStr("synthetic-forbidden-value"),),
             targets={
                 "model": UpstreamProfile(
                     endpoint="https://model.example/v1/chat/completions",
                     model="test",
                     protocol="openai-chat",
-                    context_window_tokens=65536,
+                    context_window_tokens=context_window_tokens,
                     max_output_tokens=64,
                     validated_utf8_token_bound=True,
                 )
@@ -76,6 +79,39 @@ def _send(scope_id, content, binding=None):
             }
         ],
     }
+
+
+@pytest.mark.parametrize("limit", [512, 8 * 1024 * 1024])
+def test_advertised_model_input_capacity_checks_the_full_utf8_body(tmp_path, limit):
+    async def scenario():
+        inference = _inference(max_payload_bytes=limit, context_window_tokens=limit + 1024)
+        async with _server(tmp_path, inference=inference) as (_, client, _):
+            capabilities = (await client.get("/v1/capabilities")).raise_for_status().json()
+            assert capabilities["context_protection"]["limits"]["payload_bytes"] == limit
+            scope_id = await _scope(client)
+            request = _send(scope_id, "")
+            document = json.loads(request["payload"]["body"])
+            # Keep the extra byte within the character limit. Only UTF-8 accounting can reject it.
+            text = "图" + "x" * (limit - len(request["payload"]["body"]) - 3)
+            document["messages"][0]["content"] = text
+            request["payload"]["body"] = json.dumps(document, ensure_ascii=False)
+            response = await client.post("/v1/context/check", json=request)
+            assert response.status_code == 200, response.text
+            assert response.json()["decision"] == "allow" and response.json()["binding"]
+
+            request["payload"]["body"] += " "
+            oversized = await client.post("/v1/context/check", json=request)
+            assert oversized.status_code == 413
+            assert oversized.json()["error"]["code"] == "context_payload_too_large"
+
+            forbidden = "synthetic-forbidden-value"
+            document["messages"][0]["content"] = text[: -len(forbidden)] + forbidden
+            request["payload"]["body"] = json.dumps(document, ensure_ascii=False)
+            blocked = await client.post("/v1/context/check", json=request)
+            assert blocked.status_code == 200, blocked.text
+            assert blocked.json()["decision"] == "block" and "binding" not in blocked.json()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory"])
@@ -345,6 +381,71 @@ def test_prepare_reuse_and_check_preserve_ordered_decision_audits(tmp_path, exte
             assert midpoint > 1 and rechecks[:midpoint] == rechecks[midpoint:]
             assert all(scope == scope_id and allowed for _, scope, allowed in rows)
             assert commits == ([1] * len(rows) if external_audit else [1, len(rows) - 1])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backend", ["builtin", "casbin"])
+def test_check_batches_root_authority_and_heads_but_still_audits_every_read(tmp_path, backend):
+    async def scenario():
+        async with _server(tmp_path, backend, inference=_inference()) as (app, client, _):
+            scope_id = await _scope(client)
+            engine = app.state.application.primary_database.engine.sync_engine
+            reads = Counter()
+
+            def count_reads(_conn, _cursor, statement, *_args):
+                if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+                    reads[current_request_id()] += 1
+
+            async def check(count):
+                prepared = await _prepare(client, scope_id, receipt=True)
+                assert prepared.status_code == 200, prepared.text
+                envelope = prepared.json()
+                assert len(envelope["context"]["receipt"]["selected"]) == count
+                request = _send(scope_id, envelope["context"]["content"], envelope["reuse"]["binding"])
+                event.listen(engine, "before_cursor_execute", count_reads)
+                try:
+                    checked = await client.post("/v1/context/check", json=request)
+                finally:
+                    event.remove(engine, "before_cursor_execute", count_reads)
+                assert checked.status_code == 200 and checked.json()["decision"] == "allow", checked.text
+                assert _request_decisions(tmp_path, checked).count(("artifact.read", scope_id, 1)) == count * 2
+                return reads[checked.headers["x-powercontext-request-id"]]
+
+            await _remember(client, scope_id, "Alpha deployment uses port 8123.")
+            single = await check(1)
+            additional = ("Alpha stores logs.", "Alpha requires review.", "Alpha uses a separate cluster.")
+            for text in additional:
+                await _remember(client, scope_id, text)
+            # Each additional root needs at most its exact body, direct lineage and Source.
+            assert 0 < await check(1 + len(additional)) <= single + 3 * len(additional)
+
+    asyncio.run(scenario())
+
+
+def test_check_reports_unavailable_when_root_policy_read_fails(tmp_path):
+    async def scenario():
+        async with _server(tmp_path, inference=_inference()) as (app, client, _):
+            scope_id = await _scope(client)
+            await _remember(client, scope_id, "Alpha deployment uses port 8123.")
+            prepared = await _prepare(client, scope_id)
+            assert prepared.status_code == 200, prepared.text
+            envelope = prepared.json()
+            request = _send(scope_id, envelope["context"]["content"], envelope["reuse"]["binding"])
+
+            def fail_policy_read(_conn, _cursor, statement, *_args):
+                if "pc_access_owners" in statement:
+                    raise OperationalError("private query", None, RuntimeError("private error"))  # noqa: TRY003
+
+            engine = app.state.application.primary_database.engine.sync_engine
+            event.listen(engine, "before_cursor_execute", fail_policy_read)
+            try:
+                checked = await client.post("/v1/context/check", json=request)
+            finally:
+                event.remove(engine, "before_cursor_execute", fail_policy_read)
+            assert checked.status_code == 503, checked.text
+            assert checked.json()["error"]["code"] == "access_unavailable"
+            assert "private" not in checked.text
 
     asyncio.run(scenario())
 

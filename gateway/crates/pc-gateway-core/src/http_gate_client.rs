@@ -127,6 +127,9 @@ impl HttpGateClient {
                 if let Some(token) = &self.token {
                     request = request.bearer_auth(token);
                 }
+                if path == "/v1/capabilities" {
+                    request = request.header("x-powercontext-check-limits", "1");
+                }
                 if resolve_target {
                     request = request.header("x-powercontext-resolve-target", "true");
                 }

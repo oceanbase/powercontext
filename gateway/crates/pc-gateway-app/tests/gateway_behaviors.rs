@@ -1310,7 +1310,7 @@ async fn responses_reminders_preserve_recall_and_turn_capture() {
             item.as_object_mut().unwrap().remove("type");
         }
         sent["input"][1]["content"][0]["text"] =
-            json!(format!("{PREPARED_BLOCK}\n\n{}", prompt.as_str().unwrap()));
+            json!(format!("{}\n\n{PREPARED_BLOCK}", prompt.as_str().unwrap()));
         expected.push(sent);
     }
 
@@ -1328,8 +1328,12 @@ async fn responses_reminders_preserve_recall_and_turn_capture() {
             locations[0]["location"]["pointer"],
             "/input/1/content/0/text"
         );
-        assert_eq!(locations[0]["location"]["start_byte"], 0);
-        assert_eq!(locations[0]["location"]["end_byte"], PREPARED_BLOCK.len());
+        let start = prompt.as_str().unwrap().len() + 2;
+        assert_eq!(locations[0]["location"]["start_byte"], start);
+        assert_eq!(
+            locations[0]["location"]["end_byte"],
+            start + PREPARED_BLOCK.len()
+        );
     }
 
     let captures = gateway.peers.captures.lock().unwrap();
@@ -1382,17 +1386,17 @@ async fn chat_reminders_preserve_mixed_user_content() {
         (json!(reminder), json!(reminder)),
         (mixed.clone(), {
             let mut parts = mixed;
-            parts[0]["text"] = json!(format!("{PREPARED_BLOCK}\n\n{reminder}"));
+            parts[1]["text"] = json!(format!("{prompt}\n\n{PREPARED_BLOCK}"));
             parts
         }),
         (multimodal.clone(), {
             let mut parts = multimodal;
-            parts[0]["text"] = json!(format!("{PREPARED_BLOCK}\n\n{reminder}"));
+            parts[0]["text"] = json!(format!("{reminder}\n\n{PREPARED_BLOCK}"));
             parts
         }),
         (
             json!(unclosed),
-            json!(format!("{PREPARED_BLOCK}\n\n{unclosed}")),
+            json!(format!("{unclosed}\n\n{PREPARED_BLOCK}")),
         ),
     ] {
         let mut body = request("chat", "simple", false);
@@ -1808,8 +1812,13 @@ async fn headerless_requests_replay_preparation_within_each_turn() {
                 .as_str()
                 .unwrap();
             let end = location["location"]["end_byte"].as_u64().unwrap() as usize;
-            assert_eq!(location["location"]["start_byte"], 0);
-            assert_eq!(&text[..end], format!("Prepared context {preparation}"));
+            let start = location["location"]["start_byte"].as_u64().unwrap() as usize;
+            assert_eq!(&text[start..end], format!("Prepared context {preparation}"));
+            assert_eq!(end, text.len());
+            assert_eq!(
+                &text[..start],
+                format!("{}\n\n", queries[preparation - 1].as_str().unwrap())
+            );
             if index == 2 {
                 assert_eq!(outgoing[list][1], body[list][1]);
             }
@@ -2042,7 +2051,7 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
     let sent: Value = serde_json::from_slice(&gateway.peers.sent.lock().unwrap()[0].1).unwrap();
     assert_eq!(
         sent["messages"][1]["content"],
-        "Prepared context 1\n\nWhat's the weather in Florence,Italy?"
+        "What's the weather in Florence,Italy?\n\nPrepared context 1"
     );
     assert_eq!(sent["response_format"], body["response_format"]);
     assert_eq!(sent["stop"], body["stop"]);
@@ -2060,7 +2069,9 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
     let prepared = &checks[0]["prepared_contexts"];
     assert_eq!(prepared[0]["binding"], "reuse-1");
     assert_eq!(prepared[0]["location"]["pointer"], "/messages/1/content");
-    assert_eq!(prepared[0]["location"]["end_byte"], 18);
+    let start = "What's the weather in Florence,Italy?".len() + 2;
+    assert_eq!(prepared[0]["location"]["start_byte"], start);
+    assert_eq!(prepared[0]["location"]["end_byte"], start + 18);
     assert_eq!(checks[2]["prepared_contexts"], *prepared);
     assert_eq!(gateway.peers.captures.lock().unwrap().len(), 1);
 }

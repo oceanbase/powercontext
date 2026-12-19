@@ -439,6 +439,25 @@ class AtomicMemoryService:
             await self.shared.get(connection, scope_id, artifact_id, context, revision=revision, for_update=for_update)
         )
 
+    async def read_dependency_root(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        ref: ArtifactRef,
+        context: Any,
+        head: Mapping[Any, Any] | None,
+    ) -> tuple[AtomicMemoryRecord, AtomicMemoryRead]:
+        """Read a bound revision and its separately authorized head from the same snapshot."""
+        await self.security.authorize(connection, scope_id, context, "read", ref)
+        artifact = await self.artifacts.get(connection, scope_id, ref)
+        if head is None:
+            raise RepositoryNotFoundError("artifact-head", (scope_id, ref.family, ref.artifact_id))
+        state = decode_artifact_governance(head)
+        record = _atomic_record(ArtifactMergeRecord(artifact=artifact, state=state))
+        identity = ArtifactRef(family="atomic-memory", artifact_id=ref.artifact_id, revision=1)
+        await self.security.authorize(connection, scope_id, context, "read", identity)
+        return record, AtomicMemoryRead(ref=state.artifact, **record.state.model_dump())
+
     async def read_many(
         self,
         connection: AsyncConnection,

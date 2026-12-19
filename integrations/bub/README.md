@@ -189,8 +189,9 @@ the mode at startup. See [Context reuse and final admission](../../docs/en/docs/
   sends no per-session header, and headers in `BUB_CLIENT_ARGS` are the same for every session, so the gateway infers
   the conversation from the request instead. Bub sends the session's tape since its last anchor on every request,
   without `previous_response_id` or `conversation`. The input starts with the system prompt as a `system` message,
-  followed by the first user message of that tape. The gateway therefore prepares once per user message and replays that
-  context to the tool-loop steps.
+  followed by the first user message of that tape. The gateway normally prepares context once per user message and
+  reuses it across tool steps. On managed routes, a tool step with full history can trigger another preparation near
+  or after binding expiry. See [Gateway context injection and long tool calls](../../docs/en/docs/operate/deploy-server.md#gateway-context-injection).
 - The inferred ID is local to the gateway process and serves only this replay. Sessions that open with the same
   system prompt and first user message share one; Bub's first message carries its channel and timestamp. The gateway
   still captures each completed turn. Without a conversation header, capture has no conversation identity that

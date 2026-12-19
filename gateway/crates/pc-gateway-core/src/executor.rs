@@ -25,7 +25,9 @@ use crate::disambiguation::{
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
-use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
+use crate::replay_cache::{
+    fingerprint, message_anchor, ManagedPrepare, PreparedBlock, ReplayCache, MAX_REPLAY_MS,
+};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
 use crate::turn_message::{is_text_part, last_user_index, text_part};
@@ -38,7 +40,9 @@ use pc_gateway_evidence::{
     AttemptEvidence, CallEvidence, CallStage, ClientRoute, EvidenceSink, PrepareResult,
     RecallQueryPath, RecallRewriteResult, StageTimer, UsageMapping,
 };
-use pc_gateway_protocol::{turn_kind, CanonicalRequest, WireRenderer};
+use pc_gateway_protocol::{
+    turn_kind, CanonicalRequest, RenderError, RenderedPayload, WireRenderer,
+};
 use pc_gateway_transport::{
     AdmittedSend, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
 };
@@ -166,6 +170,9 @@ impl ManagedOutcome {
 
 /// 召回策略：用户回合总是准备；复用证明失效后的重试额外放行一次非用户回合的准备。
 struct RecallPolicy<'a> {
+    // Reuse the original rendering if preparation is skipped or yields no context.
+    original: Option<Result<RenderedPayload, RenderError>>,
+    turn_budget: u32,
     kind: TurnKind,
     reprepare: bool,
     rewritten_query: Option<String>,
@@ -226,6 +233,7 @@ pub struct Executor<G, T> {
     /// 会话内按消息锚点重放的准备结果（RFC 2199）。
     replays: ReplayCache,
     max_input_bytes: usize,
+    check_request_bytes: usize,
     source_tokens: usize,
     capture_batch: Option<usize>,
     require_privacy_coverage: bool,
@@ -336,6 +344,7 @@ where
             handoff: Mutex::new(()),
             replays: ReplayCache::default(),
             max_input_bytes: pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT,
+            check_request_bytes: usize::MAX,
             source_tokens: crate::transcript::MAX_SOURCE_TOKENS,
             capture_batch: Some(128),
             require_privacy_coverage: true,
@@ -489,6 +498,27 @@ where
     pub fn with_input_limit(mut self, limit: usize) -> Self {
         self.max_input_bytes = limit;
         self
+    }
+
+    /// Limit the HTTP body of a Core check, including escaped payload and bindings.
+    pub fn with_check_request_limit(mut self, limit: usize) -> Self {
+        self.check_request_bytes = limit;
+        self
+    }
+
+    fn managed_input_limit(&self) -> usize {
+        self.max_input_bytes
+            .min(pc_gateway_types::CONTEXT_CHECK_INPUT_LIMIT)
+    }
+
+    // The two separating newlines cost four bytes after JSON escaping. The
+    // complete request and check envelope are still measured after injection.
+    fn prepare_budget(&self, rendered: &RenderedPayload) -> u32 {
+        self.managed_input_limit()
+            .min(self.check_request_bytes)
+            .saturating_sub(rendered.bytes.len())
+            .saturating_sub(4)
+            .min(8192) as u32
     }
 
     /// 一段沉淀 Source 的估算 token 上限，取自 Core 生效的 Atomic Memory 输入上限（见
@@ -663,10 +693,44 @@ where
             };
             Some((id, anchor))
         });
-        let replay = turn.filter(|_| call.inject_context);
+        let independent = self.independent();
+        let mut original = None;
+        let mut turn_budget = 8192;
+        let mut managed_key = None;
+        let replay = turn
+            .filter(|_| call.inject_context)
+            .and_then(|(id, anchor)| {
+                if independent {
+                    return Some((id, anchor));
+                }
+                let user = fingerprint((anchor, call.include_code, conversation.is_some()));
+                turn_budget = if kind == TurnKind::UserTurn {
+                    // Only initial requests share by rendered budget. A tool result can
+                    // legitimately change or omit the original tool definitions.
+                    let rendered = renderer.render(&call.request, None);
+                    let budget = rendered.as_ref().map_or(0, |p| self.prepare_budget(p));
+                    original = Some(rendered);
+                    budget
+                } else {
+                    self.replays.continuation_budget(
+                        &call.scope_id,
+                        id,
+                        user,
+                        crate::transcript::parent_tool(&pristine_request),
+                    )?
+                };
+                let key = (user, turn_budget);
+                managed_key = Some((id, key));
+                Some((id, fingerprint(key)))
+            });
         let mut refreshed = false;
+        let optional_recall =
+            !independent && call.inject_context && call.prepared_contexts.is_empty();
+        let mut without_recall = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
+            original,
+            turn_budget,
             kind,
             reprepare: false,
             rewritten_query: None,
@@ -676,7 +740,6 @@ where
                 && !call.internal)
                 .then_some(evidence),
         };
-        let independent = self.independent();
         let mut branch = turn.filter(|_| independent).map(|(id, anchor)| {
             self.replays.branch(
                 &call.scope_id,
@@ -694,20 +757,23 @@ where
                 return stop;
             }
             let enrich = StageTimer::new(evidence, CallStage::Enrich);
-            if call.inject_context {
+            if without_recall {
+                // A new candidate always starts with the complete client request,
+                // including steering. It still needs its own before_send allow.
+                call.request = pristine_request.clone();
+                call.prepared_contexts.clear();
+            } else if call.inject_context {
                 let _preparing = match &branch {
                     Some(branch) => Some(branch.preparing.lock().await),
                     None => None,
                 };
-                self.enrich(
-                    &mut call,
-                    &mut recall,
-                    replay,
-                    renderer,
-                    recording,
-                    execution,
-                )
-                .await;
+                if let Some(prepared) = self
+                    .select_context(&call, &mut recall, replay, renderer, recording, execution)
+                    .await
+                {
+                    recall.rewritten_query = prepared.rewritten_query;
+                    self.inject(&mut call, &prepared.block, &prepared.binding, list_key);
+                }
             } else {
                 recall.record_query(RecallQueryPath::Bypass);
                 evidence.record_prepare(PrepareResult::Skipped);
@@ -717,7 +783,16 @@ where
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
-            let mut payload = match renderer.render(&call.request, None) {
+            let injected = optional_recall && !call.prepared_contexts.is_empty();
+            let rendered = if call.prepared_contexts.is_empty() {
+                recall
+                    .original
+                    .take()
+                    .unwrap_or_else(|| renderer.render(&call.request, None))
+            } else {
+                renderer.render(&call.request, None)
+            };
+            let mut payload = match rendered {
                 Ok(p) => p,
                 Err(e) => {
                     return ManagedOutcome::Blocked {
@@ -745,11 +820,13 @@ where
             }
             if payload.bytes.len() > self.max_input_bytes
                 || (!independent
-                    && payload.bytes.len() > pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT)
+                    && payload.bytes.len() > pc_gateway_types::CONTEXT_CHECK_INPUT_LIMIT)
             {
-                return ManagedOutcome::Blocked {
-                    reason_codes: vec!["request_payload_too_large".into()],
-                };
+                if injected {
+                    without_recall = true;
+                    continue;
+                }
+                return input_too_large();
             }
             if independent {
                 if call.target_url.is_empty()
@@ -781,6 +858,13 @@ where
                 prepared_contexts: call.prepared_contexts.clone(),
             };
 
+            if !check_fits(&check, self.check_request_bytes) {
+                if injected {
+                    without_recall = true;
+                    continue;
+                }
+                return input_too_large();
+            }
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
@@ -794,7 +878,8 @@ where
             }
             let admission = match checked {
                 Err(GateError::GateUnavailable(_))
-                    if !self.require_target_binding
+                    if !without_recall
+                        && !self.require_target_binding
                         && !self.require_privacy_coverage
                         && !call.target_url.is_empty()
                         && call.degrade_policy == DegradePolicy::PassthroughWithoutMemory =>
@@ -827,6 +912,22 @@ where
                             reason_codes: result.reason_codes,
                         };
                     }
+                    // Only Core can say that this target permits a candidate
+                    // without memory. Do not retry a generic window/policy denial.
+                    CheckDecision::Withhold
+                        if injected
+                            && result.schema == pc_gateway_types::CONTEXT_CHECK_SCHEMA
+                            && result.phase == CheckPhase::BeforeSend
+                            && result.binding.is_none()
+                            && result.target_endpoint.is_none()
+                            && result.target_protocol.is_none()
+                            && !result.early_release
+                            && result.reason_codes
+                                == ["context_window_exceeded", "optional-context-does-not-fit"] =>
+                    {
+                        without_recall = true;
+                        continue;
+                    }
                     // 复用证明的依赖已变化（例如 Agent 改了被引用的代码文件）：丢弃该会话的重放，从注入前的
                     // 请求重新准备一次再送检，不把可恢复的过期交给客户端。每个请求最多刷新一次。
                     CheckDecision::Withhold
@@ -840,8 +941,15 @@ where
                         refreshed = true;
                         recall.reprepare = true;
                         evidence.record_context_refresh();
-                        if let Some((conversation, anchor)) = replay {
-                            self.replays.forget(&call.scope_id, conversation, anchor);
+                        if let (Some((conversation, anchor)), Some(context)) =
+                            (replay, call.prepared_contexts.last())
+                        {
+                            self.replays.forget(
+                                &call.scope_id,
+                                conversation,
+                                anchor,
+                                Some(&context.binding),
+                            );
                         }
                         call.request = pristine_request.clone();
                         call.prepared_contexts.clear();
@@ -852,6 +960,10 @@ where
                     }
                 },
             };
+            if let (Some((id, anchor)), Some(context)) = (replay, call.prepared_contexts.last()) {
+                self.replays
+                    .admit(&call.scope_id, id, anchor, &context.binding);
+            }
             evidence.record_admission(
                 call.prepared_contexts.len(),
                 call.prepared_contexts
@@ -866,6 +978,8 @@ where
             );
             break (payload, Some((admission, model_payload)));
         };
+        // The original rendering is only needed until one candidate is admitted.
+        drop(recall);
 
         // P1-4：发送阶段。每次尝试前验有效期；确定性失败后重新走 check 拿新准入。
         // 响应出口只活到发送阶段结束：它销毁后调用方的响应随即结束，放行记录与沉淀在那之后完成。
@@ -1238,6 +1352,30 @@ where
                         if let Err(stop) = execution.checkpoint() {
                             return stop;
                         }
+                        if let Some((id, key)) =
+                            managed_key.filter(|_| (200..300).contains(&raw.status))
+                        {
+                            // A withheld response cannot establish a tool branch.
+                            let mut tools = recording.take_stream_tools();
+                            if tools.is_empty() {
+                                let output = recording
+                                    .take_stream_projection()
+                                    .unwrap_or_else(|| raw.body.clone());
+                                tools = crate::transcript::response_state(
+                                    &output,
+                                    list_key,
+                                    requested_choices.unwrap_or(1),
+                                )
+                                .tools;
+                            }
+                            self.replays.record_release(
+                                &call.scope_id,
+                                id,
+                                key,
+                                call.prepared_contexts.last().map(|c| c.binding.as_str()),
+                                tools,
+                            );
+                        }
                         recording.authorized();
                         ManagedOutcome::Released {
                             binding: result.binding,
@@ -1274,27 +1412,71 @@ where
         entry
     }
 
-    /// 用户回合准备并注入；非用户回合只复用本轮已准备的块，不发起新的查询。
+    /// 用户回合准备上下文；受管工具续写只在本轮已获准注入且证明即将或已经过期时重新准备。
     /// 有重放会话 ID 时：同一消息锚点（工具续写、重试）精确重放已准备的内容与绑定，不再检索；
     /// 新锚点（新的用户消息）准备一次。没有重放身份时每个用户回合各自准备，不继承任何旧注入，
     /// 因此没有重放身份的工具续写既不准备也不注入。
     /// 复用证明失效后的重试由 `RecallPolicy::reprepare` 放行一次：非用户回合也重新准备，
     /// 不把可恢复的失效直接交给客户端；调用方保证每个请求至多放行一次。
     /// 准备失败不写入，下一次请求重试，且不阻塞本次请求；空结果同样重放。
-    async fn enrich<R: WireRenderer>(
+    async fn select_context<R: WireRenderer>(
         &self,
-        call: &mut ManagedCall,
+        call: &ManagedCall,
         policy: &mut RecallPolicy<'_>,
         replay: Option<(&str, u64)>,
         renderer: &R,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) {
-        let cached = replay.and_then(|(conversation, anchor)| {
+    ) -> Option<PreparedBlock> {
+        let mut leader = None;
+        let managed_prepare = !self.independent()
+            && replay.is_some()
+            && (policy.allows_prepare()
+                || (policy.kind == TurnKind::ToolContinuation
+                    && !call.internal
+                    && !references_provider_history(&call.request, renderer.message_list_key())));
+        let continuation_only = !policy.allows_prepare();
+        // Both the leader and waiters must recheck validity after the await.
+        // A failed renewal never extends a binding or revives a rejected one.
+        let renewal_fallback = || {
+            let (id, anchor) = replay.filter(|_| continuation_only)?;
             self.replays
-                .get(&call.scope_id, conversation, anchor, now_ms())
-        });
-        if cached.is_none() && !policy.allows_prepare() {
+                .get(&call.scope_id, id, anchor, now_ms())
+                .flatten()
+        };
+        let cached = match replay {
+            Some((id, anchor)) if managed_prepare => {
+                match self
+                    .replays
+                    .managed_prepare(&call.scope_id, id, anchor, continuation_only)
+                    .await
+                {
+                    ManagedPrepare::Replay(value) => Some(value),
+                    ManagedPrepare::Miss => None,
+                    ManagedPrepare::Leader(guard, rewrite) => {
+                        if rewrite.is_some() {
+                            policy.rewritten_query = rewrite;
+                        }
+                        leader = Some(guard);
+                        None
+                    }
+                    ManagedPrepare::Fallback => {
+                        if let Some(old) = renewal_fallback() {
+                            policy.record_query(RecallQueryPath::Replay);
+                            recording.sink().record_prepare(PrepareResult::Replay);
+                            return Some(old);
+                        }
+                        policy.record_query(RecallQueryPath::Bypass);
+                        recording.prepare_failed();
+                        recording.sink().record_prepare(PrepareResult::Failed);
+                        return None;
+                    }
+                }
+            }
+            Some((id, anchor)) => self.replays.get(&call.scope_id, id, anchor, now_ms()),
+            None => None,
+        };
+        if cached.is_none() && leader.is_none() && continuation_only {
             self.turn_counters.record_skipped_prepare();
             recording.prepare_skipped();
             recording.sink().record_prepare(PrepareResult::Skipped);
@@ -1302,18 +1484,39 @@ where
                 turn_kind = policy.kind.as_str(),
                 "skipping prepare for a non-user turn without a replay entry"
             );
-            return;
+            return None;
         }
-        let prepared = match cached {
+        match cached {
             Some(prepared) => {
                 policy.record_query(RecallQueryPath::Replay);
                 recording.sink().record_prepare(PrepareResult::Replay);
                 prepared
             }
             None => {
+                // Measure the actual protocol rendering on a cold prepare. A
+                // replay is checked against the current tool output after injection.
+                let mut max_bytes = 8192;
+                if !self.independent() {
+                    let Ok(base) = policy
+                        .original
+                        .get_or_insert_with(|| renderer.render(&call.request, None))
+                    else {
+                        return None;
+                    };
+                    // A wider continuation must not publish a larger result under
+                    // the original budget. A smaller result stays request-local.
+                    max_bytes = self.prepare_budget(base).min(policy.turn_budget);
+                    if max_bytes < 512 {
+                        policy.record_query(RecallQueryPath::Bypass);
+                        self.turn_counters.record_skipped_prepare();
+                        recording.prepare_skipped();
+                        recording.sink().record_prepare(PrepareResult::Skipped);
+                        return None;
+                    }
+                }
                 let Some(original) = last_user_text(&call.request) else {
                     policy.record_query(RecallQueryPath::Bypass);
-                    return;
+                    return None;
                 };
                 let decision = if self.context_disambiguation
                     && !policy.reprepare
@@ -1328,7 +1531,7 @@ where
                     None
                 };
                 if execution.checkpoint().is_err() {
-                    return;
+                    return None;
                 }
                 let (prepared, expires_at) = match decision {
                     Some(RecallDecision::Skip) => {
@@ -1353,19 +1556,47 @@ where
                         });
                         let query = policy.rewritten_query.clone().unwrap_or(original);
                         let (mut prepared, expires_at) = match self
-                            .prepare_turn(call, query, rewritten, recording, execution)
+                            .prepare_turn(call, query, max_bytes, rewritten, recording, execution)
                             .await
                         {
                             Some(result) => result,
                             None if self.independent() => (None, None),
-                            None => return,
+                            None => {
+                                if let Some(guard) = &mut leader {
+                                    guard.fallback = execution.checkpoint().is_ok();
+                                    if guard.fallback {
+                                        return renewal_fallback();
+                                    }
+                                }
+                                return None;
+                            }
                         };
+                        if let Some(guard) = &mut leader {
+                            if continuation_only {
+                                // An empty result can be a degraded search. A different
+                                // block cannot renew the bytes already seen by the model.
+                                let previous = renewal_fallback();
+                                if prepared.is_none()
+                                    || previous.as_ref().is_some_and(|old| {
+                                        prepared.as_ref().is_some_and(|new| old.block != new.block)
+                                    })
+                                {
+                                    guard.fallback = true;
+                                    return previous;
+                                }
+                            }
+                        }
                         if let Some(block) = &mut prepared {
                             block.rewritten_query = policy.rewritten_query.clone();
                         }
                         (prepared, expires_at)
                     }
                 };
+                // A large tool result can constrain recovery more than the
+                // original turn. Do not publish that result to roomier siblings.
+                if max_bytes < policy.turn_budget {
+                    return prepared;
+                }
                 match replay {
                     Some((conversation, anchor)) => {
                         let now = now_ms();
@@ -1374,10 +1605,7 @@ where
                             // This does not extend any expiry on a managed reuse binding.
                             u64::MAX
                         } else {
-                            expires_at
-                                .as_deref()
-                                .and_then(parse_rfc3339_ms)
-                                .map_or(now + MAX_REPLAY_MS, |at| at.min(now + MAX_REPLAY_MS))
+                            expires_at.map_or(now + MAX_REPLAY_MS, |at| at.min(now + MAX_REPLAY_MS))
                         };
                         self.replays.put_if_absent(
                             &call.scope_id,
@@ -1390,17 +1618,7 @@ where
                     None => prepared,
                 }
             }
-        };
-        let Some(PreparedBlock {
-            block,
-            binding,
-            rewritten_query,
-        }) = prepared
-        else {
-            return;
-        };
-        policy.rewritten_query = rewritten_query;
-        self.inject(call, &block, &binding, renderer.message_list_key());
+        }
     }
 
     async fn disambiguate<R: WireRenderer>(
@@ -1471,10 +1689,11 @@ where
         &self,
         call: &ManagedCall,
         query: String,
+        max_bytes: u32,
         rewritten: bool,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) -> Option<(Option<PreparedBlock>, Option<String>)> {
+    ) -> Option<(Option<PreparedBlock>, Option<u64>)> {
         let evidence = recording.sink();
         if execution.checkpoint().is_err() {
             return None;
@@ -1495,8 +1714,8 @@ where
             .gate
             .prepare(PrepareContextRequest {
                 scope_id: call.scope_id.clone(),
-                query,
-                max_bytes: 8192,
+                query: bounded_prepare_query(query),
+                max_bytes,
                 include_reuse: !self.independent(),
                 include_code: call.include_code,
                 // P2 review：限定 memory-only（#2313 reuse 只支持 atomic-memory），
@@ -1532,11 +1751,11 @@ where
                     evidence.record_rewritten_prepare(PrepareResult::Failed, 0);
                 }
                 recording.prepare_failed();
-                tracing::warn!("prepare failed; injecting nothing");
+                tracing::warn!("context preparation failed");
                 return None;
             }
         };
-        let expires_at = prepared.expires_at().map(str::to_owned);
+        let expires_at = prepared.expires_at().and_then(parse_rfc3339_ms);
         let block = if self.independent() {
             match &prepared {
                 pc_gateway_types::PrepareContextResult::Plain(context)
@@ -1567,6 +1786,14 @@ where
                 _ => None,
             }
         };
+        if !self.independent() && block.is_some() && expires_at.is_none_or(|at| at <= now_ms()) {
+            evidence.record_prepare(PrepareResult::Failed);
+            if rewritten {
+                evidence.record_rewritten_prepare(PrepareResult::Failed, 0);
+            }
+            recording.prepare_failed();
+            return None;
+        }
         let result = if block.is_some() {
             PrepareResult::Prepared
         } else {
@@ -1595,63 +1822,49 @@ where
                 message.content = vec![serde_json::json!({"type": "input_text", "text": text})];
             }
         }
-        match message.content.as_slice() {
-            [serde_json::Value::String(s)] => {
-                let new_text = format!("{block}\n\n{s}");
-                message.content = vec![serde_json::Value::String(new_text)];
-            }
-            // typed parts：只修改第一个 text 部件注入记忆（不重复注入），
-            // 保留所有非文本部件（image_url 等）——移除非文本部件会让 Core
-            // 看不到不支持的内容（安全缺陷），重复注入会膨胀 payload（审计缺陷）。
-            parts if !parts.is_empty() => {
-                let first_text_idx = parts.iter().position(is_text_part);
-                let Some(text_idx) = first_text_idx else {
+        // On managed routes, keep the user's original text as the stable prefix.
+        // A later turn can reuse that prefix even if it recalls different memory.
+        let append = !self.independent();
+        let mut pointer = format!("/{list_key}/{index}/content");
+        let text = match message.content.as_mut_slice() {
+            [serde_json::Value::String(text)] => text,
+            parts => {
+                // Preserve images, opaque parts and metadata. Never inject twice.
+                let position = if append {
+                    parts.iter().rposition(is_text_part)
+                } else {
+                    parts.iter().position(is_text_part)
+                };
+                let Some(i) = position else {
                     return;
                 };
-                let text = parts[text_idx]
-                    .get("text")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
-                let new_parts: Vec<serde_json::Value> = parts
-                    .iter()
-                    .enumerate()
-                    .map(|(j, p)| {
-                        if j == text_idx {
-                            let mut np = p.clone();
-                            np["text"] = serde_json::json!(format!("{block}\n\n{text}"));
-                            np
-                        } else {
-                            p.clone() // 其余部件（含非第一个 text）原样保留
-                        }
-                    })
-                    .collect();
-                message.content = new_parts;
-                // typed parts 的 prepared_contexts 指针必须指向具体 text 部件
-                // （/messages/{i}/content 是纯字符串形态的指针，数组形态用
-                //  /messages/{i}/content/{j}/text——PC 契约的两种合法形态）。
-                call.prepared_contexts.push(PreparedContextLocation {
-                    binding: binding.to_string(),
-                    location: ModelJsonTextLocation {
-                        schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
-                        pointer: format!("/{list_key}/{index}/content/{text_idx}/text"),
-                        start_byte: 0,
-                        end_byte: block.len() as u64,
-                    },
-                });
-                return;
+                let Some(serde_json::Value::String(text)) = parts[i].get_mut("text") else {
+                    return;
+                };
+                pointer.push_str(&format!("/{i}/text"));
+                text
             }
-            _ => return,
-        }
+        };
+        let start_byte = if append {
+            text.push_str("\n\n");
+            let start = text.len() as u64;
+            text.push_str(block);
+            start
+        } else {
+            *text = format!("{block}\n\n{text}");
+            0
+        };
         call.prepared_contexts.push(PreparedContextLocation {
             binding: binding.to_string(),
             location: ModelJsonTextLocation {
                 schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
-                pointer: format!("/{list_key}/{index}/content"),
-                start_byte: 0,
-                end_byte: block.len() as u64,
+                pointer,
+                start_byte,
+                end_byte: start_byte + block.len() as u64,
             },
         });
     }
+
     /// P1-3：降级直通用 pristine 请求（不含注入）重新渲染再发送。
     async fn degraded_send<R: WireRenderer>(
         &self,
@@ -1673,10 +1886,8 @@ where
                 }
             }
         };
-        if payload.bytes.len() > self.max_input_bytes {
-            return ManagedOutcome::Blocked {
-                reason_codes: vec!["request_payload_too_large".into()],
-            };
+        if payload.bytes.len() > self.managed_input_limit() {
+            return input_too_large();
         }
         let send = AdmittedSend {
             live: None,
@@ -1727,6 +1938,34 @@ where
             }
         }
     }
+}
+
+fn input_too_large() -> ManagedOutcome {
+    ManagedOutcome::Blocked {
+        reason_codes: vec!["request_payload_too_large".into()],
+    }
+}
+
+// The checked JSON is itself a string inside another JSON document. Count
+// exactly what the HTTP and UDS clients serialize without allocating a second body.
+fn check_fits(check: &ContextCheckRequest, limit: usize) -> bool {
+    if limit == usize::MAX {
+        return true;
+    }
+    struct Remaining(usize);
+    impl std::io::Write for Remaining {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(data.len())
+                .ok_or(std::io::ErrorKind::WriteZero)?;
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Remaining(limit), check).is_ok()
 }
 
 fn restore_protocol_response<R: WireRenderer>(
@@ -1901,6 +2140,23 @@ fn classify_gate_error(e: GateError) -> String {
         GateError::Malformed(_) => "malformed_gate_response".into(),
         GateError::GateRejected(rejection) => format!("gate rejected: HTTP {}", rejection.status),
     }
+}
+
+// The Core prepare query is limited to 8192 Unicode characters, independently
+// of its output byte budget. Keep both the task introduction and the question
+// following a long paste. The model request and its replay anchor stay intact.
+fn bounded_prepare_query(mut query: String) -> String {
+    const LIMIT: usize = 8192;
+    const HEAD: usize = LIMIT / 2;
+    const TAIL: usize = LIMIT - HEAD - 1; // one newline between segments
+    if query.len() > LIMIT && query.chars().nth(LIMIT).is_some() {
+        let head = query.char_indices().nth(HEAD);
+        let tail = query.char_indices().rev().nth(TAIL - 1);
+        if let (Some((start, _)), Some((end, _))) = (head, tail) {
+            query.replace_range(start..end, "\n");
+        }
+    }
+    query
 }
 
 fn last_user_text(request: &CanonicalRequest) -> Option<String> {

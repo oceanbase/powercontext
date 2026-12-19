@@ -29,6 +29,7 @@
 //! Core 解析目标并验证 enforced service 身份；任何探测失败都会拒绝启动。
 
 mod authentication;
+mod cache;
 mod capacity;
 mod channels;
 mod codex_task_outcome_guidance;
@@ -66,7 +67,7 @@ struct ModelRoutes {
     channels: ChannelRegistry,
     independent: bool,
     max_body_bytes: usize,
-    budget: Option<capacity::MemoryBudget>,
+    budget: capacity::MemoryBudget,
     degradation_allowed: bool,
 }
 
@@ -77,7 +78,7 @@ impl ModelRoutes {
             channels,
             independent: false,
             max_body_bytes: 1024 * 1024,
-            budget: None,
+            budget: capacity::MemoryBudget::detect(false),
             degradation_allowed: false,
         }
     }
@@ -122,13 +123,29 @@ async fn main() {
     }
     if arguments.len() == 1 && (arguments[0] == "--help" || arguments[0] == "-h") {
         println!(
-            "Usage: pc-gateway [--version | --help | login <copilot|qwen|kimi> <new-credential-file>]\n\
+            "Usage: pc-gateway [--version | --help | cache [--json] | login <copilot|qwen|kimi> <new-credential-file>]\n\
              With no arguments, run the Gateway using PC_GATEWAY_* environment variables.\n\
+             cache reads local replay and upstream cache usage from PC_GATEWAY_LISTEN.\n\
              Configuration: https://powercontext.oceanbase.io/en/docs/operate/deploy-server/"
         );
         return;
     }
-    if !arguments.is_empty() {
+    if let [command, rest @ ..] = arguments.as_slice() {
+        if command == "cache" {
+            let json = match rest {
+                [] => false,
+                [option] if option == "--json" => true,
+                _ => {
+                    eprintln!("Usage: pc-gateway cache [--json]");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(error) = cache::show(json).await {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         let result = match arguments.as_slice() {
             [command, provider, path] if command == "login" => {
                 match provider
@@ -609,10 +626,11 @@ async fn main() {
     let discovery_link = core_link.clone();
     let configure = move |caps: pc_gateway_types::ContextProtectionCapabilities| {
         let independent = !target_binding_required && caps.supports_independent();
-        let budget = independent.then(capacity::MemoryBudget::detect);
-        let model_body_bytes = match &budget {
-            Some(budget) => configured_limit.unwrap_or_else(|| budget.max_input_bytes()),
-            None => caps.input_payload_limit().unwrap_or(0).min(max_body_bytes),
+        let budget = capacity::MemoryBudget::detect(independent);
+        let model_body_bytes = if independent {
+            configured_limit.unwrap_or_else(|| budget.max_input_bytes())
+        } else {
+            caps.input_payload_limit().unwrap_or(0).min(max_body_bytes)
         };
         let capture_batch = caps
             .limits
@@ -630,7 +648,6 @@ async fn main() {
             }
         }
 
-        let managed_prefixes = pc_gateway_core::PrefixBudget::default();
         let mut channels = Vec::new();
         for (config, subscription) in channel_configs {
             let kind = subscription.as_ref().map(|auth| auth.kind());
@@ -678,10 +695,11 @@ async fn main() {
             });
             let mut transport = channel_transport(kind, upstream_proxy.clone(), codex_websocket)
                 .with_independent(independent);
-            if let Some(budget) = &budget {
+            // Managed responses keep their fixed before_release ceiling.
+            if independent {
                 transport = transport.with_response_budget(budget.shared.clone());
             }
-            let mut executor = Executor::new(
+            let executor = Executor::new(
                 core_link.clone(),
                 channels::native_transport(transport),
                 NonZeroU32::new(max_attempts).unwrap_or(NonZeroU32::MIN),
@@ -691,16 +709,18 @@ async fn main() {
             .with_core_enforcement(caps.enforcing)
             .with_independent(independent)
             .with_input_limit(model_body_bytes)
+            .with_check_request_limit(
+                caps.limits
+                    .check_request_bytes
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(usize::MAX),
+            )
+            .with_memory_budget(budget.shared.clone())
             .with_source_token_limit(pc_gateway_core::source_token_limit(
                 caps.limits.atomic_memory_input_tokens,
             ))
             .with_capture_batch_limit(capture_batch)
             .with_context_disambiguation(context_disambiguation && kind.is_none());
-            if let Some(budget) = &budget {
-                executor = executor.with_memory_budget(budget.shared.clone());
-            } else {
-                executor = executor.with_prefix_budget(managed_prefixes.clone());
-            }
             let api_key = config.upstream_api_key.clone();
             let upstream_chat_api_key = config
                 .upstream_api_key_chat

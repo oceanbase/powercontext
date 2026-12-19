@@ -81,8 +81,8 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 | `empty` | 空消息或仅含 `system`/`developer` 消息 |
 
 - **判定规则**：Chat 请求锚定最后一条用户消息并检查其后尾部；Responses 请求保留非用户条目，直接读取条目自身的 `role` 与 `type`（客户端工具调用/结果与 MCP 审批往返计为 `tool_continuation`；纯助手消息、reasoning 条目及服务端已完成的内置工具计为 `assistant_only`；无用户消息且仅含 `system`/`developer` 条目计为 `empty`）。客户端或网关固定指令在用户问题之后追加的 `system`/`developer` 提示不会掩盖 `user_turn`。
-- **与注入行为的关系**：判定过程不读取正文内容也不发起额外网络请求。只有 `user_turn` 会向 Core 请求准备上下文；其他类型若存在可重放结果则复用当前回合已准备块，否则跳过准备与重放。`turn_kind` 描述请求本身的形状，当宿主发送用户形状但并非回合的请求时，可与 `internal=true` 同时出现（如 `user_turn` 且 `internal=true`）。
-- **日志与计数器**：执行器每次判定输出一条 debug 级 `turn_kind` 事件；`Executor::turn_counters()` 在进程内累计四类计数及 `skipped_prepare`（仅统计具备注入资格、非 `user_turn` 且无复用结果的请求，以及追问消歧选择跳过召回的用户回合，其 `call` 记录标记 `prepare_skipped=true`，服务停止时生产宿主以 INFO 级输出 `gateway turn classification totals`）。
+- **与注入行为的关系**：判定过程不读取正文内容也不发起额外网络请求。`user_turn` 可以向 Core 请求准备上下文。其他类型通常复用已准备块或跳过召回。受管工具续写携带完整历史时，可在已获准注入的非空结果临近过期或已过期时重新准备，详见[网关上下文注入](deploy-server.md#网关上下文注入)。`turn_kind` 描述请求本身的形状，当宿主发送用户形状但并非回合的请求时，可与 `internal=true` 同时出现（如 `user_turn` 且 `internal=true`）。
+- **日志与计数器**：执行器每次判定输出一条 debug 级 `turn_kind` 事件；`Executor::turn_counters()` 在进程内累计四类计数及 `skipped_prepare`（统计具备注入资格、非 `user_turn` 且既未重放也未重新准备的请求、追问消歧选择跳过召回的用户回合，以及空间不足以准备记忆的受管请求，其 `call` 记录标记 `prepare_skipped=true`，服务停止时生产宿主以 INFO 级输出 `gateway turn classification totals`）。已准备或重放的记忆块仍可能因最终请求过大而在准入时被移除。进程计数器 `powercontext_gateway_injected_contexts_total` 统计实际准入的记忆块数量。
 
 ## 终态与发送事实
 
