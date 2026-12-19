@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from sqlalchemy import update
 
 from powercontext.builtin.persistence.source_collection import (
     RunnerPrincipal,
@@ -26,7 +27,7 @@ from powercontext.builtin.persistence.source_collection import (
     SourceCollectionRepository,
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.tables import BUILTIN_TABLES
+from powercontext.builtin.persistence.tables import BUILTIN_TABLES, SOURCE_COLLECT_TARGETS_TABLE
 
 
 def test_a_principal_of_another_type_with_the_same_identifier_is_another_principal() -> None:
@@ -113,6 +114,57 @@ def test_management_writes_apply_only_to_the_target_state_they_were_decided_on()
     asyncio.run(scenario())
 
 
+def test_historical_device_success_does_not_confirm_completion_until_the_runner_reports_it(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'collection.db'}")
+    repository = SourceCollectionRepository()
+
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(config, tables=BUILTIN_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await repository.register_fixed(connection, RunnerPrincipal("service", "robot"), "robot-7")
+            target, _ = await repository.add_target(
+                connection,
+                scope_id="scope",
+                runner="robot-7",
+                capability="chat",
+                target_key="history",
+                parameters={},
+                actor="service:robot",
+            )
+            # Released device commits recorded these columns even when another batch remained.
+            await connection.execute(
+                update(SOURCE_COLLECT_TARGETS_TABLE)
+                .where(SOURCE_COLLECT_TARGETS_TABLE.c.target_id == target.target_id)
+                .values(last_attempt_at=target.updated_at, last_success_at=target.updated_at, has_more=False)
+            )
+        async with (
+            SQLiteProfile.open(config, tables=BUILTIN_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            historical = await repository.target(connection, "scope", target.target_id)
+            assert historical is not None
+            assert historical.status.last_success_at == target.updated_at
+            assert historical.status.last_error_code is None
+            assert historical.status.has_more is True
+            await repository.record_status(connection, "scope", target.target_id, "robot-7")
+            unreported = await repository.target(connection, "scope", target.target_id)
+            assert unreported is not None and unreported.status.has_more is True
+            for more in (True, False):
+                await repository.record_status(connection, "scope", target.target_id, "robot-7", has_more=more)
+                reported = await repository.target(connection, "scope", target.target_id)
+                assert reported is not None and reported.status.has_more is more
+        async with (
+            SQLiteProfile.open(config, tables=BUILTIN_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            completed = await repository.target(connection, "scope", target.target_id)
+            assert completed is not None and completed.status.has_more is False
+
+    asyncio.run(scenario())
+
+
 def test_the_server_runner_takes_targets_with_more_to_collect_first() -> None:
     async def scenario() -> None:
         async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
@@ -148,7 +200,7 @@ def test_the_server_runner_takes_targets_with_more_to_collect_first() -> None:
             await attempt(first, error_code="collect_failed")
             assert await due() == [other]
             await attempt(other, has_more=True)
-            await attempt(other)
+            await attempt(other, has_more=False)
             assert await due() == [first]
 
     asyncio.run(scenario())
