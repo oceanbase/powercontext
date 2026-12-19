@@ -1,0 +1,53 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# `pc` is kept apart from the legacy `powercontext` host installers so they can be removed without touching it.
+# This file extends the repository configuration and only adds the import boundary.
+extend = "../../../../pyproject.toml"
+
+[lint]
+extend-select = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"powercontext.cli.app".msg = "`pc` must not load the `powercontext` root or its entry-point command plugins."
+"InquirerPy".msg = "`pc` asks its few questions with `typer.prompt`; the wizard dependency stays with `powercontext`."
+"powercontext.cli.antigravity".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.authorization".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.config_wizard".msg = "Legacy setup wizard; `pc` uses `typer.prompt` for its few questions."
+"powercontext.cli.config_wizard_agents".msg = "Legacy setup wizard; `pc` uses `typer.prompt` for its few questions."
+"powercontext.cli.config_wizard_document".msg = "Legacy setup wizard; `pc` uses `typer.prompt` for its few questions."
+"powercontext.cli.config_wizard_installation".msg = "Legacy setup wizard; `pc` uses `typer.prompt` for its few questions."
+"powercontext.cli.config_wizard_models".msg = "Legacy setup wizard; `pc` uses `typer.prompt` for its few questions."
+"powercontext.cli.config_wizard_seekdb".msg = "Legacy setup wizard; `pc` uses `typer.prompt` for its few questions."
+"powercontext.cli.config_wizard_ui".msg = "Legacy setup wizard; `pc` uses `typer.prompt` for its few questions."
+"powercontext.cli.dsh".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.dsh_pet".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.dsh_runtime".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.dsh_transport".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.git_source".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.guidance".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.hermes".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.hosts".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.installation".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.kimi_code".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.memory_protocol".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.minimax".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.native_transport".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.openclaw".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.opencode".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.pi".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.system".msg = "Legacy setup and doctor commands; `pc status` reports health instead."
+"powercontext.cli.transport".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.workbuddy".msg = "Legacy host installer; `pc link` prints standard settings instead."
+"powercontext.cli.zcode".msg = "Legacy host installer; `pc link` prints standard settings instead."
