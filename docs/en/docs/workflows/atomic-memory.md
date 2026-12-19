@@ -212,6 +212,21 @@ Replaying a successful request with a token can return `preview_stale`. If the c
 current states before deciding to preview again. The Python SDK does not blindly retry writes with an unknown outcome.
 See [configuration](../operate/configuration.md#atomic-memory) for signing keys, TTL and direct restoration retries.
 
+### Restore from a second client
+
+Suppose a phone previews restoring revision 1 while revision 2 is current. Before the user confirms, a desktop
+client edits the memory or marks it `forgotten`. Both changes invalidate the preview. Forgetting leaves the
+content `ETag` unchanged, but restoring would now reactivate the memory.
+
+On `409 preview_stale`, read `/state` and request a new preview. Show the changed state and proposed effects to
+the user before submitting the new token. Do not drop the token or automatically confirm the new preview.
+
+For this single-memory restore, pair `restore[0].source_revision` from the approved preview with the new reference
+in `restored[0]` from the response. After an edit to revision 3, restoring revision 1 creates revision 4, not 1.
+Record the initiating client separately in the application; the source revision does not identify it.
+
+Run both cases from the repository root with `uv run --locked pytest -q tests/e2e/test_atomic_memory_stale_restore.py`.
+
 ## Legacy Memory API compatibility
 
 Only five legacy Memory routes remain, and the server request layer translates them into Atomic Memory calls.

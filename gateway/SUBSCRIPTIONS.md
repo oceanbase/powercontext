@@ -1,18 +1,67 @@
 # OAuth subscriptions
 
-Configure one subscription channel per Gateway process. Clients still choose a model in each request; the account must have access to that model and API. Subscription credentials authenticate the upstream service, separately from Gateway and Core authentication.
+A Gateway process can serve several API-key providers and subscription channels at once. Clients choose a model in each request; the resolved channel's account must have access to that model and API. Subscription credentials authenticate the upstream service, separately from Gateway and Core authentication.
+
+For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select the only channel. To run several destinations, configure named channels (see [Multiple channels](#multiple-channels)).
 
 ## Choose a channel
 
 | `PC_GATEWAY_SUBSCRIPTION` | Login and renewal | Supported routes and limits |
 | --- | --- | --- |
-| `codex` | The Gateway reads the Codex CLI's `auth.json`. The CLI renews it. | Responses only. The upstream requires `store:false` and `stream:true`. Independent routes can forward events as they arrive. Managed routes wait for Core to check the complete reply. |
+| `codex` | The Gateway reads the Codex CLI's `auth.json`. The CLI renews it. | Responses only. The upstream requires `store:false` and `stream:true`. |
 | `copilot` | Gateway device login or an existing GitHub OAuth token in a private file as `oauth_token`; the token is sent directly, following Pydantic AI. | Chat Completions and Responses, subject to model support. Default github.com service only; GHE and Auto model negotiation are unsupported. |
 | `grok` | Grok CLI `auth.json`; the Gateway refreshes it under the CLI's `auth.json.lock`. | Chat Completions and Responses at `api.x.ai/v1`. This does not provide Magpie's separate SuperGrok proxy path. |
 | `qwen` | Independent Gateway device login with automatic refresh. | Qwen Code Plus/Pro Chat Completions at `api.qwen.ai/compatible-mode/v1`. Legacy free OAuth and API-key plans are separate products. |
 | `kimi` | Independent Gateway device login with automatic refresh. | Coding Chat Completions and Responses at the supported `.com` or `.ai` endpoint. Account, region and model access must match. |
 | `gemini` | Read-only Gemini CLI `oauth_creds.json`; the CLI owns renewal and onboarding. | Chat ingress converted to non-streaming Code Assist. Context injection is disabled; images and signed thought continuations are unsupported. |
 | `claude` | An installed Claude Code CLI signed in to `claude.ai`; the CLI owns renewal. | Fresh text-only Chat turns. Tools, MCP, streaming and persistent sessions are disabled. Requires a confirmed non-enforcing Core deployment. |
+
+With `stream: true` on an [independent route](#configure-core-protection), the Gateway delivers server-sent events (SSE) as they arrive. Kimi, Copilot and Grok can stream both Chat Completions and Responses. Qwen can stream only Chat Completions, and Codex only Responses. The selected model must support the requested API and streaming. Managed subscription routes wait for Core to check the complete reply. Non-streaming clients receive JSON.
+
+## Multiple channels
+
+`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model aliases and output-token ceilings:
+
+```json
+[
+  {
+    "id": "openai",
+    "profile": "approved-openai",
+    "upstream_url_chat": "https://api.example/v1/chat/completions",
+    "upstream_url_responses": "https://api.example/v1/responses",
+    "upstream_api_key": "provider-secret",
+    "models": {"fast": "provider-fast-model"},
+    "output_token_ceilings": {"provider-fast-model": 4096}
+  },
+  {
+    "id": "codex",
+    "profile": "approved-codex",
+    "adapter": "codex",
+    "subscription_credentials": "/private/codex/auth.json",
+    "upstream_url_responses": "https://chatgpt.com/backend-api/codex/responses",
+    "models": {"fast": "gpt-5-codex"}
+  }
+]
+```
+
+`adapter` is `api_key` by default, or one of `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. A subscription channel requires `subscription_credentials`; Claude uses `cli-managed`. `profile` defaults to the channel ID; `responses_profile` can override it for Responses. `upstream_api_key_chat` and `upstream_api_key_responses` override the shared `upstream_api_key` per route.
+
+The optional `output_token_ceilings` object maps exact upstream model IDs (after alias resolution) to positive integer ceilings for this channel only. Use separate channels for deployments of the same model that have different ceilings. The Gateway returns HTTP 400 `output_token_limit_exceeded` with the client request's `field` and the allowed `maximum` before forwarding a request that exceeds its ceiling. This covers Chat's `max_completion_tokens` (which takes precedence over `max_tokens`) and `max_output_tokens` on Responses and retained-prefix extraction. Extraction applies the ceiling of the channel and upstream model recorded with the retained prefix. Omitted limits and explicit values within the ceiling or for models without a configured ceiling retain their existing handling, including Core checks where applicable. There is no default, automatic clamping, learning or retry.
+
+Selection precedence is:
+
+1. The `X-PowerContext-Channel` request header.
+2. A `channel/model` model ID whose prefix is a configured channel ID.
+3. A model alias mapped by exactly one channel.
+4. `PC_GATEWAY_DEFAULT_CHANNEL` for model names that match no alias.
+
+A bare model mapped by two channels is rejected as `ambiguous_model` even when a default channel exists. An unknown explicit channel returns `unknown_channel`, and a model with no alias or default returns `unknown_model`. These responses never select a different account. If a slash model is both a literal alias and a channel-qualified model, the Gateway rejects it as `ambiguous_model` unless both interpretations resolve to the same channel and upstream model. Use the header to select the intended channel. An exact alias on that channel is treated literally; otherwise a different channel qualifier returns `conflicting_channel`.
+
+`PC_GATEWAY_DEFAULT_CHANNEL` is optional when exactly one channel is configured. Channel IDs are unique, nonempty, at most 64 characters, and contain only ASCII letters, digits, `.`, `_` or `-`. Duplicate IDs and malformed configuration refuse startup.
+
+The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Core `target_profile`. Named channels namespace Gateway-generated conversation identities for Core capture, and each channel owns its prepared-context replay, prefix retention and renewal state, so one expired login does not prevent another channel from serving requests. The gateway still sends every resolved request through the same Core admission and release checks.
+
+For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed, Core-released response registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
 
 ## Configure credentials
 
@@ -122,7 +171,7 @@ DeepSeek Harness loads `$DSH_HOME/.credentials.yaml` during startup. The `0.1.0-
 
 ### Controlled protocol coverage
 
-Grok Responses follows Magpie's tool adaptation: namespaced functions are flattened for the upstream and restored before Core release checks and client JSON/SSE delivery. Codex, Copilot, Grok and Code Assist reject duplicate JSON keys before response rewriting. When identity restoration changes the response, Core checks both its original bytes and the final response before release. `allowed_tools` restricts the forwarded declarations while preserving `auto` or `required`. Ambiguous flattened names, names longer than 64 bytes, unsupported explicit tool choices and top-level union tool schemas are rejected before sending. A required choice with no supported tools is rejected. Claude CLI supports single-turn text execution rather than Magpie's persistent session and tool bridge; token-limit stops are reported as truncated responses.
+For Grok Responses, the Gateway flattens namespaced functions for the upstream and restores their names and namespaces before delivering JSON or SSE to the client. Codex, Copilot, Grok and Code Assist reject duplicate JSON keys before response rewriting. On managed routes, Core checks both the original and restored responses before release when tool identities change. `allowed_tools` restricts the forwarded declarations while preserving `auto` or `required`. Ambiguous flattened names, names longer than 64 bytes, unsupported explicit tool choices and top-level union tool schemas are rejected before sending. A required choice with no supported tools is rejected. Claude CLI supports single-turn text execution rather than Magpie's persistent session and tool bridge; token-limit stops are reported as truncated responses.
 
 Run the controlled workspace tests from `gateway/`:
 
