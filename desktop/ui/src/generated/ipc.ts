@@ -101,6 +101,7 @@ export type MemoryContext = { connectionId: string, endpoint: string, serverId: 
 export type WriteStatus = "pending" | "succeeded" | "failed" | "unknown";
 export type WriteRecord = { operationId: string, context: MemoryContext, status: WriteStatus, references: Array<ArtifactReference>, error: ApiFailure | null, };
 export type WriteOutcome = { record: WriteRecord, result: MemorySaveResponse | null, };
+export type ScopeMutationResult = { scope: ScopeDescriptor, state: DesktopState, };
 export type AtomicMemoryEditOutcome = { record: WriteRecord, result: AtomicMemoryDetail | null, };
 export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, retryGeneration?: number, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
 export type ApiFailure = { code: SafeError, requestId: string | null,
@@ -116,7 +117,7 @@ export type ExactScopeStatistics = { selection: ExactScopeSelection, scope_ids: 
 export type ExactRecallTokenStatistics = { period: ResolvedUsagePeriod, estimator: TokenEstimatorProfile | null, totals: RecallTokenValue, daily: Array<RecallTokenDay>, };
 export type ExactScopeStatisticsItem = { scope_id: string, inventory: InventoryStatistics, usage: UsageStatistics, recall: ExactRecallTokenStatistics, recurrence: RecurrenceStatistics, processing?: Array<ProcessingObservation>, bootstrap_delivery?: BootstrapDeliveryStatistics, };
 export type ObservationUnit = "http_request" | "user_operation";
-export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "get_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "list_atomic_memories" | "search_memory" | "get_artifact_revision" | "replace_artifact" | "get_atomic_memory_state" | "change_atomic_memory_lifecycle";
+export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "create_scope" | "get_scope" | "update_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "list_atomic_memories" | "search_memory" | "get_artifact_revision" | "replace_artifact" | "get_atomic_memory_state" | "change_atomic_memory_lifecycle";
 export type ObservationOutcome = "success" | "failure" | "cancelled" | "unknown";
 export type SessionObservation = { unit: ObservationUnit, operation: ObservedOperation, outcome: ObservationOutcome, completedAtMs: number, durationMs: number, httpStatus: number | null, errorCode: SafeError | null, };
 export type OutcomeCounts = { success: number, failure: number, cancelled: number, unknown: number, };
@@ -246,6 +247,7 @@ atomic_memory_input_tokens?: number,
  */
 capture_batch_sources?: number, };
 export type ContractVersion = { major: number, minor: number, };
+export type CreateScopeRequest = { title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, idempotency_key: string, };
 export type DreamOperation = "refine_experience" | "derive_skill" | "revise_skill" | "revise_profile" | "revise_memory" | "revise_topic_memory" | "refresh_handoff" | "revise_prompt" | "revise_tags";
 export type EditStatus = "unchanged" | "edited";
 export type Effect = "review_then_publish" | "review_then_publish_configuration" | "review_then_replace_tags";
@@ -515,4 +517,5 @@ export type Timezone = "UTC";
 export type TokenEstimatorProfile = { estimator_id: string, version: string, };
 export type TopicMemoryWriteContent = { title: string, summary: string, detail: string, };
 export type Type = "user" | "service";
+export type UpdateScopeRequest = { expected_version: number, title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, };
 export type UsageStatistics = { period: ResolvedUsagePeriod, totals: ModelUsageStatistics, by_purpose: Array<ModelUsagePurposeBreakdown>, daily: Array<ModelUsageDay>, };

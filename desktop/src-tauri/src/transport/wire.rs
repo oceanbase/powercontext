@@ -1268,6 +1268,49 @@ impl ContractVersion {
     }
 }
 
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CreateScopeRequest {
+    #[serde(rename = "title")]
+    pub title: String,
+    #[serde(rename = "summary")]
+    pub summary: String,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "parent_scope_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_scope_id: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "context_references", skip_serializing_if = "Option::is_none")]
+    pub context_references: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(
+        rename = "external_references",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub external_references: Option<Vec<ScopeExternalReference>>,
+    #[serde(rename = "idempotency_key")]
+    pub idempotency_key: String,
+}
+
+impl CreateScopeRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(title: String, summary: String, idempotency_key: String) -> CreateScopeRequest {
+        CreateScopeRequest {
+            title,
+            summary,
+            parent_scope_id: None,
+            context_references: None,
+            external_references: None,
+            idempotency_key,
+        }
+    }
+}
+
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
 )]
@@ -4227,6 +4270,49 @@ impl TopicMemoryWriteContent {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateScopeRequest {
+    #[serde(rename = "expected_version")]
+    pub expected_version: i64,
+    #[serde(rename = "title")]
+    pub title: String,
+    #[serde(rename = "summary")]
+    pub summary: String,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "parent_scope_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_scope_id: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "context_references", skip_serializing_if = "Option::is_none")]
+    pub context_references: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(
+        rename = "external_references",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub external_references: Option<Vec<ScopeExternalReference>>,
+}
+
+impl UpdateScopeRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(expected_version: i64, title: String, summary: String) -> UpdateScopeRequest {
+        UpdateScopeRequest {
+            expected_version,
+            title,
+            summary,
+            parent_scope_id: None,
+            context_references: None,
+            external_references: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct UsageStatistics {
     #[serde(rename = "period")]
     pub period: ResolvedUsagePeriod,
@@ -4299,6 +4385,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ContextProtectionCapabilities as ts_rs::TS>::decl(config),
         <ContextProtectionCapabilitiesLimits as ts_rs::TS>::decl(config),
         <ContractVersion as ts_rs::TS>::decl(config),
+        <CreateScopeRequest as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),
         <EditStatus as ts_rs::TS>::decl(config),
         <Effect as ts_rs::TS>::decl(config),
@@ -4416,6 +4503,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <TokenEstimatorProfile as ts_rs::TS>::decl(config),
         <TopicMemoryWriteContent as ts_rs::TS>::decl(config),
         <Type as ts_rs::TS>::decl(config),
+        <UpdateScopeRequest as ts_rs::TS>::decl(config),
         <UsageStatistics as ts_rs::TS>::decl(config),
     ]
 }

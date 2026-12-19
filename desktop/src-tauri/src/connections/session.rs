@@ -160,6 +160,12 @@ pub struct WriteOutcome {
 }
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct ScopeMutationResult {
+    pub scope: ScopeDescriptor,
+    pub state: DesktopState,
+}
+#[derive(Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct AtomicMemoryEditOutcome {
     pub record: WriteRecord,
     pub result: Option<crate::transport::AtomicMemoryDetail>,
@@ -1082,6 +1088,232 @@ impl ConnectionManager {
                 self.state().map_err(Into::into)
             })
             .await
+    }
+    pub async fn create_scope(
+        &self,
+        generation: u32,
+        title: &str,
+        summary: &str,
+        idempotency_key: &str,
+        parent_scope_id: Option<&str>,
+        context_references: Option<&[String]>,
+    ) -> Result<ScopeMutationResult, ApiFailure> {
+        let mut observation = self.observations.begin(
+            ObservationUnit::UserOperation,
+            ObservedOperation::CreateScope,
+        );
+        let result = async {
+            let _permit = self.writes.try_acquire().map_err(|_| SafeError::Busy)?;
+            crate::transport::validate_scope_title(title)?;
+            crate::transport::validate_scope_summary(summary)?;
+            crate::transport::validate_idempotency_key(idempotency_key)?;
+            if let Some(parent) = parent_scope_id {
+                crate::transport::validate_scope(parent)?;
+            }
+            if let Some(references) = context_references {
+                crate::transport::validate_context_references(references)?;
+            }
+            let ReadSnapshot {
+                api,
+                server_id,
+                identity,
+                mut cancelled,
+            } = self.snapshot(generation, "create_scope")?;
+            Self::cancellable(
+                &mut cancelled,
+                self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
+            )
+            .await
+            .map_err(|error| ApiFailure {
+                dispatched: false,
+                ..error
+            })?;
+            {
+                let inner = self.lock()?;
+                if inner.generation != generation {
+                    return Err(SafeError::StaleContext.into());
+                }
+            }
+            observation.write_dispatched();
+            let response = api
+                .create_scope(
+                    title,
+                    summary,
+                    idempotency_key,
+                    parent_scope_id,
+                    context_references,
+                )
+                .await;
+            let identity_result = self
+                .identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                .await;
+            match response {
+                Ok(scope) => {
+                    let mut inner = self.lock()?;
+                    // The write succeeded. A subsequent identity denial invalidates
+                    // the session, but is not a rejection of the mutation.
+                    if identity_result.is_err() || inner.generation != generation {
+                        return Err(ApiFailure {
+                            code: SafeError::StaleContext,
+                            request_id: identity_result.err().and_then(|error| error.request_id),
+                            dispatched: true,
+                        });
+                    }
+                    self.invalidate(&mut inner)?;
+                    inner
+                        .active
+                        .as_mut()
+                        .ok_or(SafeError::NotConnected)?
+                        .view
+                        .scope = Some(scope.clone());
+                    let state = self.state_view(&inner);
+                    Ok(ScopeMutationResult { scope, state })
+                }
+                Err(error) => Err(error),
+            }
+        }
+        .await;
+        match &result {
+            Ok(_) => observation.write_finished(ObservationOutcome::Success, None),
+            Err(error) if error.dispatched => observation.write_finished(
+                if write_failure_status(error) == WriteStatus::Unknown {
+                    ObservationOutcome::Unknown
+                } else {
+                    ObservationOutcome::Failure
+                },
+                Some(error.code),
+            ),
+            Err(_) => observation.finish(&result),
+        }
+        result
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_scope(
+        &self,
+        generation: u32,
+        scope_id: &str,
+        expected_version: i64,
+        title: &str,
+        summary: &str,
+        parent_scope_id: Option<&str>,
+        context_references: Option<&[String]>,
+        external_references: Option<&[ScopeExternalReference]>,
+    ) -> Result<ScopeMutationResult, ApiFailure> {
+        let mut observation = self.observations.begin(
+            ObservationUnit::UserOperation,
+            ObservedOperation::UpdateScope,
+        );
+        let result = async {
+            let _permit = self.writes.try_acquire().map_err(|_| SafeError::Busy)?;
+            crate::transport::validate_scope(scope_id)?;
+            crate::transport::validate_expected_version(expected_version)?;
+            crate::transport::validate_scope_title(title)?;
+            crate::transport::validate_scope_summary(summary)?;
+            if let Some(parent) = parent_scope_id {
+                crate::transport::validate_scope(parent)?;
+            }
+            if let Some(references) = context_references {
+                crate::transport::validate_context_references(references)?;
+            }
+            if let Some(external) = external_references {
+                crate::transport::validate_external_references(external)?;
+            }
+            let ReadSnapshot {
+                api,
+                server_id,
+                identity,
+                mut cancelled,
+            } = self.snapshot(generation, "update_scope")?;
+            Self::cancellable(
+                &mut cancelled,
+                self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
+            )
+            .await
+            .map_err(|error| ApiFailure {
+                dispatched: false,
+                ..error
+            })?;
+            let (effective_context_references, effective_external_references) = {
+                let inner = self.lock()?;
+                if inner.generation != generation {
+                    return Err(SafeError::StaleContext.into());
+                }
+                let matching_active = inner
+                    .active
+                    .as_ref()
+                    .and_then(|active| active.view.scope.as_ref())
+                    .filter(|scope| scope.scope_id == scope_id);
+                let resolved_context = match context_references {
+                    Some(refs) => Some(refs.to_vec()),
+                    None => matching_active.map(|scope| scope.context_references.clone()),
+                };
+                let resolved_external = match external_references {
+                    Some(refs) => Some(refs.to_vec()),
+                    None => matching_active.map(|scope| scope.external_references.clone()),
+                };
+                (resolved_context, resolved_external)
+            };
+            observation.write_dispatched();
+            let response = api
+                .update_scope(
+                    scope_id,
+                    expected_version,
+                    title,
+                    summary,
+                    parent_scope_id,
+                    effective_context_references.as_deref(),
+                    effective_external_references.as_deref(),
+                )
+                .await;
+            let identity_result = self
+                .identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                .await;
+            match response {
+                Ok(scope) => {
+                    let mut inner = self.lock()?;
+                    // The write succeeded. A subsequent identity denial invalidates
+                    // the session, but is not a rejection of the mutation.
+                    if identity_result.is_err() || inner.generation != generation {
+                        return Err(ApiFailure {
+                            code: SafeError::StaleContext,
+                            request_id: identity_result.err().and_then(|error| error.request_id),
+                            dispatched: true,
+                        });
+                    }
+                    if inner
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.view.scope.as_ref())
+                        .is_some_and(|current| current.scope_id == scope.scope_id)
+                    {
+                        self.invalidate(&mut inner)?;
+                        inner
+                            .active
+                            .as_mut()
+                            .ok_or(SafeError::NotConnected)?
+                            .view
+                            .scope = Some(scope.clone());
+                    }
+                    let state = self.state_view(&inner);
+                    Ok(ScopeMutationResult { scope, state })
+                }
+                Err(error) => Err(error),
+            }
+        }
+        .await;
+        match &result {
+            Ok(_) => observation.write_finished(ObservationOutcome::Success, None),
+            Err(error) if error.dispatched => observation.write_finished(
+                if write_failure_status(error) == WriteStatus::Unknown {
+                    ObservationOutcome::Unknown
+                } else {
+                    ObservationOutcome::Failure
+                },
+                Some(error.code),
+            ),
+            Err(_) => observation.finish(&result),
+        }
+        result
     }
     fn memory_snapshot(
         &self,
