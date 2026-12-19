@@ -1975,6 +1975,7 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
     output["usage"]["prompt_tokens_details"]["cached_tokens"] = json!(15);
+    output["usage"]["prompt_cache_hit_tokens"] = json!(18);
     let extracted = serde_json::to_vec(&output).unwrap();
     let gateway = Gateway::start_with_env(
         vec![
@@ -2069,6 +2070,12 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
     let terminal = Reply::fixture("fantasy_chat_simple", 0);
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
+    output["usage"] = json!({
+        "prompt_tokens": 3219,
+        "completion_tokens": 126,
+        "prompt_cache_hit_tokens": 2688,
+        "prompt_cache_miss_tokens": 531,
+    });
     let extracted = serde_json::to_vec(&output).unwrap();
     let gateway = Gateway::start_with_env(
         vec![
@@ -2116,9 +2123,13 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
         )
         .await;
     assert_eq!(response.status(), 200);
+    let callback: Value = response.json().await.unwrap();
+    assert_eq!(callback["text"], "Extracted memory.");
+    assert_eq!(callback["usage"]["input_tokens"], 3219);
+    assert_eq!(callback["usage"]["output_tokens"], 126);
     assert_eq!(
-        response.json::<Value>().await.unwrap()["text"],
-        "Extracted memory."
+        callback["usage"]["input_tokens_details"]["cached_tokens"],
+        2688
     );
 
     let checks = gateway.peers.checks.lock().unwrap();
@@ -3302,6 +3313,31 @@ async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
 }
 
 #[tokio::test]
+async fn models_route_does_not_use_legacy_upstream_for_named_channels() {
+    let gateway = Gateway::start_with_env(
+        Vec::new(),
+        None,
+        &[(
+            "PC_GATEWAY_CHANNELS",
+            r#"[{"id":"alpha","upstream_url_chat":"http://127.0.0.1:1/v1/chat/completions"}]"#,
+        )],
+        true,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn legacy_core_with_explicit_urls_keeps_both_model_routes_usable() {
     let gateway = Gateway::start_with_target_support(
         vec![
@@ -3546,14 +3582,34 @@ async fn upgrading_core_does_not_migrate_compatible_destinations() {
 
 #[test]
 fn required_binding_rejects_unobservable_claude_before_listening() {
-    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-        .env_clear()
-        .env("PC_GATEWAY_SUBSCRIPTION", "claude")
-        .env("PC_GATEWAY_TARGET_BINDING", "required")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unobservable internal sends"));
+    for (key, value) in [
+        ("PC_GATEWAY_SUBSCRIPTION", "claude"),
+        ("PC_GATEWAY_CHANNELS", r#"{"claude":{"adapter":"claude"}}"#),
+    ] {
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        core.set_nonblocking(true).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .env_clear()
+            .env(key, value)
+            .env("PC_GATEWAY_TARGET_BINDING", "required")
+            .env(
+                "PC_GATEWAY_CORE_BASE",
+                format!("http://{}", core.local_addr().unwrap()),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{key}: {stderr}");
+        assert!(
+            stderr.contains("unobservable internal sends"),
+            "{key}: {stderr}"
+        );
+        assert_eq!(
+            core.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{key}: Claude rejection must precede Core discovery"
+        );
+    }
 }
 
 #[tokio::test]
