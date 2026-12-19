@@ -356,7 +356,8 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
         "model":"test-model","prompt_cache_key":"stable","stream":true,
         "stream_options":{"include_obfuscation":false},
         "tools":[{"type":"function","name":"read_file","parameters":{"type":"object"}}],
-        "input":[{"role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":image}]}]
+        "input":[{"type":"message","role":"user","status":"completed",
+            "content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":image}]}]
     });
     let mut response = gw.request("responses").json(&request).send().await.unwrap();
     assert_eq!(response.status(), 200);
@@ -403,7 +404,7 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
         assert_eq!(sent[0]["stream_options"], request["stream_options"]);
         assert_eq!(sent[1]["stream"], false);
         assert!(sent[1].get("stream_options").is_none());
-        assert!(sent[0]["input"][0]["content"][1]["image_url"] == image);
+        assert!(sent[0]["input"][0] == request["input"][0]);
         assert!(sent[1]["input"][0] == sent[0]["input"][0]);
         assert_eq!(sent[1]["prompt_cache_key"], "stable");
         assert_eq!(sent[1]["tools"], request["tools"]);
@@ -793,9 +794,9 @@ async fn a_secondary_chat_tool_replays_the_prefix_and_captures_only_the_complete
         wait_for_writes(&gw.peer, 2).await;
         gw.peer.accept.notify_one();
         let requests = gw.peer.requests.lock().unwrap();
-        assert_eq!(requests[0]["messages"][0]["content"], "memo-1\n\nquestion");
+        assert_eq!(requests[0]["messages"][0]["content"], "question\n\nmemo-1");
         assert_eq!(requests[1]["messages"][0], requests[0]["messages"][0]);
-        assert_eq!(requests[2]["messages"][0]["content"], "memo-2\n\nquestion");
+        assert_eq!(requests[2]["messages"][0]["content"], "question\n\nmemo-2");
         assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
         assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
         let writes = gw.peer.writes.lock().unwrap();
@@ -837,9 +838,9 @@ async fn each_tool_choice_can_finish_while_the_parent_stream_is_still_open() {
         parent.bytes().await.unwrap();
         let requests = gw.peer.requests.lock().unwrap();
         for request in &requests[..3] {
-            assert_eq!(request["messages"][0]["content"], "memo-1\n\nquestion");
+            assert_eq!(request["messages"][0]["content"], "question\n\nmemo-1");
         }
-        assert_eq!(requests[3]["messages"][0]["content"], "memo-2\n\nquestion");
+        assert_eq!(requests[3]["messages"][0]["content"], "question\n\nmemo-2");
         assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
         assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
     }
@@ -859,7 +860,7 @@ async fn a_disconnect_after_done_keeps_both_delivered_tool_choices_replayable() 
     for (request, generation) in requests.iter().zip([1, 1, 1, 2]) {
         assert_eq!(
             request["messages"][0]["content"],
-            format!("memo-{generation}\n\nquestion")
+            format!("question\n\nmemo-{generation}")
         );
     }
     assert_eq!(requests.len(), 4);
@@ -880,9 +881,9 @@ async fn independent_tool_branches_replay_across_gaps_in_either_order() {
         let requests = gw.peer.requests.lock().unwrap();
         assert_eq!(requests.len(), 5);
         for request in &requests[..4] {
-            assert_eq!(request["messages"][0]["content"], "memo-1\n\nquestion");
+            assert_eq!(request["messages"][0]["content"], "question\n\nmemo-1");
         }
-        assert_eq!(requests[4]["messages"][0]["content"], "memo-2\n\nquestion");
+        assert_eq!(requests[4]["messages"][0]["content"], "question\n\nmemo-2");
         assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
         assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
     }
@@ -912,9 +913,9 @@ async fn a_standalone_host_reminder_does_not_hide_the_completed_tool_branch() {
         .iter()
         .any(|body| body["messages"][3] == reminder));
     for request in &requests[..4] {
-        assert_eq!(request["messages"][0]["content"], "memo-1\n\nquestion");
+        assert_eq!(request["messages"][0]["content"], "question\n\nmemo-1");
     }
-    assert_eq!(requests[4]["messages"][0]["content"], "memo-2\n\nquestion");
+    assert_eq!(requests[4]["messages"][0]["content"], "question\n\nmemo-2");
     assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
 }
 
@@ -952,14 +953,14 @@ async fn consumed_tool_streams_do_not_hold_the_next_turn_open_until_http_eof() {
         gw.chat_step(&[], None, false).await;
         let requests = gw.peer.requests.lock().unwrap();
         for body in &requests[..next] {
-            assert_eq!(body["messages"][0]["content"], "memo-1\n\nquestion");
+            assert_eq!(body["messages"][0]["content"], "question\n\nmemo-1");
         }
         for body in &requests[next..next + 2] {
-            assert_eq!(body["messages"][0]["content"], "memo-2\n\nquestion");
+            assert_eq!(body["messages"][0]["content"], "question\n\nmemo-2");
         }
         assert_eq!(
             requests[next + 2]["messages"][0]["content"],
-            "memo-3\n\nquestion"
+            "question\n\nmemo-3"
         );
         assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
     }
@@ -979,7 +980,7 @@ async fn delivered_answers_retire_replay_before_http_eof() {
     for (request, generation) in requests.iter().zip([1, 2, 2, 3]) {
         assert_eq!(
             request["messages"][0]["content"],
-            format!("memo-{generation}\n\nquestion")
+            format!("question\n\nmemo-{generation}")
         );
     }
 }
@@ -996,7 +997,7 @@ async fn a_flushed_chat_error_after_stop_does_not_retire_replay() {
     gw.peer.eof.notify_one();
     failed.bytes().await.unwrap();
     let requests = gw.peer.requests.lock().unwrap();
-    assert_eq!(requests[1]["messages"][0]["content"], "memo-1\n\nquestion");
+    assert_eq!(requests[1]["messages"][0]["content"], "question\n\nmemo-1");
 }
 
 #[tokio::test]
@@ -1022,8 +1023,8 @@ async fn late_tool_stream_eof_does_not_revive_a_completed_turn() {
     parent.bytes().await.unwrap();
     gw.chat_step(&[], None, false).await;
     let requests = gw.peer.requests.lock().unwrap();
-    assert_eq!(requests[1]["messages"][0]["content"], "memo-1\n\nquestion");
-    assert_eq!(requests[2]["messages"][0]["content"], "memo-2\n\nquestion");
+    assert_eq!(requests[1]["messages"][0]["content"], "question\n\nmemo-1");
+    assert_eq!(requests[2]["messages"][0]["content"], "question\n\nmemo-2");
 }
 
 #[tokio::test]

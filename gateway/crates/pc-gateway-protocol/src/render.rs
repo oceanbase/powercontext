@@ -298,10 +298,10 @@ impl WireRenderer for OpenAiResponsesRenderer {
                     }
                 }
             };
-            input.push(serde_json::json!({
-                "role": msg.role,
-                "content": content,
-            }));
+            let mut item = msg.extra_fields.clone();
+            item.insert("role".into(), serde_json::json!(msg.role));
+            item.insert("content".into(), content);
+            input.push(serde_json::Value::Object(item));
         }
 
         let mut body = serde_json::json!({
