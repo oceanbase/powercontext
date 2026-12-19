@@ -33,7 +33,7 @@ from powercontext.builtin.dream.bindings import (
     SKILL_DREAM_BINDING,
 )
 from powercontext.builtin.inference.usage import bind_usage_reporter
-from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError, GenerationConflictError
+from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkAssignment,
@@ -182,7 +182,9 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
         prompts = (
             _prompt_dream_registry(config)
             if family == "prompt"
-            else _prompt_registry(config.runtime, components.get(family, ()), worker=True)
+            else _prompt_registry(
+                config.runtime, components.get(family, ()), worker=True, system_prompts=config.system_prompts
+            )
         )
         contexts = await resources.enter_async_context(
             open_builtin_contexts(
@@ -349,6 +351,6 @@ async def _process_family_invocation(  # noqa: C901 - one guarded dispatch per r
         return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
     except AtomicMemoryConflictError:
         return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
-    except ArtifactProcessingLeadershipLostError:
+    except ArtifactProcessingClaimLostError:
         return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
     return ArtifactProcessingWorkerCompletion()

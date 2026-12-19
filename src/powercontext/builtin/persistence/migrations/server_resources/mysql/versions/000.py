@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add the processing intent markers through the registered MySQL DDL executor."""
+"""Add the processing intent claim and report columns through the registered MySQL DDL executor."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_0"
+down_revision = "v1_6_3"
 
 
 def upgrade() -> None:

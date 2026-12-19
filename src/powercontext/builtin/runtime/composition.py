@@ -47,7 +47,7 @@ from powercontext.builtin.artifacts.memory import (
     MemoryWriteGate,
 )
 from powercontext.builtin.artifacts.memory.reranking import MemoryRerankText
-from powercontext.builtin.artifacts.prompt import PromptRegistry
+from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.skill import AgentSkillProvider, ExternalSkillProvider, SkillGenerator
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
@@ -70,6 +70,7 @@ from powercontext.builtin.inference.usage import (
     UsageReportingStructuredGenerator,
 )
 from powercontext.builtin.persistence.atomic_memory_index import (
+    AtomicMemoryIndex,
     AtomicMemoryIndexCapabilities,
 )
 from powercontext.builtin.persistence.atomic_memory_readiness import (
@@ -140,6 +141,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerInitializerPreparation,
 )
 from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
+from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import (
     canonical_processing_manifest,
     dream_operations,
@@ -656,7 +658,7 @@ async def open_builtin_runtime(  # noqa: C901
                 if config.inference.generation_model is not None
             ),
         )
-        prompt_registry = _prompt_registry(config.runtime, components)
+        prompt_registry = _prompt_registry(config.runtime, components, system_prompts=config.system_prompts)
         if configured_reranker is not None and tracing is not None:
             configured_reranker = _TracingMemoryReranker(configured_reranker, tracing)
         # The decision role is always exposed fail-open wrapped; tracing, when enabled, is outermost
@@ -1102,6 +1104,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 launcher=SpawnArtifactProcessingWorkerLauncher(
                     entrypoint,
                     initializer=worker_initializer,
+                    reuse=config.runtime.worker_reuse,
                     entrypoint_wrapper=worker_entrypoint_wrapper,
                     collect_model_usage=worker_model_usage_observer is not None,
                     collect_provider_observations=worker_provider_observer is not None,
@@ -1159,6 +1162,21 @@ def _topic_memory_provider_available(config: BuiltinConfig) -> bool:
     return True
 
 
+# The implementations that runtime.artifact_processing_queue can select.
+_PROCESSING_QUEUES = {"memory": InMemoryArtifactProcessingQueue}
+
+
+def artifact_processing_queue_options(runtime: RuntimeConfig) -> dict[str, Any]:
+    """The queue settings of one new Supervisor, the same for built-in and plugin-only Supervisors."""
+
+    return {
+        "queue": _PROCESSING_QUEUES[runtime.artifact_processing_queue](),
+        "queue_limit": runtime.artifact_processing_queue_limit,
+        "scan_interval_seconds": runtime.artifact_processing_scan_interval_seconds,
+        "pop_interval_seconds": runtime.artifact_processing_pop_interval_seconds,
+    }
+
+
 @asynccontextmanager
 async def _open_artifact_processing_supervisor(
     config: BuiltinConfig,
@@ -1191,6 +1209,7 @@ async def _open_artifact_processing_supervisor(
                     lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
                     leases=contexts.repositories.processing_leases,
                     binding_states=contexts.repositories.processing_binding_states,
+                    **artifact_processing_queue_options(config.runtime),
                     tracing=tracing,
                     processing_observer=processing_observer,
                 )
@@ -1290,18 +1309,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     await connection.exec_driver_sql("BEGIN IMMEDIATE")
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
-                    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    if _topic_memory_worker:
-                        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
-                    else:
-                        await atomic_index.validate_current(connection)
-                        await _initialize_archive_aware_topics(
-                            connection,
-                            topic_index,
-                            worker=False,
-                            recovery=_archive_recovery,
-                            validate_only=True,
-                        )
+                    await _validate_managed_runtime_storage(
+                        connection,
+                        config,
+                        atomic_index,
+                        topic_index,
+                        worker=_topic_memory_worker,
+                        recovery=_archive_recovery,
+                    )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1407,14 +1422,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             await ensure_supported_atomic_memory_schema(connection)
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
-                await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                if _topic_memory_worker:
-                    await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
-                else:
-                    await atomic_index.validate_current(connection)
-                    await _initialize_archive_aware_topics(
-                        connection, topic_index, worker=False, recovery=_archive_recovery, validate_only=True
-                    )
+                await _validate_managed_runtime_storage(
+                    connection,
+                    config,
+                    atomic_index,
+                    topic_index,
+                    worker=_topic_memory_worker,
+                    recovery=_archive_recovery,
+                )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1492,6 +1507,36 @@ async def _contexts_lifecycle(contexts: RelationalContexts, /, *, recovery: bool
         yield
     finally:
         await contexts.aclose_usage_recorder()
+
+
+async def _validate_managed_runtime_storage(
+    connection: AsyncConnection,
+    config: BuiltinConfig,
+    atomic_index: AtomicMemoryIndex,
+    topic_index: TopicMemoryIndex,
+    *,
+    worker: bool,
+    recovery: bool,
+) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import startup_data_validated
+
+    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
+    if worker:
+        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+        return
+    if not recovery and await connection.run_sync(
+        startup_data_validated,
+        embedding_profile=atomic_index.capabilities.embedding_profile,
+    ):
+        return
+    await atomic_index.validate_current(connection)
+    await _initialize_archive_aware_topics(
+        connection,
+        topic_index,
+        worker=worker,
+        recovery=recovery,
+        validate_only=True,
+    )
 
 
 async def _initialize_archive_aware_topics(
@@ -2364,11 +2409,11 @@ async def _open_pydantic_ai_model(
         from powercontext.builtin.inference.claude_cli import ClaudeCliModel
 
         inferred_model = ClaudeCliModel(model_name.split(":", 1)[1])
-    elif model_name.split(":", 1)[0] in {"qwen", "kimi"}:
-        from pydantic_ai.models.openai import OpenAIChatModel
+    elif model_name.startswith(("openai-chat:", "deepseek:", "qwen:", "kimi:")):
+        from powercontext.builtin.inference.openai_chat import OpenAIChatUsageModel
 
         prefix, identifier = model_name.split(":", 1)
-        inferred_model = OpenAIChatModel(identifier, provider=create_provider(prefix))
+        inferred_model = OpenAIChatUsageModel(identifier, provider=create_provider(prefix))
     elif model_name.startswith("gemini-cli:"):
         from pydantic_ai.models.google import GoogleModel
 
@@ -2679,6 +2724,7 @@ def _prompt_registry(
     runtime: RuntimeConfig,
     components: tuple[tuple[str, object | None, object | None], ...],
     *,
+    system_prompts: Mapping[str, SystemPromptEntry] | None = None,
     worker: bool = False,
 ) -> PromptRegistry:
     """Infer Prompt support from executable generated components in either process."""
@@ -2688,6 +2734,7 @@ def _prompt_registry(
     definitions = builtin_prompt_definitions(runtime.memory_extraction_profile)
     if worker:
         keys = {key for key, _, _ in components}
+        keys.update(key for entry in (system_prompts or {}).values() for key in entry.keys)
         definitions = tuple(definition for definition in definitions if definition.key in keys)
     injected = frozenset(key for key, supplied, _ in components if supplied is not None)
     return PromptRegistry(
@@ -2699,6 +2746,7 @@ def _prompt_registry(
         disabled=frozenset({"memory.rerank"})
         if not worker and not runtime.memory_rerank_enabled and "memory.rerank" not in injected
         else frozenset(),
+        system_prompts=system_prompts,
     )
 
 
@@ -2716,6 +2764,7 @@ def _prompt_dream_registry(config: BuiltinConfig) -> PromptRegistry:
         builtin_prompt_definitions(runtime.memory_extraction_profile),
         supported=supported,
         disabled=frozenset() if runtime.memory_rerank_enabled else frozenset({"memory.rerank"}),
+        system_prompts=config.system_prompts,
     )
 
 

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -23,7 +24,6 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from powercontext.builtin.inference.observability import ProviderObservationReport
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
 from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, processing_error_code
 
 
@@ -61,8 +61,10 @@ class ArtifactProcessingWorkAssignment:
     scope_id: str
     artifact_family: str
     claimed_request_generation: int
-    fence: ArtifactProcessingFence
+    # Also the claim token on the intent row: every commit of the invocation requires it.
     worker_id: str
+    # The group of the Supervisor that started the Worker, for log correlation only.
+    supervisor_group: str = "global"
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +138,19 @@ class ArtifactProcessingWorkerLauncher(Protocol):
 WorkerEntrypoint = Callable[[ArtifactProcessingWorkAssignment], ArtifactProcessingWorkerCompletion | None]
 
 
+class ReusableWorkerWrapper(ABC):
+    """Opt in to a child lifetime with replaceable per-assignment context.
+
+    Only the first wrapper is spawned. Its stable configuration must be shared
+    across the binding. Subsequent jobs replace the entire context, even if empty.
+    """
+
+    worker_context: dict[str, str]
+
+    @abstractmethod
+    def reuse_session(self) -> AbstractContextManager[None]: ...
+
+
 @runtime_checkable
 class WorkerInitializerPreparation(Protocol):
     """Own per-launch resources through spawn or cancellation cleanup.
@@ -156,6 +171,7 @@ __all__ = [
     "ArtifactProcessingWorkerHandle",
     "ArtifactProcessingWorkerLauncher",
     "ArtifactProcessingWorkerOutcome",
+    "ReusableWorkerWrapper",
     "WorkerEntrypoint",
     "WorkerInitializerPreparation",
     "processing_error_code",

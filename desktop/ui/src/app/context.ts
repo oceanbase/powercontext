@@ -243,9 +243,7 @@ function discoveryDenialAllowsIdentityCheck(
   discovery: CheckReport["discovery"],
 ) {
   return (
-    discovery?.status === "denied" &&
-    discovery.error?.code === "forbidden" &&
-    discovery.operations.get_connection_identity?.status === "qualified"
+    discovery?.status === "denied" && discovery.error?.code === "forbidden"
   );
 }
 
@@ -287,18 +285,20 @@ export function classifyStartupCheck(
   }
 
   const discoveryStatus = report.discovery?.status;
-  const qualifiedDenial = discoveryDenialAllowsIdentityCheck(report.discovery);
+  const identityCheckAllowed = discoveryDenialAllowsIdentityCheck(
+    report.discovery,
+  );
   if (
     discoveryStatus === "incompatible" ||
     discoveryStatus === "invalid" ||
     discoveryStatus === "missing" ||
-    (discoveryStatus === "denied" && !qualifiedDenial)
+    (discoveryStatus === "denied" && !identityCheckAllowed)
   ) {
     return "unverifiable";
   }
   const primaryCodes = [
     report.liveness.error?.code,
-    qualifiedDenial ? undefined : report.discovery?.error?.code,
+    identityCheckAllowed ? undefined : report.discovery?.error?.code,
   ].filter((code): code is NonNullable<typeof code> => Boolean(code));
   if (primaryCodes.some((code) => NON_RETRYABLE_STARTUP_ERRORS.has(code))) {
     return "unverifiable";
@@ -350,13 +350,14 @@ export function connectionEndpointKey(input: string): string {
   }
 }
 
-export function operationSupported(
+export function canAttemptOperation(
   report: CheckReport | undefined,
   operation: keyof typeof operations,
 ): boolean {
   return (
     !!report?.compatibilityVerified &&
-    report.supportedOperations.includes(operation)
+    (report.supportedOperations.includes(operation) ||
+      report.discovery?.operations[operation]?.status === "attemptable")
   );
 }
 
@@ -400,20 +401,25 @@ export function isActiveReportVerified(
   );
 }
 
+export function connectionProbeError(report: CheckReport) {
+  const discovery = report.discovery;
+  const discoveryError = discoveryDenialAllowsIdentityCheck(discovery)
+    ? null
+    : discovery?.error;
+  return (
+    report.liveness.error ??
+    discoveryError ??
+    report.connectionIdentity?.error ??
+    report.identity.error
+  );
+}
+
 export function checkReportFailure(
   report: CheckReport | undefined,
 ): ApiFailure | { code: string } | null {
   if (isActiveReportVerified(report)) return null;
   if (!report) return { code: "compatibility_unverified" };
-  const discovery = report.discovery;
-  const discoveryError = discoveryDenialAllowsIdentityCheck(discovery)
-    ? null
-    : discovery?.error;
-  const error =
-    report.liveness.error ??
-    discoveryError ??
-    report.connectionIdentity?.error ??
-    report.identity.error;
+  const error = connectionProbeError(report);
   if (error) return error;
   if (report.discovery?.status === "unavailable") {
     return { code: "network" };

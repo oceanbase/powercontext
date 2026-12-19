@@ -133,7 +133,7 @@ def test_terminal_frontier_is_quiet_preserves_work_and_recovers_without_restart(
                     before["requests"],
                     before["tokens"],
                 )
-                # A flush rechecks state, but never creates a fresh allowance.
+                # A flush never creates a fresh allowance; the next recheck still finds the block.
                 async with profile.database.transaction() as connection:
                     await ArtifactProcessingPendingRepository().request_flush(connection, "scope-a", BINDING)
                     await ArtifactProcessingIntentRepository().request(connection, "scope-a", BINDING)
@@ -226,7 +226,7 @@ def test_three_actual_failures_are_counted_once_before_terminal_waiting(tmp_path
                 lease_mode="single-process",
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
                 blocked_check_seconds=0.02,
             ) as supervisor:
                 await _wait(
@@ -235,7 +235,12 @@ def test_three_actual_failures_are_counted_once_before_terminal_waiting(tmp_path
                 await asyncio.sleep(0.08)
                 assert len(launcher.assignments) == len(probe.inputs) == 3
                 assert supervisor.family_status["topic-memory"]["failed"] == 3
-                failures = [r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.failed"]
+                # Scope discovery can log a failure without consuming a processing attempt.
+                failures = [
+                    r
+                    for r in caplog.records
+                    if getattr(r, "event", None) == "artifact_processing.failed" and r.trigger == "accepted_request"
+                ]
                 assert len(failures) == 3
                 assert all(r.stage == "topic_memory" and r.error_code == "probe_unavailable" for r in failures)
                 assert (await _budget(profile.database))["failure_code"] == ""
