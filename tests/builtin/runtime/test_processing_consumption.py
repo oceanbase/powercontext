@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 
 import pytest
 from sqlalchemy import event
@@ -1153,6 +1154,33 @@ def test_conflict_retry_follows_its_short_delay_with_default_intervals(tmp_path)
                 attempts = len(launcher.assignments) - 1
                 # About one attempt per conflict delay, not one per scan interval, and no tight loop.
                 assert 5 <= attempts <= elapsed / processing._CONTROL_CONFLICT_RETRY_SECONDS + 2
+
+    asyncio.run(scenario())
+
+
+class _TimedQueue(InMemoryArtifactProcessingQueue):
+    def __init__(self) -> None:
+        super().__init__()
+        self.pops: list[float] = []
+
+    async def pop(self, binding_name, limit):
+        self.pops.append(asyncio.get_running_loop().time())
+        return await super().pop(binding_name, limit)
+
+
+def test_pops_follow_their_interval_when_scans_wake_the_node_in_between(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "pop-interval") as profile:
+            queue = _TimedQueue()
+            launcher = _Launcher(profile.database)
+            # Each scan wakes the node shortly before its next pop is due.
+            async with _default_intervals(
+                profile, launcher, queue=queue, scan_interval_seconds=0.45, pop_interval_seconds=0.5
+            ):
+                await _wait(lambda: len(queue.pops) >= 4, timeout_seconds=10)
+            gaps = [later - earlier for earlier, later in pairwise(queue.pops[:4])]
+            # A pop waiting for the wake after the scan would follow the previous one after 0.9 seconds.
+            assert max(gaps) < 0.7
 
     asyncio.run(scenario())
 

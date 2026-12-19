@@ -2378,9 +2378,15 @@ class ArtifactProcessingSupervisor:
     def _next_wake_seconds(self) -> float:
         # Backoff, claim expiry and block rechecks are found by the next scan; other nodes' puts by the next pop.
         wait = min(self._tick, self._scan_interval, self._pop_interval)
+        now = asyncio.get_running_loop().time()
+        for state in self._families.values():
+            # A Family with a free Worker slot pops when its interval ends, not at the first wake after it. One
+            # without a free slot pops when a Worker ends. A pop time already passed keeps the plain wait, so a
+            # cycle that failed before popping is not retried at once.
+            if self._used_workers(state) < state.binding.max_workers and state.next_pop_at > now:
+                wait = min(wait, state.next_pop_at - now)
         if self._fence is not None and not self._lease_lost:
             # An earlier scan for a Family that can put more: the next page, or a Scope whose claim is held briefly.
-            now = asyncio.get_running_loop().time()
             for state in self._families.values():
                 if state.queue_size < self._queue_limit:
                     wait = min(wait, state.next_discovery_at - now)
