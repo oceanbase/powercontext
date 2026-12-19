@@ -2123,6 +2123,10 @@ class Phase(StrEnum):
     BEFORE_SEND = "before_send"
 
 
+class TargetVariant(StrEnum):
+    ANTHROPIC_MESSAGES_BETA = "anthropic_messages_beta"
+
+
 class CheckContextBeforeSend(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2130,6 +2134,10 @@ class CheckContextBeforeSend(BaseModel):
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     phase: Literal["before_send"]
     target_profile: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+    target_variant: Annotated[
+        TargetVariant | None,
+        Field(description="Optional fixed Anthropic Messages beta endpoint variant for authorized target resolution."),
+    ] = None
     payload: ModelJsonPayload
     prepared_contexts: Annotated[list[PreparedContextLocation], Field(max_length=16)]
 

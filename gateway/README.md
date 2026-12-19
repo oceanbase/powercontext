@@ -46,8 +46,10 @@ Gateway URL ending in `/gateway` and set `ANTHROPIC_API_KEY` to the Gateway's
 `PC_GATEWAY_API_KEY`. The Messages route also accepts that key as a Bearer token.
 
 This route uses the API-key upstream channel. It preserves Anthropic version and
-beta headers and replays an approved JSON Message as Anthropic SSE when the
-client requests streaming. If the approved reply cannot be encoded as a stream, the Gateway
+beta headers and forwards the exact optional `?beta=true` query. In required
+target-binding mode, Core must approve the resulting beta URL before the Gateway
+sends it. Other query strings are rejected. The Gateway replays an approved
+JSON Message as Anthropic SSE when the client requests streaming. If the approved reply cannot be encoded as a stream, the Gateway
 returns an explicit post-send error without asking the SDK to retry and does not
 save the undelivered reply as a completed turn. Anthropic token counting is optional
 for Claude Code.

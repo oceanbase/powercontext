@@ -77,6 +77,7 @@ async fn create_scope(tag: &str) -> Option<String> {
 async fn before_send(scope: &str) -> Result<ContextCheckResult, GateError> {
     client()
         .check(ContextCheckRequest::BeforeSend {
+            target_variant: None,
             scope_id: scope.to_string(),
             target_profile: TARGET_PROFILE.to_string(),
             payload: payload(MODEL_BODY),

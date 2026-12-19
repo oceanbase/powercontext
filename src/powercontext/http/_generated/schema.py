@@ -12277,6 +12277,21 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "phase": {"type": "string", "enum": ["before_send"]},
                     "target_profile": {"type": "string", "maxLength": 128, "minLength": 1},
+                    "target_variant": {
+                        "type": "string",
+                        "enum": ["anthropic_messages_beta"],
+                        "description": "Optional "
+                        "fixed "
+                        "Anthropic "
+                        "Messages "
+                        "beta "
+                        "endpoint "
+                        "variant "
+                        "for "
+                        "authorized "
+                        "target "
+                        "resolution.",
+                    },
                     "payload": {"$ref": "#/components/schemas/ModelJsonPayload"},
                     "prepared_contexts": {
                         "items": {"$ref": "#/components/schemas/PreparedContextLocation"},

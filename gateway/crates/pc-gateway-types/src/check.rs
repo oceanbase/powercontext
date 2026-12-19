@@ -91,6 +91,13 @@ pub struct ModelJsonTextLocation {
 
 pub const MODEL_JSON_TEXT_LOCATION_SCHEMA: &str = "powercontext.model-json-text-location.v1";
 
+/// Explicit request to resolve a supported fixed variant of a configured endpoint.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetVariant {
+    AnthropicMessagesBeta,
+}
+
 /// `check_context` 请求：按 phase 二选一（内部标签即 phase 字段）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
@@ -99,6 +106,8 @@ pub enum ContextCheckRequest {
         scope_id: String,
         target_profile: String,
         payload: ModelJsonPayload,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_variant: Option<TargetVariant>,
         /// 线格式必填：无复用块时也必须显式携带空数组。
         prepared_contexts: Vec<PreparedContextLocation>,
     },

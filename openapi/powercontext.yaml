@@ -10921,6 +10921,10 @@ components:
         scope_id: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*'}
         phase: {type: string, enum: [before_send]}
         target_profile: {type: string, minLength: 1, maxLength: 128}
+        target_variant:
+          type: string
+          enum: [anthropic_messages_beta]
+          description: Optional fixed Anthropic Messages beta endpoint variant for authorized target resolution.
         payload:
           $ref: '#/components/schemas/ModelJsonPayload'
         prepared_contexts:

@@ -446,6 +446,40 @@ async def test_gateway_target_is_issued_by_the_same_final_payload_admission():
 
 
 @pytest.mark.anyio
+async def test_messages_beta_variant_requires_messages_target_resolution():
+    codec = BindingCodec()
+    endpoint = "https://model.example/v1/messages"
+    config = _config_with_endpoint(endpoint)
+    config = config.model_copy(
+        update={"targets": {"test": config.targets["test"].model_copy(update={"protocol": "anthropic-messages"})}}
+    )
+    request = _send(target_variant="anthropic_messages_beta")
+    plain = await _check(_send(), codec, config=config, resolve_target=True)
+    beta = await _check(request, codec, config=config, resolve_target=True)
+    assert plain.target_endpoint == endpoint
+    assert beta.decision == "allow" and beta.binding
+    assert beta.target_endpoint == endpoint + "?beta=true"
+    assert beta.target_protocol == "anthropic-messages"
+    release = _release(beta.binding).model_copy(
+        update={
+            "payload": _payload({
+                "model": "test",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "done"}],
+            })
+        }
+    )
+    assert (await _check(release, codec, config=config)).decision == "allow"
+
+    unbound = await _check(request, codec, config=config)
+    wrong_protocol = await _check(request, codec, resolve_target=True)
+    for rejected in (unbound, wrong_protocol):
+        assert rejected.decision == "withhold"
+        assert rejected.reason_codes == ("target_variant_unsupported",)
+        assert rejected.target_endpoint is None
+
+
+@pytest.mark.anyio
 async def test_new_admission_uses_changed_core_target_without_reusing_old_target():
     codec = BindingCodec()
     first = await _check(_send(), codec, resolve_target=True)

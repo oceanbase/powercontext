@@ -76,9 +76,10 @@ def _free_port() -> int:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("route", ["chat/completions", "responses"])
+@pytest.mark.parametrize("route", ["chat/completions", "responses", "messages"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
 async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):  # noqa: C901
+    protocols = {"chat/completions": "openai-chat", "responses": "openai-responses", "messages": "anthropic-messages"}
     received_a: list[bytes] = []
     received_b: list[bytes] = []
 
@@ -111,6 +112,15 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                     "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
                 }
                 if route == "chat/completions"
+                else {
+                    "id": "msg-target",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "test",
+                    "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": "ok"}],
+                }
+                if route == "messages"
                 else {
                     "id": "resp-target",
                     "object": "response",
@@ -149,7 +159,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                         "model": UpstreamProfile(
                             endpoint=f"http://127.0.0.1:{port_a}/v1/{route}",
                             model="test",
-                            protocol="openai-chat" if route == "chat/completions" else "openai-responses",
+                            protocol=protocols[route],
                             max_output_tokens=64,
                             context_window_tokens=65536,
                             validated_utf8_token_bound=True,
@@ -208,6 +218,12 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 "PC_GATEWAY_DEFAULT_SCOPE": scope,
                 "PC_GATEWAY_API_KEY": "gateway-key",
             })
+            if route == "messages":
+                environment.update({
+                    "PC_GATEWAY_UPSTREAM_URL_MESSAGES": f"http://127.0.0.1:{port_a}/v1/messages",
+                    "PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES": "model",
+                    "PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES": "synthetic-messages-key",
+                })
             process = await asyncio.create_subprocess_exec(
                 str(GATEWAY_BINARY),
                 env=environment,
@@ -229,7 +245,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 path = f"/gateway/v1/{route}"
                 payload = {"model": "test"} | (
                     {"max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]}
-                    if route == "chat/completions"
+                    if route in {"chat/completions", "messages"}
                     else {"max_output_tokens": 64, "store": False, "input": "hello"}
                 )
                 unauthorized = await gateway.post(path, json=payload)
@@ -256,12 +272,25 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 text = (
                     value["choices"][0]["message"]["content"]
                     if route == "chat/completions"
+                    else value["content"][0]["text"]
+                    if route == "messages"
                     else value["output"][0]["content"][0]["text"]
                 )
                 assert text == "ok"
                 assert len(received_a) == 1
                 assert b'"hello"' in received_a[0]
                 assert received_b == [], "Core profile A must not send any bytes to listener B"
+                if route == "messages":
+                    assert received_a[0].startswith(b"POST /v1/messages HTTP/")
+                    beta = await gateway.post(
+                        f"{path}?beta=true", headers={"Authorization": "Bearer gateway-key"}, json=payload
+                    )
+                    assert beta.status_code == 200, beta.text
+                    assert beta.json() == value
+                    assert len(received_a) == 2
+                    assert received_a[1].startswith(b"POST /v1/messages?beta=true HTTP/")
+                    assert received_b == []
+                expected_sends = len(received_a) + 1
                 redirect_payload = json.loads(json.dumps(payload).replace("hello", "redirect-me"))
                 redirected = await gateway.post(
                     path,
@@ -271,7 +300,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 # The empty redirect body cannot form a valid release-check payload in any mode.
                 assert redirected.status_code == 503, redirected.text
                 assert redirected.json()["decision"] == "gate_paused"
-                assert len(received_a) == 2
+                assert len(received_a) == expected_sends
                 assert received_b == [], "An upstream redirect must not reach listener B"
                 revoked = await client.post(
                     "/v1/access/bindings/revoke",
@@ -285,7 +314,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 denied = await gateway.post(path, headers={"Authorization": "Bearer gateway-key"}, json=payload)
                 assert denied.status_code == 503, denied.text
                 assert denied.json()["decision"] == "gate_paused"
-                assert len(received_a) == 2, "A new send must observe revoked Gateway invocation authority"
+                assert len(received_a) == expected_sends, "A new send must observe revoked Gateway invocation authority"
                 assert received_b == []
     finally:
         if process is not None:
