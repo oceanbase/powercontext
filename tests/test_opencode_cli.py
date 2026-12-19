@@ -647,14 +647,20 @@ def test_setup_opencode_2_reads_tui_entries_that_carry_options(
     assert json.loads((config / "cli.json").read_text(encoding="utf-8")) == {"plugins": ["@mem9/opencode", other]}
 
 
+@pytest.mark.parametrize("recorded", [None, ["index.js", "tui.js", "../index.js"], ["index.js", "tui.js", "D:x.js"]])
 def test_setup_opencode_2_refuses_an_unowned_plugin_directory(
-    tmp_path: Path, monkeypatch, installed_agent_checks
+    tmp_path: Path, monkeypatch, installed_agent_checks, recorded: list[str] | None
 ) -> None:
     checkout = tmp_path / "checkout"
     plugin = _write_plugin(checkout)
     config = tmp_path / "config"
     (config / "plugins" / "powercontext-opencode").mkdir(parents=True)
     (config / "plugins" / "powercontext-opencode" / "index.js").write_text("mine\n", encoding="utf-8")
+    if recorded is not None:
+        # A manifest that names a file outside the directory does not make it PowerContext's.
+        identity = {"schema": 1, "owner": "powercontext", "integration": "opencode-plugin"}
+        manifest = json.dumps({**identity, "plugin_directory": recorded})
+        (config / "plugins" / ".powercontext-opencode.json").write_text(manifest, encoding="utf-8")
     _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
 
     result = CliRunner().invoke(create_cli([setup_app]), ["setup", "opencode", "--source", str(checkout)])
