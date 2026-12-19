@@ -483,6 +483,7 @@ async fn subscription_stream(
         subscription: None,
         fixture_subscription: Some(kind),
         models: Default::default(),
+        output_token_ceilings: Default::default(),
         prefix_extraction: false,
         executor: Arc::new(executor),
     });

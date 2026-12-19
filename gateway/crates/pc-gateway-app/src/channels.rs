@@ -526,17 +526,15 @@ impl<'de> Deserialize<'de> for ModelsConfig {
                 unique_entries(map).map(ModelsConfig)
             }
         }
-        let models = deserializer.deserialize_any(ModelsVisitor)?;
-        if models
-            .0
+        deserializer.deserialize_any(ModelsVisitor)
+    }
+}
+
+impl ModelsConfig {
+    fn has_blank_names(&self) -> bool {
+        self.0
             .iter()
             .any(|(alias, id)| alias.trim().is_empty() || id.trim().is_empty())
-        {
-            return Err(serde::de::Error::custom(
-                "model aliases and IDs must be nonempty",
-            ));
-        }
-        Ok(models)
     }
 }
 
@@ -609,6 +607,18 @@ impl ChannelConfig {
         if !valid_channel_id(&self.id) {
             return Err(format!("channel id {:?} is invalid", self.id));
         }
+        // API-key channels can map an empty client model to a provider default.
+        if self
+            .models
+            .as_ref()
+            .is_some_and(ModelsConfig::has_blank_names)
+            && self.subscription()?.is_some()
+        {
+            return Err(format!(
+                "channel {:?}: subscription model aliases and IDs must be nonempty",
+                self.id
+            ));
+        }
         if [&self.profile, &self.responses_profile]
             .iter()
             .any(|profile| {
@@ -667,9 +677,17 @@ fn parse_channels(raw: &str) -> Result<Vec<ChannelConfig>, String> {
 
 pub fn subscription_models_from_env() -> Result<Option<ModelsConfig>, &'static str> {
     match std::env::var("PC_GATEWAY_SUBSCRIPTION_MODELS") {
-        Ok(value) => serde_json::from_str(&value).map(Some).map_err(|_| {
-            "PC_GATEWAY_SUBSCRIPTION_MODELS requires a JSON list of unique model IDs or an alias map with nonempty names"
-        }),
+        Ok(value) => {
+            let models: ModelsConfig = serde_json::from_str(&value).map_err(|_| {
+                "PC_GATEWAY_SUBSCRIPTION_MODELS requires a JSON list of unique model IDs or an alias map"
+            })?;
+            if models.has_blank_names() {
+                return Err(
+                    "PC_GATEWAY_SUBSCRIPTION_MODELS requires nonempty aliases and model IDs",
+                );
+            }
+            Ok(Some(models))
+        }
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(_) => Err("PC_GATEWAY_SUBSCRIPTION_MODELS must be UTF-8 JSON"),
     }
@@ -794,11 +812,27 @@ mod conversation_tests {
                 .contains("duplicate config key")
         );
         assert!(parse_channels(r#"{"alpha":{"models":["m","m"]}}"#).is_err());
-        assert!(parse_channels(r#"{"alpha":{"models":{"m":" "}}}"#).is_err());
         assert!(parse_channels(r#"{"alpha": {"id": "beta"}}"#)
             .unwrap_err()
             .contains("conflicting id"));
         assert!(parse_channels(r#"{"alpha": {"models": {"literal/name": "upstream"}}}"#).is_ok());
+    }
+
+    #[test]
+    fn only_subscription_channels_require_nonempty_model_names() {
+        use serde_json::json;
+
+        for models in [
+            json!({"":"provider-default"}),
+            json!({"m":" "}),
+            json!([""]),
+        ] {
+            let mut channel: super::ChannelConfig =
+                serde_json::from_value(json!({"id":"alpha", "models":models})).unwrap();
+            channel.validate().unwrap();
+            channel.adapter = Some("kimi".into());
+            assert!(channel.validate().is_err(), "{models}");
+        }
     }
 
     #[test]

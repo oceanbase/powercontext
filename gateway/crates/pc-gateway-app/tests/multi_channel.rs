@@ -238,7 +238,8 @@ impl Gateway {
                 json!([{
                     "id": "default",
                     "upstream_url_chat": format!("{peer_base}/alpha/v1/chat/completions"),
-                    "upstream_api_key": "alpha-key"
+                    "upstream_api_key": "alpha-key",
+                    "models": {"": "provider-default"}
                 }])
                 .to_string(),
                 "default",
@@ -619,6 +620,29 @@ async fn named_channels_report_upstream_observations_in_one_gateway_scrape() {
             "missing {sample}"
         );
     }
+}
+
+#[tokio::test]
+async fn named_api_key_channel_routes_an_empty_model_without_advertising_it() {
+    let gateway = Gateway::start_with_channels(false, TestChannels::NamedDefault).await;
+    let list = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list.status(), 200);
+    assert_eq!(
+        list.json::<Value>().await.unwrap(),
+        json!({"object":"list","data":[]})
+    );
+
+    assert_eq!(gateway.chat(&[], "").await.status(), 200);
+    let (path, headers, body) = gateway.last_send();
+    assert_eq!(path, "/alpha/v1/chat/completions");
+    assert_eq!(headers["authorization"], "Bearer alpha-key");
+    assert_eq!(body["model"], "provider-default");
 }
 
 #[tokio::test]
