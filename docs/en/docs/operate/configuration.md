@@ -642,7 +642,7 @@ Tuning:
 
 | Symptom | Adjustment |
 | --- | --- |
-| New work starts slowly | Lower `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` or `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`. Accepted work starts after at most one scan interval plus one pop interval |
+| New work starts slowly while Workers are free | Lower `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` or `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`. With a free Worker, accepted work starts after at most one scan interval plus one pop interval. When every Worker is busy, queued work waits for a Worker to end, and lower intervals do not start it sooner |
 | The Leader's scan query takes a visible share of the database | Raise `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS`; the pop interval need not follow |
 | Many background processes access the queue table too often | Raise `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` |
 | The model provider limits the request rate | Lower the `*_MAX_WORKERS` concerned by the number of background processes |
