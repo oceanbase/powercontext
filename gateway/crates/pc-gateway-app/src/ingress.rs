@@ -2708,11 +2708,21 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             )
                 .into_response()
         }
-        ManagedOutcome::SendIndeterminate => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "decision": "send_indeterminate" })),
-        )
-            .into_response(),
+        ManagedOutcome::SendIndeterminate => {
+            let mut response = (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "decision": "send_indeterminate" })),
+            )
+                .into_response();
+            // Anthropic SDKs otherwise retry a 502 even when the model may have
+            // already accepted (and billed) the request.
+            if protocol == OutputProtocol::AnthropicMessages {
+                response
+                    .headers_mut()
+                    .insert("x-should-retry", header::HeaderValue::from_static("false"));
+            }
+            response
+        }
         ManagedOutcome::NotSent { attempts } => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({ "decision": "not_sent", "attempts": attempts })),

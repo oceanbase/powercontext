@@ -111,6 +111,23 @@ pub(crate) fn turn_start(request: &CanonicalRequest, protocol: OutputProtocol) -
     request.messages.iter().rposition(is_anthropic_prompt)
 }
 
+/// Consecutive user messages form one Messages turn. Keep the final prompt as
+/// the injection/replay anchor and look back only within its uninterrupted run.
+pub(crate) fn anthropic_user_run(
+    request: &CanonicalRequest,
+    anchor: usize,
+) -> impl Iterator<Item = &CanonicalMessage> {
+    let prompts = &request.messages[..=anchor];
+    let run_start = prompts
+        .iter()
+        .rposition(|message| message.role != Role::User)
+        .map_or(0, |index| index + 1);
+    prompts[run_start..]
+        .iter()
+        .skip_while(|message| !is_anthropic_prompt(message))
+        .filter(|message| !is_reminder_only(&message.content))
+}
+
 fn is_anthropic_prompt(message: &CanonicalMessage) -> bool {
     message.role == Role::User
         && !is_reminder_only(&message.content)
@@ -368,18 +385,7 @@ pub(crate) fn turn_transcript_limited(
     let start = turn_start(request, protocol)?;
     let initial = &request.messages[start].content;
     let (user, mut steps) = if protocol == OutputProtocol::AnthropicMessages {
-        // Adjacent Anthropic user messages form one provider turn. Keep the
-        // last prompt index for replay identity and recall; only expand capture
-        // back to the first meaningful prompt in this uninterrupted user run.
-        let prompts = &request.messages[..=start];
-        let run_start = prompts
-            .iter()
-            .rposition(|message| message.role != Role::User)
-            .map_or(0, |index| index + 1);
-        let (results, prompt): (Vec<_>, Vec<_>) = prompts[run_start..]
-            .iter()
-            .skip_while(|message| !is_anthropic_prompt(message))
-            .filter(|message| !is_reminder_only(&message.content))
+        let (results, prompt): (Vec<_>, Vec<_>) = anthropic_user_run(request, start)
             .flat_map(|message| &message.content)
             .partition(|part| is_tool_result(part));
         let prompt: Vec<_> = prompt.into_iter().map(anthropic_content).collect();

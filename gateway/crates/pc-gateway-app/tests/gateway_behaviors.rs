@@ -85,6 +85,7 @@ struct Peers {
     recall_fixture: Mutex<Option<Value>>,
     check_overrides: Mutex<BTreeMap<usize, (&'static str, &'static str)>>,
     stall_next: AtomicBool,
+    truncate_next: AtomicBool,
     fixed_preparation: Mutex<bool>,
     captures: Mutex<Vec<Value>>,
     deny: Option<(&'static str, &'static str)>,
@@ -102,6 +103,13 @@ async fn upstream(
     peers.sent.lock().unwrap().push((headers, body));
     if peers.stall_next.swap(false, Ordering::SeqCst) {
         return std::future::pending().await;
+    }
+    if peers.truncate_next.swap(false, Ordering::SeqCst) {
+        let body = axum::body::Body::from_stream(futures_util::stream::iter([
+            Ok(Bytes::from_static(b"{")),
+            Err(std::io::Error::other("fixture provider disconnected")),
+        ]));
+        return ([("content-type", "application/json")], body).into_response();
     }
     let reply = peers
         .replies
@@ -3004,6 +3012,92 @@ async fn messages_stream_reports_post_send_protocol_error_without_releasing_json
 }
 
 #[tokio::test]
+async fn messages_disables_sdk_retry_only_after_an_indeterminate_send() {
+    let gateway = Gateway::start_with_env(
+        vec![Reply {
+            body: br#"{"type":"error","error":{"type":"api_error","message":"fixture"}}"#.to_vec(),
+            content_type: "application/json",
+            status: 502,
+        }],
+        None,
+        &[("PC_GATEWAY_MAX_ATTEMPTS", "2")],
+        true,
+    )
+    .await;
+    let messages = |stream| {
+        json!({"model":"claude-test","max_tokens":64,"stream":stream,
+            "messages":[{"role":"user","content":"hello"}]})
+    };
+    for (route, request, no_retry) in [
+        ("messages", messages(false), true),
+        ("messages", messages(true), true),
+        ("responses", request("responses", "simple", true), false),
+        ("chat/completions", request("chat", "simple", false), false),
+    ] {
+        gateway.peers.truncate_next.store(true, Ordering::SeqCst);
+        let response = gateway.post(route, &request).await;
+        assert_eq!(response.status(), 502, "{route}");
+        assert_eq!(response.headers()["content-type"], "application/json");
+        assert_eq!(
+            response
+                .headers()
+                .get("x-should-retry")
+                .and_then(|value| value.to_str().ok()),
+            no_retry.then_some("false"),
+            "{route}"
+        );
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"decision": "send_indeterminate"}),
+            "{route}"
+        );
+    }
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 4);
+    {
+        let checks = gateway.peers.checks.lock().unwrap();
+        assert_eq!(checks.len(), 4);
+        assert!(checks.iter().all(|check| check["phase"] == "before_send"));
+    }
+
+    // A complete upstream 502 is a provider response, not SendIndeterminate.
+    let response = gateway.post("messages", &messages(true)).await;
+    assert_eq!(response.status(), 502);
+    assert!(!response.headers().contains_key("x-should-retry"));
+    assert_eq!(response.json::<Value>().await.unwrap()["type"], "error");
+}
+
+#[tokio::test]
+async fn messages_keeps_sdk_retry_available_when_definitely_not_sent() {
+    let refused = tokio::net::TcpSocket::new_v4().unwrap();
+    refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let refused_url = format!("http://{}/v1/messages", refused.local_addr().unwrap());
+    let gateway = Gateway::start_with_binding(
+        vec![],
+        None,
+        &[
+            ("PC_GATEWAY_UPSTREAM_URL_MESSAGES", &refused_url),
+            ("PC_GATEWAY_MAX_ATTEMPTS", "1"),
+        ],
+        true,
+        true,
+        false,
+    )
+    .await;
+    let mut request = json!({"model":"claude-test","max_tokens":64,
+        "messages":[{"role":"user","content":"hello"}]});
+    for stream in [false, true] {
+        request["stream"] = json!(stream);
+        let response = gateway.post("messages", &request).await;
+        assert_eq!(response.status(), 502);
+        assert!(!response.headers().contains_key("x-should-retry"));
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(body["decision"], "not_sent");
+        assert_eq!(body["attempts"], 1);
+    }
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn messages_legacy_configuration_does_not_enter_named_channel_routing() {
     let request = json!({"model":"claude-test","max_tokens":64,
         "messages":[{"role":"user","content":"hello"}]});
@@ -3101,7 +3195,7 @@ async fn messages_remains_managed_next_to_independent_chat() {
 }
 
 #[tokio::test]
-async fn messages_capture_preserves_adjacent_user_prompt_segments() {
+async fn messages_prepare_and_capture_preserve_adjacent_user_prompt_segments() {
     let gateway = Gateway::start_with_env(
         vec![Reply {
             body: br#"{"type":"message","id":"msg_adjacent","role":"assistant","model":"claude-test","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}"#.to_vec(),
@@ -3109,7 +3203,7 @@ async fn messages_capture_preserves_adjacent_user_prompt_segments() {
             status: 200,
         }],
         None,
-        &[("PC_GATEWAY_SEDIMENT", "on")],
+        &[("PC_GATEWAY_INJECTION", "on"), ("PC_GATEWAY_SEDIMENT", "on")],
         true,
     )
     .await;
@@ -3127,7 +3221,19 @@ async fn messages_capture_preserves_adjacent_user_prompt_segments() {
     let sent = gateway.peers.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
     let upstream: Value = serde_json::from_slice(&sent[0].1).unwrap();
-    assert_eq!(upstream["messages"], request["messages"]);
+    let prepares = gateway.peers.prepares.lock().unwrap();
+    assert_eq!(prepares.len(), 1);
+    assert_eq!(prepares[0]["query"], "first segment\nsecond segment");
+    for index in 0..4 {
+        assert_eq!(upstream["messages"][index], request["messages"][index]);
+    }
+    let checks = gateway.peers.checks.lock().unwrap();
+    let location = &checks[0]["prepared_contexts"][0]["location"];
+    assert_eq!(location["pointer"], "/messages/4/content/0/text");
+    assert_eq!(
+        upstream["messages"][4]["content"][0]["text"],
+        "Prepared context 1\n\nsecond segment"
+    );
     let captures = gateway.peers.captures.lock().unwrap();
     assert_eq!(captures.len(), 1);
     let sources = captures[0]["sources"].as_array().unwrap();
@@ -3136,6 +3242,79 @@ async fn messages_capture_preserves_adjacent_user_prompt_segments() {
     assert_eq!(turn["user"], "first segment\nsecond segment");
     assert_eq!(turn["steps"], json!([]));
     assert_eq!(turn["assistant"], "done");
+}
+
+#[tokio::test]
+async fn messages_recall_bounds_query_without_truncating_upstream_text() {
+    let gateway = Gateway::start_with_env(
+        vec![Reply {
+            body: br#"{"type":"message","id":"msg_long_prompt","role":"assistant","model":"claude-test","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}"#.to_vec(),
+            content_type: "application/json",
+            status: 200,
+        }],
+        None,
+        &[("PC_GATEWAY_INJECTION", "on")],
+        true,
+    )
+    .await;
+    let question = format!("怎么修？{}", "甲".repeat(8000));
+    let material = "材".repeat(512);
+    let request = json!({
+        "model":"claude-test", "max_tokens":64,
+        "messages":[
+            {"role":"user","content":question},
+            {"role":"user","content":[
+                {"type":"text","text":"<system-reminder>host note</system-reminder>"},
+                {"type":"text","text":material}
+            ]}
+        ]
+    });
+    assert_eq!(gateway.post("messages", &request).await.status(), 200);
+    let prepares = gateway.peers.prepares.lock().unwrap();
+    assert_eq!(prepares.len(), 1);
+    let expected: String = question
+        .chars()
+        .chain(std::iter::once('\n'))
+        .chain(material.chars())
+        .take(8192)
+        .collect();
+    assert_eq!(prepares[0]["query"], expected);
+    let sent = gateway.peers.sent.lock().unwrap();
+    let upstream: Value = serde_json::from_slice(&sent[0].1).unwrap();
+    assert_eq!(upstream["messages"][0], request["messages"][0]);
+    assert_eq!(
+        upstream["messages"][1]["content"][1],
+        request["messages"][1]["content"][1]
+    );
+}
+
+#[tokio::test]
+async fn messages_recall_requires_text_at_the_existing_injection_anchor() {
+    let gateway = Gateway::start_with_env(
+        vec![Reply {
+            body: br#"{"type":"message","id":"msg_document","role":"assistant","model":"claude-test","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}"#.to_vec(),
+            content_type: "application/json",
+            status: 200,
+        }],
+        None,
+        &[("PC_GATEWAY_INJECTION", "on")],
+        true,
+    )
+    .await;
+    let request = json!({
+        "model":"claude-test", "max_tokens":64,
+        "messages":[
+            {"role":"user","content":"Read the attached document"},
+            {"role":"user","content":[
+                {"type":"document","source":{"type":"text","media_type":"text/plain","data":"Example"}}
+            ]}
+        ]
+    });
+    assert_eq!(gateway.post("messages", &request).await.status(), 200);
+    assert!(gateway.peers.prepares.lock().unwrap().is_empty());
+    let sent = gateway.peers.sent.lock().unwrap();
+    let upstream: Value = serde_json::from_slice(&sent[0].1).unwrap();
+    assert_eq!(upstream["messages"], request["messages"]);
 }
 
 #[tokio::test]
