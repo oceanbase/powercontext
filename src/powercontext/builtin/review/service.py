@@ -671,8 +671,22 @@ class ReviewService:
             )
         return _reviewed_candidate(rejected)
 
-    async def approve(self, candidate_id: str, expected_version: int, /) -> ReviewedCandidate:
-        """Publish once and return the stored result for overlapping approval retries."""
+    async def approve(
+        self,
+        candidate_id: str,
+        expected_version: int,
+        /,
+        *,
+        on_commit: CandidateCommitHook | None = None,
+    ) -> ReviewedCandidate:
+        """Publish once and return the stored result for overlapping approval retries.
+
+        For Experience, Skill (including Dream ``derive_skill``), and Profile
+        Candidates, ``on_commit`` runs inside the transaction that publishes the
+        result, so writes it makes commit or roll back with the approval. It
+        never runs for the target-revising Dream families (Atomic Memory, Topic
+        Memory, Handoff, and Prompt) or when the Candidate was already approved.
+        """
 
         async with self._connection() as connection:
             current = await self._candidates.get(connection, self._scope_id, candidate_id)
@@ -685,7 +699,7 @@ class ReviewService:
             else nullcontext()
         ):
             try:
-                return await self._approve(current, expected_version)
+                return await self._approve(current, expected_version, on_commit=on_commit)
             except (ArtifactTargetConflictError, CandidateTerminalError, RevisionConflictError):
                 # Another instance can publish after our pending read. Leave the failed
                 # transaction before reading the terminal decision; never
@@ -704,6 +718,8 @@ class ReviewService:
         current: Candidate[Any],
         expected_version: int,
         /,
+        *,
+        on_commit: CandidateCommitHook | None,
     ) -> ReviewedCandidate:
         """Atomically commit the reviewed Artifact and Candidate result."""
 
@@ -728,7 +744,10 @@ class ReviewService:
             if current.status is CandidateStatus.REJECTED:
                 raise CandidateTerminalError(candidate_id, current.status)
             if current.family == "profile":
-                return _reviewed_candidate(await decide_profile(self, connection, candidate_id, expected_version))
+                approved = await decide_profile(self, connection, candidate_id, expected_version)
+                if on_commit is not None:
+                    await on_commit(connection, approved)
+                return _reviewed_candidate(approved)
             if current.version != expected_version:
                 raise CandidateConflictError(candidate_id, expected_version, current.version)
             _validate_approval_lineage(_reviewed_candidate(current))
@@ -803,6 +822,8 @@ class ReviewService:
                 expected_version,
                 artifact.as_ref(),
             )
+            if on_commit is not None:
+                await on_commit(connection, approved)
         return _reviewed_candidate(approved)
 
     async def require_prompt_target(self, target: ArtifactRef, /) -> dict[str, object]:
