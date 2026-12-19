@@ -93,6 +93,7 @@ from powercontext.builtin.persistence.tables import (
 from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_PROCESSING_TARGETS_TABLE as TARGETS,
 )
+from powercontext.builtin.runtime.processing_registry import REGISTERED_PROCESSING_FAMILIES
 
 PROCESSING_SCHEMA_VERSION = 1515
 _TOPIC_BINDING = "topic-memory-source-window"
@@ -828,6 +829,16 @@ def _deployment_manifest(manifest: str) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def unregistered_families(manifest: Mapping[str, Any] | str | None) -> tuple[str, ...]:
+    """The Families a Processing declaration names that this release registers no Worker for, in sorted order."""
+    try:
+        families = json.loads(_manifest(manifest))["capabilities"]
+        return tuple(sorted({name for name in families if name not in REGISTERED_PROCESSING_FAMILIES}))
+    except (ProcessingSchemaNotReadyError, KeyError, TypeError, ValueError):
+        # A malformed declaration names nothing to report here; the readiness refusal reports the declaration.
+        return ()
+
+
 def widens_capabilities(persisted: Mapping[str, Any] | str | None, configured: Mapping[str, Any] | str | None) -> bool:
     """Whether ``configured`` only adds capabilities to the declaration a database already stores.
 
@@ -842,6 +853,10 @@ def widens_capabilities(persisted: Mapping[str, Any] | str | None, configured: M
         # A missing or malformed declaration is not a widening; the readiness gate refuses it.
         return False
     if not isinstance(stored_families, list) or not isinstance(target_families, list):
+        return False
+    if unregistered_families(target):
+        # The runtime has no Worker for such a Family, and the switch refuses it too. Once recorded, the declaration
+        # could not be left again without a recovery.
         return False
     return (
         stored.get("mode", "global") == target.get("mode", "global")
@@ -889,6 +904,7 @@ __all__ = [
     "bootstrap_processing_schema",
     "persisted_processing_manifest",
     "plan_processing_migration",
+    "unregistered_families",
     "verify_processing_migration",
     "widens_capabilities",
 ]

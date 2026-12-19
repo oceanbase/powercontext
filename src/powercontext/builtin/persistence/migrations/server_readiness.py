@@ -16,11 +16,13 @@
 
 import asyncio
 import os
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import inspect
 from sqlalchemy.engine import make_url
@@ -225,9 +227,18 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
 
 
 @asynccontextmanager
-async def server_startup_storage(settings, *, embedding_profile=None):
-    """Validate Server storage once and share only its data audit with this startup's opens."""
-    validated = await asyncio.to_thread(_prepare_server_storage, settings, embedding_profile=embedding_profile)
+async def server_startup_storage(
+    settings, *, embedding_profile=None, before_adoption: Callable[[], Coroutine[Any, Any, None]] | None = None
+):
+    """Validate Server storage once and share only its data audit with this startup's opens.
+
+    ``before_adoption`` is awaited while the start holds a planned capability widening and before the switch
+    applies it. The Server passes the checks that also see what its application injected; without one, the
+    configured runtime alone is composed.
+    """
+    validated = await asyncio.to_thread(
+        _prepare_server_storage, settings, embedding_profile=embedding_profile, before_adoption=before_adoption
+    )
     if validated is None:
         yield
         return
@@ -243,7 +254,9 @@ async def server_startup_storage(settings, *, embedding_profile=None):
         _STARTUP_DATA_VALIDATION.reset(token)
 
 
-def _prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
+def _prepare_server_storage(  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
+    settings, *, injected_embedding=False, embedding_profile=None, before_adoption=None
+):
     from .deployment import configured_embedding_profile, deployment_runner
     from .mysql import MySQLMigrationRunner
     from .sqlite import SQLiteMigrationRunner
@@ -281,7 +294,7 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
     try:
         plan = runner.plan()
     except MigrationError as error:
-        plan = _adopt_capability_widening(error, runner, settings, database, profile)
+        plan = _adopt_capability_widening(error, runner, settings, database, profile, before_adoption)
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
         return None
@@ -312,36 +325,41 @@ def _persisted_processing_manifest(database):
         return None
 
 
-def _preflight_runtime(settings):
-    """Compose the configured runtime, without persistence or requests, before a start adopts its declaration.
+async def _preflight_runtime(settings) -> None:
+    """Compose the configured runtime, without persistence or requests.
 
     Storage admission accepts a model that the runtime cannot open. Adopting it first would leave the configuration
-    that still starts a narrowing, which only the offline switch can run. The composition is async while this
-    admission is not, and a host may call it under its own loop, so it runs on a private loop in another thread.
+    that still starts a narrowing, which only the offline switch can run.
     """
-    import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-
     from powercontext.builtin.runtime import preflight_builtin_runtime
     from powercontext.builtin.runtime.config import BuiltinConfig
 
+    await preflight_builtin_runtime(
+        BuiltinConfig(
+            code=settings.code,
+            runtime=settings.runtime,
+            database=settings.database,
+            handoff_report=settings.handoff_report,
+            inference=settings.inference,
+            external_skills=settings.external_skills,
+        )
+    )
+
+
+def _check_before_adoption(settings, before_adoption: Callable[[], Coroutine[Any, Any, None]] | None) -> None:
+    """Run what must hold before a start applies the switch, on a loop of its own.
+
+    Storage admission is not async, and a host may call it under a loop of its own. Without a check from the
+    caller, the configured runtime alone is composed.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    check = before_adoption or partial(_preflight_runtime, settings)
     with ThreadPoolExecutor(max_workers=1) as helper:
-        helper.submit(
-            asyncio.run,
-            preflight_builtin_runtime(
-                BuiltinConfig(
-                    code=settings.code,
-                    runtime=settings.runtime,
-                    database=settings.database,
-                    handoff_report=settings.handoff_report,
-                    inference=settings.inference,
-                    external_skills=settings.external_skills,
-                )
-            ),
-        ).result()
+        helper.submit(asyncio.run, check()).result()
 
 
-def _adopt_capability_widening(error, runner, settings, database, profile):
+def _adopt_capability_widening(error, runner, settings, database, profile, before_adoption=None):
     """Let the one process of a database adopt, or finish, its own capability widening; other refusals stand.
 
     SQLite and embedded seekDB admit a single ``all`` process, so no other instance can still hold the declaration
@@ -376,7 +394,9 @@ def _adopt_capability_widening(error, runner, settings, database, profile):
     if not unfinished and not widens_capabilities(_persisted_processing_manifest(database), configured):
         raise error
     if plan.state != "ready":
-        _preflight_runtime(settings)
+        # Storage admission accepts a configuration that the runtime refuses only once it opens. Adopting that first
+        # would leave the configuration that worked a narrowing, which only the offline switch can run.
+        _check_before_adoption(settings, before_adoption)
         switch.apply(
             plan_id=plan.plan_id,
             accepted=True,

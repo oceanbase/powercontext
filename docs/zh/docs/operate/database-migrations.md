@@ -223,7 +223,7 @@ powercontext server db-migrate verify --bundle processing --env-file .env \
 - **单事务与幂等恢复**：所有权声明与租约撤销在同一事务中提交，提交前失败整体回滚。中断后保留原配置、迁移 ID、备份策略与证据目录继续；配置已匹配时只读返回，成功后重试不再撤销租约。
 - **前置证据与向量校验**：接受操作前校验原迁移证据、revision 校验和以及数据库保存的 embedding profile。Atomic Memory 投影维护即使命令行遗漏 embedding 配置，也会在生成计划前拒绝向量存储；Processing 配置维护只接受创建这些向量的 Embedding 设置，profile 缺失或与库中不一致时，在写入任何内容前以 `embedding_profile_mismatch` 停止。
 
-在 SQLite 和嵌入式 seekDB 上，仅新增能力的变更（例如首次配置 Generation 模型）不需要这项离线操作：单个进程独占整库，因此 Server 会在下次启动时以自动生成的 `startup-` 迁移 ID 记录该变更，数据库准入也接受同样的变更。在这次启动之前，`db-migrate status`、`plan` 和 `verify` 仍以 `incompatible_processing_configuration` 报告该变更为 blocked，并在信息中说明下次启动 Server 会记录它。SQLite 上的这次启动会先照常备份；嵌入式 seekDB 这一步没有恢复点。撤回能力、修改模式或绑定，以及 OceanBase 上的任何变更，仍须执行上述操作。
+在 SQLite 和嵌入式 seekDB 上，仅新增能力的变更（例如首次配置 Generation 模型）不需要这项离线操作：单个进程独占整库，因此 Server 会在下次启动时以自动生成的 `startup-` 迁移 ID 记录该变更，数据库准入也接受同样的变更。在这次启动之前，`db-migrate status`、`plan` 和 `verify` 仍以 `incompatible_processing_configuration` 报告该变更为 blocked，并在信息中说明下次启动 Server 会记录它。SQLite 上的这次启动会先照常备份；嵌入式 seekDB 这一步没有恢复点。记录该变更之前，这次启动会先组合所配置的运行时并检查 Worker 身份：Server 无法据此启动的配置会被拒绝，声明和日志保持原样。撤回能力、修改模式或绑定，以及 OceanBase 上的任何变更，仍须执行上述操作。
 
 ## Atomic Memory 投影维护
 

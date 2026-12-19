@@ -41,6 +41,10 @@ The plan lists in `unsupported_schema` every other difference in an existing pro
 does not repair, and then exits with a non-zero status. `apply` refuses such a database before it changes anything:
 no Lease is invalidated and the migration phase stays where it was.
 
+A configuration that declares a Processing Family this release does not register, such as a misspelled name in
+`artifact_processing_families`, is refused by every action with `unsupported_upgrade_configuration` before a
+maintenance journal is written, so the settings that worked keep starting.
+
 Back up the database. Stop every old background candidate and its Workers,
 disable their automatic restart, and pause input writes and explicit triggers.
 The command cannot establish those external conditions for you. Then run:

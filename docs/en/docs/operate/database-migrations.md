@@ -387,8 +387,10 @@ a first Generation model: one process owns the whole database, so the Server rec
 a generated `startup-` migration ID, and database admission accepts the same change. Until that start, `db-migrate
 status`, `plan` and `verify` report the change as blocked with `incompatible_processing_configuration`, and the message
 says that the next server start records it. That start takes the usual backup on SQLite; embedded seekDB has no recovery
-point for this step. Withdrawing a capability, changing the mode or the bindings, and any change on OceanBase still need
-the operation above.
+point for this step. Before it records the change, that start composes the configured runtime and checks the Worker
+identity: a configuration the Server could not start with is refused and leaves the declaration and the journal as they
+were. Withdrawing a capability, changing the mode or the bindings, and any change on OceanBase still need the
+operation above.
 
 ## Atomic Memory projection maintenance
 

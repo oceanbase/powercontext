@@ -14,6 +14,7 @@
 
 """The one process of a database adopts a capability widening at its next start; other changes stay offline."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -24,12 +25,16 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import AnyHttpUrl
+from pydantic import AnyHttpUrl, SecretStr
 from sqlalchemy.engine import make_url
 from typer.testing import CliRunner
 
+from powercontext.builtin.authz import AccessControlService
+from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
+from powercontext.builtin.authz.service import BuiltinAuthorizationProvider
 from powercontext.builtin.persistence.migrations.backup import SQLiteBackupProvider
 from powercontext.builtin.persistence.migrations.deployment import (
     configured_embedding_profile,
@@ -38,12 +43,13 @@ from powercontext.builtin.persistence.migrations.deployment import (
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.mysql import _Journal
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
-from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.runtime.composition import BuiltinConfigurationError
 from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app
 from powercontext.server.factory import create_server_app
-from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, McpConfig, ServerSettings
 from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding, connect
 
 GENERATION = InferenceConfig(
@@ -147,6 +153,39 @@ def _journal(database: SQLiteConfig) -> tuple[Path, dict[str, Any]]:
     """The evidence the registered Processing switch recorded, and where."""
     (path,) = _file(database).parent.glob("*.pc-migration-state/processing_configuration/*/maintenance.json")
     return path, json.loads(path.read_text())
+
+
+def _journal_files(database: SQLiteConfig) -> dict[Path, bytes]:
+    """Every evidence file of the registered Processing switch, as it is stored."""
+    return {
+        path: path.read_bytes()
+        for path in _file(database).parent.glob("*.pc-migration-state/processing_configuration/*/maintenance.json")
+    }
+
+
+def _assert_refusal_records_nothing(
+    model_free: ServerSettings,
+    changed: ServerSettings,
+    error: type[BaseException],
+    refusal: str,
+    *,
+    injected: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> None:
+    """The changed start is refused and records nothing; the configuration that worked starts again."""
+    injected = injected or {}
+    database = model_free.database
+    assert isinstance(database, SQLiteConfig)
+    with TestClient(create_server_app(settings=model_free, **injected)) as first:
+        assert first.get("/health/ready", headers=headers).status_code == 200
+    before = (_declaration(database), _journal_files(database))
+
+    with pytest.raises(error, match=refusal), TestClient(create_server_app(settings=changed, **injected)):
+        pass
+
+    assert (_declaration(database), _journal_files(database)) == before
+    with TestClient(create_server_app(settings=model_free, **injected)) as again:
+        assert again.get("/health/ready", headers=headers).status_code == 200
 
 
 @contextmanager
@@ -278,6 +317,214 @@ def test_a_generation_model_the_runtime_cannot_open_is_not_adopted(tmp_path):
         kept = again.get(f"/v1/scopes/{scope}")
 
     assert ready.status_code == 200 and kept.status_code == 200 and kept.json()["title"] == "Kept"
+
+
+@pytest.mark.parametrize(
+    ("changed", "error", "refusal"),
+    [
+        pytest.param(
+            {"inference": GENERATION, "runtime": RuntimeConfig(artifact_processing_families=("topic_memory",))},
+            MigrationError,
+            "Families this release does not register",
+            id="unknown-family",
+        ),
+        pytest.param(
+            {"runtime": RuntimeConfig(artifact_processing_families=("memory",))},
+            BuiltinConfigurationError,
+            "Declared background families",
+            id="family-without-a-generation-model",
+        ),
+        pytest.param(
+            {
+                "inference": InferenceConfig(
+                    generation_model=GENERATION.generation_model,
+                    generation_base_url=GENERATION.generation_base_url,
+                    generation_model_settings={"extra_body": {"unsupported": True}},
+                ),
+                "runtime": RuntimeConfig(topic_memory_schedule_seconds=300),
+            },
+            BuiltinConfigurationError,
+            "Topic Memory workers require supported providers",
+            id="topic-memory-schedule-with-unsupported-model-settings",
+        ),
+        pytest.param(
+            {
+                "inference": GENERATION,
+                "runtime": RuntimeConfig(artifact_processing_families=("memory",), experience_schedule_seconds=900),
+            },
+            BuiltinConfigurationError,
+            "scheduled Experience incubation",
+            id="experience-schedule-without-the-family",
+        ),
+    ],
+)
+def test_a_processing_configuration_the_runtime_refuses_is_not_adopted(tmp_path, changed, error, refusal):
+    model_free = ServerSettings(database=_storage(tmp_path), mcp=McpConfig(enabled=False))
+    widened = ServerSettings(database=model_free.database, mcp=McpConfig(enabled=False), **changed)
+
+    # The runtime refuses each of these when it opens. A start that recorded the declaration first would leave the
+    # configuration that worked a narrowing, which only the offline switch can run.
+    _assert_refusal_records_nothing(model_free, widened, error, refusal)
+
+
+def test_the_switch_refuses_an_unknown_family_before_it_has_a_journal(tmp_path):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    mistyped = _environment(tmp_path / "mistyped.env", database, **_generation(GENERATION))
+    mistyped.write_text(
+        mistyped.read_text() + "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES='[\"topic_memory\"]'\n"
+    )
+
+    # The runtime registers no such Family. A switch that went ahead would fail its own validation after writing
+    # its journal, and every later start, with the settings that worked too, would then need a recovery.
+    for arguments in (
+        ("--action", "plan", "--migration-id", "add-topic-memory", "--backup", "auto"),
+        (
+            "--action",
+            "apply",
+            "--migration-id",
+            "add-topic-memory",
+            "--plan-id",
+            "unreviewed",
+            "--backup",
+            "auto",
+            "--maintenance-confirmed",
+            "--yes",
+        ),
+        ("--action", "verify", "--migration-id", "add-topic-memory"),
+    ):
+        result = CliRunner().invoke(create_cli([app]), [*COMMAND, "--env-file", str(mistyped), *arguments])
+        assert result.exit_code == 1, result.output
+        refused = json.loads(result.output)
+        assert refused["error"] == "unsupported_upgrade_configuration"
+        assert "topic_memory" in refused["message"] and "topic-memory" in refused["message"]
+    assert _journal_files(database) == {}
+    prepare_server_storage(ServerSettings(database=database))
+
+    # Inspecting does not promise a start that would be refused.
+    result = CliRunner().invoke(create_cli([app]), ["server", "db-migrate", "status", "--env-file", str(mistyped)])
+    assert result.exit_code == 1, result.output
+    assert "next server start" not in json.loads(result.output)["message"]
+
+    # With the Family spelled as it is registered, the same switch runs.
+    corrected = _environment(tmp_path / "corrected.env", database, **_generation(GENERATION))
+    corrected.write_text(
+        corrected.read_text() + "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES='[\"topic-memory\"]'\n"
+    )
+    _switch_offline(corrected, "add-topic-memory")
+    assert _declaration(database) == ("add-topic-memory", ["topic-memory"])
+
+
+def test_config_validate_refuses_what_a_start_would_refuse(tmp_path):
+    database = _storage(tmp_path)
+    valid = _environment(tmp_path / "valid.env", database, **_generation(GENERATION))
+    for name, family in (("memory-without-model", "memory"), ("mistyped-family", "topic_memory")):
+        path = _environment(tmp_path / f"{name}.env", database)
+        path.write_text(
+            path.read_text() + f"POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES='[\"{family}\"]'\n"
+        )
+
+        # Settings accept any Family name, so the runtime is what refuses it; a Server start refuses it too.
+        result = CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(path)])
+        assert result.exit_code != 0, result.output
+        assert "built-in runtime cannot be configured" in result.output
+
+    assert CliRunner().invoke(create_cli(), ["config", "validate", "--env-file", str(valid)]).exit_code == 0
+
+
+def test_a_missing_background_identity_is_refused_before_a_widening_is_adopted(tmp_path):
+    database = _storage(tmp_path)
+    token = "start-without-a-background-principal"  # noqa: S105 - test credential.
+    identities = tmp_path / "identities.json"
+    identities.write_text(
+        json.dumps({
+            "identities": [
+                {
+                    "credential_id": "admin",
+                    "token_digest": hashlib.sha256(token.encode()).hexdigest(),
+                    "subject": {"type": "service", "id": "admin"},
+                }
+            ]
+        })
+    )
+    identities.chmod(0o600)
+    model_free = ServerSettings(
+        database=database,
+        mcp=McpConfig(enabled=False),
+        access=AccessControlConfig(mode="enforced"),
+        auth=BearerAuthConfig(identities_file=identities, administrators=("service:admin",)),
+    )
+
+    # Scheduled processing needs a background identity. A model-free Server schedules none and starts; the first
+    # Generation model declares seven capabilities, and only their Worker identity refused this configuration.
+    _assert_refusal_records_nothing(
+        model_free,
+        model_free.model_copy(update={"inference": GENERATION}),
+        ValueError,
+        "ACCESS_BACKGROUND_PRINCIPAL_ID",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+def test_an_injected_generator_is_checked_before_a_widening_is_adopted(tmp_path):
+    class PassiveGenerator:
+        """The Profile generator an application supplies; no scheduled generation runs during these starts."""
+
+        async def generate(self, value):
+            pytest.fail("no Profile generation runs during a start")
+
+    model_free = ServerSettings(database=_storage(tmp_path), mcp=McpConfig(enabled=False))
+
+    # A Family with an injected generator runs in-process and gets no spawned Worker, so the runtime refuses to
+    # declare it. The first Generation model would declare memory, experience and profile that way.
+    _assert_refusal_records_nothing(
+        model_free,
+        model_free.model_copy(update={"inference": GENERATION}),
+        BuiltinConfigurationError,
+        "child-reconstructible",
+        injected={"profile_generator": PassiveGenerator()},
+    )
+
+
+def test_an_injected_access_service_is_checked_before_a_widening_is_adopted(tmp_path):
+    async def scenario():
+        database = _storage(tmp_path)
+        model_free = ServerSettings(
+            database=database,
+            mcp=McpConfig(enabled=False),
+            auth=BearerAuthConfig(token=SecretStr("injected-access-token")),
+            access=AccessControlConfig(mode="enforced", background_principal_id="worker"),
+        )
+        prepare_server_storage(model_free)
+        async with SQLiteProfile.open(database, tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            injected: dict[str, Any] = {
+                "access_control": AccessControlService(
+                    BuiltinAuthorizationProvider(repository), relationships=repository, audit=repository
+                )
+            }
+
+            async def start(settings: ServerSettings) -> int:
+                app = create_server_app(settings=settings, **injected)
+                async with (
+                    app.router.lifespan_context(app),
+                    httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client,
+                ):
+                    response = await client.get(
+                        "/health/ready", headers={"Authorization": "Bearer injected-access-token"}
+                    )
+                return response.status_code
+
+            # Workers reconstruct their identity from the Server's own Access storage. An application's Access
+            # service cannot give them one, so a start that declares capabilities refuses it.
+            assert await start(model_free) == 200
+            before = (_declaration(database), _journal_files(database))
+            with pytest.raises(BuiltinConfigurationError, match="reconstructible Authorization Provider"):
+                await start(model_free.model_copy(update={"inference": GENERATION}))
+            assert (_declaration(database), _journal_files(database)) == before
+            assert await start(model_free) == 200
+
+    asyncio.run(scenario())
 
 
 def test_inspecting_a_widening_names_the_start_that_records_it(tmp_path):

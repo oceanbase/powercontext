@@ -27,6 +27,8 @@ description: "在启动 Supervisor 前迁移已有的 Artifact 后台处理状�
 
    计划在 `unsupported_schema` 中列出已有处理表里的其他差异，本迁移不修复这些差异，此时命令以非零状态退出。`apply` 在改动任何内容之前拒绝这样的数据库：不会使任何 Lease 失效，迁移阶段保持原状。
 
+   配置声明了本版本未登记的 Processing Family 时（例如 `artifact_processing_families` 中的名称拼写有误），每个动作都会在写入维护日志之前以 `unsupported_upgrade_configuration` 拒绝，原先可用的配置仍可启动。
+
 2. **停机与备份**：在执行写入前，手动完成以下准备工作：
    - 备份数据库；
    - 停止全部旧后台候选进程及 Worker，并停用自动重启；

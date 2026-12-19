@@ -52,8 +52,11 @@ embedded seekDB one process owns the whole database, so the Server records the n
 Start it with the new configuration; no migration command is needed. That start runs the registered Processing
 configuration switch: it fences the Lease that an earlier process left behind and records the same evidence as the
 offline switch below. SQLite takes its backup first; embedded seekDB has no recovery point for this step. If the start
-is interrupted, the next start with the same configuration resumes the switch. A deployment that stays model-free keeps
-its recorded declaration unchanged.
+is interrupted, the next start with the same configuration resumes the switch. Before it records anything, the start
+composes the configured runtime and checks the identity its Workers need. A configuration the Server could not start
+with, such as a Family name it does not register or a schedule without its model, is refused and leaves the
+declaration and the journal as they were, so the settings that worked start again. A deployment that stays model-free
+keeps its recorded declaration unchanged.
 
 Every other change keeps the offline switch: withdrawing a capability, such as removing a model, changing the
 Supervisor mode or the bindings, and any change on OceanBase, where one instance cannot prove that the others have
