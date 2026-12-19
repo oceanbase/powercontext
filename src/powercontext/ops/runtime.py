@@ -136,7 +136,7 @@ class Ops:
         """Validate a request, emit optional progress, and return one final message."""
         request_id = None
         try:
-            request = protocol.request(value)
+            request = protocol.server_request(value)
             request_id = request["request_id"]
             send = lambda message: emit(self._message(request_id, **message)) if emit else None
             result = self._dispatch(request, send)

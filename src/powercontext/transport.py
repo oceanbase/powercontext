@@ -27,6 +27,34 @@ from __future__ import annotations
 import ipaddress
 from urllib.parse import urlsplit
 
+from pydantic_core import SchemaValidator, ValidationError, core_schema
+
+# HttpUrl's string schema, without building the model and JSON-schema stack at Ops startup.
+_HTTP_URL = SchemaValidator(core_schema.url_schema(max_length=2083, allowed_schemes=["http", "https"]))
+
+
+def normalize_client_url(value: object) -> str:
+    """Validate an HTTP(S) endpoint without deciding whether plaintext is allowed."""
+
+    # Settings such as Bub's base_url can already be parsed. Keep Pydantic's
+    # model layer off the ordinary string-only discovery path.
+    if not isinstance(value, str):
+        from pydantic import AnyUrl
+
+        if isinstance(value, AnyUrl):
+            value = str(value)
+    try:
+        normalized = str(_HTTP_URL.validate_python(value)).rstrip("/")
+    except ValidationError as error:
+        raise ValueError("PowerContext Server URL must be a valid HTTP or HTTPS URL") from error  # noqa: TRY003
+    parsed = urlsplit(normalized)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("PowerContext Server URL must not contain credentials")  # noqa: TRY003
+    if parsed.query or parsed.fragment:
+        raise ValueError("PowerContext Server URL must not contain a query or fragment")  # noqa: TRY003
+    return normalized
+
+
 #: Named hosts for which unencrypted HTTP is always considered safe. IP literals
 #: are additionally accepted whenever they fall inside a loopback range -- for
 #: IPv4 that is the whole ``127.0.0.0/8`` block, not just ``127.0.0.1``.
@@ -84,4 +112,5 @@ __all__ = [
     "canonical_loopback_endpoint",
     "is_loopback_host",
     "is_plaintext_non_loopback",
+    "normalize_client_url",
 ]
