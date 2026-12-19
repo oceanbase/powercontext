@@ -49,7 +49,7 @@ use pc_gateway_transport::{
 use pc_gateway_types::{
     parse_rfc3339_ms, CheckDecision, CheckPhase, ContextCheckRequest, ContextCheckResult,
     ModelJsonPayload, ModelJsonTextLocation, PrepareContextRequest, PreparedContextLocation,
-    TurnKind,
+    TargetVariant, TurnKind,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -287,7 +287,8 @@ impl Admission {
     ) -> Result<Self, ManagedOutcome> {
         let (binding, valid_until_ms) =
             validate_allow(result, CheckPhase::BeforeSend, require_privacy_coverage)?;
-        let target_endpoint = match approved_target(result, protocol)? {
+        let variant = messages_target_variant(protocol, credential_target);
+        let target_endpoint = match approved_target(result, protocol, variant)? {
             Some(endpoint) => {
                 // Destination-specific credentials (subscriptions and Messages)
                 // can only accompany their declared endpoint. Core remains the
@@ -641,6 +642,14 @@ where
             return stop;
         }
         let mut call = call;
+        // Compatible mode uses the explicitly configured destination. Older Core
+        // versions still understand its unchanged two-phase request.
+        let target_variant = self
+            .require_target_binding
+            .then(|| {
+                messages_target_variant(&call.target_protocol, call.credential_target.as_deref())
+            })
+            .flatten();
         // Preserve the uninjected request for replay, capture and explicitly permitted
         // compatible-mode degradation. Prepared memory must never enter that fallback.
         let pristine_request = call.request.clone();
@@ -790,6 +799,7 @@ where
                 payload_body,
             );
             let check = ContextCheckRequest::BeforeSend {
+                target_variant,
                 scope_id: call.scope_id.clone(),
                 target_profile: call.target_profile.clone(),
                 payload: model_payload.clone(),
@@ -990,6 +1000,7 @@ where
                         };
                         // P1-4：重试前重新准入——撤销在这里被看见。
                         let recheck = ContextCheckRequest::BeforeSend {
+                            target_variant,
                             scope_id: call.scope_id.clone(),
                             target_profile: call.target_profile.clone(),
                             payload: model_payload.clone(),
@@ -1854,12 +1865,22 @@ fn validate_allow(
     Ok((binding.to_string(), deadline))
 }
 
+fn messages_target_variant(
+    protocol: &str,
+    credential_target: Option<&str>,
+) -> Option<TargetVariant> {
+    (protocol == "anthropic-messages"
+        && reqwest::Url::parse(credential_target?).ok()?.query() == Some("beta=true"))
+    .then_some(TargetVariant::AnthropicMessagesBeta)
+}
+
 /// An allow with the Core-derived endpoint must also carry the matching renderer
 /// protocol. A verdict with neither endpoint nor protocol predates target binding
 /// and is sent only to the explicitly configured local target (checked by caller).
 fn approved_target(
     result: &ContextCheckResult,
     protocol: &str,
+    variant: Option<TargetVariant>,
 ) -> Result<Option<reqwest::Url>, ManagedOutcome> {
     let Some(url) = result.target_endpoint.as_deref() else {
         if result.target_protocol.is_some() {
@@ -1881,7 +1902,10 @@ fn approved_target(
         || parsed.host_str().is_none()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
-        || parsed.query().is_some()
+        || parsed.query()
+            != variant.map(|variant| match variant {
+                TargetVariant::AnthropicMessagesBeta => "beta=true",
+            })
         || parsed.fragment().is_some()
     {
         return Err(ManagedOutcome::GatePaused(

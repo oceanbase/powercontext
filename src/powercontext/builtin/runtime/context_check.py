@@ -105,6 +105,7 @@ class UpstreamResponsePayload(_CheckModel):
 
 class CheckContextBeforeSend(_CheckModel):
     phase: Literal["before_send"]
+    target_variant: Literal["anthropic_messages_beta"] | None = None
     target_profile: str = Field(min_length=1, max_length=128, strict=True)
     payload: ModelJsonPayload
     prepared_contexts: Annotated[
@@ -380,6 +381,10 @@ async def _correlate(
         await validate_reuse(binding)
 
 
+def _target_endpoint(endpoint: str, request: CheckContextBeforeSend) -> str:
+    return endpoint + "?beta=true" if request.target_variant == "anthropic_messages_beta" else endpoint
+
+
 def _target_rejection(
     request: CheckContextRequest,
     config: InferenceProtectionConfig,
@@ -390,6 +395,11 @@ def _target_rejection(
     profile = config.targets.get(request.target_profile)
     if profile is None:
         return "target_unsupported"
+    if isinstance(request, CheckContextBeforeSend) and request.target_variant is not None:
+        if not resolve_target or profile.protocol != "anthropic-messages":
+            return "target_variant_unsupported"
+        if len(_target_endpoint(profile.endpoint, request)) > 2048:
+            return "target_variant_unsupported"
     if resolve_target and isinstance(request, CheckContextBeforeSend):
         # Target authority is mandatory even when privacy inspection is observational or disabled.
         try:
@@ -490,8 +500,10 @@ async def check_context(
     if isinstance(request, CheckContextBeforeSend):
         target = config.targets[request.target_profile]
         granted["prepared_bindings"] = [item.binding for item in request.prepared_contexts]
-        granted["endpoint"] = target.endpoint
+        endpoint = _target_endpoint(target.endpoint, request)
+        granted["endpoint"] = endpoint
     else:
+        endpoint = None
         target = None
         granted["request_digest"] = sha256(request.request_binding.encode()).hexdigest()
     try:
@@ -513,6 +525,6 @@ async def check_context(
         binding=binding,
         # Only the mode that inspects no response may let the executor forward one before it is complete.
         early_release=True if request.phase == "before_send" and config.mode == "disabled" else None,
-        target_endpoint=target.endpoint if resolve_target and target is not None else None,
+        target_endpoint=endpoint if resolve_target else None,
         target_protocol=target.protocol if resolve_target and target is not None else None,
     )

@@ -75,6 +75,7 @@ impl Reply {
 struct Peers {
     replies: Mutex<VecDeque<Reply>>,
     sent: Mutex<Vec<(HeaderMap, Bytes)>>,
+    sent_uris: Mutex<Vec<axum::http::Uri>>,
     checks: Mutex<Vec<Value>>,
     check_headers: Mutex<Vec<HeaderMap>>,
     models_headers: Mutex<Vec<HeaderMap>>,
@@ -93,9 +94,11 @@ struct Peers {
 async fn upstream(
     State(peers): State<Arc<Peers>>,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     body: Bytes,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    peers.sent_uris.lock().unwrap().push(uri);
     peers.sent.lock().unwrap().push((headers, body));
     if peers.stall_next.swap(false, Ordering::SeqCst) {
         return std::future::pending().await;
@@ -140,7 +143,14 @@ async fn check(
         .get("host")
         .and_then(|value| value.to_str().ok())
         .unwrap();
-    let endpoint = format!("http://{host}/v1/{path}");
+    let query = if protocol == "anthropic-messages"
+        && request["target_variant"] == "anthropic_messages_beta"
+    {
+        "?beta=true"
+    } else {
+        ""
+    };
+    let endpoint = format!("http://{host}/v1/{path}{query}");
     // These fixtures run with injection off. Core rejects both unbound marker formats.
     let has_unbound_context = phase == "before_send"
         && request["payload"]["body"].as_str().is_some_and(|body| {
@@ -2740,6 +2750,51 @@ async fn messages_internal_turn_keeps_both_checks_without_recall_or_steering() {
 }
 
 #[tokio::test]
+async fn messages_beta_query_is_forwarded_without_changing_plain_requests() {
+    let reply = || {
+        Reply {
+        body: br#"{"type":"message","id":"msg_beta","role":"assistant","model":"claude-test","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}"#.to_vec(),
+        content_type: "application/json",
+        status: 200,
+    }
+    };
+    let request = json!({"model":"claude-test","max_tokens":64,
+        "messages":[{"role":"user","content":"hello"}]});
+    for required in [false, true] {
+        let gateway =
+            Gateway::start_with_binding(vec![reply(), reply()], None, &[], true, true, required)
+                .await;
+        assert_eq!(
+            gateway.post("messages?beta=false", &request).await.status(),
+            400
+        );
+        assert_eq!(
+            gateway.post("messages?beta=true", &request).await.status(),
+            200
+        );
+        assert_eq!(gateway.post("messages", &request).await.status(), 200);
+
+        let uris = gateway.peers.sent_uris.lock().unwrap();
+        assert_eq!(uris.len(), 2);
+        assert_eq!(
+            uris[0].path_and_query().unwrap().as_str(),
+            "/v1/messages?beta=true"
+        );
+        assert_eq!(uris[1].path_and_query().unwrap().as_str(), "/v1/messages");
+        let checks = gateway.peers.checks.lock().unwrap();
+        assert_eq!(checks.len(), 4);
+        assert_eq!(
+            checks[0].get("target_variant"),
+            required.then_some(&json!("anthropic_messages_beta"))
+        );
+        assert_eq!(checks[1]["request_binding"], "test-before_send");
+        assert!(checks[1..]
+            .iter()
+            .all(|check| check.get("target_variant").is_none()));
+    }
+}
+
+#[tokio::test]
 async fn messages_routes_through_bound_checks() {
     let message = json!({
         "type": "message", "id": "msg_test", "role": "assistant", "model": "claude-test",
@@ -3043,6 +3098,44 @@ async fn messages_remains_managed_next_to_independent_chat() {
     assert_eq!(checks[0]["phase"], "before_send");
     assert_eq!(checks[1]["phase"], "before_release");
     assert_eq!(checks[1]["request_binding"], "test-before_send");
+}
+
+#[tokio::test]
+async fn messages_capture_preserves_adjacent_user_prompt_segments() {
+    let gateway = Gateway::start_with_env(
+        vec![Reply {
+            body: br#"{"type":"message","id":"msg_adjacent","role":"assistant","model":"claude-test","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}"#.to_vec(),
+            content_type: "application/json",
+            status: 200,
+        }],
+        None,
+        &[("PC_GATEWAY_SEDIMENT", "on")],
+        true,
+    )
+    .await;
+    let request = json!({
+        "model":"claude-test", "max_tokens":64,
+        "messages":[
+            {"role":"user","content":"earlier question"},
+            {"role":"assistant","content":"earlier answer"},
+            {"role":"user","content":"first segment"},
+            {"role":"user","content":"<system-reminder>host note</system-reminder>"},
+            {"role":"user","content":[{"type":"text","text":"second segment"}]}
+        ]
+    });
+    assert_eq!(gateway.post("messages", &request).await.status(), 200);
+    let sent = gateway.peers.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    let upstream: Value = serde_json::from_slice(&sent[0].1).unwrap();
+    assert_eq!(upstream["messages"], request["messages"]);
+    let captures = gateway.peers.captures.lock().unwrap();
+    assert_eq!(captures.len(), 1);
+    let sources = captures[0]["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    let turn: Value = serde_json::from_str(sources[0]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(turn["user"], "first segment\nsecond segment");
+    assert_eq!(turn["steps"], json!([]));
+    assert_eq!(turn["assistant"], "done");
 }
 
 #[tokio::test]

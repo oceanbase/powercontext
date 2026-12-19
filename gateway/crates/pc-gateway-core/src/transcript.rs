@@ -108,11 +108,13 @@ pub(crate) fn turn_start(request: &CanonicalRequest, protocol: OutputProtocol) -
     if protocol != OutputProtocol::AnthropicMessages {
         return last_user_index(request);
     }
-    request.messages.iter().rposition(|message| {
-        message.role == Role::User
-            && !is_reminder_only(&message.content)
-            && message.content.iter().any(|part| !is_tool_result(part))
-    })
+    request.messages.iter().rposition(is_anthropic_prompt)
+}
+
+fn is_anthropic_prompt(message: &CanonicalMessage) -> bool {
+    message.role == Role::User
+        && !is_reminder_only(&message.content)
+        && message.content.iter().any(|part| !is_tool_result(part))
 }
 
 fn is_tool_result(part: &Value) -> bool {
@@ -366,8 +368,20 @@ pub(crate) fn turn_transcript_limited(
     let start = turn_start(request, protocol)?;
     let initial = &request.messages[start].content;
     let (user, mut steps) = if protocol == OutputProtocol::AnthropicMessages {
-        let (results, prompt): (Vec<_>, Vec<_>) =
-            initial.iter().partition(|part| is_tool_result(part));
+        // Adjacent Anthropic user messages form one provider turn. Keep the
+        // last prompt index for replay identity and recall; only expand capture
+        // back to the first meaningful prompt in this uninterrupted user run.
+        let prompts = &request.messages[..=start];
+        let run_start = prompts
+            .iter()
+            .rposition(|message| message.role != Role::User)
+            .map_or(0, |index| index + 1);
+        let (results, prompt): (Vec<_>, Vec<_>) = prompts[run_start..]
+            .iter()
+            .skip_while(|message| !is_anthropic_prompt(message))
+            .filter(|message| !is_reminder_only(&message.content))
+            .flat_map(|message| &message.content)
+            .partition(|part| is_tool_result(part));
         let prompt: Vec<_> = prompt.into_iter().map(anthropic_content).collect();
         (
             parts_text(&prompt),

@@ -706,6 +706,7 @@ async fn ingress_model(
             format.output_protocol(),
         );
     };
+    let messages_beta = req.uri().query() == Some("beta=true");
     let messages = if matches!(format, Format::Messages) {
         let Some(managed) = routes.messages.as_ref() else {
             let error = if routes.channels.default_channel().is_some_and(|channel| {
@@ -815,7 +816,9 @@ async fn ingress_model(
         subscription_kind,
         native_stream,
     ) = if let Some(managed) = messages {
-        let Some(upstream) = messages_channel(&managed.upstream, &headers, client_stream) else {
+        let Some(upstream) =
+            messages_channel(&managed.upstream, &headers, client_stream, messages_beta)
+        else {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"invalid_anthropic_headers"})),
@@ -2123,6 +2126,7 @@ fn messages_channel(
     upstream: &crate::MessagesUpstream,
     incoming: &HeaderMap,
     buffered_stream: bool,
+    messages_beta: bool,
 ) -> Option<UpstreamChannel> {
     let mut headers = Vec::new();
     for name in ["anthropic-version", "anthropic-beta"] {
@@ -2138,7 +2142,12 @@ fn messages_channel(
     }
     headers.push(("x-api-key".into(), upstream.api_key.clone()));
     Some(UpstreamChannel {
-        target_url: upstream.target_url.clone(),
+        // The configured URL is query-free; no client-controlled bytes enter it.
+        target_url: if messages_beta {
+            format!("{}?beta=true", upstream.target_url)
+        } else {
+            upstream.target_url.clone()
+        },
         renderer: pc_gateway_protocol::SubscriptionRenderer {
             inner: pc_gateway_protocol::GatewayRenderer::Messages { buffered_stream },
             subscription: None,
