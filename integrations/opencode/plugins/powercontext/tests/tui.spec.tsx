@@ -21,7 +21,13 @@ import { join } from 'node:path'
 import { createRoot } from 'solid-js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { formatPowerContextStatus, loadStatuslineStatus, PowerContextTuiPlugin, withTimeout } from '../src/tui.tsx'
+import tuiPlugin, {
+  formatPowerContextStatus,
+  loadStatuslineStatus,
+  PowerContextTuiPlugin,
+  PowerContextTuiSetup,
+  withTimeout,
+} from '../src/tui.tsx'
 
 const tuiNodes = vi.hoisted(() => ({ children: new WeakMap<object, unknown[]>() }))
 
@@ -434,5 +440,108 @@ describe('PowerContextTuiPlugin', () => {
     await vi.advanceTimersByTimeAsync(60_000)
 
     expect(resolveCount).toBe(before)
+  })
+})
+
+function tuiContext(overrides: Record<string, unknown> = {}) {
+  const layers: any[] = []
+  const slots: any[] = []
+  const alerts: Array<{ title: string; message: string }> = []
+  const prompts: Array<(value: string | undefined) => void> = []
+  const released = vi.fn()
+  const context: any = {
+    location: { directory: '/tmp/startup' },
+    theme: { success: 'green', error: 'red', textMuted: 'muted' },
+    data: { session: { get: () => ({ location: { directory: '/tmp/project' } }) } },
+    keymap: { layer: (factory: () => unknown) => layers.push(factory()) },
+    ui: {
+      dialog: {
+        alert: async (options: { title: string; message: string }) => { alerts.push(options) },
+        prompt: () => new Promise<string | undefined>((resolve) => prompts.push(resolve)),
+      },
+      toast: { show: vi.fn() },
+      router: { current: () => ({ type: 'session', sessionID: 'session-1' }) },
+      slot: (claim: unknown) => {
+        slots.push(claim)
+        return released
+      },
+    },
+    ...overrides,
+  }
+  return { context, layers, slots, alerts, prompts, released }
+}
+
+describe('PowerContextTuiSetup', () => {
+  it('exports the OpenCode 1 TUI and the OpenCode 2 setup from one module', () => {
+    expect(tuiPlugin).toMatchObject({ id: 'powercontext-opencode-tui', tui: PowerContextTuiPlugin, setup: PowerContextTuiSetup })
+  })
+
+  it('offers /pc in the slash list and shows the command result', async () => {
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    const calls: Array<{ url: string; body: any }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(init.body)) })
+      if (url.endsWith('/v1/scope-bindings/resolve')) return Response.json({ scope_id: 'project:test' })
+      return Response.json({}, { status: 404 })
+    }))
+    const fake = tuiContext()
+    await PowerContextTuiSetup(fake.context)
+
+    expect(fake.layers[0]).toMatchObject({ mode: 'global' })
+    const command = fake.layers[0].commands[0]
+    expect(command).toMatchObject({
+      id: 'powercontext.pc',
+      palette: true,
+      slash: { name: 'pc', aliases: ['powercontext'] },
+    })
+    command.run()
+    expect(fake.prompts).toHaveLength(1)
+    fake.prompts[0]!('')
+    await vi.waitFor(() => expect(fake.alerts).toHaveLength(1))
+    expect(fake.alerts[0]?.title).toBe('PowerContext')
+    expect(fake.alerts[0]?.message).toContain('scope=project:test')
+    const resolved = calls.find((call) => call.url.endsWith('/v1/scope-bindings/resolve'))
+    expect(resolved?.body.binding_keys[0]).toEqual({ integration: 'opencode', kind: 'session', external_id: 'session-1' })
+  })
+
+  it('runs nothing when the prompt is dismissed', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const fake = tuiContext()
+    await PowerContextTuiSetup(fake.context)
+    fake.layers[0].commands[0].run()
+    fake.prompts[0]!(undefined)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fake.alerts).toEqual([])
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('shows token savings beside the prompt of a session only', async () => {
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/v1/scope-bindings/resolve')) return Response.json({ scope_id: 'project:test' })
+      if (url.endsWith('/v1/stats')) return Response.json(statsWindow(1_200))
+      return Response.json({}, { status: 404 })
+    }))
+    const fake = tuiContext()
+    const cleanup = await PowerContextTuiSetup(fake.context)
+    const [claim] = fake.slots
+    expect(claim.append).toBe('prompt.footer.status')
+    expect(claim.render({ mode: 'normal', showDetails: false })).toBeNull()
+    await createRoot(async (dispose) => {
+      const view = claim.render({ sessionID: 'session-1', mode: 'normal', showDetails: false })
+      await vi.waitFor(() => expect(flattenTui(view)).toContain('saved 1.2k today'))
+      dispose()
+    })
+    cleanup?.()
+    expect(fake.released).toHaveBeenCalled()
+  })
+
+  it('reports a rejected configuration in a toast', async () => {
+    process.env.POWERCONTEXT_OPENCODE_BASE_URL = 'http://example.com'
+    const fake = tuiContext()
+    await expect(PowerContextTuiSetup(fake.context)).resolves.toBeUndefined()
+    expect(fake.context.ui.toast.show).toHaveBeenCalledWith(expect.objectContaining({ variant: 'error' }))
+    expect(fake.layers).toEqual([])
   })
 })
