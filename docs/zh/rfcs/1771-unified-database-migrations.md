@@ -415,6 +415,14 @@ SQLite 在已验证的事务配置下，将结构变更、revision 内验证和�
 | seekdb | 优先 `FORK DATABASE`；满足下述覆盖与一致性条件时使用 `FORK TABLE` | 核对实际引擎版本、对象覆盖、后续 DDL 限制及重启后的恢复；保存同实例恢复点 |
 | OceanBase 集群（受支持的 MySQL 租户） | 优先 `FORK DATABASE`；满足下述条件时使用 `FORK TABLE` | 按 OceanBase AI 数据库的产品／版本识别能力，核对租户模式、权限、对象覆盖及恢复路径；不因 PC 更新重启集群 |
 
+### 未验收 Fork schema 部署的决策
+
+产品版本符合 Fork 条件不代表 PowerContext schema 已验收。#3180 在 OceanSeek V4.6.3 构建 `482026112114` 上的测试创建了七个表 Fork，随后在被 foreign key 引用的 `pc_artifacts` 表失败，错误为 1235；另一个独立的父子数据库 Fork 也失败。该测试使用填充了两个 Artifact revision 且禁用 embeddings 的 `v1_5_0_006` 数据库，未进入迁移或恢复阶段。因此该 schema 的表 Fork 和数据库 Fork 均未获验收。OceanSeek 文档所述的租户级物理备份和恢复是由操作员管理的选项；它保护和恢复整个租户，较大的影响范围须与所有租户使用方协调。对于 OceanBase MySQL 租户，在完整 Fork 流程未验收时，使用操作员管理的租户级物理备份和恢复流程。不得假定表级恢复等同于完整恢复：OceanBase V4.6.0 文档将 vector index 排除在表级恢复之外，V4.6.3 Fork Table 则排除含 foreign key 的表和含 HNSW/IVF vector index 的表。对于 seekdb，仅使用精确服务器或嵌入式引擎版本文档所述的方法，并演练恢复到配置的数据库名称；本仓库没有 seekdb 填充后的受管数据库恢复验收。
+
+参考：[OceanSeek 租户级备份与恢复](https://docs.oceanbase.com/oceanseek/V4.6.3-physical-backup-restore-overview)、[OceanBase 租户级备份与恢复](https://docs.oceanbase.com/oceanbase-database/V4.6.0-physical-backup-restore-overview)及 [OceanBase AI Database V4.6.3 Fork Table 限制](https://docs.oceanbase.com/oceanbase-ai-database/V4.6.3-data-branching-fork-table)。
+
+使用现有 `manual` 策略时，操作员创建并演练兼容引擎的备份、停止所有写入方、记录备份引用并确认声明。PC 不会验证该备份。操作员须在兼容的隔离目标中验证恢复，包括约束、FULLTEXT/vector 定义及可用索引、升级前数据，以及使用源版本读取的精确历史 Artifact revision。恢复验证须与迁移成功分开记录。若该方法无法满足部署恢复目标，请勿继续升级。契约不变：不受支持的 `auto` 仍会硬性中止，选择 `manual` 或 `skip` 仍须显式确认计划。
+
 ### Fork 起始版本与能力检查
 
 Fork 起始版本必须按产品分别判断，不能把 seekdb 的版本门槛套用到 OceanBase 集群，也不能仅凭 MySQL 协议兼容判定可用。

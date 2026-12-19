@@ -403,6 +403,18 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 
 自动备份不受支持或失败时，命令在写入前中止并返回 `backup_unsupported` 或备份失败类别，不会自动改用跳过策略。在确认升级后部署可用前，请始终保留原始备份与恢复点。
 
+### Fork 不可用时由操作员管理恢复
+
+参考引擎文档：[OceanSeek 租户级物理备份与恢复](https://docs.oceanbase.com/oceanseek/V4.6.3-physical-backup-restore-overview)、[OceanBase 租户级物理备份与恢复](https://docs.oceanbase.com/oceanbase-database/V4.6.0-physical-backup-restore-overview)及 [OceanBase AI Database V4.6.3 Fork Table 限制](https://docs.oceanbase.com/oceanbase-ai-database/V4.6.3-data-branching-fork-table)。
+
+仅当数据库操作员已使用实际引擎和版本支持的流程创建并检查恢复点后，才使用 `--backup manual`。首先停止所有 PowerContext 写入方。将备份保存在目标数据库之外，使用 `--backup-ref` 记录其标识，并保留至恢复演练完成。manual 策略只记录操作员声明，不会验证备份、一致性或其能否恢复配置的数据库。迁移成功与恢复验证是两个独立结果。
+
+对于 OceanSeek 4.6.3，#3180 在构建 `482026112114` 上的试验使用填充了两个 Artifact revision 且禁用 embeddings 的 `v1_5_0_006` schema。表 Fork 创建了七个副本，随后在 `pc_artifacts` 上失败（错误 1235）；其他表通过 foreign key 引用该表。另一个独立的父子数据库 Fork 也失败。该 schema 不应使用上述任一 Fork 方法。OceanSeek 文档说明租户级物理备份由数据备份和日志归档组成，并支持恢复到重建的租户。请 DBA 配置并验证数据备份和日志归档，按照匹配版本的流程将租户恢复到隔离目标，并在切换服务流量前确认恢复后的数据库和应用数据。租户恢复影响整个租户，而非仅 PowerContext 数据库；请协调租户内所有使用方，并保留部署所需的加密密钥和配置。上述试验未完成迁移或恢复，因此它证明的是不兼容性，而不是恢复演练。
+
+对于 OceanBase MySQL 租户，使用受支持的租户级物理备份与恢复流程，包括数据备份和日志归档。租户恢复涵盖该租户内其他数据库和用户，需与 DBA 协调影响范围和恢复目标。不得以表级恢复替代完整 PowerContext 恢复：不同版本的支持范围有所不同，OceanBase V4.6.0 表恢复文档不支持 vector index。对于 seekdb，仅使用所部署服务器或嵌入式引擎版本文档所述的备份与恢复方法，并使用相同引擎格式和配置的数据库名称演练恢复。本仓库没有 seekdb 或 OceanBase 填充后的受管数据库恢复验收；已安装版本测试使用一次性数据库并显式跳过备份。
+
+应用 manual 计划前，操作员应：停止所有写入方；创建并检查引擎支持的一致性备份；记录备份 ID；使用 `--backup manual`、`--backup-confirmed` 和维护确认规划并应用；然后运行 `verify`。恢复验证应在兼容的隔离目标中恢复副本，并检查约束、FULLTEXT/vector 定义及索引可用性、升级前数据，以及通过源版本读取的精确历史 Artifact revision。恢复验证结果须与 `db-migrate apply` 成功结果分开记录。如果引擎无法提供满足部署恢复目标且经过演练的方法，请勿在该数据库上选择 manual 策略升级。
+
 ### 后端备份实现与 Fork 版本起点
 
 独立 `BackupProvider` 复用后端配置与维护连接：

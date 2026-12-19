@@ -724,6 +724,31 @@ independently arranged user backups remain covered by the manual policy.
 | seekdb | Prefer `FORK DATABASE`; use `FORK TABLE` only under the coverage and consistency conditions below | Verify the actual engine version, object coverage, subsequent DDL restrictions, and restoration after restart; retain a same-instance recovery point |
 | OceanBase cluster (supported MySQL tenant) | Prefer `FORK DATABASE`; use `FORK TABLE` only under the conditions below | Identify the OceanBase AI Database product/version and verify tenant mode, privileges, objects, and restoration; PC upgrades do not restart the cluster |
 
+#### Decision for deployments without an accepted Fork schema
+
+Fork eligibility by product version is not acceptance for a PowerContext schema. The #3180 OceanSeek V4.6.3 test on
+build `482026112114` created seven table Forks and failed on the foreign-key-referenced `pc_artifacts` table with
+error 1235; a separate parent/child database Fork also failed. That test used a populated `v1_5_0_006` database with
+two Artifact revisions and embeddings disabled, and did not reach migration or restore. Therefore neither table nor
+database Fork is accepted for that schema. OceanSeek's documented tenant-level physical backup and restore is the
+operator-managed option; it protects and restores the tenant, so its larger scope must be coordinated with every tenant
+user. For OceanBase MySQL tenants, use the operator-managed tenant physical backup and restore procedure when a complete
+Fork workflow has not been accepted. Do not assume table restore is equivalent: OceanBase V4.6.0 documentation excludes
+vector indexes from table-level restore, and V4.6.3 Fork Table excludes foreign-key tables and HNSW/IVF vector-index
+tables. For seekdb, use only the method documented for the exact server or embedded-engine version and rehearse the
+configured database-name restore; this repository has no populated managed-database recovery acceptance for seekdb.
+References: [OceanSeek tenant backup and restore](https://docs.oceanbase.com/oceanseek/V4.6.3-physical-backup-restore-overview),
+[OceanBase tenant backup and restore](https://docs.oceanbase.com/oceanbase-database/V4.6.0-physical-backup-restore-overview),
+and [OceanBase AI Database V4.6.3 Fork Table limitations](https://docs.oceanbase.com/oceanbase-ai-database/V4.6.3-data-branching-fork-table).
+
+Under the existing `manual` policy the operator creates and rehearses the compatible engine backup, stops every writer,
+records its reference, and confirms the declaration. PC does not validate the backup. Operators must verify recovery in
+an isolated compatible target, including constraints, FULLTEXT/vector definitions and usable indexes, pre-upgrade data,
+and an exact historical Artifact revision using the source release. Record recovery verification separately from
+migration success. If that method cannot meet the deployment's recovery objective, do not proceed with the upgrade.
+There is no contract change: unsupported `auto` remains a hard stop, and choosing `manual` or `skip` requires explicit
+plan confirmation.
+
 ### Fork introduction versions and capability checks
 
 Evaluate the products separately. Neither seekdb version thresholds nor MySQL protocol compatibility establish Fork
