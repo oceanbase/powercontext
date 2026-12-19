@@ -619,6 +619,34 @@ def test_setup_opencode_2_replaces_the_opencode_1_installation(
     assert tui_bundle in json.loads((config / "tui.json").read_text(encoding="utf-8"))["plugin"]
 
 
+def test_setup_opencode_2_reads_tui_entries_that_carry_options(
+    tmp_path: Path, monkeypatch, installed_agent_checks
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    checkout = tmp_path / "checkout"
+    plugin = _write_plugin(checkout)
+    config = tmp_path / "config"
+    config.mkdir()
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "1.19.6")
+    setup = ["setup", "opencode", "--source", str(checkout)]
+    assert CliRunner().invoke(create_cli([setup_app]), setup).exit_code == 0
+    tui_bundle = (plugin / "lib" / "tui.js").resolve()
+    # OpenCode 2's first start copies a tui.json entry that has options as an object.
+    other = {"package": "@other/opencode-tui", "options": {"compact": True}}
+    entries = ["@mem9/opencode", {"package": str(tui_bundle), "options": {"compact": True}}, other]
+    (config / "cli.json").write_text(json.dumps({"plugins": entries}), encoding="utf-8")
+
+    # tui.json's entry and the object in cli.json each load the bundle, and another agent's removal must see both.
+    assert [path for _, path in opencode_cli.checkout_links()[0]].count(tui_bundle) == 2
+
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+    result = CliRunner().invoke(create_cli([setup_app]), setup)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads((config / "cli.json").read_text(encoding="utf-8")) == {"plugins": ["@mem9/opencode", other]}
+
+
 def test_setup_opencode_2_refuses_an_unowned_plugin_directory(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:

@@ -249,7 +249,13 @@ def _tui_configs(config_dir: Path) -> list[tuple[Path, str]]:
 
 
 def _tui_entry_path(entry: object) -> Path | None:
-    spec = entry[0] if isinstance(entry, list) and entry else entry
+    # OpenCode 2 rewrites tui.json's ``[spec, options]`` entries as ``{"package": spec, "options": ...}`` in cli.json.
+    if isinstance(entry, dict):
+        spec = entry.get("package")
+    elif isinstance(entry, list) and entry:
+        spec = entry[0]
+    else:
+        spec = entry
     if not isinstance(spec, str):
         return None
     try:
