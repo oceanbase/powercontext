@@ -74,38 +74,43 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
 
     @override
     async def pop(self, binding_name: str, limit: int) -> tuple[QueuedScope, ...]:
-        if limit <= 0:
-            return ()
         table = ARTIFACT_PROCESSING_QUEUE_TABLE
-        async with self._database.transaction() as connection:
-            head = (
-                await connection.execute(
-                    select(table.c.scope_id, table.c.report_generation, table.c.put_at)
-                    .where(table.c.binding_name == binding_name)
-                    .order_by(table.c.put_at, table.c.scope_id)
-                    .limit(limit * _POP_OVERREAD)
-                )
-            ).all()
-        if not head:
-            return ()
         taken: list[QueuedScope] = []
-        # The deletes share one short transaction. Nodes delete in the same order, so one that meets a
-        # row another node is removing waits for that node's commit and then finds the row gone.
-        async with self._database.transaction() as connection:
-            for scope_id, report_generation, put_at in head:
-                if len(taken) == limit:
-                    break
-                removed = await connection.execute(
-                    delete(table).where(
-                        table.c.binding_name == binding_name,
-                        table.c.scope_id == scope_id,
-                        # A message put again since the read is another message.
-                        table.c.report_generation == report_generation,
-                        table.c.put_at == put_at,
+        # Rows that other nodes take from the same head are made up from the rows after it, so a short result
+        # means an empty queue, as it does for a queue that only one node pops.
+        while len(taken) < limit:
+            read = (limit - len(taken)) * _POP_OVERREAD
+            async with self._database.transaction() as connection:
+                head = (
+                    await connection.execute(
+                        select(table.c.scope_id, table.c.report_generation, table.c.put_at)
+                        .where(table.c.binding_name == binding_name)
+                        .order_by(table.c.put_at, table.c.scope_id)
+                        .limit(read)
                     )
-                )
-                if removed.rowcount == 1:
-                    taken.append(QueuedScope(scope_id, report_generation, put_at))
+                ).all()
+            if not head:
+                break
+            # The deletes share one short transaction. Nodes delete in the same order, so one that meets a
+            # row another node is removing waits for that node's commit and then finds the row gone.
+            async with self._database.transaction() as connection:
+                for scope_id, report_generation, put_at in head:
+                    if len(taken) == limit:
+                        break
+                    removed = await connection.execute(
+                        delete(table).where(
+                            table.c.binding_name == binding_name,
+                            table.c.scope_id == scope_id,
+                            # A message put again since the read is another message.
+                            table.c.report_generation == report_generation,
+                            table.c.put_at == put_at,
+                        )
+                    )
+                    if removed.rowcount == 1:
+                        taken.append(QueuedScope(scope_id, report_generation, put_at))
+            if len(head) < read:
+                # The read held every queued row.
+                break
         return tuple(taken)
 
     @override

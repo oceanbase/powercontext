@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Opt-in check of two real processing nodes on one real OceanBase database.
+"""Opt-in checks of processing nodes on one real OceanBase database.
 
 Set POWERCONTEXT_TEST_OCEANBASE_URL to a disposable OceanBase MySQL tenant
-with database create/drop rights. Two separate processes each run a real
-Supervisor on the database-table queue; their Worker is a stand-in that only
-acknowledges its request. The case creates and drops its own database.
+with database create/drop rights. In one case two separate processes each run
+a real Supervisor on the database-table queue; their Worker is a stand-in that
+only acknowledges its request. In the other, several connections put and pop
+the queue at once. Each case creates and drops its own database.
 """
 
 from __future__ import annotations
@@ -25,11 +26,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
 import time
 from collections import Counter
+from contextlib import AsyncExitStack
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -40,7 +44,9 @@ from sqlalchemy.engine import make_url
 
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
-from powercontext.builtin.persistence.tables import BUILTIN_TABLES
+from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_QUEUE_TABLE, BUILTIN_TABLES
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import QueuedScope
 from tests.e2e.processing_queue_node import BINDING
 from tests.processing_claims import expire_claim
 
@@ -196,3 +202,61 @@ def test_two_processes_share_the_database_queue_and_one_takes_over_an_expired_cl
                 process.wait(timeout=10)
         for log in logs.values():
             log.close()
+
+
+async def _put_again(master, scopes, put_at):
+    """Put every Scope again in shuffled pages of 100, as a master's scans of a backlog do."""
+
+    for _ in range(5):
+        shuffled = random.sample(scopes, len(scopes))
+        for index in range(0, len(shuffled), 100):
+            await master.put(BINDING, [QueuedScope(scope, 1) for scope in shuffled[index : index + 100]], put_at)
+        put_at += timedelta(seconds=1)
+
+
+async def _pop_until(node, done):
+    while not done.done():
+        if not await node.pop(BINDING, 8):
+            await asyncio.sleep(0.01)
+
+
+async def _drain(node):
+    taken = []
+    while True:
+        items = await node.pop(BINDING, 8)
+        taken += [item.scope_id for item in items]
+        if len(items) < 8:
+            # Nodes read the same head, yet one comes away short only when no message is left.
+            assert await node.size(BINDING) == 0
+            return taken
+
+
+def test_nodes_pop_a_backlog_that_the_master_puts_again_and_come_away_short_only_from_an_empty_queue(oceanbase_url):
+    scopes = [f"scope-{index:03d}" for index in range(200)]
+    start = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+
+    async def scenario():
+        config = OceanBaseConfig(url=SecretStr(oceanbase_url))
+        async with AsyncExitStack() as stack:
+            profiles = [
+                await stack.enter_async_context(
+                    OceanBaseProfile.open(config, tables=(ARTIFACT_PROCESSING_QUEUE_TABLE,))
+                )
+                for _ in range(5)
+            ]
+            master, *nodes = (DatabaseArtifactProcessingQueue(profile.database) for profile in profiles)
+            # Older pages hold larger ids, so the nodes delete in an order unlike the key order.
+            for offset, index in enumerate(range(len(scopes) - 10, -1, -10)):
+                page = [QueuedScope(scope, 1) for scope in scopes[index : index + 10]]
+                await master.put(BINDING, page, start + timedelta(seconds=offset))
+
+            # Four nodes pop while the master puts every Scope again. Neither side fails.
+            putting = asyncio.ensure_future(_put_again(master, scopes, start + timedelta(minutes=1)))
+            await asyncio.gather(putting, *(_pop_until(node, putting) for node in nodes))
+
+            # The nodes drain the rest, and each message goes to one node.
+            left = await master.size(BINDING)
+            taken = [scope for node_taken in await asyncio.gather(*map(_drain, nodes)) for scope in node_taken]
+            assert len(taken) == len(set(taken)) == left
+
+    asyncio.run(scenario())

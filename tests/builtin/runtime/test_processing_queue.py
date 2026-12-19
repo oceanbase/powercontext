@@ -83,10 +83,13 @@ def test_nodes_popping_the_database_queue_at_once_each_get_different_messages(tm
 
             async def node() -> list[str]:
                 queue, taken = handle(), []
-                # Reading the same head, a node can come away with fewer than it asked for, or with nothing.
-                while await queue.size("memory"):
-                    taken += [item.scope_id for item in await queue.pop("memory", 4)]
-                return taken
+                while True:
+                    items = await queue.pop("memory", 4)
+                    taken += [item.scope_id for item in items]
+                    if len(items) < 4:
+                        # Nodes read the same head, yet one comes away short only when no message is left.
+                        assert await queue.size("memory") == 0
+                        return taken
 
             taken = await asyncio.gather(*(node() for _ in range(4)))
             delivered = [scope for node_taken in taken for scope in node_taken]
