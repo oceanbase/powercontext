@@ -22,7 +22,7 @@ import logging
 import os
 from collections.abc import Iterator
 from contextlib import nullcontext, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
@@ -737,6 +737,7 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
                 from powercontext.builtin.persistence.processing_intents import (
                     ArtifactProcessingIntentRepository,
                     BlockedReport,
+                    FailureReport,
                 )
                 from powercontext.builtin.persistence.supervision import database_utc_now
                 from powercontext.builtin.persistence.tables import (
@@ -777,10 +778,19 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
                         .values(consecutive_dream_attempts=4)
                     )
                     # The block as a worker node stores it after its check. Its recheck is minutes away, so the Dream
-                    # below runs within the wait of process_pending only if accepting it lifts the block.
+                    # below runs within the wait of process_pending only if accepting it lifts the block. The block
+                    # carries an earlier failure whose backoff has passed.
                     intents = ArtifactProcessingIntentRepository()
                     stored = await intents.schedule(connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
                     assert stored is not None
+                    now = await database_utc_now(connection)
+                    carried = FailureReport(
+                        failures=4,
+                        failed_at=now - timedelta(hours=1),
+                        request_generation=stored.requested_generation,
+                        error_code="inference_unavailable",
+                        stage="topic_memory",
+                    )
                     await claim_intent(connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "checker")
                     await intents.release(
                         connection,
@@ -788,10 +798,11 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
                         TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
                         "checker",
                         report=BlockedReport(
-                            blocked_at=await database_utc_now(connection),
+                            blocked_at=now,
                             request_generation=stored.requested_generation,
                             block_code="window_attempt_limit",
                             stage="topic_memory",
+                            failure=carried,
                         ),
                     )
             run = await runtime.dream.for_scope(scope_id).create(
@@ -803,6 +814,16 @@ def test_topic_memory_dream_publishes_complete_revision_after_review(
                     idempotency_key="topic-correction",
                 )
             )
+            if exhausted_window:
+                from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+
+                async with runtime._provider.database.transaction() as connection:
+                    lifted = await ArtifactProcessingIntentRepository().schedule(
+                        connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+                    )
+                # Lifting the block keeps the failure it carried, so a later failure continues from its count.
+                assert lifted is not None and lifted.report is not None
+                assert lifted.report.category == "failure" and lifted.report.failures == 4
             await process_pending(runtime)
             completed = await runtime.dream.for_scope(scope_id).get(GetDreamRunRequest(run_id=run.run_id))
             assert completed.outcome == "proposed" and completed.candidate is not None

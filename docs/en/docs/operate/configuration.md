@@ -545,7 +545,8 @@ a generation model with an in-memory SQLite database is rejected before processi
 A Scope whose processing fails is retried after a backoff that starts at 30 seconds, doubles with each consecutive
 failure, and stops growing at 30 minutes. A Scope that a domain check reports as blocked is checked again every
 5 minutes; new requests do not shorten the wait, and only a manual disposition such as the Topic Memory administrator
-retry, or the acceptance of a Dream request for the Scope, lifts the block earlier. The failure count and time are
+retry, or the acceptance of a Dream request for the Scope, lifts the block earlier. A failure recorded before the
+block keeps its count and backoff when the block is lifted. The failure count and time are
 stored with the Scope's processing intent, so a restart or a change of Leader continues the backoff instead of
 retrying at once. The Leader scans for pending Scopes at the scan interval (every second by default), also when
 nothing is pending; an idle scan only reads.
