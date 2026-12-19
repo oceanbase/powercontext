@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 
 use crate::link::CoreLink;
 
+pub(crate) const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 enum CoreEndpoint {
     Uds(PathBuf),
     Tcp(reqwest::Url),
@@ -53,7 +55,7 @@ pub struct DeploymentConfig {
     pub default_channel: Option<String>,
     pub default_scope: String,
     pub max_attempts: NonZeroU32,
-    pub max_body_bytes: usize,
+    pub max_body_bytes: Option<usize>,
     pub max_concurrent: usize,
     pub degrade: pc_gateway_core::DegradePolicy,
     pub injection: Injection,
@@ -108,7 +110,7 @@ impl DeploymentConfig {
         }
         let max_attempts = NonZeroU32::new(number("PC_GATEWAY_MAX_ATTEMPTS").unwrap_or(2))
             .ok_or("PC_GATEWAY_MAX_ATTEMPTS must be positive")?;
-        let max_body_bytes = number("PC_GATEWAY_MAX_BODY_BYTES").unwrap_or(16 * 1024 * 1024);
+        let max_body_bytes = number("PC_GATEWAY_MAX_BODY_BYTES");
 
         // Named channels take precedence over the legacy single-provider layout.
         let legacy = channels.is_none();
@@ -170,7 +172,7 @@ impl DeploymentConfig {
         let upstream_chat = explicit_chat_url.unwrap_or_else(|| default_chat.into());
         let upstream_responses = explicit_responses_url.unwrap_or_else(|| default_responses.into());
         let (upstream_chat_api_key, upstream_responses_api_key) =
-            if legacy && max_body_bytes > 0 && subscription.is_none() {
+            if legacy && max_body_bytes != Some(0) && subscription.is_none() {
                 provider_keys(target_binding_required || !upstream_responses.is_empty())?
             } else {
                 (String::new(), String::new())

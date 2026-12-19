@@ -199,7 +199,9 @@ async fn main() {
             "model HTTP requests inherit environment proxy configuration subject to bypass rules; trust configured proxies; set PC_GATEWAY_UPSTREAM_PROXY=direct to disable inheritance"
         );
     }
-    let proxy_state = proxy::ProxyState::from_config(config.proxy_socket(), config.max_body_bytes);
+    let configured_body_limit = config.max_body_bytes;
+    let max_body_bytes = configured_body_limit.unwrap_or(config::DEFAULT_MAX_BODY_BYTES);
+    let proxy_state = proxy::ProxyState::from_config(config.proxy_socket(), max_body_bytes);
 
     // Named channels take precedence over the legacy single-provider layout.
     let configured_channels = config.channels.take();
@@ -269,7 +271,7 @@ async fn main() {
         }
     };
 
-    let (snapshot, readiness, refresh, snapshot_receiver) = if config.max_body_bytes == 0 {
+    let (snapshot, readiness, refresh, snapshot_receiver) = if max_body_bytes == 0 {
         (None, Readiness::disabled(), None, None)
     } else {
         match Readiness::start_recovering(
@@ -293,7 +295,7 @@ async fn main() {
     // Upgrading Core alone must not migrate existing model routes. Required mode
     // confirms capability and identity and stays required for every admission.
     if target_posture == TargetPosture::Bound {
-        if config.max_body_bytes != 0 && snapshot.is_none() {
+        if max_body_bytes != 0 && snapshot.is_none() {
             eprintln!("PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted");
             std::process::exit(2);
         }
@@ -332,7 +334,7 @@ async fn main() {
     let models_upstream = if !custom_channels
         && target_posture == TargetPosture::Compatible
         && legacy_subscription_kind.is_none()
-        && config.max_body_bytes > 0
+        && max_body_bytes > 0
     {
         let builder = match &config.upstream_proxy {
             Some(Some(proxy)) => reqwest::Client::builder().no_proxy().proxy(proxy.clone()),
@@ -451,7 +453,6 @@ async fn main() {
     let target_binding_required = config.target_binding_required;
     let assembly_limit = config.assembly_limit;
     let max_attempts = config.max_attempts;
-    let max_body_bytes = config.max_body_bytes;
     let max_concurrent = config.max_concurrent;
     let state = Arc::new(AppState {
         models: OnceLock::new(),
@@ -493,7 +494,10 @@ async fn main() {
         let independent = !target_binding_required && caps.supports_independent();
         let budget = independent.then(capacity::MemoryBudget::detect);
         let model_body_bytes = match &budget {
-            Some(budget) => max_body_bytes.min(budget.max_input_bytes()),
+            Some(budget) => {
+                let memory_limit = budget.max_input_bytes();
+                configured_body_limit.map_or(memory_limit, |limit| limit.min(memory_limit))
+            }
             None => caps.input_payload_limit().unwrap_or(0).min(max_body_bytes),
         };
         if sediment && capture_batch.is_none() {

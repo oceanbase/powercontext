@@ -481,6 +481,58 @@ async fn an_independent_deployment_limit_is_visible_to_both_upload_styles() {
 }
 
 #[tokio::test]
+async fn the_independent_default_allows_uploads_that_fit_the_memory_budget() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    const UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+
+    async fn upload_status(gateway: &Gateway) -> String {
+        let mut socket = tokio::net::TcpStream::connect(gateway.base.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        socket
+            .write_all(
+                format!(
+                    "POST /gateway/v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer independent-gateway-key\r\nExpect: 100-continue\r\nContent-Length: {UPLOAD_BYTES}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut status = String::new();
+        timeout(
+            Duration::from_secs(5),
+            BufReader::new(socket).read_line(&mut status),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        status
+    }
+
+    // A header-only upload lets both Gateways apply the host's memory budget
+    // without buffering a 20 MiB test payload.
+    let configured = Gateway::start(Some(UPLOAD_BYTES)).await;
+    let expected = upload_status(&configured).await;
+    assert!(
+        expected.starts_with("HTTP/1.1 100 ") || expected.starts_with("HTTP/1.1 413 "),
+        "{expected}"
+    );
+    drop(configured);
+
+    let gateway = Gateway::start(None).await;
+    gateway.peer.ready.store(true, Ordering::SeqCst);
+    timeout(Duration::from_secs(5), async {
+        while !gateway.ready().await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(upload_status(&gateway).await, expected);
+}
+
+#[tokio::test]
 async fn closing_at_the_flushed_responses_marker_preserves_capture_and_usage() {
     let gw = Gateway::start(Some(4096)).await;
     read_terminal_before_eof(&gw).await;
