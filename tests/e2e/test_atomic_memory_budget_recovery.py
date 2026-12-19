@@ -17,6 +17,7 @@
 import asyncio
 import os
 from dataclasses import replace
+from datetime import timedelta
 from functools import partial
 from hashlib import sha256
 
@@ -40,7 +41,7 @@ from powercontext.builtin.authz import (
 )
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference import GenerationResult, TokenEstimator, character_token_estimator
-from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, BlockedReport
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.tables import MEMORY_WORK_BLOCKS_TABLE
@@ -524,6 +525,61 @@ def test_recovery_rolls_back_intent_and_receipt_when_interrupted(recovery_config
                 )
             accepted = await memory.retry(block.block_id)
             assert accepted.block.retry_request_generation is not None
+
+    asyncio.run(scenario())
+
+
+def test_retry_acceptance_lifts_a_stale_blocked_report_from_the_scheduler(recovery_config):
+    async def scenario():
+        async with open_builtin_runtime(
+            recovery_config(), candidate_pipeline=atomic_memory_pipeline(_Extractor())
+        ) as runtime:
+            assert runtime.atomic_memory is not None
+            scope = await _scope(runtime, "stale-blocked-report")
+            memory = runtime.atomic_memory.for_scope(scope)
+            await _oversized(runtime, scope)
+            with pytest.raises(ArtifactProcessingBlockedError):
+                await memory.flush(limit=1)
+            block = (await memory.processing_status()).block
+            assert block is not None
+            assert runtime._atomic_memory_recovery is not None
+            processor = runtime._atomic_memory_recovery.processor
+            processor.config = replace(processor.config, input_tokens_limit=100000)
+            intents = ArtifactProcessingIntentRepository()
+            async with runtime.primary_database.transaction() as connection:
+                row = await intents.schedule(connection, scope, SOURCE_WINDOW_TRIGGER_NAME)
+                if row is None:
+                    await intents.mark_dirty(connection, scope, SOURCE_WINDOW_TRIGGER_NAME)
+                    row = await intents.request(connection, scope, SOURCE_WINDOW_TRIGGER_NAME)
+                assert row is not None
+                await intents.claim(
+                    connection,
+                    scope,
+                    SOURCE_WINDOW_TRIGGER_NAME,
+                    "stale-worker",
+                    block.blocked_at + timedelta(minutes=5),
+                )
+                await intents.release(
+                    connection,
+                    scope,
+                    SOURCE_WINDOW_TRIGGER_NAME,
+                    "stale-worker",
+                    report=BlockedReport(
+                        blocked_at=block.blocked_at,
+                        request_generation=row.requested_generation,
+                        block_code=block.error_code,
+                        stage="atomic_memory",
+                    ),
+                )
+                blocked = await intents.schedule(connection, scope, SOURCE_WINDOW_TRIGGER_NAME)
+            assert blocked is not None and blocked.report is not None and blocked.report.category == "blocked"
+            before_generation = blocked.report_generation
+            receipt = await memory.retry(block.block_id)
+            assert receipt.status == "accepted"
+            async with runtime.primary_database.transaction() as connection:
+                lifted = await intents.schedule(connection, scope, SOURCE_WINDOW_TRIGGER_NAME)
+            assert lifted is not None and lifted.report is None
+            assert lifted.report_generation == before_generation + 1
 
     asyncio.run(scenario())
 

@@ -518,16 +518,28 @@ class ArtifactProcessingIntentRepository:
         /,
         *,
         report: ProcessingReport | None = None,
+        claimed_report_generation: int | None = None,
     ) -> None:
         """End the holder's claim, storing ``report`` when the attempt failed or was blocked.
 
-        Without a report the stored one and its generation are left as they are.
+        Without a report the stored one and its generation are left as they are. A report from a claim that
+        predates a manual block lift is discarded: that disposition already moved the schedule forward.
         """
 
         await self.require_claim(connection, scope_id, binding_name, claim_token)
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
         values: dict[str, object] = {"claim_token": None, "claim_expires_at": None}
-        if report is not None:
+        report_is_current = claimed_report_generation is None
+        if report is not None and claimed_report_generation is not None:
+            current_generation = (
+                await connection.execute(
+                    select(table.c.report_generation).where(
+                        table.c.scope_id == scope_id, table.c.binding_name == binding_name
+                    )
+                )
+            ).scalar_one()
+            report_is_current = current_generation == claimed_report_generation
+        if report is not None and report_is_current:
             values["last_report"] = canonical_json(report.model_dump(mode="json"))
             values["report_generation"] = table.c.report_generation + 1
         await connection.execute(
@@ -535,13 +547,14 @@ class ArtifactProcessingIntentRepository:
         )
 
     async def lift_block(self, connection: AsyncConnection, scope_id: str, binding_name: str, /) -> None:
-        """Clear a stored block for a manual disposition, so that the next scan puts the Scope.
+        """Record a manual disposition and clear a stored block, so the next scan puts the Scope.
 
-        Nothing else lifts a block before its recheck time. A failure report is left to its own backoff.
+        The generation advances even when no report was stored yet, so a claim that started under the earlier
+        block cannot write its late report after this disposition. A failure report is left to its own backoff.
         """
 
         row = await self.schedule(connection, scope_id, binding_name, for_update=True)
-        if row is None or row.report is None or row.report.category != "blocked":
+        if row is None or (row.report is not None and row.report.category != "blocked"):
             return
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
         await connection.execute(

@@ -88,6 +88,7 @@ from powercontext.builtin.artifacts.prompt.service import PromptService, current
 from powercontext.builtin.artifacts.search import analyze_text, fts_query_requirements
 from powercontext.builtin.decision_observations import DecisionObservation
 from powercontext.builtin.inference import (
+    InferenceConfigurationError,
     InferencePrivacyError,
     InferenceTimeoutError,
     InferenceUnavailableError,
@@ -302,9 +303,9 @@ class AtomicMemorySourceWindowProcessor:
                     await ArtifactProcessingPendingRepository().request_flush(
                         connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME
                     )
-                    intent = await ArtifactProcessingIntentRepository().request(
-                        connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME
-                    )
+                    intents = ArtifactProcessingIntentRepository()
+                    intent = await intents.request(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME)
+                    await intents.lift_block(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME)
                     accepted = await accept_memory_retry(connection, block, intent.requested_generation)
                     return AtomicMemoryRetryResult(block=accepted)
 
@@ -513,6 +514,7 @@ class AtomicMemorySourceWindowProcessor:
             and error.input_fingerprint is not None
             and (diagnostics := diagnostics_of(error)) is not None
             and diagnostics.failure_location == "atomic_memory.extract"
+            and (diagnostics.effective_budget or 0) > 0
         ):
             async with application.database.transaction() as connection:
                 # Match Atomic publication and Source capture: journal before intent/cursor.
@@ -1636,6 +1638,8 @@ class AtomicMemorySourceWindowProcessor:
             rendered = self._budget_input(pipeline, value, key)
             estimated = pipeline.estimator.estimate(rendered)
         limit = self._input_limit(pipeline, key)
+        if limit < 1:
+            raise InferenceConfigurationError(f"{key} input budget leaves no executable capacity")  # noqa: TRY003
         if estimated <= limit:
             return rendered
         if key == "atomic_memory.extract":

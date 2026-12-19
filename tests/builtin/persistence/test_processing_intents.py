@@ -370,6 +370,44 @@ def _failure(failures: int, generation: int, worker_id: str) -> FailureReport:
     )
 
 
+def test_a_late_blocked_report_does_not_suppress_a_manual_lift() -> None:
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        expires = datetime(2026, 1, 1, 13, tzinfo=UTC).replace(tzinfo=None)
+        blocked_at = datetime(2026, 1, 1, 12, 30, tzinfo=UTC).replace(tzinfo=None)
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            first = await intents.request(connection, "a", BINDING)
+            await intents.claim(connection, "a", BINDING, "worker", expires)
+            claimed = await intents.schedule(connection, "a", BINDING)
+            assert claimed is not None
+            newer = await intents.request(connection, "a", BINDING)
+            assert newer.requested_generation == first.requested_generation + 1
+            await intents.lift_block(connection, "a", BINDING)
+            await intents.release(
+                connection,
+                "a",
+                BINDING,
+                "worker",
+                report=BlockedReport(
+                    blocked_at=blocked_at,
+                    request_generation=first.requested_generation,
+                    block_code="input_budget_exceeded",
+                    stage="atomic_memory",
+                ),
+                claimed_report_generation=claimed.report_generation,
+            )
+            stored = await intents.schedule(connection, "a", BINDING)
+            assert stored is not None
+            assert (stored.claim_token, stored.claim_expires_at, stored.report) == (None, None, None)
+            assert stored.report_generation == claimed.report_generation + 1
+            assert stored.requested_generation == newer.requested_generation
+
+    asyncio.run(scenario())
+
+
 def test_only_the_claim_holder_commits_and_a_report_survives_until_success() -> None:
     async def scenario() -> None:
         intents = ArtifactProcessingIntentRepository()

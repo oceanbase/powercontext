@@ -106,6 +106,31 @@ def test_separate_limits_require_a_declared_input_limit() -> None:
     assert "separate_limits requires input_tokens_limit" in message
 
 
+def test_separate_limits_must_leave_executable_input_capacity() -> None:
+    message = _rejected(
+        generation_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 1_000,
+            "safety_margin_tokens": 1_000,
+        }
+    )
+
+    assert "no executable input" in message
+
+
+def test_operation_allowance_must_leave_executable_input_capacity() -> None:
+    message = _rejected(
+        generation_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 1_000,
+            "safety_margin_tokens": 500,
+        },
+        generation_operation_budgets={"skill.generate": {"input_tokens_limit": 500}},
+    )
+
+    assert "no executable input" in message
+
+
 def test_model_settings_and_declared_output_limit_must_agree() -> None:
     message = _rejected(
         generation_model="test/model",

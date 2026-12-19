@@ -65,6 +65,8 @@ class ArtifactProcessingWorkAssignment:
     worker_id: str
     # The group of the Supervisor that started the Worker, for log correlation only.
     supervisor_group: str = "global"
+    # The schedule generation the claim started under; a later report is stale after a manual lift.
+    claimed_report_generation: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
