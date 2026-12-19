@@ -1040,7 +1040,7 @@ test("deleting a saved profile leaves no startup context to restore", async () =
   );
   expect(
     await screen.findByRole("heading", {
-      name: "No available Services & Agents",
+      name: "No service added",
     }),
   ).toBeTruthy();
   expect(desktopApi.remove).toHaveBeenCalledWith(profile.id, profile.revision);
