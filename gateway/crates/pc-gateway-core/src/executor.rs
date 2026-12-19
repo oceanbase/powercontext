@@ -117,6 +117,8 @@ pub enum ManagedOutcome {
         attempts: u32,
     },
     GatePaused(String),
+    /// Core could not authorize release after the provider handled the request.
+    GatePausedAfterSend(String),
     /// Core rejected the check with a request-level 400/422; retrying cannot succeed.
     GateRejected {
         status: u16,
@@ -150,6 +152,13 @@ impl ManagedOutcome {
         }
     }
 
+    fn after_provider_send(self) -> Self {
+        match self {
+            Self::GatePaused(detail) => Self::GatePausedAfterSend(detail),
+            other => other,
+        }
+    }
+
     /// One terminal interpretation shared by lifecycle snapshots and evidence.
     pub(crate) fn terminal(&self) -> crate::ExecutionTerminal {
         use crate::ExecutionTerminal;
@@ -159,7 +168,7 @@ impl ManagedOutcome {
             Self::Withheld { .. } => ExecutionTerminal::Withheld,
             Self::SendIndeterminate => ExecutionTerminal::SendIndeterminate,
             Self::NotSent { .. } => ExecutionTerminal::NotSent,
-            Self::GatePaused(_) => ExecutionTerminal::GatePaused,
+            Self::GatePaused(_) | Self::GatePausedAfterSend(_) => ExecutionTerminal::GatePaused,
             Self::GateRejected { .. } => ExecutionTerminal::GateRejected,
             Self::Degraded { .. } => ExecutionTerminal::Degraded,
             Self::AdmissionExpired => ExecutionTerminal::AdmissionExpired,
@@ -1173,7 +1182,8 @@ where
                 return stop;
             }
             return match verdict {
-                Err(e) => check_outcome(e, recording, "before_release", &call.target_profile),
+                Err(e) => check_outcome(e, recording, "before_release", &call.target_profile)
+                    .after_provider_send(),
                 Ok(result) => match result.decision {
                     CheckDecision::Allow => {
                         // Release requires its own valid admission under the configured mode.
@@ -1183,7 +1193,7 @@ where
                             self.require_privacy_coverage,
                         ) {
                             Ok(v) => v,
-                            Err(outcome) => return outcome,
+                            Err(outcome) => return outcome.after_provider_send(),
                         };
                         // P1-4：释放前验 release verdict 的 valid_until（fail-closed）。
                         release_deadline = release_deadline

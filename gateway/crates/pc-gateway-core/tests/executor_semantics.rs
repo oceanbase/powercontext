@@ -970,7 +970,10 @@ async fn release_failures_preserve_complete_response_facts() {
             (&outcome, expected),
             (ManagedOutcome::Blocked { .. }, ExecutionTerminal::Blocked)
                 | (ManagedOutcome::Withheld { .. }, ExecutionTerminal::Withheld)
-                | (ManagedOutcome::GatePaused(_), ExecutionTerminal::GatePaused)
+                | (
+                    ManagedOutcome::GatePausedAfterSend(_),
+                    ExecutionTerminal::GatePaused
+                )
                 | (
                     ManagedOutcome::AdmissionExpired,
                     ExecutionTerminal::AdmissionExpired
@@ -2305,6 +2308,9 @@ async fn non_enforcing_core_still_requires_valid_admission_for_each_phase() {
                 "deadline" => assert!(matches!(outcome, ManagedOutcome::AdmissionExpired)),
                 "block" => assert!(matches!(outcome, ManagedOutcome::Blocked { .. })),
                 "withhold" => assert!(matches!(outcome, ManagedOutcome::Withheld { .. })),
+                _ if phase == CheckPhase::BeforeRelease => {
+                    assert!(matches!(outcome, ManagedOutcome::GatePausedAfterSend(_)))
+                }
                 _ => assert!(matches!(outcome, ManagedOutcome::GatePaused(_))),
             }
             assert_eq!(
@@ -2453,7 +2459,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
         )
         .await;
     assert!(
-        matches!(outcome, ManagedOutcome::GatePaused(ref m) if m.contains("incomplete coverage")),
+        matches!(outcome, ManagedOutcome::GatePausedAfterSend(ref m) if m.contains("incomplete coverage")),
         "释放阶段不完整覆盖的 allow 必须暂停"
     );
 }

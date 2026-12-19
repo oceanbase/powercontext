@@ -2744,11 +2744,22 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             Json(serde_json::json!({ "decision": reason, "model_send": model_send })),
         )
             .into_response(),
-        ManagedOutcome::GatePaused(msg) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "decision": "gate_paused", "detail": msg })),
-        )
-            .into_response(),
+        ManagedOutcome::GatePaused(ref detail)
+        | ManagedOutcome::GatePausedAfterSend(ref detail) => {
+            let mut response = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "decision": "gate_paused", "detail": detail })),
+            )
+                .into_response();
+            if protocol == OutputProtocol::AnthropicMessages
+                && matches!(outcome, ManagedOutcome::GatePausedAfterSend(_))
+            {
+                response
+                    .headers_mut()
+                    .insert("x-should-retry", header::HeaderValue::from_static("false"));
+            }
+            response
+        }
         ManagedOutcome::GateRejected {
             code, reason_codes, ..
         } => {
