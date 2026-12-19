@@ -689,6 +689,53 @@ async fn a_terminal_failure_after_startup_grace_requires_restart() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn startup_recovers_from_core_timeouts_and_rate_limits() {
+    for status in [StatusCode::REQUEST_TIMEOUT, StatusCode::TOO_MANY_REQUESTS] {
+        let (mut core, link) = Core::listen().await;
+        let startup = tokio::spawn(Readiness::start_recovering(
+            link,
+            "synthetic-scope".into(),
+            TargetPosture::Compatible,
+            false,
+        ));
+        core.start_round().await.respond(status, Value::Null);
+        settle(|| startup.is_finished().then_some(())).await;
+        let (snapshot, readiness, refresh, _) = startup
+            .await
+            .unwrap()
+            .unwrap_or_else(|reason| panic!("HTTP {status} stopped discovery: {reason:?}"));
+        assert!(snapshot.is_none());
+        assert_eq!(
+            report(&readiness).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "status": "not_ready", "reason": "core_unavailable",
+                    "restart_required": false, "default_scope": {"status": "not_checked"}
+                }),
+            ),
+        );
+
+        advance(Duration::from_millis(250)).await;
+        core.start_round()
+            .await
+            .respond(StatusCode::OK, independent_capabilities());
+        wait_for_report(
+            &readiness,
+            &(
+                StatusCode::OK,
+                json!({
+                    "status": "ready", "restart_required": false,
+                    "default_scope": {"status": "ready"}
+                }),
+            ),
+        )
+        .await;
+        refresh.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_terminal_failure_in_recovery_remains_restart_required() {
     let (mut core, link) = Core::listen().await;
     let startup = tokio::spawn(Readiness::start_recovering(

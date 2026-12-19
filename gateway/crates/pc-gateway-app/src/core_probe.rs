@@ -44,7 +44,7 @@ impl From<GateError> for ProbeFailure {
             GateError::GateRejected(rejection) => match rejection.status {
                 401 => Self::IdentityRejected,
                 403 => Self::PermissionDenied,
-                500..=599 => Self::Unavailable,
+                408 | 429 | 500..=599 => Self::Unavailable,
                 _ => Self::ContractIncompatible,
             },
             GateError::GateUnavailable(_) => Self::Unavailable,
