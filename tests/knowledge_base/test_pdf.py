@@ -99,6 +99,39 @@ def test_spanning_lines_preserve_staggered_column_starts_and_ends():
     assert document.coverage.covered == 1
 
 
+def test_spanning_heading_stays_separate_when_the_columns_do_not_overlap_vertically():
+    heading = "A document heading across both columns"
+    body = text("L1", 30, 425) + text("L2", 30, 390) + text("R1", 230, 375) + text("R2", 230, 350)
+    document = parse_pdf(pdf_bytes([text(heading, 30, 450, 16) + body]))
+    assert document.blocks[0].text == heading
+    assert "\n".join(block.text for block in document.blocks[1:]).splitlines() == ["L1", "L2", "R1", "R2"]
+    assert document.coverage.covered == 1
+
+
+def test_indented_right_column_stays_in_column_order_beneath_its_first_line():
+    footer = "A document footer across the two columns"
+    source = pdf_bytes([
+        text("Right hand paragraph", 230, 450)
+        + text("Left first", 30, 425)
+        + text("R1", 230, 415)
+        + text("Indented tail", 275, 390)
+        + text("Left second", 30, 375)
+        + text("R2", 230, 360)
+        + text(footer, 30, 300, 16)
+    ])
+    document = parse_pdf(source)
+    assert "\n".join(block.text for block in document.blocks).splitlines() == [
+        "Left first",
+        "Left second",
+        "Right hand paragraph",
+        "R1",
+        "Indented tail",
+        "R2",
+        footer,
+    ]
+    assert document.coverage.covered == 1
+
+
 @pytest.mark.parametrize("columns", [1, 2])
 def test_centered_heading_stays_above_body_columns(columns):
     body = text("Left column", 30, 350)
@@ -160,6 +193,31 @@ def test_cropbox_cannot_use_adjacent_ink_to_keep_an_invisible_glyph():
     assert [block.text for block in parse_pdf(source).blocks] == ["X"]
 
 
+def test_cropbox_cannot_use_overlapping_glyph_ink_from_the_same_text_object(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: ())
+    prefix = "BT /F1 24 Tf 30 100 Td -1.5 Tc "
+    source = pdf_bytes([prefix + "(X) Tj ET", prefix + "(XO) Tj ET"], cropbox=(0, 0, 47, 102))
+    with (
+        closing(pdfium.PdfDocument(source)) as doc,
+        closing(doc[0]) as control,
+        closing(doc[1]) as overlapping,
+        closing(control.render(scale=3)) as visible,
+        closing(overlapping.render(scale=3)) as cropped,
+    ):
+        assert visible.to_numpy().min() < 255
+        assert visible.to_numpy().tobytes() == cropped.to_numpy().tobytes()
+
+    document = parse_pdf(source)
+    assert document.blocks[0].text == "X"
+    page = document.pages[1]
+    text_on_page = "".join(block.text for block in document.blocks[page.block_range.start : page.block_range.end])
+    assert text_on_page in ("X", "")
+    if not text_on_page:
+        assert page.coverage_state == "gap"
+
+
 def test_cropbox_preserves_a_stroke_extending_past_the_fill_bounds():
     glyph = text("X", 30, 100, 24)
     source = pdf_bytes([glyph, "q 1 Tr 8 w " + glyph + " Q"], cropbox=(0, 0, 300, 98))
@@ -168,6 +226,15 @@ def test_cropbox_preserves_a_stroke_extending_past_the_fill_bounds():
     assert [block.text for block in document.blocks] == ["X"]
     locator = document.blocks[0].locator
     assert isinstance(locator, PageLocator) and locator.page == 1
+
+
+def test_cropbox_keeps_both_stroked_glyphs_with_separate_visible_ink(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: ())
+    source = pdf_bytes(["q 1 Tr 8 w BT /F1 24 Tf 30 100 Td 10 Tc (XX) Tj ET Q"], cropbox=(0, 0, 300, 110))
+    document = parse_pdf(source)
+    assert [block.text for block in document.blocks] == ["X X"]
 
 
 def test_compressed_page_dictionary_preserves_physical_bounds():
@@ -301,6 +368,39 @@ def test_scanned_pdf_uses_real_bounded_ocr_and_page_coordinates():
     assert all(0 <= v <= 1 for p in region.canonical_polygon for v in p)
     assert min(p[1] for p in region.canonical_polygon) == pytest.approx(40 / 240, abs=0.1)
     assert read_parsed_document(serialize_parsed_document(result)) == result
+
+
+def test_rotated_ocr_locators_keep_raster_edge_on_crop_boundary(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import OcrRegion, PdfOcr
+
+    def recognize(self, image):
+        height, width = image.shape[:2]
+        right = 0.05 * width
+        return (
+            OcrRegion(
+                "Boundary line",
+                0.99,
+                ((0, 0.09 * height), (right, 0.09 * height), (right, 0.4 * height), (0, 0.4 * height)),
+                "recognized",
+            ),
+            OcrRegion(
+                "", 0.0, ((0, 0.6 * height), (right, 0.6 * height), (right, 0.95 * height), (0, 0.95 * height)), "empty"
+            ),
+        )
+
+    monkeypatch.setattr(PdfOcr, "__call__", recognize)
+    commands = (
+        "q 20 30 100 50 re W n\n" + text("Boundary line", 50, 35) + "Q\n"
+        "q 200 30 70 50 re W n\n" + text("Unrecognized", 210, 35) + "Q\n"
+    )
+    document = parse_pdf(pdf_bytes([commands], cropbox=(20, 30, 300, 400), rotation=90))
+    assert [block.text for block in document.blocks] == ["Boundary line"]
+    (warning,) = document.pages[0].warnings
+    assert warning.feature == "pdf_ocr_empty"
+    for region in (page_geometry(document.blocks[0]), page_geometry(warning)):
+        assert region.bounds == (20, 30, 300, 400)
+        assert min(y for _, y in region.native_polygon) == region.bounds[1]
+    assert read_parsed_document(serialize_parsed_document(document)) == document
 
 
 @pytest.mark.parametrize(

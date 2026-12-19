@@ -24,6 +24,7 @@ import hashlib
 import math
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from functools import partial
@@ -131,10 +132,15 @@ class PageGeometry:
     def from_raster(self, polygon, width, height):
         a, b, c, d, e, f = self.transform
         determinant = a * e - b * d
+        left, bottom, right, top = self.bounds
         points = []
         for x, y in polygon:
             x, y = x / width - c, y / height - f
-            points.append(((e * x - b * y) / determinant / self.unit, (-d * x + a * y) / determinant / self.unit))
+            native_x = (e * x - b * y) / determinant / self.unit
+            native_y = (-d * x + a * y) / determinant / self.unit
+            # OCR polygons are clipped in raster space. The inverse can round
+            # a point on the raster edge outside the CropBox by a few ulps.
+            points.append((min(right, max(left, native_x)), min(top, max(bottom, native_y))))
         return tuple(points)
 
     def raster_bounds(self, polygon, width, height):
@@ -306,7 +312,7 @@ def _reading_columns(regions):
 
 
 def _column_body_bounds(ordered, gaps):
-    """Exclude isolated spanning lines at either edge, including on staggered columns."""
+    """Find isolated edge lines that might span columns."""
     lefts = sorted(region.box[0] for region in ordered)
     rights = sorted(region.box[2] for region in ordered)
 
@@ -330,17 +336,42 @@ def _column_body_bounds(ordered, gaps):
     return start, end
 
 
+def _spanning_body(ordered, gaps):
+    start, end = _column_body_bounds(ordered, gaps)
+    while start or end < len(ordered):
+        columns = _reading_columns(ordered[start:end])
+        if len(columns) < 2:
+            break
+        bounds = sorted(_enclose(column) for column in columns)
+        gutter_left, gutter_right = max(
+            ((left[2], right[0]) for left, right in pairwise(bounds)), key=lambda edges: edges[1] - edges[0]
+        )
+
+        # Confirm the edge against the widest body gutter. Smaller cuts, such
+        # as indentation within a column, can be considered after this split.
+        def crosses_gutter(region, left=gutter_left, right=gutter_right):
+            return region.box[0] <= left and region.box[2] >= right
+
+        first_body = next((i for i in range(start) if not crosses_gutter(ordered[i])), start)
+        last_body = next((i + 1 for i in range(len(ordered) - 1, end - 1, -1) if not crosses_gutter(ordered[i])), end)
+        if (first_body, last_body) == (start, end):
+            return ordered[:start], columns, ordered[end:]
+        # Restore the non-spanning lines before checking the surviving edges.
+        start, end = first_body, last_body
+    return None
+
+
 def _reading_order(regions):
     """Whitespace cuts handle columns without depending on Python's call stack."""
-    pending, result = [regions], []
+    pending, result = [(regions, False)], []
     while pending:
-        regions = pending.pop()
+        regions, within_column = pending.pop()
         if len(regions) < 2:
             result.extend(regions)
             continue
         columns = _reading_columns(regions)
         if len(columns) > 1:
-            pending.extend(reversed(columns))
+            pending.extend((column, True) for column in reversed(columns))
             continue
         ordered = sorted(regions, key=lambda r: r.box[1])
         edge, gaps = ordered[0].box[3], []
@@ -350,21 +381,23 @@ def _reading_order(regions):
             edge = max(edge, region.box[3])
         if not gaps:
             raise ValueError("Overlapping reading regions")  # noqa: TRY003
-        # Vertically separate lines sharing an x coordinate cannot have a gutter.
-        if len(gaps) == len(ordered) - 1 and max(r.box[0] for r in ordered) <= min(r.box[2] for r in ordered):
+        # Read vertically separated lines in a detected column top to bottom.
+        # A common horizontal coordinate also rules out a gutter.
+        if len(gaps) == len(ordered) - 1 and (
+            within_column or max(r.box[0] for r in ordered) <= min(r.box[2] for r in ordered)
+        ):
             result.extend(ordered)
             continue
         # Look for a continuous body gutter before splitting at a paragraph gap.
-        start, end = _column_body_bounds(ordered, gaps)
-        if start or end < len(ordered):
-            body_columns = _reading_columns(ordered[start:end])
-            if len(body_columns) > 1:
-                result.extend(replace(region, spans_columns=True) for region in ordered[:start])
-                pending.extend([replace(region, spans_columns=True)] for region in reversed(ordered[end:]))
-                pending.extend(reversed(body_columns))
-                continue
+        layout = _spanning_body(ordered, gaps)
+        if layout is not None:
+            headings, body_columns, footers = layout
+            result.extend(replace(region, spans_columns=True) for region in headings)
+            pending.extend(([replace(region, spans_columns=True)], False) for region in reversed(footers))
+            pending.extend((column, True) for column in reversed(body_columns))
+            continue
         _, split = max(gaps)
-        pending.extend((ordered[split:], ordered[:split]))
+        pending.extend(((ordered[split:], within_column), (ordered[:split], within_column)))
     return result
 
 
@@ -395,6 +428,64 @@ def _clip_character_box(box, bounds):
     left, bottom = max(box[0], bounds[0]), max(box[1], bounds[1])
     right, top = min(box[2], bounds[2]), min(box[3], bounds[3])
     return (left, bottom, right, top) if left < right and bottom < top else None
+
+
+def _text_stroke_padding(obj):
+    import ctypes
+
+    import pypdfium2.raw as raw
+
+    stroke_width = ctypes.c_float()
+    if not raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(stroke_width)):
+        return None
+    matrix = obj.get_matrix()
+    # Include stroke and join paint beyond the glyph's fill bounds.
+    padding = stroke_width.value * max(1.0, math.hypot(matrix.a, matrix.c), math.hypot(matrix.b, matrix.d))
+    return padding if math.isfinite(padding) and padding >= 0 else None
+
+
+def _cropped_glyph_ink_is_ambiguous(textpage, geometry, text_pixels, indices, cropped_boxes):
+    import numpy as np
+    import pypdfium2.raw as raw
+
+    if len(indices) < 2:
+        return False
+    obj = textpage.get_textobj(indices[0])
+    if obj is None:
+        return True
+    stroked = raw.FPDFTextObj_GetTextRenderMode(obj) != raw.FPDF_TEXTRENDERMODE_FILL
+    padding = _text_stroke_padding(obj) if stroked else 0.0
+    if padding is None:
+        return True
+
+    # A cropped glyph needs some paint outside the projected bounds of its
+    # neighbors. Count those bounds along the displayed text baseline.
+    height, width = text_pixels.shape
+    axis = int(geometry.rotation in (90, 270))
+    length = height if axis else width
+    starts_and_ends = np.zeros(length + 1, dtype=np.int32)
+    projected_bounds = {}
+    for index in indices:
+        left, bottom, right, top = textpage.get_charbox(index, loose=stroked)
+        box = _clip_character_box((left - padding, bottom - padding, right + padding, top + padding), geometry.bounds)
+        if box is not None:
+            raster = geometry.raster_bounds((box[:2], box[2:]), width, height)
+            start, end = max(0, raster[axis] - 1), min(length, raster[axis + 2] + 1)
+            starts_and_ends[start] += 1
+            starts_and_ends[end] -= 1
+            if index in cropped_boxes:
+                projected_bounds[index] = (start, end)
+    exclusive = starts_and_ends[:-1].cumsum() == 1
+    for index, (x1, y1, x2, y2) in cropped_boxes.items():
+        start, end = projected_bounds.get(index, (0, 0))
+        if axis:
+            y1, y2 = max(y1, start), min(y2, end)
+        else:
+            x1, x2 = max(x1, start), min(x2, end)
+        owned = exclusive[y1:y2, None] if axis else exclusive[x1:x2]
+        if not (text_pixels[y1:y2, x1:x2] & owned).any():
+            return True
+    return False
 
 
 def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=None):  # noqa: C901
@@ -438,6 +529,8 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
         ):
             unverified.add(ctypes.cast(obj.raw, ctypes.c_void_p).value)
     chars = []
+    glyph_indices = defaultdict(list)
+    cropped_boxes = defaultdict(dict)
     with closing(page.get_textpage()) as textpage:
         characters = tuple(_unicode_characters(textpage, allow_unreliable=allow_unreliable))
         # One damaged mapping invalidates its whole text object. Keeping the
@@ -473,6 +566,9 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 raise
             if abs(raw.FPDFText_GetCharAngle(textpage, index)) > 0.01:
                 raise ValueError("Unsupported text direction")  # noqa: TRY003
+            object_id = ctypes.cast(obj.raw, ctypes.c_void_p).value
+            if text_pixels is not None and not value.isspace():
+                glyph_indices[object_id].append(index)
             loose = textpage.get_charbox(index, loose=True)
             clipped = _clip_character_box(loose, geometry.bounds)
             if clipped is None:
@@ -493,7 +589,6 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                     raise NativeOcrRequired("Cropped glyph requires visual verification")  # noqa: TRY003
             left, bottom, right, top = clipped
             polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
-            object_id = ctypes.cast(obj.raw, ctypes.c_void_p).value
             if text_pixels is not None and not value.isspace():
                 height, width = text_pixels.shape
                 x1, y1, x2, y2 = geometry.raster_bounds((ink_box[:2], ink_box[2:]), width, height)
@@ -508,7 +603,16 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 if shared_pixels or not painted:
                     unreliable.add(object_id)
                     continue
+                if partial_glyph:
+                    cropped_boxes[object_id][index] = (x1, y1, x2, y2)
             chars.append((object_id, TextRegion(value, (left, -top, right, -bottom), polygon)))
+        if text_pixels is not None:
+            for object_id in cropped_boxes.keys() - unreliable:
+                if _cropped_glyph_ink_is_ambiguous(
+                    textpage, geometry, text_pixels, glyph_indices[object_id], cropped_boxes[object_id]
+                ):
+                    # Keeping a partial native line could suppress complete OCR.
+                    unreliable.add(object_id)
     return [region for object_id, region in chars if object_id not in unreliable]
 
 
