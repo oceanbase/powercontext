@@ -1723,7 +1723,7 @@ def test_setup_claude_code_rolls_back_added_marketplace_so_rerun_with_new_source
 
     assert marketplaces == []
     assert ("plugin", "marketplace", "remove", "powercontext") in commands
-    assert ("plugin", "uninstall", "powercontext@powercontext", "--scope", "user") not in commands
+    assert not any(call[:2] == ("plugin", "uninstall") for call in commands)
 
     result = install_plugin(
         "claude-code",
@@ -1767,7 +1767,7 @@ def test_setup_claude_code_rolls_back_added_plugin_and_marketplace_on_non_setup_
             })
         elif args[:2] == ("plugin", "install"):
             installed.append({"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True})
-        elif args == ("plugin", "uninstall", "powercontext@powercontext", "--scope", "user"):
+        elif args == ("plugin", "uninstall", "powercontext@powercontext", "--scope", "user", "--keep-data"):
             installed.clear()
         elif args == ("plugin", "marketplace", "remove", "powercontext"):
             marketplaces.clear()
@@ -1785,7 +1785,7 @@ def test_setup_claude_code_rolls_back_added_plugin_and_marketplace_on_non_setup_
 
     assert installed == []
     assert marketplaces == []
-    uninstall_call = ("plugin", "uninstall", "powercontext@powercontext", "--scope", "user")
+    uninstall_call = ("plugin", "uninstall", "powercontext@powercontext", "--scope", "user", "--keep-data")
     remove_call = ("plugin", "marketplace", "remove", "powercontext")
     assert commands.index(uninstall_call) < commands.index(remove_call)
 
@@ -1870,8 +1870,89 @@ def test_setup_claude_code_preserves_preexisting_marketplace_and_plugin_on_updat
             server_url="http://127.0.0.1:8000",
         )
 
-    assert ("plugin", "uninstall", "powercontext@powercontext", "--scope", "user") not in commands
+    assert not any(call[:2] == ("plugin", "uninstall") for call in commands)
     assert ("plugin", "marketplace", "remove", "powercontext") not in commands
+
+
+@pytest.mark.parametrize("drop_mapping", [False, True], ids=["drop-entry", "drop-pluginConfigs"])
+def test_setup_claude_code_rollback_preserves_retained_data_and_preexisting_plugin_options(
+    tmp_path: Path, monkeypatch, installed_agent_checks, drop_mapping: bool
+) -> None:
+    config_dir = tmp_path / "claude"
+    config_dir.mkdir()
+    settings_file = config_dir / "settings.json"
+    preexisting_options = {"options": {"server_url": "http://127.0.0.1:7000", "capture_prompts": False}}
+    settings_file.write_text(
+        json.dumps({
+            "unrelated": {"preserved": True},
+            "pluginConfigs": {"powercontext@powercontext": preexisting_options},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
+    marketplaces: list[dict[str, str]] = []
+    installed: list[dict[str, object]] = []
+    commands: list[tuple[str, ...]] = []
+    fail_post_install = True
+
+    def run_claude_json(*args: str):
+        if args[:3] == ("plugin", "marketplace", "list"):
+            return list(marketplaces)
+        if installed and fail_post_install:
+            message = "plugin list failed after install"
+            raise system_cli.SetupError(message)
+        return list(installed)
+
+    def run_claude(*args: str):
+        commands.append(args)
+        if args[:3] == ("plugin", "marketplace", "add"):
+            marketplaces.append({
+                "name": "powercontext",
+                "source": "github",
+                "repo": "oceanbase/powercontext",
+                "ref": "master",
+            })
+        elif args[:2] == ("plugin", "install"):
+            installed.append({"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True})
+        elif args == ("plugin", "uninstall", "powercontext@powercontext", "--scope", "user", "--keep-data"):
+            installed.clear()
+            current = json.loads(settings_file.read_text(encoding="utf-8"))
+            if drop_mapping:
+                current.pop("pluginConfigs", None)
+            else:
+                current["pluginConfigs"].pop("powercontext@powercontext", None)
+            settings_file.write_text(json.dumps(current), encoding="utf-8")
+        elif args == ("plugin", "marketplace", "remove", "powercontext"):
+            marketplaces.clear()
+
+    monkeypatch.setattr(system_cli, "_run_claude_json", Mock(side_effect=run_claude_json))
+    monkeypatch.setattr(system_cli, "_run_claude", Mock(side_effect=run_claude))
+
+    with pytest.raises(system_cli.SetupError, match="plugin list failed after install"):
+        install_plugin(
+            "claude-code",
+            source="oceanbase/powercontext",
+            ref="master",
+            server_url="http://127.0.0.1:8000",
+        )
+
+    assert ("plugin", "uninstall", "powercontext@powercontext", "--scope", "user", "--keep-data") in commands
+    after_rollback = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert after_rollback["unrelated"] == {"preserved": True}
+    assert after_rollback["pluginConfigs"]["powercontext@powercontext"] == preexisting_options
+
+    fail_post_install = False
+    install_plugin(
+        "claude-code",
+        source="oceanbase/powercontext",
+        ref="master",
+        server_url="http://127.0.0.1:8000",
+    )
+
+    after_rerun = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert after_rerun["pluginConfigs"]["powercontext@powercontext"]["options"]["capture_prompts"] is False
+    assert after_rerun["pluginConfigs"]["powercontext@powercontext"]["options"]["server_url"] == "http://127.0.0.1:8000"
 
 
 @pytest.mark.parametrize(

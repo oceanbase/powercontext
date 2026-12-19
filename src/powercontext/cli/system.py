@@ -1826,14 +1826,63 @@ class CodexInstaller:
         return diagnostics
 
 
+def _read_claude_plugin_config(plugin_id: str) -> Any | None:
+    settings_file = _claude_config_dir() / "settings.json"
+    if not settings_file.exists():
+        return None
+    try:
+        settings = json.loads(settings_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(settings, dict):
+        return None
+    configs = settings.get("pluginConfigs")
+    if not isinstance(configs, dict):
+        return None
+    return configs.get(plugin_id)
+
+
+def _restore_claude_plugin_config(plugin_id: str, saved_config: Any) -> None:
+    from powercontext.cli.installation import write_bytes
+
+    settings_file = _claude_config_dir() / "settings.json"
+    settings = json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.exists() else {}
+    if not isinstance(settings, dict):
+        raise SetupError(f"Claude Code settings at {settings_file} must contain a JSON object.")  # noqa: TRY003
+    configs = settings.get("pluginConfigs")
+    if configs is None:
+        configs = {}
+        settings["pluginConfigs"] = configs
+    elif not isinstance(configs, dict):
+        raise SetupError(  # noqa: TRY003
+            f"Claude Code settings at {settings_file} must contain a JSON object with object-valued plugin options."
+        )
+    if configs.get(plugin_id) == saved_config:
+        return
+    configs[plugin_id] = saved_config
+    write_bytes(settings_file, (json.dumps(settings, indent=2) + "\n").encode())
+
+
 def _rollback_claude_install(
-    error: BaseException, *, plugin_id: str, plugin_added: bool, marketplace_added: bool
+    error: BaseException,
+    *,
+    plugin_id: str,
+    plugin_added: bool,
+    marketplace_added: bool,
+    saved_plugin_config: Any = None,
 ) -> None:
     if plugin_added:
         try:
-            _run_claude("plugin", "uninstall", plugin_id, "--scope", "user")
+            _run_claude("plugin", "uninstall", plugin_id, "--scope", "user", "--keep-data")
         except Exception as cleanup_error:
             error.add_note(f"Could not uninstall Claude Code plugin `{plugin_id}` during rollback: {cleanup_error}")
+        if saved_plugin_config is not None:
+            try:
+                _restore_claude_plugin_config(plugin_id, saved_plugin_config)
+            except Exception as cleanup_error:
+                error.add_note(
+                    f"Could not restore Claude Code plugin options for `{plugin_id}` during rollback: {cleanup_error}"
+                )
     if marketplace_added:
         try:
             _run_claude("plugin", "marketplace", "remove", CLAUDE_MARKETPLACE_NAME)
@@ -1858,6 +1907,7 @@ class ClaudeInstaller:
             )
         installed = _claude_plugin(_run_claude_json("plugin", "list"), scope="user")
         plugin_id = f"{PLUGIN_NAME}@{CLAUDE_MARKETPLACE_NAME}"
+        saved_plugin_config = _read_claude_plugin_config(plugin_id) if installed is None else None
         marketplace_added = False
         plugin_added = False
         try:
@@ -1885,6 +1935,7 @@ class ClaudeInstaller:
                 plugin_id=plugin_id,
                 plugin_added=plugin_added,
                 marketplace_added=marketplace_added,
+                saved_plugin_config=saved_plugin_config,
             )
             raise
         return report
