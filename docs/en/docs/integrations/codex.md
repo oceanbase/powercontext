@@ -325,14 +325,18 @@ This adds inference latency to each prompt and is not the normal interactive set
 When Codex sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Codex stores the plugin's prepared context in
 developer messages and resends it with the thread history. The gateway omits complete PowerContext prepared-context
-blocks from those messages before Core and the model receive the request. The request and response still go through
-Core's normal checks.
+blocks before preparing the model request. Managed routes retain Core's normal checks. When Core confirms
+independent execution at startup, the Gateway contacts Core for memory operations without per-request checks.
 
 Keep the plugin defaults where Codex calls its model directly, because the gateway does not carry that traffic. With a
 ChatGPT subscription, the gateway can reuse the Codex CLI sign-in through an
 [OAuth subscription](../operate/deploy-server.md#gateway-oauth-subscriptions) (`PC_GATEWAY_SUBSCRIPTION=codex`) while
-Codex points at the gateway. To route Codex through the gateway, configure Core, Codex, the plugin, and the gateway as
-follows.
+Codex points at the gateway.
+
+On an independent subscription route, keep the usual HTTP client configuration. The Gateway can send only
+new tool results to Codex over an upstream WebSocket when the rendered prefix, previous outputs and settings
+match. After a disconnect, the next request sends full history. The Gateway never automatically resends an
+uncertain model write. See [Gateway OAuth subscriptions](../operate/deploy-server.md#gateway-oauth-subscriptions).
 
 ### Run Core in a non-enforcing mode
 

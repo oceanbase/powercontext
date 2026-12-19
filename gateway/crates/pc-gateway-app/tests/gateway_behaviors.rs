@@ -18,6 +18,7 @@ use axum::{
     body::Bytes,
     extract::State,
     http::{HeaderMap, Uri},
+    response::IntoResponse,
     routing::post,
     Json, Router,
 };
@@ -76,6 +77,7 @@ struct Peers {
     sent: Mutex<Vec<(HeaderMap, Bytes)>>,
     checks: Mutex<Vec<Value>>,
     check_headers: Mutex<Vec<HeaderMap>>,
+    models_headers: Mutex<Vec<HeaderMap>>,
     send_verdict_overrides: Mutex<VecDeque<Value>>,
     queries: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
@@ -110,6 +112,15 @@ async fn upstream(
         reply.body,
     )
         .into_response()
+}
+
+async fn models(State(peers): State<Arc<Peers>>, headers: HeaderMap) -> axum::response::Response {
+    peers.models_headers.lock().unwrap().push(headers);
+    Json(json!({
+        "object": "list",
+        "data": [{"id": "fixture-model", "object": "model", "created": 1, "owned_by": "fixture"}]
+    }))
+    .into_response()
 }
 
 async fn check(
@@ -364,6 +375,7 @@ impl Gateway {
             )
             .route("/v1/chat/completions", post(upstream))
             .route("/v1/responses", post(upstream))
+            .route("/v1/models", axum::routing::get(models))
             .with_state(peers.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = reqwest::Client::builder()
@@ -687,6 +699,55 @@ async fn chat_preserves_request_fields_and_tool_continuations() {
 }
 
 #[tokio::test]
+async fn chat_captures_refusal_text_from_json_and_streamed_deltas() {
+    let refusal = "I cannot do that.";
+    let message = json!({"role": "assistant", "content": null, "refusal": refusal});
+    let json_body = json!({"choices": [{"index": 0, "message": message, "finish_reason": "stop"}]});
+    let stream = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"I cannot \"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"do that.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let json_bytes = serde_json::to_vec(&json_body).unwrap();
+    let replies = vec![
+        Reply {
+            body: json_bytes.clone(),
+            content_type: "application/json",
+            status: 200,
+        },
+        Reply {
+            body: stream.as_bytes().to_vec(),
+            content_type: "text/event-stream",
+            status: 200,
+        },
+    ];
+    let gateway =
+        Gateway::start_with_env(replies, None, &[("PC_GATEWAY_SEDIMENT", "on")], false).await;
+    for (streaming, expected) in [(false, json_bytes.as_slice()), (true, stream.as_bytes())] {
+        let response = gateway
+            .post_turn(&request("chat", "simple", streaming))
+            .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+    }
+    let captures = gateway.peers.captures.lock().unwrap();
+    assert_eq!(captures.len(), 2);
+    for batch in captures.iter() {
+        let source = &batch["sources"][0];
+        let turn: Value = serde_json::from_str(source["content"].as_str().unwrap()).unwrap();
+        assert_eq!(turn["assistant"], refusal);
+        assert_eq!(
+            source["metadata"]["powercontext_capture_coverage"]["status"],
+            "complete"
+        );
+    }
+    assert_eq!(
+        captures[0]["sources"][0]["source_id"],
+        captures[1]["sources"][0]["source_id"]
+    );
+}
+
+#[tokio::test]
 async fn chat_captures_a_streamed_turn_after_tool_continuation() {
     let tool = Reply::fixture("fantasy_chat_tool_streaming", 0);
     let mut terminal = Reply::fixture("fantasy_chat_tool_streaming", 1);
@@ -870,6 +931,61 @@ async fn an_unknown_turn_marker_is_rejected_instead_of_silently_captured() {
 }
 
 #[tokio::test]
+async fn auth_rejections_are_logged_and_recorded_but_stay_retryable() {
+    use std::time::{Duration, Instant};
+
+    let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
+    let body = request("chat", "simple", true);
+    let settings = [
+        ("PC_GATEWAY_INJECTION", "off"),
+        ("PC_GATEWAY_SEDIMENT", "off"),
+    ];
+    let gateway = Gateway::start_with_env(vec![reply], None, &settings, true).await;
+
+    for (status, code) in [(401_u16, "unauthorized"), (403_u16, "forbidden")] {
+        *gateway.peers.reject_check.lock().unwrap() = Some((
+            status,
+            json!({"error": {"code": code, "message": "access denied"}}),
+        ));
+        let response = gateway.post("chat/completions", &body).await;
+        assert_eq!(response.status(), 503, "status {status}");
+        let payload: Value = response.json().await.unwrap();
+        assert_eq!(payload["decision"], "gate_paused", "status {status}");
+        assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
+            let recorded = log.lines().any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .is_some_and(|value| {
+                        value["evidence"]["terminal"] == "gate_paused"
+                            && value["evidence"]["core_status"] == status
+                            && value["evidence"]["core_error_code"] == code
+                    })
+            });
+            if recorded {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "auth rejection evidence was not exported: {log}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let log = gateway.files.read_log();
+    assert!(log.contains("core_status=401"), "missing 401 log: {log}");
+    assert!(log.contains("core_status=403"), "missing 403 log: {log}");
+    assert!(
+        log.contains("error_code=\"forbidden\""),
+        "missing 403 code: {log}"
+    );
+}
+
+#[tokio::test]
 async fn a_check_rejection_names_core_reason_and_does_not_retry() {
     let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
     let body = request("chat", "simple", true);
@@ -922,7 +1038,7 @@ async fn a_check_rejection_names_core_reason_and_does_not_retry() {
         );
     }
 
-    // A Core access-layer 422 has the envelope but no request-level reason; it stays retryable.
+    // A Core access-layer 422 for the generic resource code has no request-level reason and stays retryable.
     *gateway.peers.reject_check.lock().unwrap() = Some((
         422,
         json!({"error": {"code": "invalid_access_request", "message": "The Access request is invalid."}}),
@@ -1732,6 +1848,39 @@ async fn upstream_errors_keep_their_status_and_body_for_streaming_clients() {
 }
 
 #[tokio::test]
+async fn background_responses_reject_streaming_and_skip_capture_while_pending() {
+    let pending = ["queued", "in_progress"].map(|status| {
+        json!({
+            "id": "resp_test", "object": "response", "status": status, "output": []
+        })
+    });
+    let replies = pending
+        .iter()
+        .map(|response| Reply {
+            body: serde_json::to_vec(response).unwrap(),
+            content_type: "application/json",
+            status: 200,
+        })
+        .collect();
+    let gateway =
+        Gateway::start_with_env(replies, None, &[("PC_GATEWAY_SEDIMENT", "on")], false).await;
+    let mut body = json!({"model": "m", "input": "question", "background": true, "stream": true});
+    let rejected = gateway.post("responses", &body).await;
+    assert_eq!(rejected.status(), 400);
+    let error: Value = rejected.json().await.unwrap();
+    assert_eq!(error["error"], "unsupported_field");
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+    body["stream"] = json!(false);
+    for expected in pending {
+        let response = gateway.post("responses", &body).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.json::<Value>().await.unwrap(), expected);
+    }
+    assert!(gateway.peers.captures.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn responses_stream_delivers_reasoning_summaries_and_citations() {
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/responses_rich.json"),
@@ -1826,6 +1975,7 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
     output["usage"]["prompt_tokens_details"]["cached_tokens"] = json!(15);
+    output["usage"]["prompt_cache_hit_tokens"] = json!(18);
     let extracted = serde_json::to_vec(&output).unwrap();
     let gateway = Gateway::start_with_env(
         vec![
@@ -1920,6 +2070,12 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
     let terminal = Reply::fixture("fantasy_chat_simple", 0);
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
+    output["usage"] = json!({
+        "prompt_tokens": 3219,
+        "completion_tokens": 126,
+        "prompt_cache_hit_tokens": 2688,
+        "prompt_cache_miss_tokens": 531,
+    });
     let extracted = serde_json::to_vec(&output).unwrap();
     let gateway = Gateway::start_with_env(
         vec![
@@ -1967,9 +2123,13 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
         )
         .await;
     assert_eq!(response.status(), 200);
+    let callback: Value = response.json().await.unwrap();
+    assert_eq!(callback["text"], "Extracted memory.");
+    assert_eq!(callback["usage"]["input_tokens"], 3219);
+    assert_eq!(callback["usage"]["output_tokens"], 126);
     assert_eq!(
-        response.json::<Value>().await.unwrap()["text"],
-        "Extracted memory."
+        callback["usage"]["input_tokens_details"]["cached_tokens"],
+        2688
     );
 
     let checks = gateway.peers.checks.lock().unwrap();
@@ -3102,6 +3262,82 @@ async fn responses_history_references_keep_the_original_recall_path() {
 }
 
 #[tokio::test]
+async fn models_route_proxies_to_the_configured_upstream_with_its_credential() {
+    let gateway = Gateway::start_with_binding(Vec::new(), None, &[], true, true, false).await;
+    let origin = gateway.base.trim_end_matches("/gateway/v1");
+    for path in ["/gateway/v1/models", "/v1/models", "/models"] {
+        let response = gateway
+            .client
+            .get(format!("{origin}{path}"))
+            .bearer_auth("gateway-test-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/json",
+            "{path}"
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["object"], "list", "{path}");
+        assert_eq!(body["data"][0]["id"], "fixture-model", "{path}");
+    }
+    let requests = gateway.peers.models_headers.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests
+        .iter()
+        .all(|headers| headers["authorization"] == "Bearer provider-test-key"));
+}
+
+#[tokio::test]
+async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
+    let gateway = Gateway::start_with_env(
+        Vec::new(),
+        None,
+        &[("PC_GATEWAY_UPSTREAM_URL_CHAT", "")],
+        true,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn models_route_does_not_use_legacy_upstream_for_named_channels() {
+    let gateway = Gateway::start_with_env(
+        Vec::new(),
+        None,
+        &[(
+            "PC_GATEWAY_CHANNELS",
+            r#"[{"id":"alpha","upstream_url_chat":"http://127.0.0.1:1/v1/chat/completions"}]"#,
+        )],
+        true,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn legacy_core_with_explicit_urls_keeps_both_model_routes_usable() {
     let gateway = Gateway::start_with_target_support(
         vec![
@@ -3346,14 +3582,34 @@ async fn upgrading_core_does_not_migrate_compatible_destinations() {
 
 #[test]
 fn required_binding_rejects_unobservable_claude_before_listening() {
-    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-        .env_clear()
-        .env("PC_GATEWAY_SUBSCRIPTION", "claude")
-        .env("PC_GATEWAY_TARGET_BINDING", "required")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unobservable internal sends"));
+    for (key, value) in [
+        ("PC_GATEWAY_SUBSCRIPTION", "claude"),
+        ("PC_GATEWAY_CHANNELS", r#"{"claude":{"adapter":"claude"}}"#),
+    ] {
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        core.set_nonblocking(true).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .env_clear()
+            .env(key, value)
+            .env("PC_GATEWAY_TARGET_BINDING", "required")
+            .env(
+                "PC_GATEWAY_CORE_BASE",
+                format!("http://{}", core.local_addr().unwrap()),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{key}: {stderr}");
+        assert!(
+            stderr.contains("unobservable internal sends"),
+            "{key}: {stderr}"
+        );
+        assert_eq!(
+            core.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{key}: Claude rejection must precede Core discovery"
+        );
+    }
 }
 
 #[tokio::test]
