@@ -24,10 +24,13 @@ import threading
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from http.client import HTTPResponse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal, cast
+from urllib.error import HTTPError
 
 import pytest
 
@@ -112,6 +115,64 @@ def _run_main(
 def _diagnostics(output: io.StringIO) -> list[dict[str, object]]:
     value = json.loads(output.getvalue())
     return [json.loads(line) for line in value["systemMessage"].splitlines()]
+
+
+@dataclass
+class _Clock:
+    now: float = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _DripSocket:
+    """Feed the real HTTP parser one byte per receive without wall-clock sleeps."""
+
+    def __init__(self, data: bytes, clock: _Clock) -> None:
+        self.data = io.BytesIO(data)
+        self.clock = clock
+        self.delay = 0.0
+        self.timeout: float | None = None
+
+    def makefile(self, mode: Literal["rb"]) -> io.BufferedReader:
+        return io.BufferedReader(socket.SocketIO(cast("socket.socket", self), mode))
+
+    def settimeout(self, timeout: float) -> None:
+        self.timeout = timeout
+
+    def recv_into(self, buffer: Any) -> int:
+        if self.timeout is not None and self.timeout < self.delay:
+            self.clock.now += self.timeout
+            raise TimeoutError
+        self.clock.now += self.delay
+        data = self.data.read(1)
+        buffer[: len(data)] = data
+        return len(data)
+
+    def _decref_socketios(self) -> None:
+        pass
+
+
+def _response(
+    clock: _Clock, body: bytes, *, status: int = 200, chunked: bool = False
+) -> tuple[HTTPResponse, _DripSocket]:
+    framing = "Transfer-Encoding: chunked" if chunked else f"Content-Length: {len(body)}"
+    headers = f"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n{framing}\r\n\r\n".encode()
+    sock = _DripSocket(headers + body, clock)
+    response = HTTPResponse(cast("socket.socket", sock))
+    response.begin()
+    return response, sock
+
+
+@pytest.fixture
+def budget_clock(token_savings_module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    clock = _Clock()
+    scope_binding = sys.modules[token_savings_module.resolve_scope_id.__module__]
+    reader = sys.modules[token_savings_module._read_response.__module__]
+    transport = sys.modules[reader.bind_response_deadline.__module__]
+    for module in (token_savings_module, scope_binding, reader, transport):
+        monkeypatch.setattr(module, "monotonic", clock)
+    return clock
 
 
 def test_formats_two_windows_with_honest_signed_wording(token_savings_module: ModuleType) -> None:
@@ -416,169 +477,124 @@ def test_stats_response_without_required_totals_reports_invalid_response(
     ]
 
 
-def test_two_stat_windows_share_one_absolute_budget(
+@pytest.mark.parametrize(
+    ("scope_seconds", "expected_periods"),
+    [(0.0, ["today", "30d"]), (0.125, ["today"])],
+)
+def test_scope_and_stat_windows_share_one_absolute_budget(
     token_savings_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    budget_clock: _Clock,
+    scope_seconds: float,
+    expected_periods: list[str],
 ) -> None:
     periods: list[str] = []
 
-    class SlowDripHandler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length))
-            if self.path == "/v1/scope-bindings/resolve":
-                body = json.dumps({"scope_id": "project:test"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            periods.append(body["period"])
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            for _ in range(200):
-                try:
-                    self.wfile.write(b"x")
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-                time.sleep(0.05)
+    def resolve_scope(*args, **kwargs):
+        budget_clock.now += scope_seconds
+        return "project:test"
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            pass
+    monkeypatch.setattr(token_savings_module, "resolve_scope_id", resolve_scope)
 
-    with _serve(SlowDripHandler) as server_url:
-        settings = _settings(
-            token_savings_module,
-            server_url,
-            request_timeout_seconds=5.0,
-            http_budget_seconds=0.2,
-        )
-        started = time.monotonic()
-        output = _run_main(token_savings_module, monkeypatch, settings)
-        elapsed = time.monotonic() - started
+    def open_response(request, *, timeout):
+        periods.append(json.loads(request.data)["period"])
+        # Scope resolution and each successful window spend the same budget.
+        # Resetting it for a statistics request would let too much work succeed.
+        if timeout < 0.125:
+            budget_clock.now += timeout
+            raise TimeoutError
+        budget_clock.now += 0.125
+        response, _ = _response(budget_clock, json.dumps(_stats(1200)).encode())
+        return response
 
-    assert elapsed < 1.0
-    # The first window consumes the shared deadline, so the second window must
-    # never be requested; per-window budgets would send both.
-    assert periods == ["today"]
+    monkeypatch.setattr(token_savings_module, "open_bounded", open_response)
+    settings = _settings(token_savings_module, "http://127.0.0.1:9", http_budget_seconds=0.2)
+    output = _run_main(token_savings_module, monkeypatch, settings)
+
+    assert periods == expected_periods
+    assert budget_clock.now == pytest.approx(0.2)
     events = _diagnostics(output)
     assert [event["outcome"] for event in events] == ["server_unavailable"]
     assert events[0]["recovery"] == "powercontext doctor"
 
 
-def test_chunked_drip_respects_the_absolute_budget(
+@pytest.mark.parametrize("status", [pytest.param(200, id="success"), pytest.param(503, id="http_error")])
+@pytest.mark.parametrize("header_seconds", [0.0, 0.125], ids=["immediate_headers", "slow_headers"])
+@pytest.mark.parametrize(
+    ("request_timeout_seconds", "http_budget_seconds"),
+    [(5.0, 0.2), (0.2, 5.0)],
+    ids=["total_budget", "request_budget"],
+)
+def test_chunked_body_respects_the_absolute_budget(
     token_savings_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    budget_clock: _Clock,
+    status: int,
+    header_seconds: float,
+    request_timeout_seconds: float,
+    http_budget_seconds: float,
 ) -> None:
     periods: list[str] = []
+    monkeypatch.setattr(token_savings_module, "resolve_scope_id", lambda *args, **kwargs: "project:test")
+    # Parsing the chunk extension needs many receives inside one HTTPResponse.read.
+    # Every receive is fast enough on its own; their sum exceeds the absolute budget.
+    response, sock = _response(budget_clock, b"1" + b";" * 100 + b"\r\nx\r\n0\r\n\r\n", status=status, chunked=True)
+    sock.delay = 0.05
 
-    class ChunkedDripHandler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+    def open_response(request, *, timeout):
+        periods.append(json.loads(request.data)["period"])
+        # Opening the response and reading its body must share the same deadline.
+        budget_clock.now += header_seconds
+        sock.settimeout(timeout)
+        if status == 503:
+            raise HTTPError(request.full_url, status, "Unavailable", response.headers, response)
+        return response
 
-        def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length))
-            if self.path == "/v1/scope-bindings/resolve":
-                payload = json.dumps({"scope_id": "project:test"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            periods.append(body["period"])
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Transfer-Encoding", "chunked")
-            self.end_headers()
-            # One chunk-extension byte per interval keeps every socket read
-            # inside its own timeout; only the absolute deadline can stop it.
-            self.wfile.write(b"1")
-            self.wfile.flush()
-            for _ in range(200):
-                try:
-                    self.wfile.write(b";")
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-                time.sleep(0.05)
-
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            pass
-
-    with _serve(ChunkedDripHandler) as server_url:
-        settings = _settings(
-            token_savings_module,
-            server_url,
-            request_timeout_seconds=5.0,
-            http_budget_seconds=0.2,
-        )
-        started = time.monotonic()
+    monkeypatch.setattr(token_savings_module, "open_bounded", open_response)
+    settings = _settings(
+        token_savings_module,
+        "http://127.0.0.1:9",
+        request_timeout_seconds=request_timeout_seconds,
+        http_budget_seconds=http_budget_seconds,
+    )
+    try:
         output = _run_main(token_savings_module, monkeypatch, settings)
-        elapsed = time.monotonic() - started
+    finally:
+        response.close()
 
-    assert elapsed < 1.0
     assert periods == ["today"]
+    assert budget_clock.now == pytest.approx(0.2)
     events = _diagnostics(output)
     assert [event["outcome"] for event in events] == ["server_unavailable"]
     assert events[0]["recovery"] == "powercontext doctor"
 
 
-def test_chunked_http_error_body_respects_the_absolute_budget(
+def test_scope_budget_exhaustion_does_not_request_stats(
     token_savings_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    budget_clock: _Clock,
 ) -> None:
-    periods: list[str] = []
+    paths: list[str] = []
+    scope_binding = sys.modules[token_savings_module.resolve_scope_id.__module__]
+    monkeypatch.setattr(scope_binding, "binding_keys", lambda *args, **kwargs: [])
+    response, sock = _response(budget_clock, b'{"scope_id":"project:test"}')
+    sock.delay = 0.05
 
-    class ChunkedErrorHandler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+    def open_response(request, *, timeout):
+        paths.append(request.full_url)
+        sock.settimeout(timeout)
+        return response
 
-        def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length))
-            if self.path == "/v1/scope-bindings/resolve":
-                payload = json.dumps({"scope_id": "project:test"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            periods.append(body["period"])
-            self.send_response(503)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Transfer-Encoding", "chunked")
-            self.end_headers()
-            # HTTPError wraps the response and must still use the same deadline.
-            self.wfile.write(b"1")
-            self.wfile.flush()
-            for _ in range(200):
-                try:
-                    self.wfile.write(b";")
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-                time.sleep(0.05)
-
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            pass
-
-    with _serve(ChunkedErrorHandler) as server_url:
-        settings = _settings(
-            token_savings_module,
-            server_url,
-            request_timeout_seconds=5.0,
-            http_budget_seconds=0.2,
-        )
-        started = time.monotonic()
+    monkeypatch.setattr(scope_binding, "open_bounded", open_response)
+    monkeypatch.setattr(token_savings_module, "open_bounded", open_response)
+    settings = _settings(token_savings_module, "http://127.0.0.1:9", http_budget_seconds=0.2)
+    try:
         output = _run_main(token_savings_module, monkeypatch, settings)
-        elapsed = time.monotonic() - started
+    finally:
+        response.close()
 
-    assert elapsed < 1.0
-    assert periods == ["today"]
+    assert paths == ["http://127.0.0.1:9/v1/scope-bindings/resolve"]
+    assert budget_clock.now == pytest.approx(0.2)
     events = _diagnostics(output)
     assert [event["outcome"] for event in events] == ["server_unavailable"]
     assert events[0]["recovery"] == "powercontext doctor"

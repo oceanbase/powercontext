@@ -1644,6 +1644,7 @@ class ArtifactProcessingSupervisor:
                 claimed_request_generation=row.requested_generation,
                 worker_id=worker_id,
                 supervisor_group=self._supervisor_group,
+                claimed_report_generation=row.report_generation,
             ),
             asyncio.get_running_loop().time(),
         )
@@ -1683,6 +1684,7 @@ class ArtifactProcessingSupervisor:
                         assignment.binding_name,
                         assignment.worker_id,
                         report=_blocked_report(running, block, await database_utc_now(connection)),
+                        claimed_report_generation=assignment.claimed_report_generation,
                     )
         except asyncio.CancelledError:
             raise
@@ -1757,7 +1759,7 @@ class ArtifactProcessingSupervisor:
             return
         failure = _unresolved_failure(previous)
         if diagnostics is None:
-            diagnostics = classify_block_code(block.stage, block.error_code)
+            diagnostics = block.diagnostics or classify_block_code(block.stage, block.error_code)
         log_safely(
             logger,
             logging.WARNING,
@@ -1829,6 +1831,7 @@ class ArtifactProcessingSupervisor:
                             assignment.binding_name,
                             assignment.worker_id,
                             report=None if report is None else report(await database_utc_now(connection)),
+                            claimed_report_generation=assignment.claimed_report_generation,
                         )
             except asyncio.CancelledError:
                 raise

@@ -50,7 +50,11 @@ limitations under the License.
       <p>{{ t.ps_block_window.format(after=status.block.source_after, through=status.block.source_through) if status.block.source_through is not none else t.ps_block_open.format(after=status.block.source_after) }}</p>
       <p>{{ t.ps_block_target.format(target=status.block.target_source_through) }}</p>
       {% if status.block.budget_source_through is not none %}<p>{{ t.ps_block_budget_end.format(through=status.block.budget_source_through) }}</p>{% endif %}
-      <p class="small">{{ t.ps_budget.format(attempts=status.block.attempts,requests=status.block.requests,tokens=status.block.tokens) }}</p>
+      <p class="small">{{ t.ps_budget.format(
+        attempts=status.block.attempts if status.block.attempts is not none else t.ps_unavailable,
+        requests=status.block.requests if status.block.requests is not none else t.ps_unavailable,
+        tokens=status.block.tokens if status.block.tokens is not none else t.ps_unavailable
+      ) }}</p>
       {% if status.block.blocked_at %}<p class="small text-secondary">{{ t.ps_observed_at }}{{ t.ps_label_separator }}{{ status.block.blocked_at|display_time }}</p>{% endif %}
     </section>{% endif %}
     <section class="supporting-details"><h3 class="h4">{{ t.ps_dream }}</h3><p class="small text-secondary">{{ t.ps_history }}</p>

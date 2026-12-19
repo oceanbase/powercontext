@@ -532,6 +532,9 @@ class InferenceConfig(BaseModel):
                     f"generation_operation_budgets has an unknown generation operation: {operation}"
                 )
             self._reject_widening(operation, allowance)
+            # Resolve each operation allowance too, so an allowance narrowed below
+            # the executable input capacity fails at startup instead of at dispatch.
+            self._resolve_generation_budget(operation, allowance)
         settings_max_tokens = self.generation_model_settings.get("max_tokens")
         if isinstance(settings_max_tokens, int) and not isinstance(settings_max_tokens, bool):
             declared = budget.output_tokens_limit

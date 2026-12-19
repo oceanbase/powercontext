@@ -115,6 +115,8 @@ class EffectiveRequestBudget(BaseModel):
                 raise ValueError("output reserve and safety margin leave no executable context")  # noqa: TRY003
         elif self.input_tokens_limit is None:
             raise ValueError("separate_limits requires input_tokens_limit")  # noqa: TRY003
+        elif self.input_tokens_limit - self.safety_margin_tokens < 1:
+            raise ValueError("safety margin leaves no executable input")  # noqa: TRY003
         if self.output_tokens_limit is not None and self.output_reserve_tokens > self.output_tokens_limit:
             raise ValueError("output reserve exceeds the declared output limit")  # noqa: TRY003
         return self
