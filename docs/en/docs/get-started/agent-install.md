@@ -147,15 +147,12 @@ POWERCONTEXT_SERVER_HTTP_PORT=17429
 POWERCONTEXT_SERVER_DATABASE_KIND=seekdb
 POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-codex:<model>
 CODEX_HOME='<CODEX_HOME>'
-POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"disabled","targets":{"approved-codex":{"endpoint":"https://chatgpt.com/backend-api/codex/responses","model":"<model>","protocol":"openai-responses","allow_streaming":true}}}'
 POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787
 POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS=60
 ```
 
 - When the platform does not support seekdb, change `POWERCONTEXT_SERVER_DATABASE_KIND` to `sqlite`. seekdb uses the `seekdb` subdirectory of the user data directory; SQLite uses the default persistent database path. Preserve existing deployments' configuration. seekdb does not accept `POWERCONTEXT_SERVER_DATABASE_URL`; a new seekdb deployment must not retain that variable in either its environment file or the Server process environment.
 - Keep any existing embedding configuration. To add an embedding API, follow [Configure models](configure-models.md).
-- Wrap the JSON value in single quotes; otherwise configuration parsing strips its double quotes.
-- Inference protection must stay `disabled` with the `approved-codex` target. Codex subscription requests carry no output limit, and enabled protection withholds them.
 
 Run [Gateway key setup](../operate/install-gateway.md#set-up-the-gateway-key) to prepare the Gateway and Server callback together. Then register the personal Server service so it starts at login.
 
@@ -179,7 +176,6 @@ PC_GATEWAY_INJECTION=on
 PC_GATEWAY_SEDIMENT=on
 PC_GATEWAY_SUBSCRIPTION=codex
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
-PC_GATEWAY_UPSTREAM_PROFILE=approved-codex
 ```
 
 The Gateway connects over HTTP and uses `PC_GATEWAY_INJECTION=on` for recall. This local Core explicitly authorizes independent execution, so it needs no `PC_GATEWAY_CORE_TOKEN`.
@@ -361,7 +357,7 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 Without the Gateway, drop `-s -- --gateway`. Run the `export PATH=...` command that the installer prints at the end.
 
-For a new embedded seekdb deployment, [install seekdb dependencies](#install-seekdb-dependencies) before configuring the Server. PowerContext 1.6.1 must use the command with `--with "pylibseekdb==1.4.0.post2"`. Skip this for SQLite or OceanBase. Stop and report any dependency installation failure rather than automatically switching to SQLite. When the Gateway is deployed, recheck that `powercontext --version` and `pc-gateway --version` match.
+For a new embedded seekdb deployment, [install seekdb dependencies](#install-seekdb-dependencies) before configuring the Server. PowerContext 1.6.1 must use the command with `--with "pylibseekdb==1.4.0.post2"`. Skip this for SQLite or OceanBase. Stop and report any dependency installation failure rather than automatically switching to SQLite.
 
 ### Write the Server configuration
 

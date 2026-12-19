@@ -147,15 +147,12 @@ POWERCONTEXT_SERVER_HTTP_PORT=17429
 POWERCONTEXT_SERVER_DATABASE_KIND=seekdb
 POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-codex:<model>
 CODEX_HOME='<CODEX_HOME>'
-POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"disabled","targets":{"approved-codex":{"endpoint":"https://chatgpt.com/backend-api/codex/responses","model":"<model>","protocol":"openai-responses","allow_streaming":true}}}'
 POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787
 POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS=60
 ```
 
 - 平台不支持 seekdb 时，将 `POWERCONTEXT_SERVER_DATABASE_KIND` 改为 `sqlite`。seekdb 使用用户数据目录下的 `seekdb` 子目录，SQLite 使用默认持久化数据库路径；已有部署保留原配置。seekdb 不接受 `POWERCONTEXT_SERVER_DATABASE_URL`，新建 seekdb 部署的环境文件和 Server 进程环境中均不能保留该变量。
 - 保留已有的嵌入模型配置。如需添加嵌入 API，参见[模型配置](configure-models.md)。
-- JSON 值必须用单引号包住，否则解析配置时会去掉其中的双引号。
-- 推理保护必须保持 `disabled`，并保留 `approved-codex` 这个目标：Codex 订阅的请求不带输出上限，开启保护会暂缓这些请求。
 
 先运行[配置 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)，同时配置网关与 Server 回调。然后注册个人 Server 服务，使其在登录后自动启动。
 
@@ -179,7 +176,6 @@ PC_GATEWAY_INJECTION=on
 PC_GATEWAY_SEDIMENT=on
 PC_GATEWAY_SUBSCRIPTION=codex
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
-PC_GATEWAY_UPSTREAM_PROFILE=approved-codex
 ```
 
 网关通过 HTTP 连接 Server，并用 `PC_GATEWAY_INJECTION=on` 开启召回。这里的本机 Core 显式允许独立执行，无需 `PC_GATEWAY_CORE_TOKEN`。
@@ -364,7 +360,7 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 不部署网关时去掉 `-s -- --gateway`。执行安装器最后打印的 `export PATH=...` 命令。
 
-新建嵌入式 seekdb 部署时，在配置 Server 前[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令；使用 SQLite 或 OceanBase 时跳过。依赖安装失败时停止并报告原因，不要自动改用 SQLite。部署了网关时，再确认 `powercontext --version` 和 `pc-gateway --version` 一致。
+新建嵌入式 seekdb 部署时，在配置 Server 前[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令；使用 SQLite 或 OceanBase 时跳过。依赖安装失败时停止并报告原因，不要自动改用 SQLite。
 
 ### 写入 Server 配置
 

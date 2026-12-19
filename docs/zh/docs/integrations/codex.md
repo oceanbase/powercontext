@@ -234,7 +234,7 @@ env_key = "PC_GATEWAY_KEY"
 
 如需按会话启用而非全局生效，可将上述配置写入 `~/.codex/powercontext-gateway.config.toml` 并通过 `codex --profile powercontext-gateway` 启动（Codex 0.167 不接受 `config.toml` 中的 `[profiles.<name>]` 表）。
 
-启动 Codex 的环境中须导出 `PC_GATEWAY_KEY`（填入 `PC_GATEWAY_API_KEY`；即使回环地址的 gateway 未配密钥，Codex 仍要求该变量非空）。
+在启动 Codex 的环境中，将 Gateway 的 `PC_GATEWAY_API_KEY` 导出为 `PC_GATEWAY_KEY`。回环地址的模型路由也需要这把密钥。本机启动脚本可从 `gateway.env` 读取密钥。[配置 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)
 
 在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 会携带客户端凭据转发 Core API 与 MCP 请求，可直接将插件的 Server URL 指向 gateway（`powercontext setup codex --server-url`）。
 
@@ -256,7 +256,7 @@ codex
 以组合部署（`PC_GATEWAY_CORE_UDS`）启动 gateway（默认自动为带有会话 ID 的请求注入上下文）并配置以下参数：
 
 - `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
-- `PC_GATEWAY_API_KEY`：设为 Codex 通过 `PC_GATEWAY_KEY` 发送的密钥（监听非环回地址时必填）。
+- `PC_GATEWAY_API_KEY` 设为 Codex 通过 `PC_GATEWAY_KEY` 发送的密钥。
 - `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时配置对应服务身份。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 将完成轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE`：设为默认 Scope（如需使用插件为当前工作区解析的 Scope，按[一句话交接当前工作](#一句话交接当前工作)不带 `--bind-scope` 运行 `scope_binding.py` 即可查看）。
