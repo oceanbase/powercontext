@@ -306,7 +306,7 @@ describe("PowerContext work tools", () => {
     expect(createTaskOutcomeTool(context, publicDeps)).toBeNull();
   });
 
-  it("exposes server-compatible nested schemas", () => {
+  it.each([false, true])("exposes server-compatible nested schemas (with deployment entry: %s)", (withEntry) => {
     const { deps } = fixture();
     const contractTool = createWorkContractTool(context, deps)!;
     const handoffTool = createHandoffCurrentWorkTool(context, deps)!;
@@ -328,6 +328,19 @@ describe("PowerContext work tools", () => {
         disposition: "continuable",
         next_action: null,
         omissions: [],
+        ...(withEntry ? { generation: {
+          scope_id: "scope-1",
+          prompt_key: "handoff.generate",
+          selection: "built_in",
+          artifact: null,
+          definition_version: "1",
+          builtin_version: "1",
+          compiled_digest: "a".repeat(64),
+          original_draft_digest: "b".repeat(64),
+          edit_status: "unchanged",
+          system_prompt_id: "team",
+          system_prompt_version: 2,
+        } } : {}),
       },
     };
 

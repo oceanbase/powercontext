@@ -1872,6 +1872,17 @@ pub struct HandoffGenerationMetadata {
     pub definition_version: String,
     #[serde(rename = "builtin_version")]
     pub builtin_version: String,
+    /// Deployment Prompt entry selected when the Handoff was generated, if any.
+    #[ts(optional)]
+    #[serde(rename = "system_prompt_id", skip_serializing_if = "Option::is_none")]
+    pub system_prompt_id: Option<String>,
+    /// Version of the deployment Prompt entry selected at generation time.
+    #[ts(optional)]
+    #[serde(
+        rename = "system_prompt_version",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub system_prompt_version: Option<i64>,
     #[serde(rename = "compiled_digest")]
     pub compiled_digest: String,
     #[serde(rename = "original_draft_digest")]
@@ -1901,6 +1912,8 @@ impl HandoffGenerationMetadata {
             artifact,
             definition_version,
             builtin_version,
+            system_prompt_id: None,
+            system_prompt_version: None,
             compiled_digest,
             original_draft_digest,
             edit_status,

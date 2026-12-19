@@ -96,7 +96,7 @@ class SystemPromptEntry(_PromptValue):
     @field_validator("keys")
     @classmethod
     def normalize_keys(cls, value: dict[PromptKey, str]) -> dict[PromptKey, str]:
-        if not value or any(not key.startswith(("atomic_memory.", "topic_memory.", "profile.")) for key in value):
+        if not value:
             raise ValueError("deployment guidance requires at least one supported Prompt key")  # noqa: TRY003
         normalized = {key: unicodedata.normalize("NFC", text).strip() for key, text in value.items()}
         if any(not text for text in normalized.values()):

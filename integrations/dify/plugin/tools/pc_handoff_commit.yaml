@@ -46,7 +46,9 @@ parameters:
     It grants no additional authority and is never stored in the Artifact.","required":["receipt"],"properties":{"receipt":{"type":"string","minLength":1,"maxLength":8192}}},{"type":"null"}]},"schema":{"type":"string","enum":["powercontext.prepared-handoff.v1"]},"scope_id":{"type":"string"},"base":{"anyOf":[{"type":"object","additionalProperties":false,"required":["family","artifact_id","revision"],"properties":{"family":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x21-\\x7E]+$"},"artifact_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x21-\\x7E]+$"},"revision":{"type":"integer","minimum":1}}},{"type":"null"}]},"content":{"type":"object","additionalProperties":false,"required":["schema","objective","state","disposition","next_action","omissions"],"properties":{"generation":{"anyOf":[{"type":"object","additionalProperties":false,"description":"Server-derived,
     persisted generation origin. Raw copied metadata is not accepted as verified input
     without a valid receipt. Prompt references are configuration lineage, not factual
-    citations.","required":["scope_id","prompt_key","selection","artifact","definition_version","builtin_version","compiled_digest","original_draft_digest","edit_status"],"properties":{"scope_id":{"type":"string","minLength":1,"maxLength":256},"prompt_key":{"type":"string","enum":["handoff.generate"]},"selection":{"type":"string","enum":["built_in","artifact"]},"artifact":{"anyOf":[{"type":"object","additionalProperties":false,"required":["family","artifact_id","revision"],"properties":{"family":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x21-\\x7E]+$"},"artifact_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x21-\\x7E]+$"},"revision":{"type":"integer","minimum":1}}},{"type":"null"}]},"definition_version":{"type":"string","minLength":1,"maxLength":256},"builtin_version":{"type":"string","minLength":1,"maxLength":256},"compiled_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"original_draft_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"edit_status":{"type":"string","enum":["unchanged","edited"]}}},{"type":"null"}]},"schema":{"type":"string","enum":["powercontext.handoff.v1"]},"objective":{"type":"string","minLength":1,"maxLength":8192,"pattern":".*\\S.*"},"state":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["text","citations"],"properties":{"text":{"type":"string","minLength":1,"maxLength":8192,"pattern":".*\\S.*"},"citations":{"type":"array","minItems":1,"maxItems":32,"items":{"oneOf":[{"type":"object","additionalProperties":false,"required":["kind","source_ref"],"properties":{"kind":{"type":"string","enum":["source"]},"source_ref":{"type":"object","additionalProperties":false,"required":["name","source_id"],"properties":{"name":{"type":"string","description":"Stable
+    citations.","required":["scope_id","prompt_key","selection","artifact","definition_version","builtin_version","compiled_digest","original_draft_digest","edit_status"],"properties":{"scope_id":{"type":"string","minLength":1,"maxLength":256},"prompt_key":{"type":"string","enum":["handoff.generate"]},"selection":{"type":"string","enum":["built_in","artifact"]},"artifact":{"anyOf":[{"type":"object","additionalProperties":false,"required":["family","artifact_id","revision"],"properties":{"family":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x21-\\x7E]+$"},"artifact_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x21-\\x7E]+$"},"revision":{"type":"integer","minimum":1}}},{"type":"null"}]},"definition_version":{"type":"string","minLength":1,"maxLength":256},"builtin_version":{"type":"string","minLength":1,"maxLength":256},"system_prompt_id":{"type":"string","minLength":1,"maxLength":256,"description":"Deployment
+    Prompt entry selected when the Handoff was generated, if any."},"system_prompt_version":{"type":"integer","minimum":1,"description":"Version
+    of the deployment Prompt entry selected at generation time."},"compiled_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"original_draft_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"edit_status":{"type":"string","enum":["unchanged","edited"]}}},{"type":"null"}]},"schema":{"type":"string","enum":["powercontext.handoff.v1"]},"objective":{"type":"string","minLength":1,"maxLength":8192,"pattern":".*\\S.*"},"state":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["text","citations"],"properties":{"text":{"type":"string","minLength":1,"maxLength":8192,"pattern":".*\\S.*"},"citations":{"type":"array","minItems":1,"maxItems":32,"items":{"oneOf":[{"type":"object","additionalProperties":false,"required":["kind","source_ref"],"properties":{"kind":{"type":"string","enum":["source"]},"source_ref":{"type":"object","additionalProperties":false,"required":["name","source_id"],"properties":{"name":{"type":"string","description":"Stable
     Source type."},"source_id":{"type":"string"},"locator":{"anyOf":[{"oneOf":[{"type":"object","additionalProperties":false,"required":["kind","sequence"],"description":"Position
     of this exact Source in its scope journal; zero is distinct from absence.","properties":{"kind":{"type":"string","enum":["sequence"]},"sequence":{"type":"integer","minimum":0}}},{"type":"object","additionalProperties":false,"required":["kind","start_line","end_line"],"description":"Inclusive
     one-based lines in adapter-supplied text, at most 200 lines. Never a revision
@@ -145,6 +147,16 @@ output_schema:
                 builtin_version:
                   $ref: '#/definitions/Result/properties/content/properties/generation/anyOf/0/properties/builtin_version'
                   type: string
+                system_prompt_id:
+                  $ref: '#/definitions/Result/properties/content/properties/generation/anyOf/0/properties/system_prompt_id'
+                  type: string
+                  description: Deployment Prompt entry selected when the Handoff was
+                    generated, if any.
+                system_prompt_version:
+                  $ref: '#/definitions/Result/properties/content/properties/generation/anyOf/0/properties/system_prompt_version'
+                  type: number
+                  description: Version of the deployment Prompt entry selected at
+                    generation time.
                 compiled_digest:
                   $ref: '#/definitions/Result/properties/content/properties/generation/anyOf/0/properties/compiled_digest'
                   type: string
@@ -356,6 +368,17 @@ output_schema:
                     type: string
                     minLength: 1
                     maxLength: 256
+                  system_prompt_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                    description: Deployment Prompt entry selected when the Handoff
+                      was generated, if any.
+                  system_prompt_version:
+                    type: integer
+                    minimum: 1
+                    description: Version of the deployment Prompt entry selected at
+                      generation time.
                   compiled_digest:
                     type: string
                     pattern: ^[0-9a-f]{64}$

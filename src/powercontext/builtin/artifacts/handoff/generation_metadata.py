@@ -50,11 +50,15 @@ class HandoffGenerationOrigin(BaseModel):
     artifact: ArtifactRef | None
     definition_version: _Version
     builtin_version: _Version
+    system_prompt_id: _Version | None = Field(default=None, exclude_if=lambda value: value is None)
+    system_prompt_version: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     compiled_digest: _Digest
     original_draft_digest: _Digest
 
     @model_validator(mode="after")
     def require_matching_selection(self) -> HandoffGenerationOrigin:
+        if (self.system_prompt_id is None) != (self.system_prompt_version is None):
+            raise ValueError("Deployment Prompt identity requires both ID and version")  # noqa: TRY003
         if self.selection == "built_in":
             if self.artifact is not None:
                 raise ValueError("Built-in generation cannot have an Artifact reference")  # noqa: TRY003
@@ -95,6 +99,8 @@ class HandoffGenerationReceipts:
             artifact=selection.artifact,
             definition_version=selection.definition_version,
             builtin_version=selection.builtin_version,
+            system_prompt_id=selection.system_prompt_id,
+            system_prompt_version=selection.system_prompt_version,
             compiled_digest=selection.compiled_digest,
             original_draft_digest=handoff_draft_digest(draft),
         )

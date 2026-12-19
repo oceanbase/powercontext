@@ -102,6 +102,75 @@ def test_prompt_configuration_previews_defaults_without_inference(
     asyncio.run(scenario())
 
 
+def test_deployment_assignment_does_not_enable_legacy_memory_extract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_calls: list[object] = []
+
+    def respond(messages, info) -> ModelResponse:
+        model_calls.append(messages)
+        return ModelResponse(parts=[TextPart("ok")])
+
+    model = FunctionModel(respond)
+
+    async def open_model(*args, **kwargs):
+        return model, model
+
+    monkeypatch.setattr("powercontext.builtin.runtime.composition._open_pydantic_ai_model", open_model)
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'deployment-prompts.db'}"),
+            inference=InferenceConfig(generation_model="test:prompt"),
+            runtime=RuntimeConfig(memory_rerank_enabled=True),
+            system_prompts={
+                "team": SystemPromptEntry(
+                    version=2,
+                    keys={
+                        "memory.extract": "Legacy extraction guidance.",
+                        "memory.rerank": "Deployment rerank guidance.",
+                        "experience.incubate": "Deployment incubation guidance.",
+                        "experience.generate": "Deployment experience guidance.",
+                        "skill.generate": "Deployment skill guidance.",
+                        "handoff.generate": "Deployment handoff guidance.",
+                    },
+                )
+            },
+            mcp=McpConfig(enabled=False),
+        )
+    )
+
+    async def scenario() -> None:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as transport,
+        ):
+            startup_calls = len(model_calls)
+            created = await transport.post(
+                "/v1/scopes",
+                json={"title": "Deployment guidance", "summary": "Prompt capabilities", "idempotency_key": "guide"},
+            )
+            assert created.status_code == 201, created.text
+            root = f"/v1/scopes/{created.json()['scope_id']}"
+            assigned = await transport.put(
+                f"{root}/prompt-assignment", json={"entry_id": "team", "expected_revision": 0}
+            )
+            assert assigned.status_code == 200, assigned.text
+            assert assigned.json() == {"entry_id": "team", "revision": 1}
+            legacy = await transport.get(f"{root}/prompts/memory.extract")
+            assert legacy.status_code == 200, legacy.text
+            assert legacy.json()["status"] == "disabled"
+            assert legacy.json()["reason"] == "provider_not_configured"
+            assert "system_prompt_id" not in legacy.json()
+            rerank = await transport.get(f"{root}/prompts/memory.rerank")
+            assert rerank.status_code == 200, rerank.text
+            assert rerank.json()["status"] == "supported"
+            assert rerank.json()["system_prompt_id"] == "team"
+            assert rerank.json()["system_prompt_version"] == 2
+            assert len(model_calls) == startup_calls
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("access_mode", ["disabled", "enforced"])
 def test_prompt_publication_is_rejected_without_target_state(tmp_path: Path, access_mode: str) -> None:
     app = create_server_app(

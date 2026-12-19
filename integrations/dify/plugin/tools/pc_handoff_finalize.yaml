@@ -161,6 +161,16 @@ output_schema:
                 builtin_version:
                   $ref: '#/definitions/Result/properties/content/properties/generation/anyOf/0/properties/builtin_version'
                   type: string
+                system_prompt_id:
+                  $ref: '#/definitions/Result/properties/content/properties/generation/anyOf/0/properties/system_prompt_id'
+                  type: string
+                  description: Deployment Prompt entry selected when the Handoff was
+                    generated, if any.
+                system_prompt_version:
+                  $ref: '#/definitions/Result/properties/content/properties/generation/anyOf/0/properties/system_prompt_version'
+                  type: number
+                  description: Version of the deployment Prompt entry selected at
+                    generation time.
                 compiled_digest:
                   $ref: '#/definitions/Result/properties/content/properties/generation/anyOf/0/properties/compiled_digest'
                   type: string
@@ -361,6 +371,17 @@ output_schema:
                     type: string
                     minLength: 1
                     maxLength: 256
+                  system_prompt_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                    description: Deployment Prompt entry selected when the Handoff
+                      was generated, if any.
+                  system_prompt_version:
+                    type: integer
+                    minimum: 1
+                    description: Version of the deployment Prompt entry selected at
+                      generation time.
                   compiled_digest:
                     type: string
                     pattern: ^[0-9a-f]{64}$

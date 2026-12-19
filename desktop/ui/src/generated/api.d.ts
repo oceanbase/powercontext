@@ -4588,6 +4588,10 @@ export interface components {
             artifact: components["schemas"]["ArtifactReference"];
             definition_version: string;
             builtin_version: string;
+            /** @description Deployment Prompt entry selected when the Handoff was generated, if any. */
+            system_prompt_id?: string;
+            /** @description Version of the deployment Prompt entry selected at generation time. */
+            system_prompt_version?: number;
             compiled_digest: string;
             original_draft_digest: string;
             /** @enum {string} */
