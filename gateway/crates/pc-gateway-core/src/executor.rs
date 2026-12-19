@@ -28,9 +28,9 @@ use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
 use crate::replay_cache::{
     message_anchor, turn_anchor, write_turn_prefix, PreparedBlock, ReplayCache, MAX_REPLAY_MS,
 };
-use crate::transcript::{turn_start, turn_transcript};
+use crate::transcript::{anthropic_user_run, turn_start, turn_transcript};
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
-use crate::turn_message::{is_text_part, text_part};
+use crate::turn_message::{is_reminder_only, is_text_part, text_part};
 
 /// Core 的 before_send 在复用证明的依赖已变化或证明已失效时给出的 withhold 原因。
 const CONTEXT_REFRESH_REQUIRED: &str = "context-refresh-required";
@@ -1350,7 +1350,12 @@ where
                 prepared
             }
             None => {
-                let Some(original) = call.request.messages.get(index).and_then(user_text) else {
+                let original = if renderer.output_protocol() == OutputProtocol::AnthropicMessages {
+                    anthropic_recall_query(&call.request, index)
+                } else {
+                    call.request.messages.get(index).and_then(user_text)
+                };
+                let Some(original) = original else {
                     policy.record_query(RecallQueryPath::Bypass);
                     return;
                 };
@@ -1959,6 +1964,45 @@ fn classify_gate_error(e: GateError) -> String {
         GateError::Malformed(_) => "malformed_gate_response".into(),
         GateError::GateRejected(rejection) => format!("gate rejected: HTTP {}", rejection.status),
     }
+}
+
+fn anthropic_recall_query(request: &CanonicalRequest, anchor: usize) -> Option<String> {
+    // An image/document-only anchor has no text slot for the prepared block.
+    if !request.messages[anchor]
+        .content
+        .iter()
+        .any(|part| part.is_string() || text_part(part).is_some())
+    {
+        return None;
+    }
+    // Core limits the prepare query to 8192 Unicode characters. Keep the
+    // question at the beginning even when the attached text is very large.
+    const MAX_QUERY_CHARS: usize = 8192;
+    let mut remaining = MAX_QUERY_CHARS;
+    let mut query = String::new();
+    for text in anthropic_user_run(request, anchor)
+        .flat_map(|message| &message.content)
+        .filter(|part| !is_reminder_only(std::slice::from_ref(part)))
+        .filter_map(|part| part.as_str().or_else(|| text_part(part)))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        if !query.is_empty() {
+            if remaining < 2 {
+                break;
+            }
+            query.push('\n');
+            remaining -= 1;
+        }
+        for character in text.chars().take(remaining) {
+            query.push(character);
+            remaining -= 1;
+        }
+        if remaining == 0 {
+            break;
+        }
+    }
+    (!query.is_empty()).then_some(query)
 }
 
 fn user_text(message: &CanonicalMessage) -> Option<String> {
