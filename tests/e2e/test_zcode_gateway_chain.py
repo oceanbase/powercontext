@@ -297,6 +297,16 @@ def zcode_gateway(request: pytest.FixtureRequest, tmp_path: Path, short_tmp_path
             created = core.post("/v1/scopes", json={"title": key, "summary": "ZCode gateway.", "idempotency_key": key})
             assert created.status_code == 201, created.text
             scopes.append(created.json()["scope_id"])
+            granted = core.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": "service", "id": "server-token"},
+                    "resource": {"type": "scope", "scope_id": scopes[-1]},
+                    "role": "gateway.user",
+                    "idempotency_key": f"{key}-gateway-user",
+                },
+            )
+            assert granted.status_code == 201, granted.text
         scope_id, default_scope_id = scopes
         remembered = core.post("/v1/memory/remember", json={"scope_id": scope_id, "kind": "decision", "text": FACT})
         assert remembered.status_code in {200, 201}, remembered.text

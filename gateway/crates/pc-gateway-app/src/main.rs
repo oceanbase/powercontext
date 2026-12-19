@@ -23,16 +23,19 @@
 //! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_CORE_TOKEN、
 //! PC_GATEWAY_UPSTREAM_API_KEY、PC_GATEWAY_UPSTREAM_PROFILE、
 //! PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_TARGET_BINDING（=required 时非 bound
-//! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）。
+//! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）、
+//! PC_GATEWAY_CHANNELS / PC_GATEWAY_CHANNELS_FILE（命名通道）。
 //!
-//! 默认 compatible 保留现有配置。只有显式设置 TARGET_BINDING=required 才请求
-//! Core 解析目标并验证 enforced service 身份；任何探测失败都会拒绝启动。
+//! 默认 compatible 使用部署的上游地址；required 请求 Core 解析目标。
+//! 受管部署绑定 enforced service 身份，并在每次 Core 调用中校验。
 
 mod authentication;
 mod capacity;
 mod channels;
 mod codex_task_outcome_guidance;
+mod config;
 mod connection;
+mod core_probe;
 mod evidence_body;
 mod evidence_diagnostics;
 mod ingress;
@@ -44,19 +47,19 @@ mod mixed_subscription_fixture;
 mod models;
 mod otlp;
 mod proxy;
+mod readiness;
 mod shutdown;
 mod steering;
 mod telemetry;
 
 use crate::channels::{ChannelConfig, ChannelRegistry};
-use crate::link::CoreLink;
+use crate::config::{DeploymentConfig, Injection};
+use crate::readiness::Readiness;
 use axum::routing::{get, post};
 use axum::Router;
-use pc_gateway_core::Executor;
+use pc_gateway_core::{Executor, GatewayDeploymentIdentity};
 use pc_gateway_evidence::{EvidenceSink, JsonEvidenceSink, NoopEvidenceSink};
 use pc_gateway_transport::{GatewayTransport, ReqwestTransport};
-use std::net::SocketAddr;
-use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -106,6 +109,21 @@ pub struct AppState {
     /// 部署选择的目标绑定模式；`bound` 时 Core 是唯一目标来源。
     pub target_posture: TargetPosture,
     pub degrade: pc_gateway_core::DegradePolicy,
+}
+
+impl AppState {
+    fn model_ready(&self) -> bool {
+        self.models
+            .get()
+            .is_some_and(|routes| routes.max_body_bytes != 0)
+    }
+}
+
+/// Deployment-selected destination policy, independent of the fixed Core identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetPosture {
+    Bound,
+    Compatible,
 }
 
 #[tokio::main]
@@ -160,69 +178,20 @@ async fn main() {
         )
         .init();
 
-    let (addr, selected_key) = authentication::load().unwrap_or_else(|reason| {
+    let mut config = DeploymentConfig::load().unwrap_or_else(|reason| {
         eprintln!("{reason}");
         std::process::exit(2);
     });
-    let api_key = gateway_credentials(
-        addr,
-        selected_key,
-        std::env::var("PC_GATEWAY_CORE_TOKEN").ok(),
-    )
-    .unwrap_or_else(|reason| {
-        eprintln!("{reason}");
-        std::process::exit(2);
-    });
-    let binding_setting = std::env::var("PC_GATEWAY_TARGET_BINDING");
-    let target_binding_required = match binding_setting.as_deref() {
-        Ok("required") => true,
-        Ok("compatible") | Err(std::env::VarError::NotPresent) => false,
-        _ => {
-            eprintln!("PC_GATEWAY_TARGET_BINDING must be compatible or required");
+    let core_link = config.core_link();
+    if config.target_binding_required {
+        core_link.validate_target_resolution_transport().unwrap_or_else(|_| {
+            eprintln!("PC_GATEWAY_TARGET_BINDING=required requires Core over UDS, HTTPS or literal loopback HTTP");
             std::process::exit(2);
-        }
-    };
-    if api_key
-        .as_deref()
-        .is_some_and(|key| std::env::var("PC_GATEWAY_CORE_TOKEN").ok().as_deref() == Some(key))
-    {
-        if target_binding_required {
-            eprintln!("PC_GATEWAY_API_KEY must differ from PC_GATEWAY_CORE_TOKEN in required mode");
-            std::process::exit(2);
-        }
-        tracing::warn!(
-            "compatible mode shares Gateway and Core credentials; configure separate credentials before enabling required target binding"
-        );
+        });
     }
-    let upstream_proxy = match std::env::var("PC_GATEWAY_UPSTREAM_PROXY") {
-        Ok(value) if value.trim().eq_ignore_ascii_case("direct") => Some(None),
-        Ok(value) => match reqwest::Url::parse(value.trim())
-            .ok()
-            .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
-            .and_then(|url| reqwest::Proxy::all(url).ok())
-        {
-            Some(proxy) => Some(Some(proxy)),
-            _ => {
-                eprintln!("PC_GATEWAY_UPSTREAM_PROXY must be direct or an HTTP/HTTPS proxy URL");
-                std::process::exit(2);
-            }
-        },
-        Err(std::env::VarError::NotPresent) => None,
-        Err(_) => {
-            eprintln!("PC_GATEWAY_UPSTREAM_PROXY must be direct or an HTTP/HTTPS proxy URL");
-            std::process::exit(2);
-        }
-    };
-    if api_key.is_none() {
-        tracing::warn!(
-            "loopback model routes have no Gateway API key; local processes may invoke them"
-        );
-    }
-    if matches!(upstream_proxy, Some(Some(_))) {
-        tracing::warn!(
-            "model HTTP requests use an explicitly configured trusted proxy; proxy traffic is outside the Core target binding"
-        );
-    } else if upstream_proxy.is_none()
+    if matches!(config.upstream_proxy, Some(Some(_))) {
+        tracing::warn!("model HTTP requests use an explicitly configured trusted proxy; proxy traffic is outside the Core target binding");
+    } else if config.upstream_proxy.is_none()
         && [
             "HTTP_PROXY",
             "http_proxy",
@@ -232,166 +201,31 @@ async fn main() {
             "all_proxy",
         ]
         .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
     {
         tracing::warn!(
             "model HTTP requests inherit environment proxy configuration subject to bypass rules; trust configured proxies; set PC_GATEWAY_UPSTREAM_PROXY=direct to disable inheritance"
         );
     }
-    let core_link = CoreLink::from_env();
-    if target_binding_required {
-        core_link.validate_target_resolution_transport().unwrap_or_else(|_| {
-            eprintln!("PC_GATEWAY_TARGET_BINDING=required requires Core over UDS, HTTPS or literal loopback HTTP");
-            std::process::exit(2);
-        });
-    }
-    let proxy_state = proxy::ProxyState::from_env();
-    let configured_channels = channels::configs_from_env().unwrap_or_else(|reason| {
-        eprintln!("{reason}");
-        std::process::exit(2);
-    });
-    // Preserve the former single-provider environment layout as one channel.
-    let legacy_subscription = if configured_channels.is_some() {
+    let configured_body_limit = config.max_body_bytes;
+    let max_body_bytes = configured_body_limit.unwrap_or(config::DEFAULT_MAX_BODY_BYTES);
+    let fallback_body_bytes = if max_body_bytes == 0 {
+        config::DEFAULT_MAX_BODY_BYTES
+    } else {
+        max_body_bytes
+    };
+    let proxy_state = proxy::ProxyState::from_config(config.proxy_socket(), fallback_body_bytes);
+
+    // Named channels take precedence over the legacy single-provider layout.
+    let configured_channels = config.channels.take();
+    let custom_channels = configured_channels.is_some();
+    let default_channel_setting = config.default_channel.clone();
+    let legacy_subscription = if custom_channels {
         None
     } else {
-        subscription_from_env().unwrap_or_else(|reason| {
-            eprintln!("{reason}");
-            std::process::exit(2);
-        })
+        config.subscription.take()
     };
     let legacy_subscription_kind = legacy_subscription.as_ref().map(|auth| auth.kind());
-    // Claude cannot satisfy required binding regardless of Core discovery.
-    if target_binding_required
-        && (legacy_subscription_kind == Some(pc_gateway_auth::Subscription::Claude)
-            || configured_channels.as_ref().is_some_and(|configs| {
-                configs.iter().any(|config| {
-                    matches!(
-                        config.subscription(),
-                        Ok(Some(pc_gateway_auth::Subscription::Claude))
-                    )
-                })
-            }))
-    {
-        eprintln!("Claude CLI has unobservable internal sends and cannot use PC_GATEWAY_TARGET_BINDING=required");
-        std::process::exit(2);
-    }
-    let (legacy_default_chat, legacy_default_responses) = legacy_subscription_kind
-        .map(pc_gateway_auth::Subscription::default_targets)
-        .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
-    let legacy_explicit_chat = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
-        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_URL"))
-        .ok();
-    let legacy_explicit_responses = std::env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES").ok();
-    let legacy_upstream_chat = legacy_explicit_chat
-        .clone()
-        .unwrap_or_else(|| legacy_default_chat.into());
-    let legacy_upstream_responses = legacy_explicit_responses
-        .clone()
-        .unwrap_or_else(|| legacy_default_responses.into());
-    if let Some(kind) = legacy_subscription_kind {
-        let valid = (!legacy_upstream_responses.is_empty() || !legacy_upstream_chat.is_empty())
-            && (legacy_upstream_responses.is_empty()
-                || kind.validate_target(&legacy_upstream_responses).is_ok())
-            && (legacy_upstream_chat.is_empty()
-                || kind.validate_target(&legacy_upstream_chat).is_ok());
-        if !valid {
-            eprintln!("subscription requires its approved upstream endpoints");
-            std::process::exit(2);
-        }
-    }
-
-    let max_attempts: u32 = std::env::var("PC_GATEWAY_MAX_ATTEMPTS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2);
-    let configured_limit = std::env::var("PC_GATEWAY_MAX_BODY_BYTES")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok());
-    let max_body_bytes = configured_limit.unwrap_or(16 * 1024 * 1024);
-    let max_concurrent: usize = std::env::var("PC_GATEWAY_MAX_CONCURRENT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(64);
-    let degrade = if matches!(
-        std::env::var("PC_GATEWAY_DEGRADE").as_deref(),
-        Ok("passthrough")
-    ) {
-        if target_binding_required {
-            tracing::warn!(
-                "PC_GATEWAY_DEGRADE=passthrough is inactive in required target binding mode; sends pause if Core is unavailable"
-            );
-            pc_gateway_core::DegradePolicy::Pause
-        } else {
-            pc_gateway_core::DegradePolicy::PassthroughWithoutMemory
-        }
-    } else {
-        pc_gateway_core::DegradePolicy::Pause
-    };
-
-    let steering_enabled = default_on("PC_GATEWAY_STEERING").unwrap_or_else(|reason| {
-        eprintln!("{reason}");
-        std::process::exit(2);
-    });
-    let prefix_extraction_requested =
-        default_on("PC_GATEWAY_PREFIX_EXTRACTION").unwrap_or_else(|reason| {
-            eprintln!("{reason}");
-            std::process::exit(2);
-        });
-    let context_disambiguation = feature_switch("PC_GATEWAY_CONTEXT_DISAMBIGUATION", false)
-        .unwrap_or_else(|reason| {
-            eprintln!("{reason}");
-            std::process::exit(2);
-        });
-    // 显式关闭时不读取指令文件；开启时文件优先于内置文本，配置无效则拒绝启动。
-    let steering = match if steering_enabled {
-        steering::load(std::env::var("PC_GATEWAY_STEERING_FILE").ok().as_deref())
-    } else {
-        Ok(None)
-    } {
-        Ok(steering) => steering,
-        Err(reason) => {
-            tracing::error!("PC_GATEWAY_STEERING_FILE: {reason}");
-            std::process::exit(2);
-        }
-    };
-
-    // stdout is reserved for body-free evidence JSONL; operational tracing uses stderr.
-    let evidence: Arc<dyn EvidenceSink> =
-        if matches!(std::env::var("PC_GATEWAY_EVIDENCE").as_deref(), Ok("off")) {
-            tracing::info!("gateway evidence disabled; JSONL output is off");
-            Arc::new(NoopEvidenceSink)
-        } else {
-            match JsonEvidenceSink::new(
-                std::io::stdout(),
-                std::num::NonZeroUsize::new(1024).unwrap(),
-            ) {
-                Ok(sink) => {
-                    let sink = Arc::new(sink);
-                    if evidence_diagnostics::start(&sink).is_err() {
-                        tracing::error!(
-                            "gateway evidence health reporter unavailable; evidence disabled"
-                        );
-                        Arc::new(NoopEvidenceSink)
-                    } else {
-                        tracing::info!(
-                            capacity = 1024,
-                            "gateway evidence JSONL enabled on stdout; drop newest on overflow"
-                        );
-                        sink
-                    }
-                }
-                Err(_) => {
-                    tracing::error!("gateway evidence worker unavailable; evidence disabled");
-                    Arc::new(NoopEvidenceSink)
-                }
-            }
-        };
-
-    // Give a healthy Core a chance to publish the complete model contract
-    // before listening. A slow probe continues in the background so that
-    // liveness, metrics and the UDS proxy do not inherit the network timeout.
-    // Required target resolution and Claude retain their startup checks.
     let has_claude = legacy_subscription_kind == Some(pc_gateway_auth::Subscription::Claude)
         || configured_channels.as_ref().is_some_and(|configs| {
             configs.iter().any(|config| {
@@ -401,88 +235,138 @@ async fn main() {
                 )
             })
         });
-    let mut discovery = Box::pin(resolve_core_capabilities(core_link.clone()));
-    let initial = if target_binding_required || has_claude {
-        Some(discovery.as_mut().await)
-    } else {
-        tokio::time::timeout(Duration::from_secs(1), discovery.as_mut())
-            .await
-            .ok()
-    };
-    let pending = initial.is_none().then_some(discovery);
-    let capabilities = match initial {
-        Some(Ok(caps)) => Some(caps),
-        Some(Err(reason)) => {
-            tracing::warn!("{reason}; model routes paused pending capability discovery");
-            None
+    if let Some(kind) = legacy_subscription_kind {
+        let valid = (!config.upstream_responses.is_empty() || !config.upstream_chat.is_empty())
+            && (config.upstream_responses.is_empty()
+                || kind.validate_target(&config.upstream_responses).is_ok())
+            && (config.upstream_chat.is_empty()
+                || kind.validate_target(&config.upstream_chat).is_ok());
+        if !valid {
+            eprintln!("subscription requires its approved upstream endpoints");
+            std::process::exit(2);
         }
-        None => None,
+    }
+
+    let target_posture = if config.target_binding_required {
+        TargetPosture::Bound
+    } else {
+        TargetPosture::Compatible
     };
+
+    // stdout is reserved for body-free evidence JSONL; operational tracing uses stderr.
+    let evidence: Arc<dyn EvidenceSink> = if !config.evidence {
+        tracing::info!("gateway evidence disabled; JSONL output is off");
+        Arc::new(NoopEvidenceSink)
+    } else {
+        match JsonEvidenceSink::new(
+            std::io::stdout(),
+            std::num::NonZeroUsize::new(1024).unwrap(),
+        ) {
+            Ok(sink) => {
+                let sink = Arc::new(sink);
+                if evidence_diagnostics::start(&sink).is_err() {
+                    tracing::error!(
+                        "gateway evidence health reporter unavailable; evidence disabled"
+                    );
+                    Arc::new(NoopEvidenceSink)
+                } else {
+                    tracing::info!(
+                        capacity = 1024,
+                        "gateway evidence JSONL enabled on stdout; drop newest on overflow"
+                    );
+                    sink
+                }
+            }
+            Err(_) => {
+                tracing::error!("gateway evidence worker unavailable; evidence disabled");
+                Arc::new(NoopEvidenceSink)
+            }
+        }
+    };
+
+    let (snapshot, readiness, discovery_task) = if max_body_bytes == 0 {
+        (None, Readiness::disabled(), None)
+    } else {
+        match Readiness::start_recovering(core_link.clone(), target_posture, has_claude).await {
+            Ok(startup) => startup,
+            Err(reason) => {
+                eprintln!("{}; model routes paused until restart", reason.code());
+                (None, Readiness::StartupFailed(reason), None)
+            }
+        }
+    };
+    let capabilities = snapshot.as_ref().map(|snapshot| &snapshot.capabilities);
     // Upgrading Core alone must not migrate existing model routes. Required mode
     // confirms capability and identity and stays required for every admission.
-    let target_posture = if target_binding_required {
-        if resolve_target_binding(core_link.clone(), capabilities.as_ref()).await
-            != TargetBinding::Confirmed
-        {
-            eprintln!(
-                "PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted"
-            );
+    if target_posture == TargetPosture::Bound {
+        if matches!(readiness, Readiness::StartupFailed(_)) {
+            eprintln!("PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted");
             std::process::exit(2);
         }
         tracing::info!(
             "Core-bound model sends required; ordinary PC_GATEWAY_UPSTREAM_URL* settings are ignored"
         );
-        TargetPosture::Bound
     } else {
-        tracing::warn!(
-            "compatible model routes use configured upstream URLs without Core target binding; configure Core and set PC_GATEWAY_TARGET_BINDING=required to enable binding"
-        );
-        TargetPosture::Compatible
+        tracing::warn!("compatible model routes use configured upstream URLs without Core target binding; configure Core and set PC_GATEWAY_TARGET_BINDING=required to enable binding");
+    }
+    let degrade = if config.target_binding_required
+        && config.degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory
+    {
+        tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is inactive in required target binding mode; sends pause if Core is unavailable");
+        pc_gateway_core::DegradePolicy::Pause
+    } else {
+        config.degrade
     };
-    let sediment = matches!(std::env::var("PC_GATEWAY_SEDIMENT").as_deref(), Ok("on"));
-    if has_claude && capabilities.as_ref().is_none_or(|caps| caps.enforcing) {
+    let degradation_allowed = capabilities.is_some_and(|caps| !caps.enforcing);
+    let sediment = config.sediment;
+    let capture_batch = snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.capture_batch);
+    if sediment && snapshot.is_some() && capture_batch.is_none() {
+        tracing::error!(
+            "PC_GATEWAY_SEDIMENT=on, but Core does not offer batch Source capture; turns are not sedimented until Core is upgraded and the gateway restarted"
+        );
+    }
+    if has_claude && !degradation_allowed && discovery_task.is_none() {
         eprintln!(
             "Claude CLI requires confirmed non-enforcing Core; internal sends cannot be observed"
         );
         std::process::exit(2);
     }
-    let core_link = core_link.with_target_resolution(target_posture == TargetPosture::Bound);
-    let custom_channels = configured_channels.is_some();
-    let upstream_chat_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
-        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
-        .ok();
-    let upstream_responses_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")
-        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
-        .ok();
-    // Discovery has no selected channel. Keep the legacy explicit-upstream
-    // behavior, but never proxy with a legacy credential in named-channel mode.
-    let models_client = {
-        let builder = match &upstream_proxy {
+    let prefix_extraction_requested = config.prefix_extraction;
+    let upstream_proxy = config.upstream_proxy.clone();
+    let models_upstream = if !custom_channels
+        && target_posture == TargetPosture::Compatible
+        && legacy_subscription_kind.is_none()
+        && max_body_bytes > 0
+    {
+        let builder = match &config.upstream_proxy {
             Some(Some(proxy)) => reqwest::Client::builder().no_proxy().proxy(proxy.clone()),
             Some(None) => reqwest::Client::builder().no_proxy(),
             None => reqwest::Client::builder(),
         };
-        builder
+        let models_client = builder
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .http1_only()
             .pool_max_idle_per_host(0)
             .timeout(Duration::from_secs(30))
             .build()
-            .expect("models HTTP client build")
+            .expect("models HTTP client build");
+        models::ModelsUpstream::new(
+            config
+                .upstream_chat_explicit
+                .then_some(config.upstream_chat.as_str()),
+            config
+                .upstream_responses_explicit
+                .then_some(config.upstream_responses.as_str()),
+            &config.upstream_chat_api_key,
+            &config.upstream_responses_api_key,
+            models_client,
+        )
+    } else {
+        None
     };
-    let models_upstream =
-        (!custom_channels && !target_binding_required && legacy_subscription_kind.is_none())
-            .then(|| {
-                models::ModelsUpstream::new(
-                    legacy_explicit_chat.as_deref(),
-                    legacy_explicit_responses.as_deref(),
-                    upstream_chat_api_key.as_deref().unwrap_or_default(),
-                    upstream_responses_api_key.as_deref().unwrap_or_default(),
-                    models_client,
-                )
-            })
-            .flatten();
     let mut channel_configs: Vec<(ChannelConfig, Option<pc_gateway_auth::SubscriptionAuth>)> =
         Vec::new();
     match configured_channels {
@@ -524,20 +408,17 @@ async fn main() {
         None => {
             let config = ChannelConfig {
                 id: "default".into(),
-                profile: Some(
-                    std::env::var("PC_GATEWAY_UPSTREAM_PROFILE")
-                        .unwrap_or_else(|_| "default".into()),
-                ),
-                responses_profile: std::env::var("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES")
-                    .ok()
-                    .filter(|profile| !profile.is_empty()),
+                profile: Some(config.upstream_profile.clone()),
+                responses_profile: Some(config.responses_profile.clone()),
                 adapter: None,
                 subscription: None,
-                upstream_url_chat: Some(legacy_upstream_chat),
-                upstream_url_responses: Some(legacy_upstream_responses),
+                upstream_url_chat: Some(config.upstream_chat.clone()),
+                upstream_url_responses: Some(config.upstream_responses.clone()),
                 upstream_api_key: None,
-                upstream_api_key_chat: upstream_chat_api_key,
-                upstream_api_key_responses: upstream_responses_api_key,
+                upstream_api_key_chat: (!config.upstream_chat_api_key.is_empty())
+                    .then(|| config.upstream_chat_api_key.clone()),
+                upstream_api_key_responses: (!config.upstream_responses_api_key.is_empty())
+                    .then(|| config.upstream_responses_api_key.clone()),
                 subscription_credentials: None,
                 models: None,
                 output_token_ceilings: Default::default(),
@@ -556,7 +437,7 @@ async fn main() {
             std::process::exit(2);
         });
     let exporter = otlp::Exporter::from_env().await;
-    let logs = if std::env::var("PC_GATEWAY_EVIDENCE").as_deref() == Ok("off") {
+    let logs = if !config.evidence {
         None
     } else {
         let logs = otlp::LogExporter::from_env().await;
@@ -566,6 +447,7 @@ async fn main() {
         logs
     };
 
+    let context_disambiguation = config.context_disambiguation;
     let disambiguation_enabled = context_disambiguation
         && channel_configs
             .iter()
@@ -573,6 +455,10 @@ async fn main() {
     let admission = pc_gateway_core::ModelAdmission::default();
     let shutdown = shutdown::Shutdown::install(admission.clone())
         .expect("install process shutdown watchdog before accepting requests");
+    let target_binding_required = config.target_binding_required;
+    let assembly_limit = config.assembly_limit;
+    let max_attempts = config.max_attempts;
+    let max_concurrent = config.max_concurrent;
     let state = Arc::new(AppState {
         models: OnceLock::new(),
         telemetry: Arc::new(
@@ -580,44 +466,45 @@ async fn main() {
                 .with_context_disambiguation(disambiguation_enabled)
                 .with_session_evidence(
                     std::env::var("PC_GATEWAY_SESSION_EVIDENCE").as_deref() == Ok("on")
-                        && std::env::var("PC_GATEWAY_EVIDENCE").as_deref() != Ok("off"),
+                        && config.evidence,
                 ),
         ),
         evidence,
-        api_key,
+        api_key: config.api_key,
         models_upstream,
-        injection: injection_mode(
-            std::env::var("PC_GATEWAY_INJECTION").ok().as_deref(),
-            std::env::var("PC_GATEWAY_CORE_UDS").is_ok(),
-        ),
-        inject_code: matches!(
-            std::env::var("PC_GATEWAY_INJECTION_CODE").as_deref(),
-            Ok("on")
-        ),
-        inject_responses: !matches!(
-            std::env::var("PC_GATEWAY_INJECTION_RESPONSES").as_deref(),
-            Ok("off")
-        ),
+        injection: config.injection,
+        inject_code: config.inject_code,
+        inject_responses: config.inject_responses,
         sediment,
-        steering,
-        default_scope: std::env::var("PC_GATEWAY_DEFAULT_SCOPE")
-            .unwrap_or_else(|_| "gateway:default".into()),
+        steering: config.steering,
+        default_scope: config.default_scope.clone(),
         target_posture,
         degrade,
     });
 
-    let discovery_link = core_link.clone();
-    let configure = move |caps: pc_gateway_types::ContextProtectionCapabilities| {
+    let route_admission = admission.clone();
+    let configure = move |snapshot: crate::core_probe::CoreSnapshot| {
+        let crate::core_probe::CoreSnapshot {
+            identity,
+            capabilities: caps,
+            capture_batch,
+        } = snapshot;
+        let deployment = GatewayDeploymentIdentity::generate(identity.clone())
+            .expect("Gateway deployment generation");
+        let core_link = match identity {
+            Some(identity) => core_link.clone().bind_identity(identity),
+            None => core_link.clone(),
+        }
+        .with_target_resolution(target_posture == TargetPosture::Bound);
         let independent = !target_binding_required && caps.supports_independent();
         let budget = independent.then(capacity::MemoryBudget::detect);
         let model_body_bytes = match &budget {
-            Some(budget) => configured_limit.unwrap_or_else(|| budget.max_input_bytes()),
+            Some(budget) => {
+                let memory_limit = budget.max_input_bytes();
+                configured_body_limit.map_or(memory_limit, |limit| limit.min(memory_limit))
+            }
             None => caps.input_payload_limit().unwrap_or(0).min(max_body_bytes),
         };
-        let capture_batch = caps
-            .limits
-            .capture_batch_sources
-            .and_then(|limit| usize::try_from(limit).ok());
         if sediment && capture_batch.is_none() {
             tracing::error!("Core does not offer batch Source capture; sedimentation unavailable");
         }
@@ -638,8 +525,8 @@ async fn main() {
                 && (target_binding_required || !degradation_allowed)
             {
                 eprintln!(
-                "Claude CLI requires confirmed non-enforcing Core; its internal HTTP sends are not observable"
-            );
+                    "Claude CLI requires confirmed non-enforcing Core; its internal HTTP sends are not observable"
+                );
                 std::process::exit(2);
             }
             let (default_chat, default_responses) = kind
@@ -684,12 +571,14 @@ async fn main() {
             let mut executor = Executor::new(
                 core_link.clone(),
                 channels::native_transport(transport),
-                NonZeroU32::new(max_attempts).unwrap_or(NonZeroU32::MIN),
+                max_attempts,
             )
-            .with_model_admission(admission.clone())
+            .with_model_admission(route_admission.clone())
+            .with_deployment_identity(deployment.clone())
             .with_target_binding(target_binding_required)
             .with_core_enforcement(caps.enforcing)
             .with_independent(independent)
+            .with_recall_limit(assembly_limit)
             .with_input_limit(model_body_bytes)
             .with_source_token_limit(pc_gateway_core::source_token_limit(
                 caps.limits.atomic_memory_input_tokens,
@@ -736,7 +625,7 @@ async fn main() {
             }));
         }
         let default_channel = if custom_channels {
-            std::env::var("PC_GATEWAY_DEFAULT_CHANNEL").ok()
+            default_channel_setting.clone()
         } else {
             Some("default".into())
         };
@@ -747,8 +636,8 @@ async fn main() {
             });
         if prefix_extraction_requested && !registry.any_prefix_extraction() {
             tracing::warn!(
-            "PC_GATEWAY_PREFIX_EXTRACTION=on is not in effect: with a subscription it needs codex and a Core confirmed as non-enforcing; turns use normal extraction"
-        );
+                "PC_GATEWAY_PREFIX_EXTRACTION=on is not in effect: with a subscription it needs codex and a Core confirmed as non-enforcing; turns use normal extraction"
+            );
         }
 
         tracing::info!(independent, "Core capability discovery complete");
@@ -762,34 +651,31 @@ async fn main() {
     };
     // The worker exists only while the process has never confirmed Core.
     // Success publishes all route dependencies together, then stops discovery.
-    let recovery = if let Some(caps) = capabilities {
-        let _ = state.models.set(configure(caps));
+    let recovery = if let Some(snapshot) = snapshot {
+        let _ = state.models.set(configure(snapshot));
         None
+    } else if let Readiness::Recovering(receiver) = readiness.clone() {
+        Some({
+            let state = state.clone();
+            tokio::spawn(async move {
+                if let Some(snapshot) = Readiness::recovered(receiver).await {
+                    let _ = state.models.set(configure(snapshot));
+                }
+            })
+        })
     } else {
-        let state = state.clone();
-        Some(tokio::spawn(async move {
-            if let Some(pending) = pending {
-                if let Ok(caps) = pending.await {
-                    let _ = state.models.set(configure(caps));
-                    return;
-                }
-            }
-            let mut delay = Duration::from_millis(250);
-            loop {
-                tokio::time::sleep(delay).await;
-                if let Ok(caps) = resolve_core_capabilities(discovery_link.clone()).await {
-                    let _ = state.models.set(configure(caps));
-                    break;
-                }
-                delay = (delay * 2).min(Duration::from_secs(15));
-            }
-        }))
+        None
     };
-    let router = router(state.clone(), proxy_state);
+    let router = router(state.clone(), proxy_state, readiness);
 
     // 中间件链：按序注册，前者为外层。新增功能 = 实现 GatewayMiddleware + 此处一行。
     let chain: Vec<std::sync::Arc<dyn middleware::GatewayMiddleware>> = vec![
-        middleware::ResourceLimits::new(state.clone(), max_body_bytes, max_concurrent),
+        middleware::ResourceLimits::new(
+            state.clone(),
+            fallback_body_bytes,
+            configured_body_limit == Some(0),
+            max_concurrent,
+        ),
         std::sync::Arc::new(middleware::RequestId),
     ];
     for mw in &chain {
@@ -797,10 +683,23 @@ async fn main() {
     }
     let app = middleware::apply_chain(router, chain);
 
-    let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
+    let listener = tokio::net::TcpListener::bind(config.listen)
+        .await
+        .unwrap_or_else(|error| {
+            eprintln!("PC_GATEWAY_LISTEN could not be bound: {:?}", error.kind());
+            std::process::exit(2);
+        });
     let addr = listener.local_addr().expect("bound listener address");
     tracing::info!(%addr, "pc-gateway listening (port takeover mode)");
-    let serving = connection::serve(listener, app, shutdown.signalled()).await;
+    let serving = connection::serve(listener, app, async {
+        let deadlines = shutdown.signalled().await;
+        admission.close();
+        if let Some(discovery_task) = &discovery_task {
+            discovery_task.abort();
+        }
+        deadlines
+    })
+    .await;
     if let Some(worker) = recovery {
         worker.abort();
         let _ = worker.await;
@@ -855,117 +754,43 @@ async fn main() {
     serving.expect("serve");
 }
 
-fn gateway_credentials(
-    addr: SocketAddr,
-    api_key: Option<String>,
-    core_token: Option<String>,
-) -> Result<Option<String>, &'static str> {
-    // v1.6.0 没有 PC_GATEWAY_CORE_TOKEN：允许缺失（不带认证头），存在时才校验。
-    let core_token = core_token.filter(|token| !token.trim().is_empty());
-    if let Some(token) = &core_token {
-        if reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).is_err() {
-            return Err("PC_GATEWAY_CORE_TOKEN must be safe for an Authorization header");
-        }
+fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState, readiness: Readiness) -> Router {
+    let mut routes = Router::new().route("/gateway/metrics", get(telemetry::scrape));
+    if !proxy_state.forwards_to_core() {
+        routes = routes.route("/metrics", get(telemetry::scrape));
     }
-    let api_key = api_key.filter(|key| !key.trim().is_empty());
-    match api_key {
-        Some(key) => Ok(Some(key)),
-        // Loopback listeners may stay unauthenticated; non-loopback never may.
-        None if addr.ip().is_loopback() => Ok(None),
-        None => Err("PC_GATEWAY_API_KEY is required for non-loopback listeners"),
-    }
+    routes
+        .route("/healthz", get(healthz))
+        .route(
+            "/readyz",
+            get(
+                move |axum::extract::State((state, _)): axum::extract::State<
+                    proxy::SharedProxy,
+                >| async move { readiness.response(state.model_ready()) },
+            ),
+        )
+        .route(
+            "/gateway/v1/chat/completions",
+            post(ingress::chat_completions),
+        )
+        .route("/gateway/v1/responses", post(ingress::responses))
+        .route("/gateway/v1/extract", post(ingress::extract))
+        .route("/gateway/v1/models", get(models::list))
+        .route("/v1/models", get(models::list))
+        .route("/models", get(models::list))
+        .fallback(proxy::fallback)
+        .with_state((state, proxy_state))
 }
 
-/// Deployment-selected mode, fixed for the lifetime of the process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TargetPosture {
-    /// Core 解析批准目标，每次发送都以 Core 批准端点为准。
-    Bound,
-    /// Existing URL/profile configuration and permitted degradation remain in effect.
-    Compatible,
-}
-
-/// 启动期确认 Core 能否解析批准目标：
-/// 1. capabilities 广告 `powercontext.context-target.v1`；
-/// 2. 网关身份是 enforced 模式下的 service principal。
-///
-/// Required mode accepts only Confirmed. Unsupported capability, unauthorized
-/// identity and uncertain discovery all reject startup without legacy fallback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TargetBinding {
-    Confirmed,
-    Unavailable,
-    Unverified,
-}
-
-async fn resolve_target_binding(
-    link: link::CoreLink,
-    caps: Option<&pc_gateway_types::ContextProtectionCapabilities>,
-) -> TargetBinding {
-    use pc_gateway_core::GateClient;
-    let advertised = caps.is_some_and(|caps| {
-        caps.check_versions
-            .iter()
-            .any(|version| version == "powercontext.context-target.v1")
-    });
-    if !advertised {
-        return TargetBinding::Unavailable;
-    }
-    match tokio::time::timeout(Duration::from_secs(10), link.access_principal()).await {
-        Ok(result) => classify_access_probe(result),
-        Err(_) => {
-            tracing::warn!("Core access principal probe timed out");
-            TargetBinding::Unverified
-        }
-    }
-}
-
-/// 把一次 `/v1/access/me` 探测结果映射成绑定三态。
-///
-/// Core 广告了能力之后，只有「探测成功且确认是 enforced 模式下的 service 身份」才能
-/// 进 bound；404 表示端点不存在（旧 Core），属于确认不支持；其余失败（超时、5xx、
-/// 401/403、解码错误）都只是未确认，不能当作不支持。
-fn classify_access_probe(
-    result: Result<serde_json::Value, pc_gateway_core::GateError>,
-) -> TargetBinding {
-    use pc_gateway_core::GateError;
-    let value = match result {
-        Ok(value) => value,
-        Err(GateError::GateRejected(rejection)) if rejection.status == 404 => {
-            tracing::warn!("Core access principal endpoint is not available (HTTP 404)");
-            return TargetBinding::Unavailable;
-        }
-        Err(GateError::GateUnavailable(_)) => {
-            tracing::warn!("Core access principal probe unavailable");
-            return TargetBinding::Unverified;
-        }
-        Err(GateError::GateRejected(rejection)) => {
-            tracing::warn!(
-                "Core access principal probe rejected (HTTP {})",
-                rejection.status
-            );
-            return TargetBinding::Unverified;
-        }
-        Err(GateError::Malformed(_)) => {
-            tracing::warn!("Core access principal probe malformed");
-            return TargetBinding::Unverified;
-        }
-    };
-    let service = value
-        .get("principal")
-        .and_then(|principal| principal.get("type"))
-        .and_then(|kind| kind.as_str())
-        == Some("service");
-    let enforced = value.get("mode").and_then(|mode| mode.as_str()) == Some("enforced");
-    if !service || !enforced {
-        tracing::warn!(
-            service = service,
-            enforced = enforced,
-            "Core resolves approved targets, but this gateway identity cannot use them"
-        );
-        return TargetBinding::Unavailable;
-    }
-    TargetBinding::Confirmed
+async fn healthz(
+    axum::extract::State((state, _)): axum::extract::State<proxy::SharedProxy>,
+) -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({
+        "status": "ok",
+        "service": "pc-gateway",
+        "model_ready": state.model_ready(),
+        "last_recall_succeeded": state.telemetry.last_recall_succeeded(),
+    }))
 }
 
 /// Default-on feature switches reject misspellings instead of silently enabling a feature.
@@ -1007,242 +832,4 @@ fn channel_transport(
         (kind == Some(pc_gateway_auth::Subscription::Claude))
             .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
     )
-}
-
-fn subscription_from_env(
-) -> Result<Option<pc_gateway_auth::SubscriptionAuth>, pc_gateway_auth::AuthError> {
-    let value = match std::env::var("PC_GATEWAY_SUBSCRIPTION") {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return Ok(None),
-        Err(_) => return Err(pc_gateway_auth::AuthError::Configuration),
-    };
-    let kind = pc_gateway_auth::Subscription::parse(&value)?;
-    if kind == pc_gateway_auth::Subscription::Claude {
-        return pc_gateway_auth::SubscriptionAuth::new(kind, "cli-managed".into()).map(Some);
-    }
-    let path = std::env::var_os("PC_GATEWAY_SUBSCRIPTION_CREDENTIALS")
-        .ok_or(pc_gateway_auth::AuthError::Configuration)?;
-    pc_gateway_auth::SubscriptionAuth::new(kind, path.into()).map(Some)
-}
-
-fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
-    let mut routes = Router::new().route("/gateway/metrics", get(telemetry::scrape));
-    if !proxy_state.forwards_to_core() {
-        routes = routes.route("/metrics", get(telemetry::scrape));
-    }
-    routes
-        .route("/healthz", get(healthz))
-        .route(
-            "/gateway/v1/chat/completions",
-            post(ingress::chat_completions),
-        )
-        .route("/gateway/v1/responses", post(ingress::responses))
-        .route("/gateway/v1/extract", post(ingress::extract))
-        .route("/gateway/v1/models", get(models::list))
-        .route("/v1/models", get(models::list))
-        .route("/models", get(models::list))
-        .fallback(proxy::fallback)
-        .with_state((state, proxy_state))
-}
-
-/// Unknown responses keep model routes paused. Invalid wire contracts cannot
-/// opt into independent model routing, even with an otherwise recognized flag.
-async fn resolve_core_capabilities(
-    link: link::CoreLink,
-) -> Result<pc_gateway_types::ContextProtectionCapabilities, &'static str> {
-    use pc_gateway_core::{GateClient, GateError};
-    let caps = tokio::time::timeout(Duration::from_secs(10), link.capabilities())
-        .await
-        .map_err(|_| "Core capabilities query timed out")?
-        .map_err(|error| match error {
-            GateError::GateUnavailable(_) => "Core capabilities transport unavailable",
-            GateError::GateRejected(_) => "Core capabilities query rejected",
-            GateError::Malformed(_) => "Core capabilities response malformed",
-        })?;
-    let caps: pc_gateway_types::ContextProtectionCapabilities = serde_json::from_value(
-        caps.get("context_protection")
-            .ok_or("Core context_protection capability missing")?
-            .clone(),
-    )
-    .map_err(|_| "Core context_protection DTO incomplete or invalid")?;
-    if caps.enforcing
-        && caps
-            .check_versions
-            .iter()
-            .any(|v| v == "powercontext.gateway-independent.v1")
-    {
-        return Err("Core advertised contradictory model capabilities");
-    }
-    if caps.limits.payload_bytes == 0 {
-        return Err("Core input capacity must be positive");
-    }
-    caps.input_payload_limit()
-        .ok_or("Core check/payload versions incompatible")?;
-    Ok(caps)
-}
-
-async fn healthz(
-    axum::extract::State((state, _)): axum::extract::State<proxy::SharedProxy>,
-) -> axum::Json<serde_json::Value> {
-    let routes = state.models.get();
-    axum::Json(serde_json::json!({
-        "status": "ok",
-        "service": "pc-gateway",
-        "model_ready": routes.is_some_and(|route| route.max_body_bytes != 0),
-        "last_recall_succeeded": state.telemetry.last_recall_succeeded(),
-    }))
-}
-
-/// 注入范围。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Injection {
-    Off,
-    /// 只注入有显式或推导会话 ID 的请求，按回合精确重放准备结果。
-    ConversationsOnly,
-    /// 不要求会话 ID：每个请求都可注入；用户回合准备，同一回合的后续请求复用该块。
-    All,
-}
-
-/// `PC_GATEWAY_INJECTION`：`on` 不要求会话 ID 即注入，`off` 关闭。未设置时，同机组合部署（经 UDS 连接已配置的 Core）
-/// 默认只注入有显式或推导会话 ID 的请求，不会让工具循环的每一步都重新准备；独立部署默认关闭。
-/// 其他取值按关闭处理并告警，拼写错误不会意外开启注入。
-fn injection_mode(setting: Option<&str>, combined: bool) -> Injection {
-    match setting {
-        Some("on") => Injection::All,
-        Some("off") => Injection::Off,
-        None if combined => Injection::ConversationsOnly,
-        None => Injection::Off,
-        Some(_) => {
-            tracing::warn!("PC_GATEWAY_INJECTION must be on or off; injection disabled");
-            Injection::Off
-        }
-    }
-}
-
-#[cfg(test)]
-mod injection_default_tests {
-    use super::{gateway_credentials, injection_mode, Injection};
-
-    #[test]
-    fn legacy_credentials_keep_optional_and_shared_token_support() {
-        let loopback: std::net::SocketAddr = "127.0.0.1:9000".parse().unwrap();
-        let public: std::net::SocketAddr = "0.0.0.0:9000".parse().unwrap();
-        // Loopback listeners may skip the client key; non-loopback never may.
-        assert_eq!(
-            gateway_credentials(loopback, None, Some("core".into())),
-            Ok(None)
-        );
-        assert!(gateway_credentials(public, None, Some("core".into())).is_err());
-        // v1.6.0 没有 PC_GATEWAY_CORE_TOKEN：缺失时允许启动（不带认证头）。
-        assert_eq!(
-            gateway_credentials(loopback, Some("gateway".into()), None),
-            Ok(Some("gateway".into()))
-        );
-        // An empty key counts as absent.
-        assert_eq!(
-            gateway_credentials(loopback, Some(String::new()), Some("core".into())),
-            Ok(None)
-        );
-        assert_eq!(
-            gateway_credentials(loopback, Some("same".into()), Some("same".into())),
-            Ok(Some("same".into()))
-        );
-        assert_eq!(
-            gateway_credentials(loopback, Some("gateway".into()), Some("core".into())),
-            Ok(Some("gateway".into()))
-        );
-    }
-
-    #[test]
-    fn core_token_preserves_header_safe_formats_and_rejects_header_injection() {
-        let loopback: std::net::SocketAddr = "127.0.0.1:9000".parse().unwrap();
-        for token in ["legacy:core-token", "core key"] {
-            assert!(
-                gateway_credentials(loopback, Some("gateway".into()), Some(token.into())).is_ok()
-            );
-        }
-        for token in ["core\r\nx-powercontext-resolve-target: true", "core\0key"] {
-            assert!(
-                gateway_credentials(loopback, Some("gateway".into()), Some(token.into())).is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn combined_deployments_inject_conversations_unless_set() {
-        assert_eq!(injection_mode(None, true), Injection::ConversationsOnly);
-        assert_eq!(injection_mode(Some("on"), true), Injection::All);
-        assert_eq!(injection_mode(Some("off"), true), Injection::Off);
-    }
-
-    #[test]
-    fn standalone_deployments_inject_only_when_turned_on() {
-        assert_eq!(injection_mode(None, false), Injection::Off);
-        assert_eq!(injection_mode(Some("on"), false), Injection::All);
-        assert_eq!(injection_mode(Some("off"), false), Injection::Off);
-    }
-
-    #[test]
-    fn unknown_values_never_enable_injection() {
-        assert_eq!(injection_mode(Some("true"), true), Injection::Off);
-        assert_eq!(injection_mode(Some(""), true), Injection::Off);
-    }
-}
-
-#[cfg(test)]
-mod target_binding_tests {
-    use super::{classify_access_probe, TargetBinding};
-    use pc_gateway_core::GateError;
-    use serde_json::json;
-
-    fn principal(kind: &str, mode: &str) -> serde_json::Value {
-        json!({
-            "principal": {"type": kind, "id": "svc"},
-            "mode": mode,
-            "resource_kinds": [],
-            "provider_capabilities": [],
-            "artifact_families": [],
-        })
-    }
-
-    #[test]
-    fn confirmed_service_identity_enables_binding() {
-        assert_eq!(
-            classify_access_probe(Ok(principal("service", "enforced"))),
-            TargetBinding::Confirmed
-        );
-    }
-
-    #[test]
-    fn non_service_or_disabled_identity_is_a_confirmed_absence() {
-        assert_eq!(
-            classify_access_probe(Ok(principal("user", "enforced"))),
-            TargetBinding::Unavailable
-        );
-        assert_eq!(
-            classify_access_probe(Ok(principal("service", "disabled"))),
-            TargetBinding::Unavailable
-        );
-    }
-
-    #[test]
-    fn missing_access_endpoint_is_a_confirmed_absence() {
-        assert_eq!(
-            classify_access_probe(Err(GateError::GateRejected(404.into()))),
-            TargetBinding::Unavailable
-        );
-    }
-
-    #[test]
-    fn failed_discovery_of_an_advertised_capability_is_unverified() {
-        for error in [
-            GateError::GateRejected(401.into()),
-            GateError::GateRejected(403.into()),
-            GateError::GateRejected(503.into()),
-            GateError::GateUnavailable("Core RPC transport failed".into()),
-            GateError::Malformed("decode access principal".into()),
-        ] {
-            assert_eq!(classify_access_probe(Err(error)), TargetBinding::Unverified);
-        }
-    }
 }

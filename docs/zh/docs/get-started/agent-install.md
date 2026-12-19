@@ -10,9 +10,9 @@ description: 供 Coding Agent 执行的环境检测、安装路径选择、Power
 ## 执行规则
 
 1. **先检测，再提问**：能从系统中检测到的事实不要问用户；只询问无法安全确定的信息和需要用户决定的事项，[第 2 步](#2-询问用户)列出的问题可以一次问完。
-2. **不接触密钥**：不读取、不打印、不复制密钥文件的内容，例如 `~/.codex/auth.json` 和 `.env` 中的 API key；只检查文件是否存在。需要密钥时，告诉用户写入哪个文件的哪一行，由用户自己填写。
+2. **密钥保存在本机配置**：使用 Gateway 密钥配置步骤写入本地凭据，避免显示其值。外部服务商的 API key 由用户私下填写。已有服务商凭据只检查文件是否存在。
 3. **改动前先确认**：修改用户已有的配置文件前先备份，并说明要改什么；注册后台服务前征得同意。
-4. **逐步检查，失败就停**：每一步都按“检查”核对结果。失败时停下，向用户报告执行的命令和输出，不要换一种方式绕过。
+4. **验证安装后的工作流**：按所选路径做验收。命令失败时，报告错误和相关输出。
 5. **以验收为准**：服务启动与 `doctor` 检查仅验证安装和连通性；完成[第 4 步](#4-验收)的端到端记忆测试前，不要告知用户安装完成。
 
 ## 1. 检测环境
@@ -86,9 +86,9 @@ Kimi Code 和 MiniMax Code 为实验性接入，版本与连接限制见各自�
    - **好处**：网关在模型请求中加入节省成本的指令，采集已完成的用户回合，并可复用 Agent 已缓存的前缀生成记忆。本快捷示例使用 Codex 订阅生成记忆，不需要另外的生成模型 API。
    - **代价**：网关是一个常驻进程。本示例把所有项目的对话写入同一个默认 Scope，其他部署可以按请求选择 Scope。已安装插件的工具仍然可用，其 Scope 绑定见下文。用订阅生成时不支持 Topic Memory 和 Dream，生成请求计入订阅额度。
 3. **记忆用什么模型生成**？网关路径使用 Codex 订阅，不需要问。插件路径下，用户可以配置模型 API（需要协议、地址、模型名和 API key），或者选择“基础记忆”：不自动生成记忆，只能显式保存和检索。
-4. **用哪个嵌入模型**？订阅不提供嵌入模型，需要单独的 API。
+4. **用哪个嵌入模型**？个人网关路径复用已有的嵌入模型，或先使用全文检索。用户希望开启嵌入时再配置单独的 API。
    - 有 OpenAI 兼容的嵌入 API 时，询问模型名和输出维度，例如 OpenAI 的 `text-embedding-3-small`，维度 1536。
-   - 用户不想配置时，明确告诉后果：只剩全文检索，较长的提问常常召回不到记忆。用户确认后再继续。
+   - 未配置嵌入 API 时，召回使用全文检索。
 
 ## 3a. 网关路径
 
@@ -147,40 +147,27 @@ POWERCONTEXT_SERVER_HTTP_PORT=17429
 POWERCONTEXT_SERVER_DATABASE_KIND=seekdb
 POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-codex:<model>
 CODEX_HOME='<CODEX_HOME>'
-POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"disabled","targets":{"approved-codex":{"endpoint":"https://chatgpt.com/backend-api/codex/responses","model":"<model>","protocol":"openai-responses","allow_streaming":true}}}'
 POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787
 POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS=60
-POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL=openai:<embedding-model>
-POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID=<embedding-model>-<dimension>
-POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION=<dimension>
-OPENAI_API_KEY=
 ```
 
 - 平台不支持 seekdb 时，将 `POWERCONTEXT_SERVER_DATABASE_KIND` 改为 `sqlite`。seekdb 使用用户数据目录下的 `seekdb` 子目录，SQLite 使用默认持久化数据库路径；已有部署保留原配置。seekdb 不接受 `POWERCONTEXT_SERVER_DATABASE_URL`，新建 seekdb 部署的环境文件和 Server 进程环境中均不能保留该变量。
-- 用户不配置嵌入模型时，删除最后四行。嵌入 API 不是 OpenAI 时，按[模型配置](configure-models.md)改写嵌入的几行。
-- `OPENAI_API_KEY=` 这一行留空，请用户自己在编辑器中填写。用户确认填好后再继续。
-- JSON 值必须用单引号包住，否则解析配置时会去掉其中的双引号。
-- 推理保护必须保持 `disabled`，并保留 `approved-codex` 这个目标：Codex 订阅的请求不带输出上限，开启保护会暂缓这些请求。
+- 保留已有的嵌入模型配置。如需添加嵌入 API，参见[模型配置](configure-models.md)。
 
-验证配置并注册个人服务。服务在登录后自动启动：Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent。
+先运行[配置 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)，同时配置网关与 Server 回调。然后注册个人 Server 服务，使其在登录后自动启动。
 
 ```bash
 cd "$HOME/powercontext"
-powercontext config validate --env-file .env
 powercontext service install --env-file .env
-powercontext service status
 export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
-powercontext ready
-powercontext scope create --title personal --summary "Personal coding context"
+powercontext scope resolve --cwd '<workspace>' --integration '<codex-or-opencode>'
 ```
 
-最后一条命令输出形如 `scp_... personal (version 1)`，开头的 `scp_...` 就是 Scope ID，后文记作 `<scope_id>`。
-
-**检查**：`service status` 显示 `server liveness: live`；`ready` 中 `database`、`inference.generation`、`runtime` 均为 `ready`，配置了嵌入模型时 `inference.embedding` 也为 `ready`。
+将返回的 Scope ID 用作下文的 `<scope_id>`。该命令使用所选工作区的绑定，未绑定时使用 Server 的默认 Scope。升级时沿用 `gateway.env` 已设置的 Scope ID。
 
 ### 配置网关
 
-在 `<HOME>/powercontext/gateway.env` 写入：
+在 `<HOME>/powercontext/gateway.env` 中设置以下值，并保留已写入的密钥：
 
 ```dotenv
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
@@ -189,19 +176,17 @@ PC_GATEWAY_INJECTION=on
 PC_GATEWAY_SEDIMENT=on
 PC_GATEWAY_SUBSCRIPTION=codex
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
-PC_GATEWAY_UPSTREAM_PROFILE=approved-codex
 ```
 
-网关通过 HTTP 连接 Server，必须设置 `PC_GATEWAY_INJECTION=on` 才会注入上下文。
+网关通过 HTTP 连接 Server，并用 `PC_GATEWAY_INJECTION=on` 开启召回。这里的本机 Core 显式允许独立执行，无需 `PC_GATEWAY_CORE_TOKEN`。
 
-创建启动脚本 `<HOME>/powercontext/run-gateway.sh`，并执行 `chmod 755`。它等待 Server 就绪后再启动网关：
+创建启动脚本 `<HOME>/powercontext/run-gateway.sh`，并执行 `chmod 755`。Server 启动期间，网关会自动重试发现。
 
 ```sh
 #!/bin/sh
 set -a
 . "$HOME/powercontext/gateway.env"
 set +a
-until curl -sf http://127.0.0.1:17429/health/ready >/dev/null; do sleep 2; done
 exec "<pc-gateway 的绝对路径>" >>"$HOME/powercontext/gateway.log" 2>&1
 ```
 
@@ -209,7 +194,7 @@ exec "<pc-gateway 的绝对路径>" >>"$HOME/powercontext/gateway.log" 2>&1
 
 ### 让网关自动启动
 
-`powercontext service` 只管理 Server，网关需要单独注册。征得用户同意后：
+单独注册网关为登录服务。
 
 **Linux**：创建 `~/.config/systemd/user/powercontext-gateway.service`：
 
@@ -250,8 +235,6 @@ systemctl --user enable --now powercontext-gateway.service
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.oceanbase.powercontext.gateway.plist
 ```
 
-**检查**：`curl -s http://127.0.0.1:8787/healthz` 有响应。失败时查看 `<HOME>/powercontext/gateway.log`。
-
 ### 接入 Codex
 
 在 `<CODEX_HOME>/powercontext-gateway.config.toml` 写入以下内容。这是一个单独的配置文件，不影响用户原有的 Codex 配置：
@@ -267,19 +250,19 @@ wire_api = "responses"
 env_key = "PC_GATEWAY_KEY"
 ```
 
-征得用户同意后，创建启动脚本 `~/.local/bin/codex-pc`，并执行 `chmod 755`：
+创建启动脚本 `~/.local/bin/codex-pc`，并执行 `chmod 755`：
 
 ```sh
 #!/bin/sh
 # Codex through the PowerContext gateway; the gateway owns prompt-time context.
 export CODEX_HOME='<CODEX_HOME>'
-export PC_GATEWAY_KEY=local
+export PC_GATEWAY_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")"
 export POWERCONTEXT_CODEX_PROMPT_RECALL=false
 export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false
 exec codex --profile powercontext-gateway "$@"
 ```
 
-网关只监听本机，`PC_GATEWAY_KEY` 可以是任意值，但必须设置。后两项只在装有插件时起作用，没有插件时也无害。
+启动脚本从 `gateway.env` 读取网关密钥。`POWERCONTEXT_CODEX_*` 设置在装有插件时生效。
 
 ### 接入 OpenCode
 
@@ -294,7 +277,7 @@ exec codex --profile powercontext-gateway "$@"
     "powercontext-gateway": {
       "npm": "@ai-sdk/openai",
       "name": "PowerContext gateway",
-      "options": { "baseURL": "http://127.0.0.1:8787/gateway/v1", "apiKey": "local" },
+      "options": { "baseURL": "http://127.0.0.1:8787/gateway/v1", "apiKey": "{env:PC_GATEWAY_KEY}" },
       "models": { "<model>": {} }
     }
   },
@@ -302,12 +285,13 @@ exec codex --profile powercontext-gateway "$@"
 }
 ```
 
-征得用户同意后，创建启动脚本 `~/.local/bin/opencode-pc`，并执行 `chmod 755`：
+创建启动脚本 `~/.local/bin/opencode-pc`，并执行 `chmod 755`：
 
 ```sh
 #!/bin/sh
 # OpenCode through the PowerContext gateway; the gateway owns prompt-time context.
 export OPENCODE_CONFIG="$HOME/powercontext/opencode-gateway.json"
+export PC_GATEWAY_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")"
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
 export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
@@ -376,7 +360,7 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 不部署网关时去掉 `-s -- --gateway`。执行安装器最后打印的 `export PATH=...` 命令。
 
-新建嵌入式 seekdb 部署时，在配置 Server 前[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令；使用 SQLite 或 OceanBase 时跳过。依赖安装失败时停止并报告原因，不要自动改用 SQLite。部署了网关时，再确认 `powercontext --version` 和 `pc-gateway --version` 一致。
+新建嵌入式 seekdb 部署时，在配置 Server 前[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令；使用 SQLite 或 OceanBase 时跳过。依赖安装失败时停止并报告原因，不要自动改用 SQLite。
 
 ### 写入 Server 配置
 
@@ -458,7 +442,7 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 
 关闭 one-pass 时追加 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate`。
 
-**检查**：`powercontext config validate --env-file "$HOME/powercontext/.env"` 通过。
+部署网关时，在 Server 启动前运行[配置 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)。
 
 ### 启动 Server 前初始化 OceanBase
 
@@ -496,7 +480,6 @@ powercontext server db-migrate verify --bundle server \
 ```bash
 cd "$HOME/powercontext"
 powercontext service install --env-file .env
-powercontext service status
 ```
 
 **直接监听网络地址**：个人服务只接受本机地址，所以要单独注册。征得管理员同意后，创建 `~/.config/systemd/user/powercontext-server.service`：
@@ -522,22 +505,19 @@ loginctl enable-linger "$USER"
 
 `enable-linger` 让服务在管理员退出登录后继续运行；命令失败时，请管理员用有权限的账号执行。
 
-然后检查并创建团队使用的 Scope。开启认证时，先从 `.env` 读取 Token，不要显示：
+选择团队已有的 Scope，或用下面的命令创建。开启认证时，先从 `.env` 读取 Token，避免显示其值。
 
 ```bash
 export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
 export POWERCONTEXT_CLIENT_API_TOKEN="$(sed -n 's/^POWERCONTEXT_SERVER_AUTH_TOKEN=//p' "$HOME/powercontext/.env")"
-powercontext ready
 powercontext scope create --title team --summary "Team context"
 ```
 
 最后一条命令输出形如 `scp_... team (version 1)`，开头的 `scp_...` 就是 Scope ID，后文记作 `<scope_id>`。
 
-**检查**：`ready` 中 `database`、`inference.generation`、`inference.embedding`、`runtime` 均为 `ready`。
-
 ### 配置网关
 
-不部署网关时跳过本小节。在 `<HOME>/powercontext/gateway.env` 写入：
+不部署网关时跳过本小节。在 `<HOME>/powercontext/gateway.env` 中设置以下值，并保留已写入的密钥：
 
 ```dotenv
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
@@ -551,43 +531,19 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
 
 - `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=` 留空，请管理员填写上游的 API key，确认填好后再启动网关。
 - 关闭注入时改为 `PC_GATEWAY_INJECTION=off`，关闭采集时删除 `PC_GATEWAY_SEDIMENT=on`。关闭 Steering 时追加 `PC_GATEWAY_STEERING=off`，使用团队指令时追加 `PC_GATEWAY_STEERING_FILE=<文件路径>`。关闭前缀抽取时追加 `PC_GATEWAY_PREFIX_EXTRACTION=off`。
-- 开启认证时，网关调用 Server 需要同一个 Token。用下面的命令复制，不要显示：
+- 使用本指南的单 Server Token 时，设置 `PC_GATEWAY_CORE_TOKEN`，并在每个允许的 Scope 上为内置服务主体授予一次 `gateway.user`。使用专用网关身份时，参见 [Gateway 服务权限](../operate/deploy-server.md#gateway-服务权限)。
 
   ```bash
-  printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$(sed -n 's/^POWERCONTEXT_SERVER_AUTH_TOKEN=//p' "$HOME/powercontext/.env")" >> "$HOME/powercontext/gateway.env"
+  printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$POWERCONTEXT_CLIENT_API_TOKEN" >> "$HOME/powercontext/gateway.env"
+  curl --fail-with-body http://127.0.0.1:17429/v1/access/bindings/create \
+    -H "Authorization: Bearer $POWERCONTEXT_CLIENT_API_TOKEN" -H 'Content-Type: application/json' \
+    -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'
   ```
 
-- 成员通过反向代理或网络访问网关，所以要生成成员使用的网关 Key，不要显示它：
-
-  ```bash
-  printf 'PC_GATEWAY_API_KEY=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> "$HOME/powercontext/gateway.env"
-  ```
-
+- 独立执行时无需设置 `PC_GATEWAY_CORE_TOKEN`。
 - 直接监听网络地址时，再追加 `PC_GATEWAY_LISTEN=0.0.0.0:8787`。
 
-开启前缀抽取时，将网关 Key 写入 Server 回调请求头，不要显示 Key，然后验证配置：
-
-```bash
-printf 'POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='"'"'{"Authorization":"Bearer %s"}'"'"'\n' "$(sed -n 's/^PC_GATEWAY_API_KEY=//p' "$HOME/powercontext/gateway.env")" >> "$HOME/powercontext/.env"
-powercontext config validate --env-file "$HOME/powercontext/.env"
-```
-
-通过反向代理或 SSH 转发使用个人服务时，重新安装服务，以记录并加载更新后的环境文件：
-
-```bash
-powercontext service install --env-file "$HOME/powercontext/.env"
-powercontext service status
-```
-
-直接监听网络地址、单独注册 systemd 服务时，改为重启该服务：
-
-```bash
-systemctl --user restart powercontext-server.service
-```
-
-执行 `chmod 600 "$HOME/powercontext/gateway.env"`，然后按[第 3a 步](#让网关自动启动)创建 `run-gateway.sh` 并让网关自动启动。
-
-**检查**：`curl -s http://127.0.0.1:8787/healthz` 有响应。
+按[第 3a 步](#让网关自动启动)创建 `run-gateway.sh` 并让网关自动启动。
 
 ### 验收
 

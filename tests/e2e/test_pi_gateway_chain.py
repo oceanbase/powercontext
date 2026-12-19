@@ -207,6 +207,16 @@ def pi_gateway(tmp_path: Path, short_tmp_path: Path) -> Iterator[PiGatewayStack]
             )
             assert created.status_code == 201, created.text
             scopes[key] = created.json()["scope_id"]
+            granted = core.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": "service", "id": "server-token"},
+                    "resource": {"type": "scope", "scope_id": scopes[key]},
+                    "role": "gateway.user",
+                    "idempotency_key": f"pi-gw-gateway-user-{key}",
+                },
+            )
+            assert granted.status_code == 201, granted.text
             remembered = core.post(
                 "/v1/memory/remember", json={"scope_id": scopes[key], "kind": "decision", "text": fact}
             )

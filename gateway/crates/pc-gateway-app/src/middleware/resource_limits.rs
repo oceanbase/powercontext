@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! 资源限流：请求体上限 + 并发上限（对齐 PC 的 HttpResourceLimitsMiddleware）。
-//! 最外层准入——被拒请求不消耗内层任何资源。/healthz 豁免并发限制
+//! 最外层准入——被拒请求不消耗内层任何资源。/healthz 和 /readyz 豁免并发限制
 //! （编排系统探活不应因业务拥堵被拒）。
 
 use super::{reject, GatewayMiddleware};
@@ -28,6 +28,7 @@ use tokio::sync::Semaphore;
 pub struct ResourceLimits {
     state: Arc<crate::AppState>,
     fallback_body_bytes: usize,
+    model_input_disabled: bool,
     model_concurrent: Arc<Semaphore>,
     fallback_concurrent: Arc<Semaphore>,
     /// 被拒计数（无正文证据）。
@@ -39,11 +40,13 @@ impl ResourceLimits {
     pub fn new(
         state: Arc<crate::AppState>,
         fallback_body_bytes: usize,
+        model_input_disabled: bool,
         max_concurrent: usize,
     ) -> Arc<Self> {
         Arc::new(Self {
             state,
             fallback_body_bytes,
+            model_input_disabled,
             model_concurrent: Arc::new(Semaphore::new(max_concurrent)),
             fallback_concurrent: Arc::new(Semaphore::new(max_concurrent)),
             rejected_body: AtomicU64::new(0),
@@ -77,7 +80,7 @@ impl GatewayMiddleware for ResourceLimits {
             } else {
                 self.fallback_body_bytes
             };
-            if model_route && self.fallback_body_bytes == 0 {
+            if model_route && self.model_input_disabled {
                 return reject(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "input_capacity_disabled",
@@ -121,7 +124,10 @@ impl GatewayMiddleware for ResourceLimits {
             }
 
             // 2) 并发上限：非阻塞获取；占满即拒（不排队——排队会把内存压力换成延迟压力）。
-            let is_health = matches!(req.uri().path(), "/healthz" | "/gateway/metrics");
+            let is_health = matches!(
+                req.uri().path(),
+                "/healthz" | "/readyz" | "/gateway/metrics"
+            );
             let mut permit = if is_health {
                 None
             } else {

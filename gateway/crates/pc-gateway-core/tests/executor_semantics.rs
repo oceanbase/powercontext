@@ -5801,15 +5801,15 @@ async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_c
         Json, Router,
     };
     use std::time::Duration;
-    use tokio::{io::AsyncReadExt, net::TcpSocket, time::timeout};
+    use tokio::{io::AsyncReadExt, time::timeout};
 
     for lost_ack in [false, true] {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let core = pc_gateway_core::HttpGateClient::with_token(
-            format!("http://{}", socket.local_addr().unwrap()),
-            None,
-        );
+        // Reserve and drop the address so the first capture attempt is refused
+        // on every platform; a bound but non-listening socket can hang on macOS.
+        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let core = pc_gateway_core::HttpGateClient::with_token(format!("http://{address}"), None);
         let (_, renderer, transport, _) = harness(vec![], vec![chat_final_response("answer")], 1);
         let executor = Executor::new(core, TransportRef(transport), NonZeroU32::MIN)
             .with_independent(true)
@@ -5829,7 +5829,7 @@ async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_c
 
         let listener = timeout(Duration::from_secs(3), async {
             if lost_ack {
-                let listener = socket.listen(8).unwrap();
+                let listener = tokio::net::TcpListener::bind(address).await.unwrap();
                 let (mut stream, _) = listener.accept().await.unwrap();
                 // Core received bytes, then the connection closed without a response.
                 stream.read_u8().await.unwrap();
@@ -5839,7 +5839,7 @@ async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_c
                 while executor.capture_stats().retry == 0 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                socket.listen(8).unwrap()
+                tokio::net::TcpListener::bind(address).await.unwrap()
             }
         })
         .await

@@ -16,9 +16,10 @@
 
 use axum::{
     body::Bytes,
-    extract::State,
-    http::{HeaderMap, Uri},
-    response::IntoResponse,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Uri},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::post,
     Json, Router,
 };
@@ -39,6 +40,20 @@ struct Peers {
     prepares: Mutex<Vec<Value>>,
     captures: Mutex<Vec<Value>>,
     discovery_ready: AtomicBool,
+}
+
+async fn acknowledge_identity(request: Request, next: Next) -> Response {
+    let expects_identity = request
+        .headers()
+        .contains_key("x-powercontext-expected-gateway-identity");
+    let mut response = next.run(request).await;
+    if expects_identity {
+        response.headers_mut().insert(
+            "x-powercontext-gateway-identity-bound",
+            HeaderValue::from_static("true"),
+        );
+    }
+    response
 }
 
 async fn upstream(
@@ -205,6 +220,49 @@ impl Gateway {
             .route("/v1/context/prepare", post(prepare))
             .route("/v1/sources/content/batch", post(capture))
             .route(
+                "/v1/connection/identity",
+                axum::routing::get(|| async {
+                    Json(json!({
+                        "server_id": "synthetic-multi-channel-core",
+                        "authentication": "authenticated",
+                        "access_mode": "enforced",
+                        "principal": {"type": "service", "id": "synthetic-multi-channel-gateway"}
+                    }))
+                }),
+            )
+            .route(
+                "/v1/server-info",
+                axum::routing::get(|| async {
+                    Json(json!({
+                        "server_id": "synthetic-multi-channel-core",
+                        "feature_contracts": {"gateway.bound-execution": {
+                            "version": {"major": 1, "minor": 0},
+                            "operations": [
+                                "prepare_context",
+                                "check_context",
+                                "capture_content_sources"
+                            ]
+                        }}
+                    }))
+                }),
+            )
+            .route(
+                "/v1/scope-bindings/resolve",
+                post(|| async { Json(json!({"scope_id": "gateway:default"})) }),
+            )
+            .route(
+                "/v1/access/check",
+                post(|| async {
+                    Json(json!({
+                        "allowed": true,
+                        "decisions": [
+                            {"allowed": true, "reason_code": "scope.read"},
+                            {"allowed": true, "reason_code": "gateway.invoke"}
+                        ]
+                    }))
+                }),
+            )
+            .route(
                 "/v1/capabilities",
                 axum::routing::get(move |State(peers): State<Arc<Peers>>| async move {
                     if !peers.discovery_ready.load(Ordering::Acquire) {
@@ -230,6 +288,7 @@ impl Gateway {
             .route("/legacy/v1/chat/completions", post(upstream))
             .route("/alpha/v1/responses", post(responses_upstream))
             .route("/beta/v1/responses", post(responses_upstream))
+            .layer(middleware::from_fn(acknowledge_identity))
             .with_state(peers.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let named_channels = match channels {
@@ -275,6 +334,7 @@ impl Gateway {
                 .env("PC_GATEWAY_UPSTREAM_API_KEY", "legacy-key")
                 .env("PC_GATEWAY_UPSTREAM_PROFILE", "legacy-profile")
                 .env("PC_GATEWAY_API_KEY", "gateway-test-key")
+                .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
                 .env("PC_GATEWAY_INJECTION", if memory { "on" } else { "off" })
                 .env("PC_GATEWAY_SEDIMENT", if memory { "on" } else { "off" })
                 .env("PC_GATEWAY_STEERING", "off")

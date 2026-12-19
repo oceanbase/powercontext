@@ -394,10 +394,8 @@ Keys at the top level of `~/.codex/config.toml` send every Codex session through
 put the same keys in `~/.codex/powercontext-gateway.config.toml` and start Codex with
 `codex --profile powercontext-gateway`; Codex 0.167 rejects a `[profiles.<name>]` table in `config.toml`.
 
-Export the gateway's `PC_GATEWAY_API_KEY` value as `PC_GATEWAY_KEY` in the environment that starts Codex; Codex sends
-it as the bearer token. While `PC_GATEWAY_KEY` is unset, Codex stops with `Missing environment variable` before it
-sends a request. A gateway on a loopback listener may run without `PC_GATEWAY_API_KEY` and then accepts any token, but
-Codex still needs the variable.
+Export the Gateway's `PC_GATEWAY_API_KEY` as `PC_GATEWAY_KEY` where Codex starts. Gateway model routes require that key
+on loopback too. The local launcher can read the key from `gateway.env`. [Gateway key setup](../operate/install-gateway.md#set-up-the-gateway-key)
 
 In a combined deployment (`PC_GATEWAY_CORE_UDS`), the gateway forwards Core API and MCP requests to Core with the
 client's own credentials, so the plugin can use the gateway's address as its Server URL
@@ -428,7 +426,7 @@ default. Set:
 - `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the target's `endpoint`, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
   provider key. The gateway sends to this URL itself, and without it the Responses route returns HTTP 501
   `responses_route_disabled`.
-- `PC_GATEWAY_API_KEY` to the key that Codex sends as `PC_GATEWAY_KEY`. A non-loopback listener requires it.
+- `PC_GATEWAY_API_KEY` to the key that Codex sends as `PC_GATEWAY_KEY`.
 - `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
 - `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
 - `PC_GATEWAY_DEFAULT_SCOPE` to the fallback Scope. To use the Scope this plugin resolves for the workspace,

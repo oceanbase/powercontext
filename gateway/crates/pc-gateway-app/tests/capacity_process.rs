@@ -24,6 +24,9 @@ use axum::{
 use bytes::Bytes;
 use pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT;
 use serde_json::{json, Value};
+
+#[path = "support/core_discovery.rs"]
+mod core_discovery;
 use std::{
     collections::VecDeque,
     convert::Infallible,
@@ -207,7 +210,7 @@ impl Gateway {
             chunked_response,
             fallback_seen: Mutex::new(vec![]),
         });
-        let app = Router::new()
+        let app = core_discovery::discovery(Router::new())
             .route("/v1/capabilities", get(|State(s): State<Arc<Receiver>>| async move { (if s.caps.is_null() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }, Json(s.caps.clone())) }))
             .route("/v1/context/check", post(check))
             .route("/v1/context/prepare", post(|| async { Json(json!({
@@ -220,7 +223,9 @@ impl Gateway {
             .route("/echo", post(echo))
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
-            .route("/provider", post(provider)).with_state(state.clone());
+            .route("/provider", post(provider))
+            .layer(axum::middleware::from_fn(core_discovery::acknowledge))
+            .with_state(state.clone());
         let receiver = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let receiver_addr = receiver.local_addr().unwrap();
         let tcp_app = app.clone();
@@ -237,6 +242,8 @@ impl Gateway {
                 "SYNTHETIC_CAPACITY_PROVIDER_KEY",
             )
             .env("PC_GATEWAY_CORE_BASE", format!("http://{receiver_addr}"))
+            .env("PC_GATEWAY_API_KEY", "capacity-gateway-key")
+            .env("PC_GATEWAY_CORE_TOKEN", "capacity-core-token")
             .env(
                 "PC_GATEWAY_UPSTREAM_URL",
                 format!("http://{receiver_addr}/provider"),
@@ -336,6 +343,7 @@ impl Gateway {
         if !chunked {
             let response = reqwest::Client::new()
                 .post(format!("{}{route}", self.base))
+                .bearer_auth("capacity-gateway-key")
                 .header("content-type", "application/json")
                 .body(body)
                 .send()
@@ -346,7 +354,7 @@ impl Gateway {
         let mut socket = TcpStream::connect(self.base.trim_start_matches("http://"))
             .await
             .unwrap();
-        socket.write_all(format!("POST {route} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        socket.write_all(format!("POST {route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer capacity-gateway-key\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
         for chunk in body.as_bytes().chunks(127) {
             if socket
                 .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())

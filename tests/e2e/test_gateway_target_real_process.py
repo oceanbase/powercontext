@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import logging
 import os
 import shutil
 import socket
@@ -40,6 +42,7 @@ from powercontext.builtin.runtime import InferenceConfig, RuntimeConfig
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 from tests.builtin.artifacts.atomic_memory.test_prefixed_extraction import CANDIDATE, ENTRIES, OPERATIONS
+from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
 
@@ -75,10 +78,24 @@ def _free_port() -> int:
         return listener.getsockname()[1]
 
 
+async def _wait_for_core_startup(core: uvicorn.Server, task: asyncio.Task[None]) -> None:
+    deadline = asyncio.get_running_loop().time() + SERVER_STARTUP_TIMEOUT_SECONDS
+    while not core.started:
+        if task.done():
+            await task
+            pytest.fail("Core stopped before startup completed")
+        if asyncio.get_running_loop().time() >= deadline:
+            stacks = io.StringIO()
+            for pending in asyncio.all_tasks():
+                pending.print_stack(file=stacks)
+            pytest.fail(f"Core did not start within {SERVER_STARTUP_TIMEOUT_SECONDS:g} seconds:\n{stacks.getvalue()}")
+        await asyncio.sleep(0.05)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):  # noqa: C901
+async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):
     received_a: list[bytes] = []
     received_b: list[bytes] = []
 
@@ -175,11 +192,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
             headers={"Authorization": "Bearer transport-admin"},
             trust_env=False,
         ) as client:
-            for _ in range(100):
-                if core.started:
-                    break
-                await asyncio.sleep(0.05)
-            assert core.started
+            await _wait_for_core_startup(core, core_task)
             scope = await _create_scope(client, "gateway-real-target")
             for role in ("scope.viewer", "gateway.user"):
                 grant = await client.post(
@@ -307,7 +320,7 @@ _LISTEN_TIMEOUT_SECONDS = 5.0
 
 
 async def _wait_until_listening(process, port):
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=False) as client:
         deadline = asyncio.get_running_loop().time() + _LISTEN_TIMEOUT_SECONDS
         while asyncio.get_running_loop().time() < deadline:
             if process.returncode is not None:
@@ -326,9 +339,19 @@ async def _wait_until_listening(process, port):
 @pytest.mark.anyio
 async def test_legacy_gateway_destination_configuration_still_starts():
     """Legacy URL settings remain accepted without opting in to target binding."""
+
+    async def unavailable(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    core = await asyncio.start_server(unavailable, "127.0.0.1", 0)
     port = _free_port()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"
+    environment["PC_GATEWAY_CORE_BASE"] = f"http://127.0.0.1:{core.sockets[0].getsockname()[1]}"
     environment["PC_GATEWAY_UPSTREAM_URL_CHAT"] = "http://127.0.0.1:1/v1/chat/completions"
     environment["PC_GATEWAY_API_KEY"] = "gateway-key"
     environment["PC_GATEWAY_CORE_TOKEN"] = "core-token"  # noqa: S105 - synthetic test token
@@ -345,23 +368,27 @@ async def test_legacy_gateway_destination_configuration_still_starts():
             if process.returncode is None:
                 process.kill()
                 await process.wait()
+        core.close()
+        await core.wait_closed()
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("gateway_key", "core_token", "listen_host", "reason"),
     [
-        # A non-loopback listener must carry a client key (1.6.0 semantics).
+        # Model listeners require a valid Gateway key distinct from any Core token.
         (None, "core-token", "0.0.0.0", "PC_GATEWAY_API_KEY is required"),  # noqa: S104 - non-loopback listener is the point
-        # Required mode rejects shared credentials; compatible mode retains them.
         ("same-token", "same-token", "127.0.0.1", "must differ"),
+        ("gateway-key", "legacy:core-token", "127.0.0.1", "PC_GATEWAY_CORE_TOKEN must be a valid Bearer token"),
     ],
 )
-async def test_gateway_rejects_unsafe_credentials_before_listening(gateway_key, core_token, listen_host, reason):
+@pytest.mark.parametrize("binding", ["compatible", "required"])
+async def test_gateway_rejects_unsafe_credentials_before_listening(
+    gateway_key, core_token, listen_host, reason, binding
+):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"{listen_host}:{_free_port()}"
-    if gateway_key == core_token and gateway_key is not None:
-        environment["PC_GATEWAY_TARGET_BINDING"] = "required"
+    environment["PC_GATEWAY_TARGET_BINDING"] = binding
     if gateway_key is not None:
         environment["PC_GATEWAY_API_KEY"] = gateway_key
     if core_token is not None:
@@ -380,39 +407,18 @@ async def test_gateway_rejects_unsafe_credentials_before_listening(gateway_key, 
 
 
 @pytest.mark.anyio
-async def test_gateway_starts_without_a_core_token():
-    """A missing Core token does not introduce a startup requirement."""
-    port = _free_port()
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
-    environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"
-    environment["PC_GATEWAY_API_KEY"] = "gateway-key"
-    process = await asyncio.create_subprocess_exec(
-        str(GATEWAY_BINARY), env=environment, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-    )
-    try:
-        await _wait_until_listening(process, port)
-    finally:
-        if process.returncode is None:
-            process.terminate()
-            with suppress(TimeoutError):
-                await asyncio.wait_for(process.wait(), timeout=5)
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
-    "configuration,chat_url_setting",
+    "configuration,chat_url_setting,core_startup_delay",
     [
-        ("without-token", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
-        ("shared-token", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
-        ("colon-token", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
-        ("default-chat", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
-        ("legacy-chat-url", "PC_GATEWAY_UPSTREAM_URL"),
+        ("separate-token", "PC_GATEWAY_UPSTREAM_URL_CHAT", 0),
+        ("default-chat", "PC_GATEWAY_UPSTREAM_URL_CHAT", 0),
+        ("legacy-chat-url", "PC_GATEWAY_UPSTREAM_URL", 0),
+        pytest.param("legacy-chat-url", "PC_GATEWAY_UPSTREAM_URL", 6, id="slow-core-startup"),
     ],
 )
-async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, configuration, chat_url_setting):
+async def test_compatible_destinations_keep_model_routes_and_authenticated_uds_forwarding(
+    tmp_path, monkeypatch, configuration, chat_url_setting, core_startup_delay
+):
     received: list[bytes] = []
 
     async def upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -425,13 +431,12 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
         await writer.wait_closed()
 
     default_chat = configuration == "default-chat"
-    core_token = "legacy:core-token" if configuration == "colon-token" else None
+    core_token = "core-token"  # noqa: S105 - synthetic test credential
     provider = await asyncio.start_server(upstream, "127.0.0.1", 9000 if default_chat else 0)
     provider_port = provider.sockets[0].getsockname()[1]
     original = _settings(tmp_path)
     settings = original.model_copy(
         update={
-            "access": original.access.model_copy(update={"mode": "disabled"}),
             "auth": original.auth.model_copy(
                 update={"enabled": bool(core_token), "token": SecretStr(core_token or "")}
             ),
@@ -455,15 +460,18 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
     with tempfile.TemporaryDirectory(prefix="pc-paused-") as directory:
         uds = str(Path(directory) / "core.sock")
         core = uvicorn.Server(uvicorn.Config(app, uds=uds, log_level="error"))
+        if core_startup_delay:
+            original_startup = core.startup
+
+            async def delayed_startup(sockets=None):
+                await asyncio.sleep(core_startup_delay)
+                await original_startup(sockets=sockets)
+
+            monkeypatch.setattr(core, "startup", delayed_startup)
         core_task = asyncio.create_task(core.serve())
         process: asyncio.subprocess.Process | None = None
         try:
-            deadline = asyncio.get_running_loop().time() + _LISTEN_TIMEOUT_SECONDS
-            while not core.started and asyncio.get_running_loop().time() < deadline:
-                if core_task.done():
-                    await core_task
-                await asyncio.sleep(0.05)
-            assert core.started
+            await _wait_for_core_startup(core, core_task)
             async with httpx.AsyncClient(
                 transport=httpx.AsyncHTTPTransport(uds=uds),
                 base_url="http://core",
@@ -471,6 +479,16 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
                 trust_env=False,
             ) as core_client:
                 scope = await _create_scope(core_client, "gateway-legacy-compatible")
+                granted = await core_client.post(
+                    "/v1/access/bindings/create",
+                    json={
+                        "subject": {"type": "service", "id": "server-token"},
+                        "resource": {"type": "scope", "scope_id": scope},
+                        "role": "gateway.user",
+                        "idempotency_key": "compatible-invocation",
+                    },
+                )
+                assert granted.status_code == 201, granted.text
             gateway_port = _free_port()
             environment = {
                 key: value
@@ -495,8 +513,6 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
                 del environment["PC_GATEWAY_UPSTREAM_URL_RESPONSES"]
             if core_token:
                 environment["PC_GATEWAY_CORE_TOKEN"] = core_token
-            if configuration == "shared-token":
-                environment["PC_GATEWAY_CORE_TOKEN"] = "gateway-key"  # noqa: S105 - synthetic shared legacy credential
             process = await asyncio.create_subprocess_exec(
                 str(GATEWAY_BINARY),
                 env=environment,
@@ -520,7 +536,7 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
                     "/v1/capabilities", headers={"Authorization": f"Bearer {core_token}"} if core_token else {}
                 )
                 assert forwarded.status_code == 200, forwarded.text
-                assert "powercontext.context-target.v1" not in forwarded.json()["context_protection"]["check_versions"]
+                assert "powercontext.context-target.v1" in forwarded.json()["context_protection"]["check_versions"]
                 assert (await client.get("/healthz")).status_code == 200
             assert len(received) == (1 if default_chat else 2)
             assert received[0].startswith(b"POST /v1/chat/completions HTTP/1.1")
@@ -665,8 +681,11 @@ async def _verify_extraction(core, gw, core_calls, provider, scenario, prefixed,
 
 
 @pytest.mark.anyio
-async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(tmp_path, monkeypatch, gateway_binary):
-    """Only the model provider is scripted. Core selects and calls the Gateway over HTTP, then persists the result."""
+@pytest.mark.parametrize("callback_matches_gateway", [False, True], ids=["missing-callback-key", "shared-key"])
+async def test_gateway_key_upgrade_preserves_prefix_reuse_and_memory_readback(
+    tmp_path, monkeypatch, gateway_binary, caplog, callback_matches_gateway
+):
+    """Real Core and Gateway exercise both the legacy callback and the synchronized key."""
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
@@ -674,6 +693,7 @@ async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(
     core_calls = []
     port = _free_port()
     gateway_url = f"http://127.0.0.1:{port}"
+    gateway_key = "upgrade-gateway-key"
     async with _http_listener(provider.app) as endpoint:
         settings = ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'capture.db'}"),
@@ -684,7 +704,9 @@ async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(
                 generation_model="openai-chat:gpt-4o-mini",
                 generation_base_url=AnyHttpUrl(f"{endpoint}/v1"),
                 prefix_extraction_gateway_url=AnyHttpUrl(gateway_url),
-                prefix_extraction_gateway_headers={"Authorization": SecretStr("Bearer gateway-key")},
+                prefix_extraction_gateway_headers=(
+                    {"Authorization": SecretStr(f"Bearer {gateway_key}")} if callback_matches_gateway else {}
+                ),
             ),
         )
         app = create_server_app(settings=settings)
@@ -698,14 +720,14 @@ async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(
             _http_listener(observe) as core_url,
             httpx.AsyncClient(base_url=core_url, trust_env=False, timeout=30) as core,
             httpx.AsyncClient(
-                base_url=gateway_url, headers={"Authorization": "Bearer gateway-key"}, trust_env=False
+                base_url=gateway_url, headers={"Authorization": f"Bearer {gateway_key}"}, trust_env=False
             ) as gw,
         ):
             env = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
             env.update({
                 "PC_GATEWAY_CORE_BASE": core_url,
                 "PC_GATEWAY_LISTEN": f"127.0.0.1:{port}",
-                "PC_GATEWAY_API_KEY": "gateway-key",
+                "PC_GATEWAY_API_KEY": gateway_key,
                 "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"{endpoint}/responses",
                 "PC_GATEWAY_UPSTREAM_API_KEY": "fixture-key",
                 "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "responses",
@@ -719,8 +741,22 @@ async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(
             try:
                 await _wait_until_listening(process, port)
                 assert core_calls == ["/v1/capabilities"]
-                for scenario, prefixed, fallback in (("multipart", 2, 0), ("failed-prefix", 1, 2), ("costly", 0, 2)):
-                    await _verify_extraction(core, gw, core_calls, provider, scenario, prefixed, fallback)
+                if callback_matches_gateway:
+                    for scenario, prefixed, fallback in (
+                        ("upgrade", 2, 0),
+                        ("multipart", 2, 0),
+                        ("failed-prefix", 1, 2),
+                        ("costly", 0, 2),
+                    ):
+                        await _verify_extraction(core, gw, core_calls, provider, scenario, prefixed, fallback)
+                else:
+                    with caplog.at_level(logging.INFO):
+                        await _verify_extraction(core, gw, core_calls, provider, "upgrade", 0, 2)
+                    assert any(
+                        getattr(record, "fallback_reason", None) == "gateway_key_rejected"
+                        for record in caplog.records
+                        if getattr(record, "event", None) == "atomic_memory.prefixed_extraction"
+                    )
             finally:
                 if process.returncode is None:
                     process.terminate()
