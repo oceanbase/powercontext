@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import sqlite3
@@ -45,6 +46,7 @@ from powercontext.server.settings import DiagnosticsConfig
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHUNK_SIZE = 1000
+_REFILL_PAGE_SIZE = 128
 # Keep one DELETE below SQLite's conservative 999-variable default as well as
 # larger MySQL/OceanBase limits; a cleanup chunk may be configured up to 100k.
 _DELETE_PARAMETER_BATCH = 900
@@ -128,8 +130,12 @@ def _try_lock_sqlite_file(handle) -> bool:
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
+    except OSError as error:
+        # Only "held by another process" is contention. ENOLCK/ENOTSUP must
+        # reach the sanitized failure handler instead of spinning forever.
+        if error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK} or getattr(error, "winerror", None) in {32, 33}:
+            return False
+        raise
     return True
 
 
@@ -338,22 +344,17 @@ class PrepareDiagnosticsRetention:
         while max_chunks is None or state.chunks < max_chunks:
             async with database.transaction() as connection:
                 if row_limit is not None:
-                    current = (
-                        initial_rows - state.deleted_rows
-                        if dry_run
-                        else int((await connection.execute(select(func.count()).select_from(table))).scalar_one())
-                    )
+                    # One sweep holds the serialization lock; new appends may
+                    # arrive but cannot reduce the budget. Compute totals once
+                    # and decrement by the rows this sweep actually deletes.
+                    current = initial_rows - state.deleted_rows
                     excess = max(0, current - row_limit)
                     if excess == 0:
                         break
                     batch_limit = min(self._chunk_size, excess)
                     byte_excess = None
                 elif byte_limit is not None:
-                    current = (
-                        initial_bytes - state.deleted_bytes
-                        if dry_run
-                        else int((await connection.execute(select(func.coalesce(func.sum(size), 0)))).scalar_one())
-                    )
+                    current = initial_bytes - state.deleted_bytes
                     byte_excess = max(0, current - byte_limit)
                     if byte_excess == 0:
                         break
@@ -379,7 +380,7 @@ class PrepareDiagnosticsRetention:
                     deleted = len(selected)
                     deleted_bytes = selected_bytes
                 else:
-                    deleted, deleted_bytes = await self._delete_rows(connection, table, size, selected)
+                    deleted, deleted_bytes = await self._delete_rows(connection, table, selected)
                     if deleted == 0:
                         # Another sweep removed the rows we selected; do not turn
                         # its progress into a second deletion budget.
@@ -397,7 +398,6 @@ class PrepareDiagnosticsRetention:
         self,
         connection: AsyncConnection,
         table,
-        size,
         selected: list[Any],
     ) -> tuple[int, int]:
         if connection.dialect.name == "sqlite" and sqlite3.sqlite_version_info >= (3, 35, 0):
@@ -477,15 +477,16 @@ class PrepareDiagnosticsRetention:
                         and_(table.c.finished_at == finished_at, table.c.record_id > record_id),
                     )
                 )
+            page_size = min(self._chunk_size, _REFILL_PAGE_SIZE)
             rows = list(
                 (
                     await connection.execute(
-                        statement.order_by(table.c.finished_at, table.c.record_id).limit(self._chunk_size)
+                        statement.order_by(table.c.finished_at, table.c.record_id).limit(page_size)
                     )
                 ).all()
             )
             stream.rows = rows
-            stream.exhausted = len(rows) < self._chunk_size
+            stream.exhausted = len(rows) < page_size
             any_rows = any_rows or bool(rows)
         return any_rows
 

@@ -459,6 +459,9 @@ def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) ->
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", database_url)
     monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS", "1")
     monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS", "0")
+    # The maintenance CLI discovers ./.env with override=True; run from an
+    # isolated directory so a local developer checkout cannot redirect it.
+    monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     result = runner.invoke(create_cli([server_app]), ["server", "diagnostics", "cleanup", "--dry-run"])
     assert result.exit_code == 0, result.output
