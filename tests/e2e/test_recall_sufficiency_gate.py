@@ -942,6 +942,83 @@ def test_a_spent_budget_keeps_the_cached_memory_vector_for_expansion(tmp_path) -
     assert embedding.query_calls == 2
 
 
+def test_prepare_shares_one_query_embedding_across_overlapping_family_reads(migration_backend, monkeypatch):
+    """Exercise the two independent snapshots without a machine-dependent timing threshold."""
+
+    class Embedding:
+        profile = EmbeddingProfile(profile_id="parallel", model="deterministic", dimension=3)
+        queries = 0
+
+        async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+            if texts == (_QUERY,):
+                self.queries += 1
+            return EmbeddingResult(vectors=((1.0, 0.0, 0.0),) * len(texts))
+
+    async def scenario():
+        model = Embedding()
+        config = BuiltinConfig(
+            database=migration_backend.config, runtime=RuntimeConfig(artifact_processing_families=())
+        )
+        async with open_builtin_runtime(config, embedding_model=model) as runtime:
+            scope = await _create_scope(runtime, "parallel")
+            await _seed(runtime, scope, ["alpha beta gamma evidence"])
+            await _seed_topic_memories(runtime, scope, 1, embedding_model=model)
+            prepare = runtime.context.for_scope(scope).prepare
+            request = PrepareContextRequest(query=_QUERY, max_bytes=8000, include_receipt=True)
+            provider = cast(Any, runtime._provider)
+            atomic = provider.atomic_memory.index
+            topic = provider.repositories.topic_memories.index
+            search_atomic, search_topic = atomic.search, topic.search
+            pooled = not isinstance(config.database, SQLiteConfig)
+            reads = asyncio.Barrier(2)
+            blocked = asyncio.Event()
+            stopped = asyncio.Event()
+            cancel = False
+
+            async def atomic_read(*args):
+                if pooled:
+                    await reads.wait()
+                return await search_atomic(*args)
+
+            async def topic_read(*args):
+                if pooled:
+                    await reads.wait()
+                if cancel:
+                    try:
+                        blocked.set()
+                        await asyncio.Event().wait()
+                    finally:
+                        stopped.set()
+                return await search_topic(*args)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(atomic, "search", atomic_read)
+                patch.setattr(topic, "search", topic_read)
+                prepared = await asyncio.wait_for(prepare(request), timeout=20)
+                assert isinstance(prepared, PreparedContext)
+                assert model.queries == 1
+                assert prepared.content is not None
+                assert "alpha beta gamma evidence" in prepared.content
+                assert "alpha beta topic" in prepared.content
+                assert prepared.receipt is not None
+                assert {s.family for s in prepared.receipt.retrieval.searches if s.mode == "hybrid"} == {
+                    "atomic-memory",
+                    "topic-memory",
+                }
+                if pooled:
+                    cancel = True
+                    pending = asyncio.create_task(prepare(request))
+                    try:
+                        await asyncio.wait_for(blocked.wait(), timeout=20)
+                    finally:
+                        pending.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await pending
+                    assert stopped.is_set()
+
+    asyncio.run(scenario())
+
+
 def test_a_spent_budget_keeps_the_cached_vector_for_topic_memory(tmp_path) -> None:
     """Topic Memory keeps searching by vector with the query vector Atomic Memory obtained, after the budget is spent.
 
