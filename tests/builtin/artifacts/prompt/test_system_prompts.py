@@ -84,17 +84,34 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
     assert GUIDANCE not in repr(bound.trace_attributes())
 
 
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+@pytest.mark.parametrize("assignment", [None, ENTRY])
+def test_evolve_focus_limits_the_rewrite_without_supplying_evidence(
+    mode: Literal["auto", "custom"], assignment: str | None
+) -> None:
+    key = "topic_memory.evolve"
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    resolved = definition.resolve(
+        "scope-a",
+        _prompt(mode, key),
+        assignment=assignment,
+        system_prompts={ENTRY: SystemPromptEntry(version=2, keys={key: GUIDANCE})},
+    )
+    assert "If focus is supplied, limit the change to those queries." in resolved.compiled_instructions
+    assert "Queries are not evidence." in resolved.compiled_instructions
+
+
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "eed129cc08b23e1131ef4c3d37f519687030e257ce1ce603a2a9977fb9338da8"),
-        ("coding", "custom", "fd0835f29edb7a4ad67ea001e58c4e56e2872c6e508b8b138ea436244ec1f74a"),
-        ("conversation", "auto", "e1bb1eb3e2ae0d89db103fe79c03d00217247e579c3f45088b76b5701e7c5698"),
-        ("conversation", "custom", "bee69f2123e7006fa79787373ba7deff00dfb787874a1b769039b870bcc85a58"),
+        ("coding", "auto", "5f296a08a5b8611824a9e3b21b704f4a4af33c293faca17a9094ddf28d71170b"),
+        ("coding", "custom", "b2d3dad980e55d34b984965ec5b750479dcff291c69ec293a3e3f60f4e13089b"),
+        ("conversation", "auto", "a13a02a2078249b2c28d52404b953520af984e2679f4e07f1383abac6598af26"),
+        ("conversation", "custom", "90ea459f36f16150d4c2f9ed7c2297c0f687dec21cbc0277b946a6b4b1c5b360"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
-    # Captured on upstream 74d6f331 before deployment guidance was introduced.
+    # The unassigned path must preserve the built-in guidance for every family, including Topic evidence binding.
     content = PromptContent(
         schema_version="powercontext.prompt.v1",
         mode=mode,

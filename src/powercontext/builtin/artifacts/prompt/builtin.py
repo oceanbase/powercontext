@@ -66,6 +66,7 @@ from powercontext.builtin.artifacts.skill import (
 )
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS,
+    TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS,
     TOPIC_MEMORY_EVOLVE_INSTRUCTIONS,
     TOPIC_MEMORY_GLOBAL_INSTRUCTIONS,
     TOPIC_MEMORY_PLANNER_INSTRUCTIONS,
@@ -286,38 +287,42 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
         ),
     )
     # Stage contracts the JSON schemas cannot express and custom guidance must never remove.
+    citations = (
+        "When the input contains multiple distinct evidence IDs, every result must cite its supporting evidence_ids. "
+        "Omit evidence_ids only if the entire input has a single ID."
+    )
     stage_contracts = {
-        "probe": "Each probe cites one or more supplied evidence_id values.",
-        "global": "Each proposal cites supplied evidence_id values; at most one proposal targets each historical candidate_id.",
+        "probe": f"Each probe is grounded in supplied evidence. {citations}",
+        "global": f"Omit proposal_id. Revise each supplied historical candidate_id at most once. {citations}",
         "planner": (
             "Partition every supplied probe exactly once into work items. "
-            "Probes that share a candidate_id must never be split across work items, "
-            "whether or not the item selects that candidate. "
-            "An item with a candidate_id must list only probes whose candidate_ids include it."
+            "Choose only a candidate_id listed by every probe in its item. Overlapping matches may update "
+            "different candidates. For a separate create matching a selected update, omit candidate_id "
+            "and set create_separately=true."
         ),
         "evolve": (
-            "Cite only evidence_id values supplied as evidence or by the supplied temporary Topics. "
-            "Target a historical candidate_id only when one is supplied for this work item."
+            f"{TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS} "
+            f"Omit proposal_id and candidate_id. The work item fixes the historical target. {citations}"
         ),
-        "temporary": "Each temporary Topic cites supplied evidence_id values and never targets a historical candidate_id.",
+        "temporary": f"Never target history. Omit candidate_id and proposal_id. {citations}",
         "reduce": (
-            "Consolidate every supplied input: cite the exact union of the supplied evidence_ids, "
-            "and include every zero-based input position exactly once in covered_indices. "
-            "Return only the output kind matching the input kind; never invent candidate_id or proposal_id."
+            "Consolidate every supplied input. Return only the matching output kind. "
+            "Include each zero-based input position once in covered_indices. Omit IDs. "
+            "The server binds the union of the supplied evidence_ids."
         ),
         "reconcile": (
-            "Emit proposals only for supplied proposal_id values. Preserve every supplied historical "
-            "candidate_id assignment exactly once; an unbound proposal may bind to one of the supplied "
-            "historical candidate_id values; never merge two distinct historical identities."
+            "Return each bound proposal_id once without its candidate_id. Omit proposal_id for new proposals. "
+            "New proposals may select a supplied unbound candidate_id. "
+            f"Preserve historical updates and never merge two distinct historical identities. {citations}"
         ),
     }
     return tuple(
         PromptDefinition(
             key=cast(PromptKey, f"topic_memory.{name}"),
-            definition_version=f"powercontext.prompt.topic_memory.{name}.v1",
+            definition_version=f"powercontext.prompt.topic_memory.{name}.v2",
             input_type=input_type,
             output_type=output_type,
-            builtin_version=f"powercontext.topic_memory.{name}.v2",
+            builtin_version=f"powercontext.topic_memory.{name}.v3",
             invariant_instructions=(
                 _COMMON_INVARIANTS
                 + "\n"
