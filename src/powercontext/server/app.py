@@ -424,6 +424,12 @@ from powercontext.builtin.scope import (
 from powercontext.builtin.scope import (
     ScopeSelection as DomainScopeSelection,
 )
+from powercontext.builtin.scope import (
+    MemoryPromotionRequest as DomainMemoryPromotionRequest,
+)
+from powercontext.builtin.scope import (
+    MemoryPromotionResult as DomainMemoryPromotionResult,
+)
 from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND
 from powercontext.builtin.source_eligibility import SourceNotEligibleError
 from powercontext.builtin.sources import (
@@ -777,8 +783,8 @@ from powercontext.http import (
 )
 from powercontext.http._generated.models import (
     AccessControlMode as TransportAccessControlMode,
-)
-from powercontext.http._generated.models import (
+    MemoryPromotionRequest,
+    MemoryPromotionResult,
     AccessOwnershipApplyResult,
     AccessOwnershipPlan,
     AccessOwnershipScopePlan,
@@ -951,6 +957,7 @@ from powercontext.http._generated.operations import (
     SEARCH_MEMORY,
     SEARCH_TOPIC_MEMORY,
     SET_DEFAULT_SCOPE,
+    PROMOTE_MEMORY,
     SET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     SET_SCOPE_BINDING,
     SUBMIT_SOURCE_OBSERVATION,
@@ -1660,6 +1667,8 @@ def create_app(
     _add_route(app, CREATE_SCOPE, create_scope)
     _add_route(app, GET_DEFAULT_SCOPE, get_default_scope)
     _add_route(app, SET_DEFAULT_SCOPE, set_default_scope)
+    PROMOTE_MEMORY,
+    _add_route(app, PROMOTE_MEMORY, promote_memory)
     _add_route(app, GET_SCOPE, get_scope)
     _add_route(app, UPDATE_SCOPE, update_scope)
     _add_route(app, RESOLVE_SCOPE_SELECTION, resolve_scope_selection)
@@ -2765,6 +2774,23 @@ async def set_default_scope(
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
 ) -> ScopeDescriptor:
     return _scope_descriptor_response(await scopes.set_default(request.scope_id))
+
+
+async def promote_memory(
+    request: MemoryPromotionRequest,
+    scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
+) -> MemoryPromotionResult:
+    result = await scopes.promote_memory(DomainMemoryPromotionRequest(
+        source_scope_id=request.source_scope_id,
+        target_scope_id=request.target_scope_id,
+        entry_ids=request.entry_ids,
+    ))
+    return MemoryPromotionResult(
+        source_scope_id=result.source_scope_id,
+        target_scope_id=result.target_scope_id,
+        promoted_entry_ids=result.promoted_entry_ids,
+        skipped_entry_ids=result.skipped_entry_ids,
+    )
 
 
 async def resolve_scope_selection(
@@ -6901,6 +6927,16 @@ def _path_scope_read_access(
     return _path_scope_access(payload, action=AccessAction.SCOPE_READ)
 
 
+def _memory_promotion_access(
+    payload: Mapping[str, Any],
+    _deployment_id: str,
+) -> tuple[tuple[AccessAction, ResourceRef], ...]:
+    """Require memory.promote on both source and target Scopes."""
+    return (
+        (AccessAction.MEMORY_PROMOTE, ResourceRef.scope(_nested_request_value(payload, "source_scope_id"))),
+        (AccessAction.MEMORY_PROMOTE, ResourceRef.scope(_nested_request_value(payload, "target_scope_id"))),
+    )
+
 def _path_scope_admin_access(
     payload: Mapping[str, Any],
     _deployment_id: str,
@@ -7160,6 +7196,7 @@ _NAMED_ACCESS_RESOLVERS: dict[
     "exact_experience_access": _exact_experience_access,
     "exact_memory_access": _exact_memory_access,
     "exact_skill_access": _exact_skill_access,
+    "memory_promotion_access": _memory_promotion_access,
     "path_scope_admin_access": _path_scope_admin_access,
     "path_scope_read_access": _path_scope_read_access,
     "path_artifact_read_access": _path_artifact_read_access,

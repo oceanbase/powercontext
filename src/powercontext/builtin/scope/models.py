@@ -303,3 +303,54 @@ def _required_text(field: str, value: str, maximum: int) -> str:
     if len(value) > maximum:
         raise ValueError(f"{field} must not exceed {maximum} characters")  # noqa: TRY003
     return value
+
+
+class MemoryPromotionRequest(_ScopeValue):
+    """Move memory entries from one Scope to another, preserving source evidence."""
+
+    source_scope_id: str
+    target_scope_id: str
+    entry_ids: tuple[str, ...]
+
+    @field_validator("source_scope_id")
+    @classmethod
+    def validate_source_scope_id(cls, value: str) -> str:
+        return validate_scope_id(value)
+
+    @field_validator("target_scope_id")
+    @classmethod
+    def validate_target_scope_id(cls, value: str) -> str:
+        return validate_scope_id(value)
+
+    @field_validator("entry_ids")
+    @classmethod
+    def validate_entry_ids(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        from powercontext.limits import MAX_MEMORY_ENTRY_ID_LENGTH
+
+        if not values:
+            raise ValueError("entry_ids must not be empty")  # noqa: TRY003
+        normalized = []
+        for value in values:
+            if not value.strip() or value != value.strip():
+                raise ValueError("entry_id must be non-empty without surrounding whitespace")  # noqa: TRY003
+            if len(value) > MAX_MEMORY_ENTRY_ID_LENGTH:
+                raise ValueError(f"entry_id must not exceed {MAX_MEMORY_ENTRY_ID_LENGTH} characters")  # noqa: TRY003
+            normalized.append(value)
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("entry_ids must be unique")  # noqa: TRY003
+        return tuple(normalized)
+
+    @model_validator(mode="after")
+    def validate_different_scopes(self) -> MemoryPromotionRequest:
+        if self.source_scope_id == self.target_scope_id:
+            raise ValueError("source_scope_id and target_scope_id must differ")  # noqa: TRY003
+        return self
+
+
+class MemoryPromotionResult(_ScopeValue):
+    """Result of moving memory entries between Scopes."""
+
+    source_scope_id: str
+    target_scope_id: str
+    promoted_entry_ids: tuple[str, ...]
+    skipped_entry_ids: tuple[str, ...] = ()

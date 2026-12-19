@@ -28,6 +28,8 @@ from powercontext.builtin.scope.errors import (
     ScopeVersionConflictError,
 )
 from powercontext.builtin.scope.models import (
+    MemoryPromotionRequest,
+    MemoryPromotionResult,
     ScopeBinding,
     ScopeBindingKey,
     ScopeDescriptor,
@@ -69,6 +71,8 @@ __all__ = [
     "ScopeNotFoundError",
     "ScopeQueryField",
     "ScopeRelationshipError",
+    "MemoryPromotionRequest",
+    "MemoryPromotionResult",
     "ScopeSelection",
     "ScopeVersionConflictError",
     "generate_scope_id",

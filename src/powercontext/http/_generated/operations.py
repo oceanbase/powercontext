@@ -7,6 +7,8 @@ from typing import Generic, Literal, TypeVar
 from pydantic import BaseModel, JsonValue
 
 from powercontext.http._generated.models import (
+    MemoryPromotionRequest,
+    MemoryPromotionResult,
     AccessAuditPage,
     AccessBinding,
     AccessBindingPage,
@@ -4367,4 +4369,29 @@ APPLY_ACCESS_OWNERSHIP = Operation[ApplyAccessOwnershipRequest, AccessOwnershipA
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
+)
+
+
+PROMOTE_MEMORY = Operation[MemoryPromotionRequest, MemoryPromotionResult](
+    method="POST",
+    path="/v1/scopes/memory/promote",
+    operation_id="promote_memory",
+    request_type=MemoryPromotionRequest,
+    request_location="body",
+    path_parameters=(),
+    response_type=MemoryPromotionResult,
+    success_status=200,
+    summary="Move memory entries from one Scope to another",
+    tags=("scopes",),
+    scope_mode="none",
+    responses={
+        200: {"description": "Memory entries moved successfully."},
+        404: {"$ref": "#/components/responses/NotFound"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action="memory.promote", resource="scope", scope_id_field=None, resolver="memory_promotion_access"),
 )

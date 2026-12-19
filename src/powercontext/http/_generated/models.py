@@ -426,6 +426,26 @@ class UpdateScopeRequest(BaseModel):
     external_references: Annotated[list[ScopeExternalReference], Field(validate_default=True)] = []
 
 
+class MemoryPromotionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    target_scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    entry_ids: Annotated[list[StrictStr], Field(min_length=1)]
+
+
+class MemoryPromotionResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    target_scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    promoted_entry_ids: list[StrictStr]
+    skipped_entry_ids: list[StrictStr] = []
+
+
+
 class SetDefaultScopeRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
