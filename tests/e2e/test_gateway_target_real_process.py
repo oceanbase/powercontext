@@ -34,6 +34,7 @@ from pydantic import AnyHttpUrl, SecretStr
 from starlette.responses import JSONResponse, StreamingResponse
 
 from powercontext.builtin.authz.composition import open_builtin_access_control
+from powercontext.builtin.inference.model_payload import PrivacyProtocol
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import InferenceConfig, RuntimeConfig
@@ -79,7 +80,11 @@ def _free_port() -> int:
 @pytest.mark.parametrize("route", ["chat/completions", "responses", "messages"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
 async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):  # noqa: C901
-    protocols = {"chat/completions": "openai-chat", "responses": "openai-responses", "messages": "anthropic-messages"}
+    protocols: dict[str, PrivacyProtocol] = {
+        "chat/completions": "openai-chat",
+        "responses": "openai-responses",
+        "messages": "anthropic-messages",
+    }
     received_a: list[bytes] = []
     received_b: list[bytes] = []
 
