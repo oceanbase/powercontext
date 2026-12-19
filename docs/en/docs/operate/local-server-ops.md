@@ -69,15 +69,20 @@ Every request supplies `protocol_version: 1`, a `request_id`, and an `action`.
 | --- | --- | --- |
 | `inspect` | None | Observe the bound service without mutating it or actively probing readiness. |
 | `config_validate` | None | Validate the bound configuration without applying it. |
-| `preflight` | `operation`, `options` | Return a plan, including its `plan_id`, without performing the mutation. |
+| `preflight` | `operation`, `options`, optional `setup` | Return a plan with its `plan_id`. Managed setup can use `setup: true` with `install` to prepare the appropriate action. If supplied, `operation_id` identifies a prior attempt to check before preparing a new action. |
 | `apply` | `operation_id`, complete `plan`, `authorization` | Recheck and execute the exact approved plan, or return the existing operation for a repeated request. |
-| `operation_status` | `operation_id` | Read the persisted attempt and result without resuming it. |
+| `operation_status` | `operation_id`, optional `observe` | Read the persisted attempt and result without resuming it. `observe: false` skips a fresh service inspection and returns a null `observation`. |
 | `cancel` | `operation_id`, `attempt` | Request cancellation of that attempt at a safe boundary. |
 | `resume` | `operation_id`, `expected_attempt`, complete recovery `plan`, `authorization` | Continue supported remaining work after checking the previous attempt and current facts. |
 
 Supported operations are `register`, `start`, `stop`, `restart`, `remove_registration`, and `config_apply`.
 Registration includes startup; display the plan's startup effect before approval. Removal unregisters the service and
 preserves configuration and user data. It does not remove Desktop or delete the Server environment.
+
+Removal records a fingerprint of the last registered configuration file's identity. If the original configuration
+cannot be matched to that fingerprint, including when the removal record lacks it, inspection reports the
+configuration as `unknown` and re-registration returns `configuration_conflict`. Saved revisions are preserved.
+Ops does not automatically choose a revision or revert model settings to the initial configuration.
 
 For example, request a stop plan:
 
@@ -109,12 +114,21 @@ and `service start` commands cannot finish an Ops configuration switch.
 
 Registration, process state, and readiness are separate facts. A registered process is not proof of a ready Server.
 Startup failure cleanup applies only to the owned target started by the operation. An uncertain stop must remain
-uncertain rather than being reported as stopped.
+uncertain rather than being reported as stopped. Automatic connection requires the definition loaded by the
+service manager to match the registered definition. A live listener at the registered address is insufficient.
+
+If setup preflight returns `operation_missing` for a retained operation ID, check the preceding reference for the
+same target. Reconcile an interrupted stop before approving a new start. Completing the stop does not authorize a start.
 
 Cancellation requests do not immediately terminate a service-management critical section and do not promise rollback.
 An already persisted success or failure is not replaced by a late cancellation. After a lost response or forced exit,
 query the saved operation first; do not automatically repeat the mutation. Read-only status and cancellation remain
 available while another operation holds the mutation lock.
+
+If an install ends with `cancelled` before configuration is prepared, setup can request a different `http_port`
+with the previous `operation_id`. Review the new plan and use a new operation ID for `apply`. Keeping the same
+port or continuing after configuration was prepared uses the original recovery path. A cancellation request
+alone does not authorize a new attempt.
 
 An interrupted operation can leave a native service-manager command running. Recovery must confirm that the recorded
 command process has exited before performing another mutation. If interruption occurs between spawning the command
@@ -220,7 +234,7 @@ validated before exposure. No raw stderr, provider exception, configuration cont
 
 ### Provisioning the bridge
 
-Product builds can embed the helper and deploy it automatically to `PowerContext/Ops/bundles/<manifest-sha256>` using [Desktop product resources](../../development/desktop-product-resources.md). The following fixed `bundle` directory is the legacy fallback for packages that omit `ops/`; invalid packaged resources never select it. Both layouts preserve Ops independently of Desktop removal.
+Product builds deploy the embedded helper to `PowerContext/Ops/bundles/<manifest-sha256>` using [Desktop product resources](../../development/desktop-product-resources.md). Windows deploys during NSIS setup, and macOS deploys on first use. Externally provisioned builds use the fixed `bundle` directory described below. Both layouts preserve Ops independently of Desktop removal.
 
 A trusted native installer/packager publishes the independent Ops bundle at the fixed current-user location:
 

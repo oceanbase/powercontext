@@ -34,8 +34,7 @@ from uuid import UUID, uuid4
 
 from powercontext.env_file import environment_context
 from powercontext.paths import POWERCONTEXT_HOME_ENV, powercontext_data_dir
-from powercontext.server.configuration import ServerConfigurationError, server_settings_context
-from powercontext.service.adapters import NativeServiceAdapter, native_service_adapter
+from powercontext.service.adapters import NativeServiceAdapter, native_service_adapter, switch_targets
 from powercontext.service.adapters.base import atomic_write, definition_state, service_python_executable
 from powercontext.service.environment import (
     ProtectedEnvironmentFileError,
@@ -311,22 +310,25 @@ class ServiceController:
     def registration_removal_path(self) -> Path:
         return self._adapter.lock_path.with_name(f"{self._adapter.lock_path.name}.registration-removal") / "state.json"
 
-    def _registration_removal(self) -> str | None:
+    def _registration_removal(self) -> tuple[str | None, str | None]:
         path = self.registration_removal_path
         if not path.exists() and not path.is_symlink():
-            return None
+            return None, None
         try:
             record = json.loads(read_protected_file(path).content)
             if (
                 not isinstance(record, dict)
-                or set(record) != {"format_version", "removal_id"}
+                or set(record) - {"configuration_id"} != {"format_version", "removal_id"}
                 or type(record["format_version"]) is not int
                 or record["format_version"] != 1
                 or not isinstance(record["removal_id"], str)
                 or str(UUID(record["removal_id"])) != record["removal_id"]
             ):
                 raise ValueError("invalid registration removal evidence")  # noqa: TRY003, TRY301
-            return record["removal_id"]
+            configuration_id = record.get("configuration_id")
+            if configuration_id is not None and not isinstance(configuration_id, str):
+                raise ValueError("invalid removed configuration identity")  # noqa: TRY003, TRY301
+            return record["removal_id"], configuration_id
         except (OSError, ValueError) as error:
             raise ServiceError("the registration removal evidence cannot be verified") from error  # noqa: TRY003
 
@@ -440,7 +442,7 @@ class ServiceController:
                 "switching",
             }:
                 self._require_support()
-                summary = self._validated_switch(record)
+                summary, _ = self._validated_switch(record)
                 self._adapter.suspend(self.maintenance_path)
                 self._adapter.stop()
                 self._require_stopped(summary.definition)
@@ -452,6 +454,9 @@ class ServiceController:
             self._adapter.suspend(self.maintenance_path)
             self._adapter.stop()
             self._require_stopped(registration.definition)
+            # Preserve the recovery information carried by migration failures.
+            if record == {"phase": "start_failed"}:
+                self._write_maintenance_record({"phase": "manual_stopped"})
         return self.status()
 
     def restart(self) -> ServiceStatus:
@@ -467,8 +472,35 @@ class ServiceController:
         Call inside ``mutation`` when binding this evidence to a modification.
         Environment values and credentials are never included.
         """
+        return self._operation_snapshot(
+            self._adapter.inspect(),
+            self._adapter.loaded_registration(),
+            self._adapter.manager_state(),
+            self._maintenance_record(),
+        )
+
+    def inspect_operation(self) -> tuple[ServiceStatus, dict[str, object]]:
+        """Describe status and operation ownership from the same native reads."""
+        support, detail = self._adapter.support()
         registration = self._adapter.inspect()
         loaded = self._adapter.loaded_registration()
+        manager = self._adapter.manager_state()
+        maintenance = self._maintenance_record()
+        status = self._registration_status(support, detail, registration)
+        if status.registration is RegistrationState.INSTALLED:
+            status = self._resolve_status(status, registration.definition, loaded, manager, maintenance)
+        elif status.registration is RegistrationState.NOT_INSTALLED:
+            status = replace(status, manager_ownership=loaded.state)
+        return status, self._operation_snapshot(registration, loaded, manager, maintenance)
+
+    def _operation_snapshot(
+        self,
+        registration: NativeRegistration,
+        loaded: ManagerRegistration,
+        manager: ManagerState,
+        maintenance: dict[str, object] | None,
+    ) -> dict[str, object]:
+        removal_id, configuration_id = self._registration_removal()
         return {
             "identifier": self._adapter.identifier,
             "artifact_path": str(self._adapter.artifact_path),
@@ -481,10 +513,11 @@ class ServiceController:
                 "state": loaded.state.value,
                 "definition": loaded.definition.as_dict() if loaded.definition else None,
             },
-            "manager": self._adapter.manager_state().value,
-            "maintenance": self._maintenance_record(),
+            "manager": manager.value,
+            "maintenance": maintenance,
             "native_command": native_command_evidence(self.native_command_path),
-            "registration_removal": self._registration_removal(),
+            "registration_removal": removal_id,
+            "removed_configuration_id": configuration_id,
         }
 
     def configure(  # noqa: C901
@@ -508,7 +541,8 @@ class ServiceController:
             target = self.preview_definition(env_file, start_on_login=start_on_login)
             record = self._maintenance_record()
             if record is not None and record.get("phase") == "configuration_switching":
-                previous_target = self._validated_switch(record).target_definition
+                previous, _ = self._validated_switch(record)
+                previous_target = previous.target_definition
                 target = replace(target, data_dir=previous_target.data_dir)
                 if previous_target != target:
                     raise ServiceError("the configuration revision changed; cannot resume the accepted switch")  # noqa: TRY003
@@ -716,8 +750,7 @@ class ServiceController:
             return
         configuration_update = record.get("phase") == "configuration_switching"
         manual_update = record.get("phase") == "manual_switching"
-        summary = self._validated_switch(record)
-        target = self._adapter.render(summary.target_definition)
+        summary, target = self._validated_switch(record)
         if summary.target_definition.env_file is not None:
             identity = summary.target_definition.env_file
             try:
@@ -737,7 +770,7 @@ class ServiceController:
         else:
             self._write_maintenance_record({"phase": "database_ready", "summary": summary.as_dict()})
 
-    def _validated_switch(self, record: dict[str, object]) -> ServiceMaintenanceSummary:
+    def _validated_switch(self, record: dict[str, object]) -> tuple[ServiceMaintenanceSummary, bytes]:
         """Verify old/new definition evidence before recovering or stopping a switch."""
         try:
             payload = record["summary"]
@@ -757,12 +790,19 @@ class ServiceController:
                 originally_running,
                 str(payload["registration_checksum"]),
             )
-            target = self._adapter.render(summary.target_definition)
+            target = next(
+                (
+                    content
+                    for content in switch_targets(self._adapter, summary.target_definition)
+                    if hashlib.sha256(content).hexdigest() == record.get("target_checksum")
+                ),
+                None,
+            )
             if (
                 summary.identifier != self._adapter.identifier
                 or summary.artifact_path != str(self._adapter.artifact_path)
                 or summary.fingerprint != payload.get("fingerprint")
-                or hashlib.sha256(target).hexdigest() != record.get("target_checksum")
+                or target is None
             ):
                 raise ValueError("changed switch intent")  # noqa: TRY003, TRY301
         except (KeyError, TypeError, ValueError) as error:
@@ -781,7 +821,7 @@ class ServiceController:
             )
         ):
             raise ServiceError("the service registration changed outside the pending switch")  # noqa: TRY003
-        return summary
+        return summary, target
 
     def _require_support(self) -> None:
         support, detail = self._adapter.support()
@@ -903,6 +943,19 @@ class ServiceController:
         """Inspect support, artifact, and definition without touching the manager or endpoint."""
 
         support, support_detail = self._adapter.platform_support()
+        registration = (
+            NativeRegistration(RegistrationState.UNKNOWN)
+            if support is SupportState.UNSUPPORTED
+            else self._adapter.inspect()
+        )
+        return self._registration_status(support, support_detail, registration)
+
+    def _registration_status(
+        self,
+        support: SupportState,
+        support_detail: str,
+        registration: NativeRegistration,
+    ) -> ServiceStatus:
         if support is SupportState.UNSUPPORTED:
             return ServiceStatus(
                 support=support,
@@ -917,7 +970,6 @@ class ServiceController:
                 manager_ownership=ManagerOwnershipState.UNKNOWN,
             )
 
-        registration = self._adapter.inspect()
         if registration.state is not RegistrationState.INSTALLED or registration.definition is None:
             recovery = (
                 "run `powercontext service install` to install the personal service"
@@ -960,33 +1012,40 @@ class ServiceController:
     def status(self) -> ServiceStatus:
         support, support_detail = self._adapter.support()
         if support is SupportState.UNSUPPORTED:
-            return ServiceStatus(
-                support=support,
-                registration=RegistrationState.UNKNOWN,
-                definition=DefinitionState.UNKNOWN,
-                manager=ManagerState.UNKNOWN,
-                server_liveness=LivenessState.UNKNOWN,
-                endpoint=None,
-                log_location=None,
-                recovery_action=None,
-                detail=support_detail,
-                manager_ownership=ManagerOwnershipState.UNKNOWN,
-            )
-        registration = self.registration_status()
-        if registration.registration is not RegistrationState.INSTALLED:
-            return registration
+            return self._registration_status(support, support_detail, NativeRegistration(RegistrationState.UNKNOWN))
+        registration = self._adapter.inspect()
+        status = self._registration_status(support, support_detail, registration)
+        if status.registration is not RegistrationState.INSTALLED:
+            return status
 
         loaded = self._adapter.loaded_registration()
-        if loaded.state is ManagerOwnershipState.OWNED:
-            manager = self._adapter.manager_state()
-        elif loaded.state is ManagerOwnershipState.NOT_LOADED:
+        manager = self._adapter.manager_state() if loaded.state is ManagerOwnershipState.OWNED else ManagerState.UNKNOWN
+        return self._resolve_status(status, registration.definition, loaded, manager, self._maintenance_record())
+
+    def _resolve_status(
+        self,
+        registration: ServiceStatus,
+        definition: ServiceDefinition | None,
+        loaded: ManagerRegistration,
+        manager: ManagerState,
+        record: dict[str, object] | None,
+    ) -> ServiceStatus:
+        if loaded.state is ManagerOwnershipState.NOT_LOADED:
             manager = ManagerState.INACTIVE
-        else:
+        elif loaded.state is not ManagerOwnershipState.OWNED:
             manager = ManagerState.UNKNOWN
+        elif definition is None or loaded.definition != definition:
+            # A listener at the registered address cannot prove which service the manager loaded.
+            return replace(
+                registration,
+                definition=DefinitionState.STALE,
+                manager=manager,
+                manager_ownership=loaded.state,
+                recovery_action="reconcile the loaded and registered service definitions before connecting",
+            )
         probe = self._probe(registration.endpoint or "")
         liveness = LivenessState.LIVE if probe.state is ProbeState.LIVE else LivenessState.UNREACHABLE
         recovery = _recovery_action(registration.definition, manager, probe, loaded)
-        record = self._maintenance_record()
         if (
             loaded.state in {ManagerOwnershipState.OWNED, ManagerOwnershipState.NOT_LOADED}
             and manager in {ManagerState.INACTIVE, ManagerState.FAILED}
@@ -1022,10 +1081,10 @@ class ServiceController:
             # A first install interrupted before registration is retryable, but
             # its recovery must never undo a later CLI or Ops removal.
             try:
-                write_protected_file(
-                    self.registration_removal_path,
-                    json.dumps({"format_version": 1, "removal_id": str(uuid4())}).encode("utf-8"),
-                )
+                definition = registration.definition
+                configuration_id = definition.env_file.fingerprint() if definition and definition.env_file else None
+                removal = {"format_version": 1, "removal_id": str(uuid4()), "configuration_id": configuration_id}
+                write_protected_file(self.registration_removal_path, json.dumps(removal).encode("utf-8"))
             except (OSError, ValueError) as error:
                 raise ServiceError("registration removal intent could not be recorded") from error  # noqa: TRY003
             if (
@@ -1045,6 +1104,8 @@ class ServiceController:
         self, env_file: Path | None = None, *, start_on_login: bool = True, observability: bool = False
     ) -> ServiceDefinition:
         """Validate and describe the target definition without writing or starting it."""
+        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+
         try:
             loaded_env = load_protected_environment_file(env_file) if env_file is not None else None
         except ProtectedEnvironmentFileError as error:
