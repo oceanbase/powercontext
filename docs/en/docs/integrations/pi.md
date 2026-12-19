@@ -384,6 +384,21 @@ Pi rejects base URLs containing credentials, a query, or a fragment. Recall, cap
 explicit `pc_*` durable writes require confirmation and are refused when Pi has no interactive UI. Restart Pi after
 changing these variables.
 
+When the package rejects a variable or the saved client configuration, Pi starts without the PowerContext extension: the
+`pc_*` tools and `/pc` are not registered, and the package itself recalls and captures nothing. One warning at the start
+of each session names the first rejected setting and what it accepts, but never the rejected value:
+
+```text
+Warning: The PowerContext extension is off for this session. POWERCONTEXT_PI_PROMPT_RECALL must be a boolean (true/false, 1/0, yes/no, on/off). Correct it, then restart Pi.
+```
+
+Print and JSON modes write the warning to standard error, and RPC mode sends it as a `notify` request. It appears
+whatever `POWERCONTEXT_PI_DIAGNOSTICS` is set to.
+
+Model requests to a gateway provider still go through, but without the package's Scope header. The gateway therefore
+prepares those turns in `PC_GATEWAY_DEFAULT_SCOPE`, not in the workspace Scope, and with `PC_GATEWAY_SEDIMENT=on` also
+captures them there.
+
 Failure diagnostics are silent by default because Pi's TUI renders on stdout with cursor positioning, so
 anything written to stderr lands inside the input bar; set `POWERCONTEXT_PI_DIAGNOSTICS` to see them.
 

@@ -17,16 +17,23 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import insert, select
-from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
-from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sources import SourceRepository
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
-from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE, SOURCE_JOURNAL_HEADS_TABLE
+from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
+from powercontext.builtin.persistence.tables import (
+    ARTIFACT_PROCESSING_INTENTS_TABLE,
+    ARTIFACT_PROCESSING_LEASES_TABLE,
+    ARTIFACT_PROCESSING_SEQUENCES_TABLE,
+    SOURCE_CURSORS_TABLE,
+    SOURCE_JOURNAL_HEADS_TABLE,
+)
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.runtime.atomic_memory_processing import AtomicMemorySourceWindowProcessor
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
@@ -42,73 +49,71 @@ from tests.e2e.atomic_memory_migration_backend import MigrationBackend, migratio
 
 @pytest.mark.parametrize("migration_backend", ["oceanbase"], indirect=True)
 @pytest.mark.parametrize("family", ["memory", "topic-memory"])
-def test_lease_holder_can_lock_journal_while_publisher_waits(migration_backend: MigrationBackend, family: str) -> None:
+def test_stale_publication_leaves_the_journal_to_the_lease_holder(
+    migration_backend: MigrationBackend, family: str
+) -> None:
     async def scenario() -> None:
-        waiting = asyncio.Event()
-
-        class ObservedLeases(ArtifactProcessingLeaseRepository):
-            async def require_fence(self, connection: AsyncConnection, fence: ArtifactProcessingFence, /):
-                waiting.set()
-                return await super().require_fence(connection, fence)
-
+        binding = "memory-source-window" if family == "memory" else TOPIC_MEMORY_SOURCE_WINDOW_BINDING
         async with migration_profile(migration_backend.config) as profile:
             database = profile.database
             heads = SOURCE_JOURNAL_HEADS_TABLE
             leases = ARTIFACT_PROCESSING_LEASES_TABLE
             async with database.transaction() as setup:
-                await setup.run_sync(leases.create)
-                await setup.run_sync(heads.create)
+                for table in (
+                    leases,
+                    heads,
+                    ARTIFACT_PROCESSING_SEQUENCES_TABLE,
+                    ARTIFACT_PROCESSING_INTENTS_TABLE,
+                    SOURCE_CURSORS_TABLE,
+                ):
+                    await setup.run_sync(table.create)
                 await setup.execute(insert(heads).values(scope_id="scope", position=1))
                 await setup.execute(
                     insert(leases).values(supervisor_group="global", holder_id="current", supervisor_generation=2)
                 )
-
-            # A stale publisher still has to wait for the lease row before discovering its term ended.
-            invocation = ScopeInvocation(
-                ArtifactProcessingWorkAssignment(
-                    binding_name="memory-source-window" if family == "memory" else TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
-                    scope_id="scope",
-                    artifact_family=family,
-                    claimed_request_generation=1,
-                    fence=ArtifactProcessingFence(
-                        supervisor_group="global", holder_id="previous", supervisor_generation=1, lease_mode="oceanbase"
-                    ),
-                    worker_id="worker",
-                )
-            )
-            invocation.leases = ObservedLeases()
+                # A successor holds the claim, so the publisher below is stale.
+                intents = ArtifactProcessingIntentRepository()
+                await intents.request(setup, "scope", binding)
+                await intents.claim(setup, "scope", binding, "successor", datetime.now(UTC) + timedelta(minutes=5))
 
             async def publish() -> None:
-                with pytest.raises(ArtifactProcessingLeadershipLostError):
-                    if family == "topic-memory":
-                        publisher = TopicMemoryAtomicPublisher(
-                            database,
-                            SourceRepository(BUILTIN_SOURCE_REGISTRY),
-                            TopicMemoryRepository(),
-                            leases=invocation.leases,
-                        )
-                        window = TopicMemoryWindowAssignment(
-                            binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
-                            scope_id="scope",
-                            source_after=0,
-                            source_through=1,
-                            wave_target=1,
-                            claimed_flush_generation=1,
-                            cursor_generation=None,
-                            wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
-                            fence=invocation.assignment.fence,
-                            worker_id=invocation.assignment.worker_id,
-                        )
+                if family == "topic-memory":
+                    publisher = TopicMemoryAtomicPublisher(
+                        database, SourceRepository(BUILTIN_SOURCE_REGISTRY), TopicMemoryRepository()
+                    )
+                    # The window starts after a Cursor that is not there: publication locks the journal and the
+                    # Cursor, then stops.
+                    window = TopicMemoryWindowAssignment(
+                        binding_name=binding,
+                        scope_id="scope",
+                        source_after=1,
+                        source_through=2,
+                        wave_target=2,
+                        claimed_flush_generation=1,
+                        cursor_generation=None,
+                        wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
+                        worker_id="worker",
+                    )
+                    with pytest.raises(GenerationConflictError):
                         await publisher.publish(window, {}, ())
-                        return
+                    return
+                invocation = ScopeInvocation(
+                    ArtifactProcessingWorkAssignment(
+                        binding_name=binding,
+                        scope_id="scope",
+                        artifact_family=family,
+                        claimed_request_generation=1,
+                        worker_id="worker",
+                    )
+                )
+                with pytest.raises(ArtifactProcessingClaimLostError):
                     async with database.transaction() as connection:
                         await AtomicMemorySourceWindowProcessor._lock_publication(connection, "scope", invocation)
 
-            async with asyncio.timeout(15), asyncio.TaskGroup() as tasks, database.transaction() as holder:
-                assert await invocation.leases.load(holder, "global", for_update=True) is not None
-                task = tasks.create_task(publish())
-                await waiting.wait()
-                assert not task.done()
+            async with asyncio.timeout(15), database.transaction() as holder:
+                assert await ArtifactProcessingLeaseRepository().load(holder, "global", for_update=True) is not None
+                # Publication checks the claim, not the term: it ends without waiting for the lease row.
+                await publish()
                 journal = select(heads.c.position).where(heads.c.scope_id == "scope").with_for_update(nowait=True)
                 assert await holder.scalar(journal) == 1
 

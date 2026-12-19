@@ -175,37 +175,70 @@ evidence preserves the owner's terminal and sending facts; destruction without a
 The drop-time `interruption` field reports `cancellation_requested` if the shared cancellation signal was set,
 otherwise `deadline_elapsed` if the host deadline has elapsed, otherwise `future_dropped`. This field describes
 observations at destruction; the shared execution terminal identifies a confirmed stop cause. Evidence adds no
-cancellation authority or timer. Cancellation during transport remains `possibly_sent`, with unknown usage,
-never `not_sent`.
+cancellation authority or timer. Cancellation during transport leaves the send state at `possibly_sent`.
+If the client cancels after a complete usage event, both the call and the attempt retain the reported
+counts. Missing counts stay unknown.
 
-`early_release` is true when the gateway, with Core's permission, forwarded the reply to the client while it arrived
-(see [Streamed replies](deploy-server.md#streamed-replies)). For such a call, `terminal`, `release_decision_ms` and
-`release_authorized_ms` describe the release record and capture made after the client had the reply, not a gate
-before delivery: a terminal other than `release_authorized` means the turn was not captured, not that the reply was
-withheld from the client. `delivery` records show what was handed to the framework. The field is false for every
-call that was released only when complete.
+`early_release=true` means the gateway started forwarding the reply as it arrived
+(see [Streamed replies](deploy-server.md#streamed-replies)). Buffered delivery sets it to `false`.
+Check the `delivery` records to see how far the HTTP response progressed.
+
+- On a managed route, Core can permit early forwarding. The subsequent `before_release` check and optional
+  capture run after forwarding starts. A terminal other than `release_authorized` means capture did not
+  complete. The client may already have received output.
+- On an independent route, the gateway skips the per-request `before_release` check. A live stream can report
+  `early_release=true` and `terminal=release_authorized` with both `release_decision_ms` and
+  `release_authorized_ms` set to `null`. This terminal records the execution outcome. Delivery can still be
+  interrupted, and background capture can finish separately.
 
 Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upstream_status`, normalized `usage`,
 `response_first_byte_ms`, and `response_complete_ms`. Outcomes are `possibly_sent` (interrupted pending send),
-`delivered`, `upstream_error` (complete HTTP response with status >= 400), `connect_refused`, `rejected_locally`,
-`lost_after_handoff`, `timeout_awaiting_response`, and `buffer_limit_exceeded`. A partial-response failure preserves
-its observed status/first-byte timing but keeps completion and usage unknown. `timeout_awaiting_response` covers
-both waiting for response headers and timing out while reading the body, including after a partial body;
-`lost_after_handoff` covers other transport/body failures. Neither permits automatic retry. Once the transport reports delivery,
-usage survives decoding/release failures.
-A response-buffer overflow produces a `withheld` call with `possibly_sent`, one `buffer_limit_exceeded` attempt,
-unknown usage/completion, and any observed status/first-byte timing. It releases no response prefix and does not retry,
-including degraded passthrough; with `early_release`, the reply was forwarded to its end and only the capture and
-release record are missing. This preserves the capacity-limit decision separately from possible billing.
+`delivered`, `upstream_error` (complete HTTP response with status >= 400), `connect_refused`, `connect_failed`,
+`tls_untrusted`, `tls_expired`, `tls_hostname`, `tls_handshake`, `proxy_failed`, `rejected_locally`,
+`lost_after_handoff`, `timeout_awaiting_response`, and `buffer_limit_exceeded`. Of the connection failures,
+only a confirmed TCP refusal (`connect_refused`) permits an automatic retry. Other connection failures without
+a more specific diagnosis, such as DNS failures and connect timeouts, use `connect_failed`.
 
-The optional `request_body_bytes` field records the final HTTP entity body offered to the HTTP client after
-enrichment, rendering and provider translation. It excludes HTTP headers and framing. A connection refusal can
-have known size because the HTTP client had the body, even though the provider received zero bytes. If request
-construction fails, the transport never reaches the HTTP client, or the transport is a CLI, the size is unknown.
-A pre-send block has no attempt record. `http_status` is present only when the transport observed real upstream
-HTTP response headers. Transport facts already observed survive cancellation. HTTP completion measures body EOF
-and can be known even if later adapter conversion fails. A CLI attempt can carry its execution duration in
-`response_complete_ms` but has no `http_status` and contributes no HTTP latency sample.
+An interrupted response retains any observed status, first-byte timing and usage from complete events.
+For example, if the last complete usage event reports 17 input tokens, 5 output tokens and 0 cache-read
+tokens, both the call and attempt retain `17`, `5` and `0` even if the stream ends before the final answer.
+An explicit zero is a known count. An omitted counter stays unknown. Completion timing is unavailable if the
+transport did not reach the end.
+`timeout_awaiting_response` covers write, first-event, response-header and read timeouts.
+`lost_after_handoff` covers other transport failures after handoff. Neither permits automatic retry.
+Known usage survives decoding and release failures.
+
+A response-buffer overflow records one `buffer_limit_exceeded` attempt. Observed status, first-byte timing
+and any usage already recovered from complete events remain available. Buffered delivery withholds the reply
+without retrying, including during degraded passthrough. With `early_release`, forwarding can finish even
+when the gateway cannot retain the reply for capture and the release record. A capacity failure does not
+determine whether the provider charged for the request.
+
+The optional `request_body_bytes` field measures the final HTTP entity or serialized WebSocket model message
+handed to the transport, after rendering. It excludes headers, framing, upgrade requests and control traffic.
+It is known before a write can fail and cannot prove how many bytes the provider received. CLI attempts and
+requests that fail before handoff omit the field. A pre-send block has no attempt record.
+
+Only an observed HTTP model response has `http_status`. A WebSocket upgrade or an error inside a socket does
+not create an HTTP model response. HTTP `response_complete_ms` measures body EOF and survives later adapter
+failures. WebSocket completion measures the end of the converted event stream. A CLI attempt can carry its
+execution duration. Only HTTP model responses contribute to the HTTP completion histogram.
+
+The optional `transport` object retains the last observed progress even on cancellation. All times are elapsed
+milliseconds from transport start, including connection setup.
+
+| Field | Interpretation |
+| --- | --- |
+| `protocol`, `stage` | `http` or `websocket` once selected. Stages are `upgrade`, `writing_request`, `awaiting_first_event`, `awaiting_headers`, `streaming` and `complete`. |
+| `upgrade_attempts`, `fallback` | Count of body-free upgrade attempts and reason for using HTTP when applicable. |
+| `socket_tag`, `reused`, `incremental` | Process-local connection number, whether it was reused and whether this message referenced the preceding response. |
+| `write_completed_ms`, `first_event_ms` | Local WebSocket write completion and first application event. Neither proves successful delivery to the client. |
+| `failure`, `close_code` | First observed failure and standard WebSocket close code, if available. No peer text, payloads or routing values are recorded. |
+| `pings_sent`, `pongs_received` | WebSocket keepalives observed during the active call. They do not advance model progress. |
+
+Transport EOF can coexist with `failure=missing_terminal`. Known usage is still recorded, but a truncated
+independent stream does not contribute a complete response or a cache hit. An interrupted request with unknown
+usage remains unknown.
 In a sampled trace, the `upstream.send` span carries the corresponding `attempt` number.
 
 ### Session fingerprint
@@ -233,7 +266,7 @@ provider-reported `known` values or `unknown`; it performs no estimates or recon
 | --- | --- | --- |
 | Input | `usage.prompt_tokens` | `usage.input_tokens` |
 | Output | `usage.completion_tokens` | `usage.output_tokens` |
-| Cache read | `usage.prompt_tokens_details.cached_tokens` | `usage.input_tokens_details.cached_tokens` |
+| Cache read | First valid count from `usage.prompt_tokens_details.cached_tokens`, `usage.input_tokens_details.cached_tokens`, or `usage.prompt_cache_hit_tokens`, in that order | `usage.input_tokens_details.cached_tokens` |
 | Cache write | Unknown | Unknown |
 
 Input **includes** cached input: do not add cache reads to input or subtract them from the reported input field.
@@ -241,8 +274,8 @@ The Claude Code print-mode adapter uses `anthropic` when it receives native usag
 `cache_read_input_tokens` and `cache_creation_input_tokens` directly, and sums those two counts with uncached
 `input_tokens` when all three are known. It reads `output_tokens` directly. See the
 [Anthropic prompt caching contract](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
-Other current adapters leave cache writes unknown. Missing, null, malformed or negative counts remain unknown,
-and a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
+Other current adapters leave cache writes unknown. A count is unknown when all applicable fields are missing, null,
+malformed or negative. A reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
 SSE uses an explicitly present usage object from a Chat usage chunk or Responses event's `response.usage`.
 It retains the last such object, without summing cumulative chunks. Missing/malformed SSE usage remains unknown.
 The SSE media type is compared case-insensitively after separating parameters. Usage and first-content inspection
@@ -259,11 +292,11 @@ All durations are monotonic milliseconds, truncated to integers. Null means unav
 | Call `duration_ms` | Request-control creation to executor terminal/drop; includes ingress time after control creation |
 | Attempt `started_ms` | Request-control creation to transport handoff |
 | Attempt `duration_ms` | Handoff to transport result or future destruction |
-| `response_first_byte_ms` | Transport send start, **before** awaiting headers, to first nonempty HTTP body chunk |
-| `response_complete_ms` | Same transport origin to complete buffered response; a forwarded reply is buffered too |
+| `response_first_byte_ms` | Transport start to the first nonempty HTTP body chunk or converted WebSocket event |
+| `response_complete_ms` | Transport start to HTTP body EOF or the end of the converted WebSocket stream. CLI attempts can report execution duration. |
 | `upstream_ttft_ms` | Always null: HTTP JSON/SSE bytes do not establish a model's first token |
-| `release_decision_ms` | Request-control creation to before-release check result, including error/refusal |
-| `release_authorized_ms` | Request-control creation to validated, unexpired release after optional capture |
+| `release_decision_ms` | Request-control creation to the `before_release` result, including error/refusal. Independent routes report `null`. |
+| `release_authorized_ms` | Request-control creation to validated, unexpired release after optional capture. Independent routes report `null`. |
 | Delivery `elapsed_ms` | Request-control creation to the named framework observation |
 
 The executor handoff and the transport's own send start are separate origins. Their exact offset is not recorded;
@@ -272,8 +305,9 @@ The executor handoff and the transport's own send start are separate origins. Th
 A `delivery` record reports `framework_handoff` when the released/degraded body is placed in the HTTP response,
 `first_body_frame` when the framework first polls a nonempty data frame, `first_model_content` when it polls
 the frame containing the first encoded byte of recognized model output, `body_completed` when the wrapped body
-reports completion, or `body_dropped` if dropped before observed completion. Strict release authorization precedes
-framework handoff and both first-frame/content observations; with `early_release` it follows them. A degraded response has no release authorization timestamp.
+reports completion, or `body_dropped` if dropped before observed completion. On managed routes, strict release
+authorization precedes framework handoff and both first-frame and first-content observations. With early
+forwarding, the release check runs later. Independent and degraded responses have no release authorization timestamp.
 
 The content boundary recognizes nonempty assistant text, refusal strings, and function-call names/arguments in
 OpenAI Chat/Responses JSON and their supported SSE output, including Responses replay. It skips role-only, usage,

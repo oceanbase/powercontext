@@ -42,7 +42,6 @@ from powercontext.builtin.inference.usage import UsageReportingEmbeddingModel, b
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
     BUILTIN_TABLES,
@@ -61,6 +60,7 @@ from powercontext.builtin.statistics import ModelUsagePurpose
 from powercontext.server.logging import worker_logging
 from powercontext.server.settings import ServerLoggingConfig
 from tests.e2e.dream_support import atomic_memory_pipeline
+from tests.processing_claims import claim_intent
 
 # Observe cold child imports, execution, and natural exit separately from fault deadlines.
 _WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
@@ -227,14 +227,13 @@ def test_spawned_worker_restores_custom_prompt_and_counts_actual_requests_once(
         assert isinstance(config.database, SQLiteConfig)
         async with SQLiteProfile.open(config.database, tables=(*BUILTIN_TABLES, *ACCESS_TABLES)) as profile:
             async with profile.database.transaction() as connection:
-                lease = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "worker")
                 intent = await ArtifactProcessingIntentRepository().request(connection, scope, FAMILY_BINDINGS[family])
+                await claim_intent(connection, scope, FAMILY_BINDINGS[family], "worker-prompt-test")
             assignment = ArtifactProcessingWorkAssignment(
                 binding_name=FAMILY_BINDINGS[family],
                 scope_id=scope,
                 artifact_family=family,
                 claimed_request_generation=intent.requested_generation,
-                fence=lease.fence("single-process"),
                 worker_id="worker-prompt-test",
             )
             security = WorkerSecuritySpec(

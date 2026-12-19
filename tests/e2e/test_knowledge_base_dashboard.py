@@ -216,8 +216,13 @@ def test_dashboard_keeps_saved_settings_when_reselecting_a_library(tmp_path, sel
     async def scenario():
         async with dashboard(tmp_path) as (call, page, frame, origin, expect):
             space = (await call("GET", "/me/default-space"))["space_scope_id"]
-            for title in ("Settings A", "Settings B"):
-                await library(call, title, space)
+            kb = await library(call, "Settings A", space)
+            await library(call, "Settings B", space)
+            await call(
+                "PATCH",
+                f"/scopes/{kb['scope_id']}/settings",
+                json={"version": kb["version"], "chunking": {"table_row_mode": "per_row", "max_chunks_per_doc": 350}},
+            )
             await page.goto(origin + "/dashboard/plugins/knowledge-base")
 
             async def select(title):
@@ -242,8 +247,13 @@ def test_dashboard_keeps_saved_settings_when_reselecting_a_library(tmp_path, sel
             await configure(300, 280)
             rows = (await call("GET", "/knowledge-bases", params={"space_scope_id": space}))["items"]
             saved = next(row for row in rows if row["value"]["title"] == "Settings A")
-            assert saved["version"] == 3
-            assert saved["value"]["chunking"] == {"max_chars": 280, "overlap": 40}
+            assert saved["version"] == 4
+            assert saved["value"]["chunking"] == {
+                "max_chars": 280,
+                "overlap": 40,
+                "table_row_mode": "per_row",
+                "max_chunks_per_doc": 350,
+            }
             assert next(row for row in rows if row["value"]["title"] == "Settings B")["version"] == 1
 
     asyncio.run(scenario())
@@ -413,6 +423,29 @@ def test_dashboard_html_table_hit_has_visible_cell_text_without_embedding_html(t
             await expect(frame.locator(".reader-content .markdown-body")).to_contain_text(
                 "Quartz Check the backups & logs"
             )
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_renders_code_nested_in_a_list_as_literal_markup(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb = await library(call, "Code reader", space)
+            await upload(
+                call,
+                tmp_path,
+                kb,
+                "snippets.html",
+                "<html><body><article><h1>Guide</h1><ul><li>Run this:<pre><code>&lt;div&gt;hello&lt;/div&gt;\n"
+                "&lt;span&gt;world&lt;/span&gt;</code></pre></li></ul></article></body></html>",
+            )
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Code reader")
+            await frame.get_by_role("button", name="浏览", exact=True).click()
+            code = frame.locator(".markdown-body pre code")
+            await expect(code).to_contain_text("<div>hello</div>")
+            await expect(code).to_contain_text("<span>world</span>")
 
     asyncio.run(scenario())
 

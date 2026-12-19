@@ -223,9 +223,6 @@ def test_installed_workflow_opens_memories_before_the_scope_switcher(monkeypatch
         def type(self, _xpath, _value):
             pass
 
-        def observe(self, _script):
-            return ["desktop-ci-fixture"]
-
         def wait(self, _script):
             pass
 
@@ -236,7 +233,7 @@ def test_installed_workflow_opens_memories_before_the_scope_switcher(monkeypatch
 
     monkeypatch.setattr(workflow, "InstalledPage", Page)
     with pytest.raises(ReachedScopePicker):
-        workflow.exercise_memory(None, "/session/test", Server(), "scope-test", "desktop-ci-fixture")
+        workflow.exercise_memory(None, "/session/test", Server(), "scope-test")
 
 
 def test_installed_page_dismisses_the_scope_menu_with_escape(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -507,9 +504,8 @@ def test_linux_ui_reports_only_the_installed_workflows_it_exercises(
     monkeypatch.setattr(UI_MODULE, "isolated_server", fixture)
     calls: list[tuple[object, object]] = []
 
-    def startup_only(_exe, _environment, _artifacts, report, *, server=None, scope=None, compatibility_profile_id=None):
+    def startup_only(_exe, _environment, _artifacts, report, *, server=None, scope=None):
         calls.append((server, scope))
-        assert compatibility_profile_id == ("desktop-ci-fixture" if fixture_workflow else None)
         report["page"] = {"url": "tauri://localhost", "title": "PowerContext Desktop"}
         if fixture_workflow:
             report["workflow"] = {"clipboardContentPasteBack": True}
@@ -532,7 +528,7 @@ def test_linux_ui_reports_only_the_installed_workflows_it_exercises(
     assert "clipboard_paste_back" in report["qualification"][section]
 
 
-def test_linux_ui_product_server_requires_current_qualified_contract(
+def test_linux_ui_product_server_requires_current_desktop_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wheel = tmp_path / "server.whl"
@@ -540,26 +536,17 @@ def test_linux_ui_product_server_requires_current_qualified_contract(
     contract = tmp_path / "openapi/powercontext.yaml"
     contract.parent.mkdir()
     contract.write_bytes(b"current contract")
-    compatibility = tmp_path / "compatibility.json"
-    profile = {
-        "id": "qualified-server",
-        "serverCommit": "source-commit",
-        "artifactSha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
-        "contractSha256": hashlib.sha256(contract.read_bytes()).hexdigest(),
-        "operations": [
-            "list_scopes",
-            "get_default_scope",
-            "remember_memory",
-            "search_memory",
-            "get_artifact_revision",
-        ],
-    }
-    compatibility.write_text(json.dumps([profile]), encoding="utf-8")
+    operations = tmp_path / "desktop/src-tauri/src/transport/operations.json"
+    operations.parent.mkdir(parents=True)
+    operations.write_text(
+        json.dumps({"contractSha256": hashlib.sha256(contract.read_bytes()).hexdigest()}),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(UI_MODULE, "ROOT", tmp_path)
-    monkeypatch.setattr(UI_MODULE, "PRODUCT_COMPATIBILITY", compatibility)
 
-    assert UI_MODULE.product_profile_for_wheel(wheel)["id"] == "qualified-server"
-    profile["contractSha256"] = "0" * 64
-    compatibility.write_text(json.dumps([profile]), encoding="utf-8")
-    with pytest.raises(ValueError, match="current anonymous Desktop client contract"):
-        UI_MODULE.product_profile_for_wheel(wheel)
+    info = UI_MODULE.product_wheel_info(wheel)
+    assert info["wheel"] == "server.whl"
+    assert info["artifactSha256"] == hashlib.sha256(wheel.read_bytes()).hexdigest()
+    operations.write_text(json.dumps({"contractSha256": "0" * 64}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Desktop generated HTTP contract"):
+        UI_MODULE.product_wheel_info(wheel)
