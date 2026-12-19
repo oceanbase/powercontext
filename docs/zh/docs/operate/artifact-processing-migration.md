@@ -21,7 +21,7 @@ description: "在启动 Supervisor 前迁移已有的 Artifact 后台处理状�
    powercontext server processing-migrate --action plan --env-file .env
    ```
 
-   早期版本写入的数据库可能缺少本版本新增的 intent 列。计划在 `missing_intent_columns` 中列出这些列，并报告 `required: true`。`apply` 在执行其他任何步骤之前补上这些列，根据已有计数器推导它们的值并建立索引；配置不变时不会使任何 Lease 失效。执行这一步期间，迁移阶段为 `intent_columns:` 加上完成后要回到的阶段。如果 `apply` 在这一阶段中断，计划会报告 `required: true`，`verify` 会报告 `intent marker backfill is not complete`，Server 拒绝启动，直到再次运行 `apply` 完成这一步。
+   早期版本写入的数据库可能缺少本版本新增的 intent 列。计划在 `missing_intent_columns` 中列出这些列，并报告 `required: true`。`apply` 在执行其他任何步骤之前补上这些列，根据已有计数器推导请求与 dirty 标记并建立索引，claim 与报告列初始为空；配置不变时不会使任何 Lease 失效。执行这一步期间，迁移阶段为 `intent_columns:` 加上完成后要回到的阶段。如果 `apply` 在这一阶段中断，计划会报告 `required: true`，`verify` 会报告 `intent marker backfill is not complete`，Server 拒绝启动，直到再次运行 `apply` 完成这一步。
 
    如果已有同名列但不是 `apply` 添加的（例如扩展列），计划会在 `unsupported_schema` 中将其列为 `was not added by this migration`；本迁移不会沿用或覆盖这样的列。
 

@@ -14,6 +14,11 @@
 
 """Full Server bootstrap and read-only admission for versioned storage."""
 
+import asyncio
+import os
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -24,8 +29,100 @@ from .bundle import sqlite_inventory
 from .models import MigrationError, digest
 
 
-def check_server_schema(connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False):
-    bundle = check_server_layout(connection)
+@dataclass
+class _ValidatedStartup:
+    """One completed Server startup data audit bound to its target, task, and scope."""
+
+    target: tuple[object, ...]
+    revision: str
+    embedding_profile: object
+    task: asyncio.Task[object] | None = None
+    pid: int = field(default_factory=os.getpid, init=False)
+    active: bool = field(default=True, init=False)
+
+
+_STARTUP_DATA_VALIDATION: ContextVar[_ValidatedStartup | None] = ContextVar(
+    "powercontext_startup_data_validation", default=None
+)
+
+
+def _current_task() -> asyncio.Task[object] | None:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+def _sqlite_main_file(connection) -> str:
+    return next(
+        (filename for _, name, filename in connection.exec_driver_sql("PRAGMA database_list") if name == "main"),
+        "",
+    )
+
+
+def _file_inode(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
+def _connection_target(connection) -> tuple[object, ...] | None:
+    if connection.dialect.name == "sqlite":
+        filename = _sqlite_main_file(connection)
+        inode = _file_inode(Path(filename)) if filename else None
+        return ("sqlite", inode) if inode is not None else None
+    url = connection.engine.url
+    if url.drivername == "mysql+aseekdb":
+        from powercontext.builtin.persistence.seekdb.profile import engine_storage_path
+
+        path = engine_storage_path(connection.engine)
+        inode = _file_inode(path) if path is not None else None
+        if inode is None:
+            return None
+        return ("seekdb", inode, connection.exec_driver_sql("SELECT DATABASE()").scalar_one())
+    if url.drivername == "mysql+aoceanbase":
+        # The driver merges query overrides into the URL authority. Options
+        # read from a defaults file and socket destinations are not stable here.
+        _, options = connection.dialect.create_connect_args(url)
+        if options.get("read_default_file") or options.get("unix_socket"):
+            return None
+        return (
+            "oceanbase",
+            options["host"],
+            options["port"],
+            options["user"],
+            connection.exec_driver_sql("SELECT DATABASE()").scalar_one(),
+        )
+    return None
+
+
+def _record_validated_startup(target, revision: str, profile) -> _ValidatedStartup | None:
+    if target is None:
+        return None
+    return _ValidatedStartup(target, revision, None if profile is None else profile.model_copy(deep=True))
+
+
+def startup_data_validated(connection, *, embedding_profile, revision=None) -> bool:
+    """Return whether the active Server startup scope already validated this connection's data."""
+    validated = _STARTUP_DATA_VALIDATION.get()
+    return (
+        validated is not None
+        and validated.active
+        and validated.pid == os.getpid()
+        and validated.task is not None
+        and _current_task() is validated.task
+        and (revision is None or validated.revision == revision)
+        and validated.embedding_profile == embedding_profile
+        and _connection_target(connection) == validated.target
+    )
+
+
+def check_server_schema(
+    connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False, _bundle=None
+):
+    bundle = check_server_layout(connection) if _bundle is None else _bundle
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
     pending_restore = connection.exec_driver_sql(
@@ -39,14 +136,17 @@ def check_server_schema(connection, *, _archive_recovery=False, _startup=False, 
         from powercontext.builtin.portability import BundleRecoveryRequiredError
 
         raise BundleRecoveryRequiredError()
-    backend = "sqlite" if connection.dialect.name == "sqlite" else "seekdb"
-    configuration = (
-        {"embedding_profile": bundle.vector_profile.profile.model_dump(mode="json")}
-        if bundle.vector_profile is not None
-        else {}
-    )
     if _spawned_worker:
         return
+    stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
+    if (
+        _startup
+        and not _archive_recovery
+        and startup_data_validated(connection, embedding_profile=stored, revision=bundle.head)
+    ):
+        return
+    backend = "sqlite" if connection.dialect.name == "sqlite" else "seekdb"
+    configuration = {"embedding_profile": stored.model_dump(mode="json")} if stored is not None else {}
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
@@ -101,10 +201,7 @@ def _check_sqlite_startup_history(connection, bundle):
     from .sources import MigrationSources
     from .sqlite import read_maintenance_evidence, verify_release_checksums, verify_retained_objects
 
-    filename = next(
-        (filename for _, name, filename in connection.exec_driver_sql("PRAGMA database_list") if name == "main"),
-        "",
-    )
+    filename = _sqlite_main_file(connection)
     if not filename:
         return
     target = Path(filename).resolve()
@@ -123,12 +220,37 @@ def _check_sqlite_startup_history(connection, bundle):
     require_completed_domain_maintenance(directory, identity)
 
 
-def prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
+def prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None) -> None:
+    _prepare_server_storage(settings, injected_embedding=injected_embedding, embedding_profile=embedding_profile)
+
+
+@asynccontextmanager
+async def server_startup_storage(settings, *, embedding_profile=None):
+    """Validate Server storage once and share only its data audit with this startup's opens."""
+    validated = await asyncio.to_thread(_prepare_server_storage, settings, embedding_profile=embedding_profile)
+    if validated is None:
+        yield
+        return
+    validated.task = _current_task()
+    if validated.task is None:
+        yield
+        return
+    token = _STARTUP_DATA_VALIDATION.set(validated)
+    try:
+        yield
+    finally:
+        validated.active = False
+        _STARTUP_DATA_VALIDATION.reset(token)
+
+
+def _prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
     from .deployment import configured_embedding_profile, deployment_runner
+    from .mysql import MySQLMigrationRunner
+    from .sqlite import SQLiteMigrationRunner
 
     database = settings.database
     if database.kind == "sqlite" and database.is_in_memory:
-        return
+        return None
     if database.kind == "sqlite":
         from .locking import assert_no_local_migration
 
@@ -138,7 +260,7 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
     profile = embedding_profile or configured_embedding_profile(settings)
     if injected_embedding and profile is None:
         _check_unmanaged_optional_profile(database)
-        return
+        return None
     if database.kind == "oceanbase":
         from .connections import MaintenanceConnections
 
@@ -151,10 +273,10 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
             stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
             if stored != profile:
                 raise MigrationError("embedding_profile_mismatch", "Server configuration differs from managed storage.")
-            check_server_schema(connection)
+            check_server_schema(connection, _bundle=bundle)
+            return _record_validated_startup(_connection_target(connection), bundle.head, profile)
 
-        MaintenanceConnections(database).run(verify)
-        return
+        return MaintenanceConnections(database).run(verify)
     runner = deployment_runner(settings, embedding_profile=profile)
     try:
         plan = runner.plan()
@@ -162,8 +284,16 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
         plan = _adopt_capability_widening(error, runner, settings, database, profile)
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
-    elif plan.state != "ready":
+        return None
+    if plan.state != "ready":
         raise MigrationError(plan.state, "Stop writers and run powercontext server db-migrate apply before startup.")
+    # Use the identity recorded during the audit. The path may already point elsewhere.
+    if isinstance(runner, SQLiteMigrationRunner) and runner.inspected_inode is not None:
+        return _record_validated_startup(("sqlite", runner.inspected_inode), plan.target_revision, profile)
+    if isinstance(runner, MySQLMigrationRunner) and runner.connections.seekdb_inode is not None:
+        target = ("seekdb", runner.connections.seekdb_inode, database.database)
+        return _record_validated_startup(target, plan.target_revision, profile)
+    return None
 
 
 def _persisted_processing_manifest(database):

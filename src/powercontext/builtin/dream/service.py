@@ -83,7 +83,7 @@ from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.candidates import attach_candidate_audit, proposal_digest
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.dream import DreamRepository, database_now
-from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.tables import CANDIDATE_HEADS_TABLE, SCOPES_TABLE
@@ -314,7 +314,7 @@ class DreamService:
             deadline = asyncio.timeout(max(remaining, 0))
             async with deadline:
                 await self._execute(record)
-        except (ArtifactProcessingLeadershipLostError, InvocationAlreadyHandled):
+        except (ArtifactProcessingClaimLostError, InvocationAlreadyHandled):
             raise
         except (InferenceTimeoutError, InferenceUnavailableError) as error:
             self._log_attempt_failure(record, error)

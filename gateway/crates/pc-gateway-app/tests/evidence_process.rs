@@ -28,7 +28,7 @@ use std::sync::{
 use std::time::Duration;
 
 // First-event usage and the only content delta share a leading-BOM event.
-const BOM_SSE_RESPONSE: &str = "\u{feff}data: {\"choices\":[{\"delta\":{\"content\":\"SYNTHETIC_RESPONSE_SECRET\"}}],\"usage\":{\"prompt_tokens\":101,\"completion_tokens\":13,\"prompt_tokens_details\":{\"cached_tokens\":61}}}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+const BOM_SSE_RESPONSE: &str = "\u{feff}data: {\"choices\":[{\"delta\":{\"content\":\"SYNTHETIC_RESPONSE_SECRET\"}}],\"usage\":{\"prompt_tokens\":101,\"completion_tokens\":13,\"prompt_tokens_details\":{\"cached_tokens\":61},\"prompt_cache_hit_tokens\":80}}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
 
 #[path = "support/gateway_process.rs"]
 mod gateway_process;
@@ -65,7 +65,7 @@ async fn evidence_fixture() -> (String, Arc<Mutex<Vec<usize>>>, tokio::task::Joi
             } else {
                 Json(json!({
                     "choices":[{"message":{"role":"assistant", "content":"SYNTHETIC_RESPONSE_SECRET"}}],
-                    "usage":{"prompt_tokens":101, "completion_tokens":13, "prompt_tokens_details":{"cached_tokens":61}}
+                    "usage":{"prompt_tokens":101, "completion_tokens":13, "prompt_cache_hit_tokens":61, "prompt_cache_miss_tokens":40}
                 })).into_response()
             }
         }));
@@ -211,6 +211,9 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
                 if record["event"] == "attempt" {
                     attempts.push(evidence["request_body_bytes"].as_u64().unwrap() as usize);
                     assert_eq!(evidence["http_status"], 200);
+                    assert_eq!(evidence["transport"]["protocol"], "http");
+                    assert_eq!(evidence["transport"]["stage"], "complete");
+                    assert!(evidence["transport"].get("failure").is_none());
                     assert!(
                         evidence["response_complete_ms"].as_u64().unwrap()
                             >= evidence["response_first_byte_ms"].as_u64().unwrap()
@@ -232,7 +235,10 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
                     assert_eq!(evidence["terminal"], "release_authorized");
                     assert_eq!(evidence["usage"]["input"]["tokens"], 101);
                     assert_eq!(evidence["usage"]["output"]["tokens"], 13);
-                    assert_eq!(evidence["usage"]["cache_read"]["tokens"], 61);
+                    assert_eq!(
+                        evidence["usage"]["cache_read"],
+                        json!({"tokens": 61, "completeness": "known"})
+                    );
                     assert!(evidence["usage"]["cache_write"]["tokens"].is_null());
                     assert!(evidence["upstream_ttft_ms"].is_null());
                     call_ids.insert(evidence["call_id"].as_str().unwrap().to_owned());

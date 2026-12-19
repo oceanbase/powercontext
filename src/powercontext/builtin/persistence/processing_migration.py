@@ -108,11 +108,17 @@ _STATE_COLUMNS = {
     "scan_in_progress": "BOOLEAN NOT NULL DEFAULT 0",
     "scan_upper_pending_sequence": "BIGINT NULL",
 }
-# Intent columns of later releases. An intents table created before them gets them here, derived from its counters.
+# Intent columns of later releases: name -> (SQLite definition, MySQL definition). An intents table created before
+# them gets them here; the markers are derived from the counters, and the claim and report columns start empty.
 _INTENT_COLUMNS = {
-    "is_requested": "BOOLEAN NOT NULL DEFAULT 0",
-    "is_dirty": "BOOLEAN NOT NULL DEFAULT 0",
+    "is_requested": ("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT 0"),
+    "is_dirty": ("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT 0"),
+    "claim_token": ("VARCHAR(36)", "VARCHAR(36) NULL"),
+    "claim_expires_at": ("DATETIME", "DATETIME(6) NULL"),
+    "last_report": ("BLOB", "MEDIUMBLOB NULL"),
+    "report_generation": ("BIGINT NOT NULL DEFAULT 0", "BIGINT NOT NULL DEFAULT 0"),
 }
+_MARKER_COLUMNS = ("is_requested", "is_dirty")
 _INTENT_INDEXES = ("ix_pc_processing_intent_requested", "ix_pc_processing_intent_dirty")
 # Phase prefix while those columns are added, followed by the phase to return to. It is written before the first
 # ADD COLUMN, so the columns a later run finds under it are the ones this migration added.
@@ -307,7 +313,11 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
             reason="The processing schema of this database is not supported by this release and this migration "
             "does not upgrade it: " + "; ".join(unsupported) + ". Nothing was changed."
         )
-    if add_intent_columns and await _intent_upgrade_pending(connection):
+    marker = await _marker(connection)
+    # A run interrupted after its last ADD COLUMN leaves no column missing, and on a released layout no index
+    # either, so the recorded phase alone says this step is unfinished.
+    resuming = marker is not None and str(marker["phase"]).startswith(_INTENT_COLUMNS_PHASE)
+    if add_intent_columns and (resuming or await _intent_upgrade_pending(connection)):
         marker = await _marker(connection, for_update=True)
         if marker is None:
             raise ProcessingSchemaNotReadyError(reason="An intents table without a migration marker is not supported")
@@ -320,7 +330,6 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
         await _upgrade_intent_columns(connection)
         await _phase(connection, phase.removeprefix(_INTENT_COLUMNS_PHASE))
         return ProcessingMigrationProgress(phase=phase.removeprefix(_INTENT_COLUMNS_PHASE))
-    marker = await _marker(connection)
     if marker is None:
         await connection.run_sync(lambda sync: SCHEMA.create(sync, checkfirst=True))
         await connection.execute(
@@ -745,7 +754,7 @@ async def _intent_upgrade_pending(connection: AsyncConnection) -> bool:
 
 
 async def _foreign_intent_columns(connection: AsyncConnection) -> list[str]:
-    """Marker columns found while their upgrade is pending that this migration did not add."""
+    """Intent columns found while their upgrade is pending that neither this migration nor a release added."""
 
     if not await _intent_upgrade_pending(connection):
         return []
@@ -754,7 +763,17 @@ async def _foreign_intent_columns(connection: AsyncConnection) -> list[str]:
         return []
     # SQLite and the native backends both match column names without regard to case.
     present = {name.lower() for name in await _columns(connection, INTENTS.name)}
-    return [f"{INTENTS.name}.{name} was not added by this migration" for name in _INTENT_COLUMNS if name in present]
+    indexes = {
+        str(index["name"]).lower()
+        for index in await connection.run_sync(lambda sync: inspect(sync).get_indexes(INTENTS.name))
+    }
+    # A release that has the markers created them with their indexes, before the claim and report columns existed.
+    released = set(_MARKER_COLUMNS) if set(_MARKER_COLUMNS) <= present and set(_INTENT_INDEXES) <= indexes else set()
+    return [
+        f"{INTENTS.name}.{name} was not added by this migration"
+        for name in _INTENT_COLUMNS
+        if name in present and name not in released
+    ]
 
 
 async def _upgrade_intent_columns(connection: AsyncConnection) -> None:
@@ -766,8 +785,9 @@ async def _upgrade_intent_columns(connection: AsyncConnection) -> None:
     """
 
     for name in await _missing_intent_columns(connection):
+        definition = _INTENT_COLUMNS[name][connection.dialect.name == "mysql"]
         # Names/definitions are fixed constants, never user SQL.
-        await connection.exec_driver_sql(f"ALTER TABLE {INTENTS.name} ADD COLUMN {name} {_INTENT_COLUMNS[name]}")
+        await connection.exec_driver_sql(f"ALTER TABLE {INTENTS.name} ADD COLUMN {name} {definition}")
     requested = INTENTS.c.requested_generation > INTENTS.c.handled_generation
     dirty = INTENTS.c.dirty_generation > INTENTS.c.clean_generation
     await connection.execute(

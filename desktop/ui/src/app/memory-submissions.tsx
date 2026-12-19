@@ -18,7 +18,11 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { PageFeedback } from "@/components/ui/feedback";
 import { Textarea } from "@/components/ui/textarea";
-import type { MemoryContext, WriteRecord } from "../generated/ipc";
+import type {
+  ArtifactReference,
+  MemoryContext,
+  WriteRecord,
+} from "../generated/ipc";
 import type { Language } from "./messages";
 
 type Draft = {
@@ -26,6 +30,7 @@ type Draft = {
   target: MemoryContext;
   serviceName: string;
   scopeTitle: string;
+  editedArtifact?: ArtifactReference;
   phase: "pending" | "unknown" | "failed" | "unconfirmed";
   acknowledged: boolean;
 } & (
@@ -93,6 +98,7 @@ export function useMemorySubmissions() {
     target: MemoryContext,
     serviceName: string,
     scopeTitle: string,
+    editedArtifact?: ArtifactReference,
   ) {
     const id = ++sequence.current;
     setDrafts((current) => [
@@ -103,6 +109,7 @@ export function useMemorySubmissions() {
         target,
         serviceName,
         scopeTitle,
+        editedArtifact,
         phase: "pending",
         acknowledged: false,
       },
@@ -157,11 +164,20 @@ export function useMemorySubmissions() {
     );
   }
 
-  function blocksRetry(target: RetryTarget, text: string) {
+  function blocksRetry(
+    target: RetryTarget,
+    text: string,
+    editedArtifact?: ArtifactReference,
+  ) {
     const normalized = text.trim();
     let matchFingerprint: bigint | undefined;
     return drafts.some((draft) => {
       if (!requiresCheck(draft) || !sameRetryTarget(draft.target, target))
+        return false;
+      if (
+        draft.editedArtifact?.artifact_id !== editedArtifact?.artifact_id ||
+        draft.editedArtifact?.revision !== editedArtifact?.revision
+      )
         return false;
       if (draft.text !== null) return draft.text.trim() === normalized;
       if (draft.discardedFingerprint.length !== normalized.length) return false;
@@ -186,6 +202,7 @@ const recoveryCopy = {
     acknowledge: "已核对，允许再次提交",
     service: "原服务：",
     space: "原空间：",
+    edited: "编辑的记忆及版本：",
     check: "再次提交前，请在原服务和空间中搜索这条记忆。",
     discarded: "恢复副本已丢弃。再次提交相同内容前，请在原服务和空间中核对。",
     copied: "已复制恢复内容。",
@@ -201,6 +218,7 @@ const recoveryCopy = {
     acknowledge: "I checked. Allow another submission",
     service: "Original service: ",
     space: "Original space: ",
+    edited: "Edited memory and revision: ",
     check:
       "Search for this memory in its original service and space before submitting it again.",
     discarded:
@@ -327,6 +345,12 @@ function MemoryRecoveryNotice({
           {t.space}
           {draft.scopeTitle} ({draft.target.scopeId})
         </p>
+        {draft.editedArtifact && (
+          <p>
+            {t.edited}
+            {draft.editedArtifact.artifact_id} · {draft.editedArtifact.revision}
+          </p>
+        )}
         {(draft.target.serverId || draft.target.principal) && (
           <p>
             {[draft.target.serverId, draft.target.principal?.id]

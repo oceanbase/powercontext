@@ -50,6 +50,10 @@ def test_artifact_processing_configuration_defaults_match_the_rfc() -> None:
     assert runtime.artifact_processing_max_workers == 10
     assert runtime.artifact_processing_worker_timeout_seconds == 600
     assert runtime.artifact_processing_role == "all"
+    assert runtime.artifact_processing_queue == "memory"
+    assert runtime.artifact_processing_queue_limit == 100
+    assert runtime.artifact_processing_scan_interval_seconds == 1
+    assert runtime.artifact_processing_pop_interval_seconds == 1
     assert InferenceConfig().generation_model_context_window_tokens == 125_000
 
 
@@ -72,6 +76,15 @@ def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
         RuntimeConfig(topic_memory_schedule_seconds=0)
     with pytest.raises(ValidationError):
         RuntimeConfig(artifact_processing_worker_timeout_seconds=0)
+    for name in (
+        "artifact_processing_queue_limit",
+        "artifact_processing_scan_interval_seconds",
+        "artifact_processing_pop_interval_seconds",
+    ):
+        with pytest.raises(ValidationError):
+            RuntimeConfig.model_validate({name: 0})
+    with pytest.raises(ValidationError):
+        RuntimeConfig.model_validate({"artifact_processing_queue": "database"})
     with pytest.raises(ValidationError):
         RuntimeConfig(topic_memory_history_max_candidates=21)
     assert RuntimeConfig(atomic_memory_related_page_size=60).atomic_memory_related_page_size == 60
