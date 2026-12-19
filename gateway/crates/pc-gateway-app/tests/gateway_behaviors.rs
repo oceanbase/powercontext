@@ -90,6 +90,7 @@ struct Peers {
     captures: Mutex<Vec<Value>>,
     deny: Option<(&'static str, &'static str)>,
     reject_check: Mutex<Option<(u16, Value)>>,
+    unavailable_check_phase: Mutex<Option<&'static str>>,
 }
 
 async fn upstream(
@@ -175,6 +176,13 @@ async fn check(
         checks.len() - 1
     };
     let override_verdict = peers.check_overrides.lock().unwrap().get(&index).copied();
+    if peers.unavailable_check_phase.lock().unwrap().as_deref() == Some(phase.as_str()) {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"detail": "fixture Core unavailable"})),
+        )
+            .into_response();
+    }
     if let Some((status, body)) = peers.reject_check.lock().unwrap().clone() {
         return (
             axum::http::StatusCode::from_u16(status).unwrap(),
@@ -3064,6 +3072,81 @@ async fn messages_disables_sdk_retry_only_after_an_indeterminate_send() {
     assert_eq!(response.status(), 502);
     assert!(!response.headers().contains_key("x-should-retry"));
     assert_eq!(response.json::<Value>().await.unwrap()["type"], "error");
+}
+
+#[tokio::test]
+async fn messages_disables_sdk_retry_when_core_is_unavailable_after_send() {
+    let messages = |stream| {
+        json!({"model":"claude-test","max_tokens":64,"stream":stream,
+            "messages":[{"role":"user","content":"hello"}]})
+    };
+    let messages_reply = || {
+        Reply {
+        body: br#"{"type":"message","id":"msg_release","role":"assistant","model":"claude-test","content":[{"type":"text","text":"withheld fixture"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#.to_vec(),
+        content_type: "application/json",
+        status: 200,
+    }
+    };
+    let gateway = Gateway::start_with_env(
+        vec![
+            messages_reply(),
+            messages_reply(),
+            Reply::fixture("fantasy_chat_simple", 0),
+        ],
+        None,
+        &[("PC_GATEWAY_SEDIMENT", "on")],
+        true,
+    )
+    .await;
+    for (phase, route, payload, expect_send, no_retry) in [
+        ("before_send", "messages", messages(false), false, false),
+        ("before_send", "messages", messages(true), false, false),
+        ("before_release", "messages", messages(false), true, true),
+        ("before_release", "messages", messages(true), true, true),
+        (
+            "before_release",
+            "chat/completions",
+            request("chat", "simple", false),
+            true,
+            false,
+        ),
+    ] {
+        *gateway.peers.unavailable_check_phase.lock().unwrap() = Some(phase);
+        let sends_before = gateway.peers.sent.lock().unwrap().len();
+        let checks_before = gateway.peers.checks.lock().unwrap().len();
+        let response = gateway.post(route, &payload).await;
+        assert_eq!(response.status(), 503, "{phase} {route}");
+        assert_eq!(
+            response
+                .headers()
+                .get("x-should-retry")
+                .and_then(|value| value.to_str().ok()),
+            no_retry.then_some("false"),
+            "{phase} {route}"
+        );
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"decision": "gate_paused", "detail": "gate rejected: HTTP 503"}),
+        );
+        let checks = gateway.peers.checks.lock().unwrap();
+        let phases: Vec<_> = checks[checks_before..]
+            .iter()
+            .map(|check| check["phase"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            phases,
+            if expect_send {
+                vec!["before_send", "before_release"]
+            } else {
+                vec!["before_send"]
+            },
+        );
+        assert_eq!(
+            gateway.peers.sent.lock().unwrap().len() - sends_before,
+            usize::from(expect_send)
+        );
+        assert!(gateway.peers.captures.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
