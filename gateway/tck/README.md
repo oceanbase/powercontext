@@ -29,6 +29,6 @@ make gateway-tck ARGS="--go /path/to/go --output /tmp/gateway-tck"
 
 ## Execution boundary
 
-The SDK suite uses its own standalone mock server. The Open Responses suite receives recorded JSON/SSE provider bodies. The gateway, HTTP transport, request rendering, and client SDK/schema validators are real; Core verdicts are scripted to isolate protocol correctness. The tests do not establish real Core authorization or binding correctness, model quality, provider compatibility, or incremental release latency.
+The SDK suite uses its own standalone mock server. The Open Responses suite receives recorded JSON/SSE provider bodies. The gateway, HTTP transport, request rendering, and client SDK/schema validators are real; Core verdicts are scripted to isolate protocol correctness. The tests do not establish real Core privacy decisions, model quality, provider compatibility, or incremental release latency.
 
 Focused `gateway_behaviors` tests also verify exact request/response preservation, tool continuations, blocked send/release behavior, and reasoning/citation events using independent protocol fixtures. They run in the ordinary Rust workspace test command.

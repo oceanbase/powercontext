@@ -7,6 +7,8 @@ description: Check final model requests and complete raw responses at owned prov
 
 PowerContext checks model requests before transmission and complete raw responses before delivery at its owned inference transports. Protection is opt-in, requires a verified target profile, and introduces no database tables.
 
+The target profiles and budget checks on this page apply to Core-owned inference. Gateway owns its own model routing and credentials; it uses the [content-only check contract](context-protection.md), which does not approve a Gateway model or require a duplicate target profile.
+
 ## Inspection preserves content
 
 In `enforcing` mode, admitted request bodies and complete supported response bodies pass through unchanged,

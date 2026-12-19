@@ -12,19 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Model calls use either Core's explicit startup authorization for the local
-//! upstream or the managed two-phase protocol below.
-//!
-//! 对应 RFC「一次托管调用」时序图（PR #2199 两阶段检查形态）：
-//!
-//! ```text
-//! 宿主完整输入 ─► check(before_send) ─┬─ allow ─► 发送 ─► 原始响应 ─► check(before_release) ─┬─ release ─► 返回
-//!                                     ├─ withhold(渲染计划) ─► 只渲染获准字段 ─► 复检（最多一次）
-//!                                     └─ block ──────────────────────────────────────────┴─ refuse ──► 显式拒绝
-//! ```
-//!
-//! 网关无策略：每一步的裁决都来自 `GateClient`（check API 或嵌入式等价物），
-//! 本 crate 只负责把裁决串成正确的控制流，并守住失败语义。
+//! Gateway model execution, plain context replay and configured privacy scans.
+//! Disabled calls perform no check RPCs. Enforcing input is checked before recall;
+//! Core checks the rendered recalled block, and output is checked before delivery.
+//! Content scans carry no execution credential, expiry or dependency revalidation.
 
 mod capture;
 pub use capture::CaptureStats;

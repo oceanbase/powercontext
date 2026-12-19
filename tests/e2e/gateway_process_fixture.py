@@ -222,7 +222,7 @@ class GatewayProcessFixture:
             )
             created.raise_for_status()
             self.scope_id = created.json()["scope_id"]
-            for role in ("scope.viewer", "gateway.user"):
+            for role in ("scope.viewer",):
                 grant = await self.core_client.post(
                     "/v1/access/bindings/create",
                     json={

@@ -17,7 +17,7 @@
 //! response framing run. Streaming tests use a local SSE peer. OAuth and real
 //! Core are not exercised.
 
-use crate::{channels::Channel, AppState, TargetPosture};
+use crate::{channels::Channel, AppState};
 use axum::{
     body::{to_bytes, Body},
     extract::State,
@@ -26,9 +26,9 @@ use axum::{
     Json, Router,
 };
 use pc_gateway_auth::Subscription;
-use pc_gateway_core::{DegradePolicy, Executor, HttpGateClient};
+use pc_gateway_core::{Executor, HttpGateClient};
 use pc_gateway_transport::{
-    AdmittedSend, GatewayTransport, RawResponse, SendOutcome, Transport, TransportObservation,
+    GatewayTransport, ModelSend, RawResponse, SendOutcome, Transport, TransportObservation,
 };
 use serde_json::{json, Value};
 use std::{
@@ -47,21 +47,21 @@ pub enum ChannelTransport {
 }
 
 impl Transport for ChannelTransport {
-    async fn send(&self, send: AdmittedSend) -> SendOutcome {
+    async fn send(&self, send: ModelSend) -> SendOutcome {
         self.send_observed(send, &mut TransportObservation::default())
             .await
     }
 
     async fn send_observed(
         &self,
-        send: AdmittedSend,
+        send: ModelSend,
         observation: &mut TransportObservation,
     ) -> SendOutcome {
         match self {
             Self::Native(native) => native.send_observed(send, observation).await,
             Self::Synthetic(fixture) => fixture.send_observed(send, observation).await,
             Self::SubscriptionLoopback(kind, addr) => {
-                // Only the credential-free fixture can redirect an approved subscription target.
+                // Only the credential-free fixture can redirect a configured subscription target.
                 assert!(addr.ip().is_loopback());
                 assert!(send.headers.is_empty());
                 let (chat, responses) = kind.default_targets();
@@ -74,13 +74,13 @@ impl Transport for ChannelTransport {
                 let target_url = format!("http://{addr}/{path}");
                 crate::channel_transport(Some(*kind), Some(None), false)
                     .with_independent(true)
-                    .send_observed(AdmittedSend { target_url, ..send }, observation)
+                    .send_observed(ModelSend { target_url, ..send }, observation)
                     .await
             }
         }
     }
 
-    async fn cancel(&self, send: &AdmittedSend) {
+    async fn cancel(&self, send: &ModelSend) {
         if let Self::Native(native) = self {
             native.cancel(send).await;
         }
@@ -135,14 +135,13 @@ pub struct FixtureTransport {
 
 struct Fixture {
     barrier: Barrier,
-    admissions: Mutex<Vec<String>>,
-    releases: Mutex<Vec<String>>,
+    input_checks: Mutex<Vec<String>>,
+    output_checks: Mutex<Vec<String>>,
 }
 
 impl Transport for FixtureTransport {
-    async fn send(&self, send: AdmittedSend) -> SendOutcome {
+    async fn send(&self, send: ModelSend) -> SendOutcome {
         let id = self.case.id;
-        assert_eq!(send.binding, format!("fixture-{id}"));
         assert_eq!(send.target_url, self.case.target);
         let body: Value = serde_json::from_slice(&send.payload).unwrap();
         assert_eq!(body["model"], self.case.model);
@@ -200,36 +199,43 @@ impl Transport for FixtureTransport {
         })
     }
 
-    async fn cancel(&self, _send: &AdmittedSend) {}
+    async fn cancel(&self, _send: &ModelSend) {}
 }
 
 async fn check(State(fixture): State<Arc<Fixture>>, Json(request): Json<Value>) -> Json<Value> {
     let phase = request["phase"].as_str().unwrap();
-    let mut verdict = json!({
-        "schema": "powercontext.context-check.v1", "phase": phase, "decision": "allow",
+    let verdict = json!({
+        "schema": "powercontext.context-check.v2", "phase": phase, "decision": "allow",
         "reason_codes": [], "coverage": {"profile": "text-and-tools.v1", "complete": true},
-        "policy_version": "fixture", "valid_until": "2999-01-01T00:00:00Z"
+        "policy_version": "fixture", "mode": "enforcing"
     });
+    let body = request["payload"]["body"].as_str().unwrap();
+    assert!(request.get("target_profile").is_none());
+    assert!(request.get("request_binding").is_none());
     if phase == "before_send" {
-        let profile = request["target_profile"].as_str().unwrap();
-        let case = cases().into_iter().find(|case| case.id == profile).unwrap();
-        let checked: Value =
-            serde_json::from_str(request["payload"]["body"].as_str().unwrap()).unwrap();
-        assert_eq!(checked["model"], case.model);
+        let checked: Value = serde_json::from_str(body).unwrap();
+        let case = cases()
+            .into_iter()
+            .find(|case| checked["model"] == case.model)
+            .unwrap();
+        assert_eq!(request["protocol"], case.protocol);
         assert!(request["payload"]["headers"].get("authorization").is_none());
-        fixture.admissions.lock().unwrap().push(profile.to_owned());
-        verdict["target_endpoint"] = json!(case.target);
-        verdict["target_protocol"] = json!(case.protocol);
-        verdict["binding"] = json!(format!("fixture-{profile}"));
+        fixture
+            .input_checks
+            .lock()
+            .unwrap()
+            .push(case.id.to_owned());
     } else {
         assert_eq!(phase, "before_release");
-        let binding = request["request_binding"].as_str().unwrap();
-        assert_eq!(
-            binding,
-            format!("fixture-{}", request["target_profile"].as_str().unwrap())
-        );
-        fixture.releases.lock().unwrap().push(binding.to_owned());
-        verdict["binding"] = json!(binding);
+        let case = cases()
+            .into_iter()
+            .find(|case| body.contains(&format!("reply-{}", case.id)))
+            .unwrap();
+        fixture
+            .output_checks
+            .lock()
+            .unwrap()
+            .push(case.id.to_owned());
     }
     Json(verdict)
 }
@@ -263,8 +269,8 @@ async fn request(app: Router, id: &str, responses: bool) -> (StatusCode, String)
 async fn run_mixed_gateway_fixture(active: usize) {
     let shared = Arc::new(Fixture {
         barrier: Barrier::new(active),
-        admissions: Mutex::new(Vec::new()),
-        releases: Mutex::new(Vec::new()),
+        input_checks: Mutex::new(Vec::new()),
+        output_checks: Mutex::new(Vec::new()),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let core = format!("http://{}", listener.local_addr().unwrap());
@@ -288,16 +294,14 @@ async fn run_mixed_gateway_fixture(active: usize) {
             let upstream_responses = if is_responses { case.target } else { "" }.into();
             let models = [("shared".into(), case.model.into())].into();
             let executor = Executor::new(
-                crate::link::CoreLink::Http(
-                    HttpGateClient::with_token(&core, None).with_target_resolution(true),
-                ),
+                crate::link::CoreLink::Http(HttpGateClient::with_token(&core, None)),
                 ChannelTransport::Synthetic(FixtureTransport {
                     case,
                     shared: shared.clone(),
                 }),
                 NonZeroU32::new(1).unwrap(),
             )
-            .with_target_binding(true);
+            .with_protection_mode(pc_gateway_types::ProtectionMode::Enforcing);
             Arc::new(Channel {
                 id: id.into(),
                 profile: id.into(),
@@ -323,7 +327,7 @@ async fn run_mixed_gateway_fixture(active: usize) {
     let routes = crate::ModelRoutes::for_test(
         crate::channels::ChannelRegistry::new(channels, None).unwrap(),
     );
-    let gateway = fixture_router(routes, TargetPosture::Bound);
+    let gateway = fixture_router(routes);
     let ids = cases()
         .into_iter()
         .take(active)
@@ -350,18 +354,12 @@ async fn run_mixed_gateway_fixture(active: usize) {
 
     let mut expected = ids;
     expected.sort_unstable();
-    let mut admissions = shared.admissions.lock().unwrap().clone();
-    admissions.sort_unstable();
-    assert_eq!(admissions, expected);
-    let mut releases = shared.releases.lock().unwrap().clone();
-    releases.sort_unstable();
-    assert_eq!(
-        releases,
-        expected
-            .into_iter()
-            .map(|id| format!("fixture-{id}"))
-            .collect::<Vec<_>>()
-    );
+    let mut input_checks = shared.input_checks.lock().unwrap().clone();
+    input_checks.sort_unstable();
+    assert_eq!(input_checks, expected);
+    let mut output_checks = shared.output_checks.lock().unwrap().clone();
+    output_checks.sort_unstable();
+    assert_eq!(output_checks, expected);
 }
 
 #[tokio::test]
@@ -374,7 +372,7 @@ async fn two_api_and_two_subscription_adapters_complete_in_one_gateway_fixture()
     run_mixed_gateway_fixture(4).await;
 }
 
-fn fixture_router(routes: crate::ModelRoutes, target_posture: TargetPosture) -> Router {
+fn fixture_router(routes: crate::ModelRoutes) -> Router {
     let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
     let state = AppState {
         models_upstream: None,
@@ -392,8 +390,6 @@ fn fixture_router(routes: crate::ModelRoutes, target_posture: TargetPosture) -> 
         sediment: false,
         steering: None,
         default_scope: "fixture-scope".into(),
-        target_posture,
-        degrade: DegradePolicy::Pause,
     };
     crate::router(Arc::new(state), crate::proxy::ProxyState::from_env())
 }
@@ -436,8 +432,7 @@ async fn subscription_stream(
         ChannelTransport::SubscriptionLoopback(kind, addr),
         NonZeroU32::MIN,
     )
-    .with_core_enforcement(false)
-    .with_independent(true);
+    .with_protection_mode(pc_gateway_types::ProtectionMode::Disabled);
     let (chat, responses) = kind.default_targets();
     let channel = Arc::new(Channel {
         id: "fixture".into(),
@@ -451,13 +446,14 @@ async fn subscription_stream(
         subscription: None,
         fixture_subscription: Some(kind),
         models: Default::default(),
+        output_token_ceilings: Default::default(),
         prefix_extraction: false,
         executor: Arc::new(executor),
     });
     let mut routes =
         crate::ModelRoutes::for_test(crate::channels::ChannelRegistry::for_test(channel));
     routes.independent = true;
-    let app = fixture_router(routes, TargetPosture::Compatible);
+    let app = fixture_router(routes);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
         "http://{}/gateway/v1/{route}",

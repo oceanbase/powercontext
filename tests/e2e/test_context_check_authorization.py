@@ -12,25 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Public prepare/check never turn an encrypted binding into lasting authority."""
+"""Content scans keep HTTP and Scope authorization without reusable execution permits."""
 
 import asyncio
 import json
 import sqlite3
 from contextlib import closing
-from hashlib import sha256
-from typing import Any
 
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import event
 
-from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig
 from powercontext.builtin.runtime import InferenceConfig
 from powercontext.builtin.runtime.application import ScopedContextApplication
 from powercontext.server.context import current_request_id
 from tests.e2e.test_access_control_regressions import _grant, _scope, _server
-from tests.e2e.test_atomic_memory_prepare_lifecycle import _change, _remember, _revoke
+from tests.e2e.test_atomic_memory_prepare_lifecycle import _remember, _revoke
 
 
 def _inference(mode="enforcing"):
@@ -38,48 +36,40 @@ def _inference(mode="enforcing"):
         protection=InferenceProtectionConfig(
             mode=mode,
             forbidden_values=(SecretStr("synthetic-forbidden-value"),),
-            targets={
-                "model": UpstreamProfile(
-                    endpoint="https://model.example/v1/chat/completions",
-                    model="test",
-                    protocol="openai-chat",
-                    context_window_tokens=65536,
-                    max_output_tokens=64,
-                    validated_utf8_token_bound=True,
-                )
-            },
         )
     )
 
 
-def _send(scope_id, content, binding=None):
+def _send(scope_id, content, *, protocol="openai-chat"):
     return {
         "scope_id": scope_id,
         "phase": "before_send",
-        "target_profile": "model",
+        "protocol": protocol,
         "payload": {
             "schema": "powercontext.model-json-payload.v1",
             "headers": {"content-type": "application/json"},
             "body": json.dumps({"model": "test", "max_tokens": 64, "messages": [{"role": "user", "content": content}]}),
         },
-        "prepared_contexts": []
-        if binding is None
-        else [
-            {
-                "binding": binding,
-                "location": {
-                    "schema": "powercontext.model-json-text-location.v1",
-                    "pointer": "/messages/0/content",
-                    "start_byte": 0,
-                    "end_byte": len(content.encode()),
-                },
-            }
-        ],
     }
 
 
-@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory"])
-def test_non_enforcing_check_rejects_invalid_json_without_server_error(tmp_path, mode):
+def _release(scope_id, content):
+    request = _send(scope_id, content)
+    request.update(phase="before_release", completion="complete")
+    request["payload"]["body"] = json.dumps({
+        "model": "test",
+        "choices": [
+            {
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ],
+    })
+    return request
+
+
+@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
+def test_check_reports_incomplete_scans_without_reflecting_content(tmp_path, mode):
     async def scenario():
         async with _server(tmp_path, inference=_inference(mode)) as (_, client, _):
             scope_id = await _scope(client)
@@ -87,8 +77,9 @@ def test_non_enforcing_check_rejects_invalid_json_without_server_error(tmp_path,
             for body in ('{"private-value":', '{"model":"one","model":"two"}', "[]"):
                 request["payload"]["body"] = body
                 response = await client.post("/v1/context/check", json=request)
-                assert response.status_code == 422, response.text
-                assert response.json()["error"]["code"] == "invalid_request"
+                assert response.status_code == 200, response.text
+                assert response.json()["decision"] == ("withhold" if mode == "enforcing" else "allow")
+                assert response.json()["coverage"]["complete"] is False
                 assert "private-value" not in response.text
 
     asyncio.run(scenario())
@@ -97,13 +88,9 @@ def test_non_enforcing_check_rejects_invalid_json_without_server_error(tmp_path,
 def test_public_responses_check_requires_explicit_non_storing_input(tmp_path):
     async def scenario():
         inference = _inference()
-        target = inference.protection.targets["model"].model_copy(update={"protocol": "openai-responses"})
-        inference = inference.model_copy(
-            update={"protection": inference.protection.model_copy(update={"targets": {"model": target}})}
-        )
         async with _server(tmp_path, inference=inference) as (_, client, _):
             scope_id = await _scope(client)
-            request = _send(scope_id, "safe")
+            request = _send(scope_id, "safe", protocol="openai-responses")
             body = {"model": "test", "max_output_tokens": 64, "input": "safe"}
             for storage in ({}, {"store": True}, {"store": None}, {"store": 0}, {"store": "false"}, {"store": False}):
                 request["payload"]["body"] = json.dumps(body | storage)
@@ -112,7 +99,6 @@ def test_public_responses_check_requires_explicit_non_storing_input(tmp_path):
                 result = response.json()
                 if storage.get("store") is False:
                     assert result["decision"] == "allow" and result["coverage"]["complete"]
-                    assert result["binding"]
                 else:
                     assert result["decision"] == "withhold" and not result["coverage"]["complete"]
                     assert result["reason_codes"] == ["provider_state_unsupported"]
@@ -148,18 +134,14 @@ def test_public_responses_check_requires_explicit_non_storing_input(tmp_path):
                 response = await client.post("/v1/context/check", json=request)
                 assert response.status_code == 200, response.text
                 result = response.json()
-                assert result["decision"] == "allow" and result["coverage"]["complete"] and result["binding"]
+                assert result["decision"] == "allow" and result["coverage"]["complete"]
 
     asyncio.run(scenario())
 
 
-def test_public_anthropic_check_only_binds_inspectable_document_sources(tmp_path):
+def test_public_anthropic_check_only_scans_inspectable_document_sources(tmp_path):
     async def scenario():
         inference = _inference()
-        target = inference.protection.targets["model"].model_copy(update={"protocol": "anthropic-messages"})
-        inference = inference.model_copy(
-            update={"protection": inference.protection.model_copy(update={"targets": {"model": target}})}
-        )
         sources = [
             ({"type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQK"}, "withhold"),
             ({"type": "url", "url": "https://example.invalid/private.pdf"}, "withhold"),
@@ -188,14 +170,14 @@ def test_public_anthropic_check_only_binds_inspectable_document_sources(tmp_path
             for source, decision in sources:
                 document = {"type": "document", "source": source}
                 for content in ([document], [{"type": "tool_result", "tool_use_id": "tool", "content": [document]}]):
-                    response = await client.post("/v1/context/check", json=_send(scope_id, content))
+                    response = await client.post(
+                        "/v1/context/check", json=_send(scope_id, content, protocol="anthropic-messages")
+                    )
                     assert response.status_code == 200, response.text
                     result = response.json()
                     assert result["decision"] == decision
                     assert result["coverage"]["complete"] is (decision != "withhold")
-                    if decision == "allow":
-                        assert result["binding"]
-                    else:
+                    if decision != "allow":
                         assert "binding" not in result
                         reason = "content_unsupported" if decision == "withhold" else "forbidden_content"
                         assert result["reason_codes"] == [reason]
@@ -203,16 +185,15 @@ def test_public_anthropic_check_only_binds_inspectable_document_sources(tmp_path
     asyncio.run(scenario())
 
 
-async def _prepare(client, scope_id, *, headers=None, reuse=True, receipt=False, assembled=True):
+async def _prepare(client, scope_id, *, headers=None, receipt=False):
     return await client.post(
         "/v1/context/prepare",
         headers=headers,
         json={
             "scope_id": scope_id,
             "query": "alpha",
-            **({"assembly": {"sections": [{"family": "memory", "limit": 8}]}} if assembled else {}),
-            "include_reuse": reuse,
             "include_receipt": receipt,
+            "assembly": {"sections": [{"family": "memory", "limit": 8}]},
         },
     )
 
@@ -278,7 +259,7 @@ def test_prepare_commits_referenced_scope_decisions_together(tmp_path, outcome):
                         "BEGIN SELECT RAISE(ABORT, 'referenced scope audit unavailable'); END"
                     )
             commits = _audit_commits(access)
-            response = await _prepare(client, root, headers={"Authorization": "Bearer alice"}, reuse=False)
+            response = await _prepare(client, root, headers={"Authorization": "Bearer alice"})
             rows = _request_decisions(tmp_path, response)
             assert rows[0] == ("scope.read", root, 1)
             if outcome == "audit-failure":
@@ -301,7 +282,7 @@ def test_prepare_commits_referenced_scope_decisions_together(tmp_path, outcome):
 
 
 @pytest.mark.parametrize("external_audit", [False, True], ids=["relational-audit", "external-audit"])
-def test_prepare_reuse_and_check_preserve_ordered_decision_audits(tmp_path, external_audit):
+def test_prepare_and_check_preserve_ordered_decision_audits(tmp_path, external_audit):
     async def scenario():
         async with _server(tmp_path, inference=_inference()) as (_, client, access):
             scope_id = await _scope(client)
@@ -318,33 +299,25 @@ def test_prepare_reuse_and_check_preserve_ordered_decision_audits(tmp_path, exte
             prepared = await _prepare(client, scope_id, receipt=True)
             assert prepared.status_code == 200, prepared.text
             envelope = prepared.json()
-            content = envelope["context"]["content"]
-            assert envelope["context"]["receipt"]["selected"]
+            content = envelope["content"]
+            assert envelope["receipt"]["selected"]
             rows = _request_decisions(tmp_path, prepared)
             assert rows.count(("scope.read", scope_id, 1)) > 2
             assert all(scope == scope_id and allowed for _, scope, allowed in rows)
             assert commits == ([1] * len(rows) if external_audit else [1, len(rows) - 1])
 
             commits.clear()
-            request = _send(scope_id, content, envelope["reuse"]["binding"])
+            request = _send(scope_id, content)
             body = json.loads(request["payload"]["body"])
             body["messages"].append(body["messages"][0])
             request["payload"]["body"] = json.dumps(body)
-            location = request["prepared_contexts"][0]["location"]
-            request["prepared_contexts"].append({
-                "binding": envelope["reuse"]["binding"],
-                "location": location | {"pointer": "/messages/1/content"},
-            })
             checked = await client.post("/v1/context/check", json=request)
             assert checked.status_code == 200, checked.text
             assert checked.json()["decision"] == "allow"
             rows = _request_decisions(tmp_path, checked)
-            assert rows[:2] == [("scope.read", scope_id, 1)] * 2
-            rechecks = rows[2:]
-            midpoint = len(rechecks) // 2
-            assert midpoint > 1 and rechecks[:midpoint] == rechecks[midpoint:]
-            assert all(scope == scope_id and allowed for _, scope, allowed in rows)
-            assert commits == ([1] * len(rows) if external_audit else [1, len(rows) - 1])
+            # A scan authorizes the requested Scope without replaying the materials' access history.
+            assert rows == [("scope.read", scope_id, 1)] * 2
+            assert commits == [1, 1]
 
     asyncio.run(scenario())
 
@@ -399,7 +372,7 @@ def test_prepare_flushes_recorded_decisions_on_task_cancellation(tmp_path, monke
                 await asyncio.Event().wait()
 
             monkeypatch.setattr(ScopedContextApplication, "_prepare", pause_prepare)
-            pending = asyncio.create_task(_prepare(client, scope_id, reuse=False))
+            pending = asyncio.create_task(_prepare(client, scope_id))
             await asyncio.wait_for(entered.wait(), timeout=20)
             pending.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -435,7 +408,7 @@ def test_prepare_completes_audit_drain_under_repeated_direct_task_cancellation(t
 
             monkeypatch.setattr(ScopedContextApplication, "_prepare", pause_prepare)
             monkeypatch.setattr(access.audit, "append_audits", slow_append)
-            pending = asyncio.create_task(_prepare(client, scope_id, reuse=False))
+            pending = asyncio.create_task(_prepare(client, scope_id))
             await asyncio.wait_for(entered_prepare.wait(), timeout=20)
             # First cancel interrupts the handler; second and third hit mid-drain while awaiting storage.
             pending.cancel()
@@ -454,75 +427,8 @@ def test_prepare_completes_audit_drain_under_repeated_direct_task_cancellation(t
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("receipt", [False, True])
-@pytest.mark.parametrize("assembled", [False, True], ids=["context", "text"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-def test_public_envelope_send_release_and_exact_revision_invalidation(tmp_path, receipt, assembled, mode):
-    async def scenario():
-        async with _server(tmp_path, inference=_inference(mode)) as (_, client, _):
-            scope_id = await _scope(client)
-            record = await _remember(client, scope_id, "Alpha deployment uses port 8123.")
-            ordinary = await _prepare(client, scope_id, reuse=False, assembled=assembled)
-            assert ordinary.status_code == 200, ordinary.text
-            assert set(ordinary.json()) == {"schema", "status", "content", "content_bytes"}
-            prepared = await _prepare(client, scope_id, receipt=receipt, assembled=assembled)
-            assert prepared.status_code == 200, prepared.text
-            envelope = prepared.json()
-            assert envelope["schema"] == "powercontext.prepared-context-with-reuse.v1"
-            assert {key: value for key, value in envelope["context"].items() if key != "receipt"} == ordinary.json()
-            if receipt:
-                recorded = envelope["context"]["receipt"]
-                assert (
-                    recorded["content_digest"]
-                    == "sha256:" + sha256(envelope["context"]["content"].encode()).hexdigest()
-                )
-                assert recorded["used_bytes"] == envelope["context"]["content_bytes"]
-                assert recorded["selected"][0]["artifact_address"]["scope_id"] == scope_id
-            else:
-                assert "receipt" not in envelope["context"]
-            request = _send(scope_id, envelope["context"]["content"], envelope["reuse"]["binding"])
-            sent = await client.post("/v1/context/check", json=request)
-            assert sent.status_code == 200, sent.text
-            assert sent.json()["decision"] == "allow"
-            assert sent.json()["coverage"]["complete"] is (mode == "enforcing")
-            release = {
-                "scope_id": scope_id,
-                "phase": "before_release",
-                "target_profile": "model",
-                "request_binding": sent.json()["binding"],
-                "completion": "complete",
-                "payload": {
-                    "schema": "powercontext.model-json-payload.v1",
-                    "headers": {"content-type": "application/json"},
-                    "body": json.dumps({
-                        "model": "test",
-                        "choices": [
-                            {
-                                "message": {"role": "assistant", "content": "Use port 8123."},
-                                "finish_reason": "stop",
-                            }
-                        ],
-                    }),
-                },
-            }
-            response = await client.post("/v1/context/check", json=release)
-            assert response.status_code == 200, response.text
-            assert response.json()["decision"] == "allow"
-            assert response.json()["coverage"]["complete"] is (mode == "enforcing")
-            assert "correlate_until" not in response.json()
-            await _change(client, scope_id, record, "revise")
-            stale = await client.post("/v1/context/check", json=request)
-            assert stale.status_code == 200, stale.text
-            assert stale.json()["decision"] == "withhold" and "binding" not in stale.json()
-            stale_output = await client.post("/v1/context/check", json=release)
-            assert stale_output.status_code == 200, stale_output.text
-            assert stale_output.json()["decision"] == "withhold"
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-def test_current_authorization_and_identity_are_required_for_each_check(tmp_path, mode):
+def test_current_scope_authorization_is_required_for_each_scan(tmp_path, mode):
     async def scenario():
         async with _server(tmp_path, inference=_inference(mode)) as (_, client, _):
             scope_id = await _scope(client)
@@ -532,40 +438,84 @@ def test_current_authorization_and_identity_are_required_for_each_check(tmp_path
             alice, bob = {"Authorization": "Bearer alice"}, {"Authorization": "Bearer bob"}
             prepared = await _prepare(client, scope_id, headers=alice)
             assert prepared.status_code == 200, prepared.text
-            envelope = prepared.json()
-            request = _send(scope_id, envelope["context"]["content"], envelope["reuse"]["binding"])
-            wrong_identity = await client.post("/v1/context/check", headers=bob, json=request)
-            assert wrong_identity.status_code == 200, wrong_identity.text
-            assert wrong_identity.json()["decision"] == "withhold"
-            good = await client.post("/v1/context/check", headers=alice, json=request)
-            assert good.status_code == 200 and good.json()["decision"] == "allow", good.text
+            request = _send(scope_id, prepared.json()["content"])
+            # Both principals can scan these bytes; there is no identity-bound reusable permit.
+            for headers in (alice, bob):
+                checked = await client.post("/v1/context/check", headers=headers, json=request)
+                assert checked.status_code == 200 and checked.json()["decision"] == "allow", checked.text
             await _revoke(client, grant)
-            revoked = await client.post("/v1/context/check", headers=alice, json=request)
-            assert revoked.status_code == 403, revoked.text
+            for payload in (request, _release(scope_id, "safe")):
+                revoked = await client.post("/v1/context/check", headers=alice, json=payload)
+                assert revoked.status_code == 403, revoked.text
+            denied_prepare = await _prepare(client, scope_id, headers=alice)
+            assert denied_prepare.status_code == 403, denied_prepare.text
+            created = await client.post(
+                "/v1/scopes",
+                json={
+                    "title": "Other scope",
+                    "summary": "Isolation",
+                    "idempotency_key": "other-scope",
+                },
+            )
+            assert created.status_code == 201, created.text
+            other_scope = created.json()["scope_id"]
+            denied_scope = await client.post("/v1/context/check", headers=bob, json=request | {"scope_id": other_scope})
+            assert denied_scope.status_code == 403, denied_scope.text
 
     asyncio.run(scenario())
 
 
-def test_public_check_rejects_missing_bindings_and_blocks_without_reflecting_secrets(tmp_path):
+@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
+def test_public_scan_modes_and_release_are_independent_of_send_permits(tmp_path, mode):
+    async def scenario():
+        async with _server(tmp_path, inference=_inference(mode)) as (_, client, _):
+            scope_id = await _scope(client)
+            for request in (
+                _send(scope_id, "synthetic-forbidden-value"),
+                _release(scope_id, "synthetic-forbidden-value"),
+            ):
+                checked = await client.post("/v1/context/check", json=request)
+                assert checked.status_code == 200, checked.text
+                result = checked.json()
+                assert set(result) == {
+                    "schema",
+                    "phase",
+                    "decision",
+                    "reason_codes",
+                    "coverage",
+                    "policy_version",
+                    "mode",
+                }
+                assert result["schema"] == "powercontext.context-check.v2"
+                assert result["mode"] == mode
+                assert result["decision"] == ("block" if mode == "enforcing" else "allow")
+                assert "synthetic-forbidden-value" not in checked.text
+
+    asyncio.run(scenario())
+
+
+def test_public_contract_rejects_removed_permit_fields_and_preserves_receipts(tmp_path):
     async def scenario():
         async with _server(tmp_path, inference=_inference()) as (_, client, _):
             scope_id = await _scope(client)
             await _remember(client, scope_id, "Alpha deployment.")
-            prepared = await _prepare(client, scope_id)
+            prepared = await _prepare(client, scope_id, receipt=True)
             assert prepared.status_code == 200, prepared.text
-            missing = await client.post(
-                "/v1/context/check", json=_send(scope_id, prepared.json()["context"]["content"])
+            assert prepared.json()["schema"] == "powercontext.prepared-context.v1"
+            assert prepared.json()["receipt"]
+            assert not {"reuse", "binding", "expires_at"} & set(prepared.json())
+            legacy_prepare = await client.post(
+                "/v1/context/prepare",
+                json={
+                    "scope_id": scope_id,
+                    "query": "alpha",
+                    "include_reuse": True,
+                },
             )
-            assert missing.status_code == 422, missing.text
-            assert missing.json()["error"]["details"] == {"reason": "context-binding-required"}
-            blocked = await client.post("/v1/context/check", json=_send(scope_id, "synthetic-forbidden-value"))
-            assert blocked.status_code == 200, blocked.text
-            assert blocked.json()["decision"] == "block" and "binding" not in blocked.json()
-            assert "synthetic-forbidden-value" not in blocked.text
-            invalid = _send(scope_id, "safe")
-            invalid["request_binding"] = "wrong-phase"
-            rejected = await client.post("/v1/context/check", json=invalid)
-            assert rejected.status_code == 422, rejected.text
+            assert legacy_prepare.status_code == 422, legacy_prepare.text
+            for legacy in ({"target_profile": "model"}, {"request_binding": "opaque"}, {"prepared_contexts": []}):
+                rejected = await client.post("/v1/context/check", json=_send(scope_id, "safe") | legacy)
+                assert rejected.status_code == 422, rejected.text
             for invalid in (
                 _send(scope_id, "safe") | {"phase": "synthetic-sensitive-phase"},
                 _send(scope_id, "safe") | {"synthetic-sensitive-field-name": "safe"},
@@ -573,190 +523,5 @@ def test_public_check_rejects_missing_bindings_and_blocks_without_reflecting_sec
                 rejected = await client.post("/v1/context/check", json=invalid)
                 assert rejected.status_code == 422
                 assert "synthetic-sensitive" not in rejected.text
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses", "anthropic-messages"])
-@pytest.mark.parametrize("assembled", [False, True], ids=["context-marker", "text-marker"])
-def test_public_check_rejects_prepared_context_in_tool_schema_keys(tmp_path, protocol, assembled):
-    async def scenario():
-        inference = _inference()
-        target = inference.protection.targets["model"].model_copy(update={"protocol": protocol})
-        inference = inference.model_copy(
-            update={"protection": inference.protection.model_copy(update={"targets": {"model": target}})}
-        )
-        async with _server(tmp_path, inference=inference) as (_, client, _):
-            scope_id = await _scope(client)
-            await _remember(client, scope_id, "Alpha deployment uses port 8123.")
-            prepared = await _prepare(client, scope_id, assembled=assembled)
-            assert prepared.status_code == 200, prepared.text
-            envelope = prepared.json()
-            text = envelope["context"]["content"]
-            collection = "input" if protocol == "openai-responses" else "messages"
-            text_type = "input_text" if protocol == "openai-responses" else "text"
-
-            async def check(property_name, *, bound):
-                content = text if bound else "Continue the task."
-                schema = {"type": "object", "properties": {property_name: {"type": "string"}}}
-                if protocol == "anthropic-messages":
-                    tool = {"name": "inspect", "input_schema": schema}
-                elif protocol == "openai-responses":
-                    tool = {"type": "function", "name": "inspect", "parameters": schema}
-                else:
-                    tool = {"type": "function", "function": {"name": "inspect", "parameters": schema}}
-                body: dict[str, Any] = {
-                    "model": "test",
-                    collection: [{"role": "user", "content": [{"type": text_type, "text": content}]}],
-                    "tools": [tool],
-                }
-                if protocol == "openai-responses":
-                    body.update(max_output_tokens=64, store=False)
-                else:
-                    body["max_tokens"] = 64
-                request = _send(scope_id, content, envelope["reuse"]["binding"] if bound else None)
-                if bound:
-                    request["prepared_contexts"][0]["location"]["pointer"] = f"/{collection}/0/content/0/text"
-                request["payload"]["body"] = json.dumps(body)
-                return await client.post("/v1/context/check", json=request)
-
-            for bound in (False, True):
-                allowed = await check("input", bound=bound)
-                assert allowed.status_code == 200 and allowed.json()["decision"] == "allow", allowed.text
-                assert allowed.json()["coverage"]["complete"] and allowed.json()["binding"]
-                rejected = await check("history~/" + text, bound=bound)
-                assert rejected.status_code == 422, rejected.text
-                assert rejected.json()["error"]["code"] == "invalid_request"
-                assert "binding" not in rejected.json()
-                assert text not in rejected.text
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses", "anthropic-messages"])
-@pytest.mark.parametrize("assembled", [False, True], ids=["context-marker", "text-marker"])
-def test_public_check_rejects_stale_context_markers_split_between_native_blocks(tmp_path, protocol, assembled):
-    async def scenario():
-        inference = _inference()
-        target = inference.protection.targets["model"].model_copy(
-            update={"protocol": protocol, "require_prepared_contexts": True}
-        )
-        inference = inference.model_copy(
-            update={"protection": inference.protection.model_copy(update={"targets": {"model": target}})}
-        )
-        async with _server(tmp_path, inference=inference) as (_, client, _):
-            scope_id = await _scope(client)
-            record = await _remember(client, scope_id, "Alpha deployment uses port 8123.")
-            prepare: dict[str, Any] = {"scope_id": scope_id, "query": "alpha", "include_reuse": True}
-            if assembled:
-                prepare["assembly"] = {"sections": [{"family": "memory", "limit": 8}]}
-            old = await client.post("/v1/context/prepare", json=prepare)
-            assert old.status_code == 200, old.text
-            retained = old.json()
-            await _change(client, scope_id, record, "revise")
-            fresh = await client.post("/v1/context/prepare", json=prepare)
-            assert fresh.status_code == 200, fresh.text
-            current = fresh.json()
-            collection = "input" if protocol == "openai-responses" else "messages"
-            text_type = "input_text" if protocol == "openai-responses" else "text"
-
-            async def check(envelope, extra=()):
-                content = envelope["context"]["content"]
-                body: dict[str, Any] = {
-                    "model": "test",
-                    collection: [
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": text_type, "text": "Continue using this history:\n"},
-                                {"type": text_type, "text": content},
-                                {"type": text_type, "text": "\nAnswer the current task."},
-                            ],
-                        }
-                    ],
-                }
-                if protocol == "openai-responses":
-                    body.update(max_output_tokens=64, store=False)
-                else:
-                    body["max_tokens"] = 64
-                if extra:
-                    if protocol == "anthropic-messages":
-                        body["system"] = extra
-                    else:
-                        body[collection].append({"role": "system", "content": extra})
-                request = _send(scope_id, content, envelope["reuse"]["binding"])
-                request["payload"]["body"] = json.dumps(body)
-                request["prepared_contexts"][0]["location"]["pointer"] = f"/{collection}/0/content/1/text"
-                return await client.post("/v1/context/check", json=request)
-
-            stale = await check(retained)
-            assert stale.status_code == 200 and stale.json()["decision"] == "withhold", stale.text
-            assert stale.json()["reason_codes"] == ["context-refresh-required"]
-            allowed = await check(current)
-            assert allowed.status_code == 200 and allowed.json()["decision"] == "allow", allowed.text
-            text = retained["context"]["content"]
-            whole = await check(current, [{"type": text_type, "text": text}])
-            assert whole.status_code == 422, whole.text
-            boundary = text.index("BEGIN_POWERCONTEXT_") + len("BEGIN_PO")
-            for chunks in (
-                (text[:boundary], text[boundary:]),
-                (text[:boundary], "", text[boundary : boundary + 1], text[boundary + 1 :]),
-            ):
-                split = await check(current, [{"type": text_type, "text": chunk} for chunk in chunks])
-                assert split.status_code == 422, split.json().get("decision")
-                assert split.json()["error"]["code"] == "invalid_request"
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("role", ["user", "assistant"])
-@pytest.mark.parametrize("assembled", [False, True], ids=["context-marker", "text-marker"])
-def test_public_anthropic_check_rejects_prepared_markers_across_merged_turns(tmp_path, role, assembled):
-    async def scenario():
-        inference = _inference()
-        target = inference.protection.targets["model"].model_copy(update={"protocol": "anthropic-messages"})
-        inference = inference.model_copy(
-            update={"protection": inference.protection.model_copy(update={"targets": {"model": target}})}
-        )
-        async with _server(tmp_path, inference=inference) as (_, client, _):
-            scope_id = await _scope(client)
-            await _remember(client, scope_id, "Alpha deployment uses port 8123.")
-            prepare: dict[str, Any] = {"scope_id": scope_id, "query": "alpha", "include_reuse": True}
-            if assembled:
-                prepare["assembly"] = {"sections": [{"family": "memory", "limit": 8}]}
-            prepared = await client.post("/v1/context/prepare", json=prepare)
-            assert prepared.status_code == 200, prepared.text
-            envelope = prepared.json()
-            text = envelope["context"]["content"]
-            boundary = text.index("BEGIN_POWERCONTEXT_") + len("BEGIN_PO")
-
-            async def check(messages, *, bound=False):
-                request = _send(scope_id, text, envelope["reuse"]["binding"] if bound else None)
-                request["payload"]["body"] = json.dumps({"model": "test", "max_tokens": 64, "messages": messages})
-                return await client.post("/v1/context/check", json=request)
-
-            allowed = await check(
-                [{"role": "user", "content": text}, {"role": "user", "content": "Continue the task."}],
-                bound=True,
-            )
-            assert allowed.status_code == 200 and allowed.json()["decision"] == "allow", allowed.text
-            assert allowed.json()["coverage"]["complete"] and allowed.json()["binding"]
-
-            for contents in (
-                [text[:boundary], text[boundary:]],
-                [[{"type": "text", "text": text[:boundary]}], [{"type": "text", "text": text[boundary:]}]],
-                [
-                    text[:boundary],
-                    [],
-                    [{"type": "text", "text": ""}],
-                    text[boundary : boundary + 1],
-                    text[boundary + 1 :],
-                ],
-            ):
-                messages = [{"role": role, "content": content} for content in contents]
-                messages.append({"role": "user", "content": "Continue the task."})
-                rejected = await check(messages)
-                assert rejected.status_code == 422, rejected.text
-                assert rejected.json()["error"]["code"] == "invalid_request"
 
     asyncio.run(scenario())

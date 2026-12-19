@@ -63,6 +63,7 @@ def deployment(tmp_path, monkeypatch):
         (True, 0, None, True, "send a model call and wait for a scrape"),
         (True, 1, "powercontext_gateway_calls_total", True, "send a model call and wait for a scrape"),
         (True, 1, "powercontext_gateway_response_first_byte_ms_bucket", True, "dashboard metrics are missing"),
+        (True, 1, "powercontext_gateway_response_ready_ms_bucket", True, "dashboard metrics are missing"),
         (True, 1, "powercontext_gateway_withheld_total", True, "dashboard metrics are missing"),
         (True, 1, None, True, "matching trace stored in Phoenix"),
     ],

@@ -75,8 +75,8 @@ def test_working_note_expiry_details_name_expires_at() -> None:
 
 
 def test_runtime_request_details_expose_the_reason_code() -> None:
-    assert _invalid_request_details(InvalidRuntimeRequestError("context-binding-required")) == {
-        "reason": "context-binding-required"
+    assert _invalid_request_details(InvalidRuntimeRequestError("context-payload-encoding")) == {
+        "reason": "context-payload-encoding"
     }
 
 

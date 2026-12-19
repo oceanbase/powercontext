@@ -15,7 +15,7 @@
 //! A send that carries a live output hands over a streamed reply while buffering it as usual.
 
 use pc_gateway_transport::{
-    AdmittedSend, LiveOutput, LiveResponse, ReqwestTransport, SendIndeterminateReason, SendOutcome,
+    LiveOutput, LiveResponse, ModelSend, ReqwestTransport, SendIndeterminateReason, SendOutcome,
     Transport,
 };
 use std::time::Duration;
@@ -51,8 +51,7 @@ async fn send(
     let (live, reply) = LiveOutput::channel();
     let outcome = ReqwestTransport::new(Duration::from_secs(5))
         .with_buffer_limit(limit)
-        .send(AdmittedSend {
-            binding: "test".into(),
+        .send(ModelSend {
             payload: bytes::Bytes::from_static(b"{}"),
             target_url: format!("http://{addr}/v1/chat/completions"),
             headers: vec![],

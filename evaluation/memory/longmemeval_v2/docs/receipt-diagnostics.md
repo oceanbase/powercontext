@@ -81,7 +81,7 @@ manifest as well. No extra model credential is needed for retrieval-only diagnos
 | Default / disabled | Original fields, no `include_receipt` | `powercontext.longmemeval-v2-memory-audit.v1` | Original text items |
 | Enabled | Same call plus `include_receipt: true` | `powercontext.longmemeval-v2-memory-audit.v2` | Original text items |
 
-Neither mode implicitly enables `include_reuse`. Each query still makes exactly one
+Each query makes exactly one
 prepare call. No search/get/second prepare reconstructs a Receipt. HTTP 422 from an
 incompatible Server, network errors and prepare failures follow the original request
 failure path. There is no automatic retry that removes `include_receipt`; such a

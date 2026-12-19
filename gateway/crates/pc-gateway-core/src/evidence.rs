@@ -63,8 +63,7 @@ impl<'a> CallRecorder<'a> {
         }
     }
 
-    /// The authoritative endpoint is not known until Core admission. Record only the
-    /// destination selected for the latest transport attempt, never a client claim.
+    /// Record the configured destination at transport handoff, never a client claim.
     pub(crate) fn set_target(&mut self, endpoint: &str) {
         self.call.target_fingerprint = fingerprint(endpoint);
     }
@@ -232,8 +231,8 @@ impl<'a> CallRecorder<'a> {
     pub(crate) fn live(&mut self, progress: LiveProgress) {
         self.live = Some(progress);
     }
-    pub(crate) fn authorized(&mut self) {
-        self.call.release_authorized_ms = Some(self.observation.elapsed_ms());
+    pub(crate) fn response_ready(&mut self) {
+        self.call.response_ready_ms = Some(self.observation.elapsed_ms());
     }
 
     pub(crate) fn finish(&mut self, outcome: &ManagedOutcome) {

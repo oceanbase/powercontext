@@ -31,10 +31,11 @@ Legacy input may be rejected or supported. Neither policy is inherently a defect
 
 ## Review Rust gateway changes
 
-- Trace the request through the two-phase gate instead of reviewing the changed function alone. A verdict not bound to the send phase, or a release that runs before `before_release` admits it, is a correctness failure however clean the surrounding code reads.
+- Trace each request through the configured privacy mode. Core checks access on new retrievals. Gateway owns routing and delivery. Disabled skips scans, shadow and advisory observe input without blocking, and enforcing requires a complete input check before recall, an allowed recalled block before injection and a complete output check before delivery.
+- Verify that tool continuations retain the first preparation, including an empty result, without an age limit. Check that the last completed branch ends reuse even when the next request repeats the same input.
 - Read the failure path before the success path. Confirm that a block or withhold emits zero bytes, that a refuse releases nothing and cancels upstream, and that an indeterminate outcome after hand-off is surfaced rather than retried.
 - Treat a panic on request input as a defect. Upstream and Core responses are untrusted, so a malformed one must produce a handled error.
-- Verify that injected context is byte-identical to what `prepare` returned, that its declared range matches, and that injection cannot rewrite the client-owned history prefix.
+- Verify that injected context is byte-identical to what `prepare` returned and that injection cannot rewrite the client-owned history prefix.
 - Confirm credentials stay in environment variables and out of check payloads and evidence, and that new evidence fields exclude bodies, prompts, output, vectors, and paths.
 - Separate fixtures from acceptance. A green `gateway_behaviors` or workspace run does not establish real-Core, real-provider, or host behavior.
 

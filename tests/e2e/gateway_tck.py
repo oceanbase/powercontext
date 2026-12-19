@@ -112,23 +112,16 @@ def core_and_recordings():
 
         def do_GET(self):
             if self.path == "/v1/capabilities":
-                # The gateway pauses model routes unless startup discovery returns the complete v1
-                # capability document, including the input capacity limits; this scripted Core
-                # advertises the same ceiling as Core's complete-body parser.
+                # This scripted Core advertises enforcing content scans and the same
+                # payload ceiling as Core's complete-body parser.
                 body = {
                     "context_protection": {
                         "enforcing": True,
-                        "check_versions": ["powercontext.context-check.v1"],
+                        "mode": "enforcing",
+                        "check_versions": ["powercontext.context-check.v2"],
                         "payload_versions": ["powercontext.model-json-payload.v1"],
-                        "reuse_versions": [],
-                        "reuse_families": [],
                         "limits": {
                             "payload_bytes": 1_048_576,
-                            "binding_bytes": 8192,
-                            "prepared_contexts": 16,
-                            "dependencies": 256,
-                            "send_seconds": 60,
-                            "correlate_seconds": 300,
                         },
                     }
                 }
@@ -141,14 +134,13 @@ def core_and_recordings():
             if self.path == "/v1/context/check":
                 phase = request["phase"]
                 body = {
-                    "schema": "powercontext.context-check.v1",
+                    "schema": "powercontext.context-check.v2",
                     "phase": phase,
                     "decision": "allow",
                     "reason_codes": [],
                     "coverage": {"profile": "text-and-tools.v1", "complete": True},
                     "policy_version": "test",
-                    "valid_until": "2999-01-01T00:00:00Z",
-                    "binding": f"test-{phase}",
+                    "mode": "enforcing",
                 }
                 self.send_body(json.dumps(body).encode())
                 return

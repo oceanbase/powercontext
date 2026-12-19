@@ -135,15 +135,13 @@ impl ModelConnection {
     }
 
     /// Hyper flushes the socket only after draining its pending body frames.
-    /// A Responses client can then close at response.completed, before HTTP
-    /// EOF. No remote receipt is inferred, and the execution still owns capture.
+    /// Chat and Responses clients can act on the flushed terminal event before
+    /// HTTP EOF. A request deadline does not change when that delivery occurred.
     fn flushed(&self) {
         let state = self.state.lock().unwrap();
         if state.reply_complete {
             if let Some(lifecycle) = &state.lifecycle {
-                if lifecycle.observation().absolute_deadline().is_none() {
-                    lifecycle.complete_local_delivery();
-                }
+                lifecycle.complete_local_delivery();
             }
         }
     }
@@ -926,10 +924,9 @@ mod tests {
             );
             assert_eq!(
                 observation.snapshot().execution,
-                ExecutionState::Finished(expected_stop.map_or(
-                    ExecutionTerminal::ReleaseAuthorized,
-                    ExecutionTerminal::Stopped
-                ))
+                ExecutionState::Finished(
+                    expected_stop.map_or(ExecutionTerminal::Released, ExecutionTerminal::Stopped)
+                )
             );
             assert!(owner.lifecycle().is_none());
             assert_eq!(received.sends.load(Ordering::SeqCst), 1);
@@ -1001,7 +998,7 @@ mod tests {
             let terminal = observation.snapshot().execution;
             assert_eq!(
                 terminal,
-                ExecutionState::Finished(ExecutionTerminal::ReleaseAuthorized)
+                ExecutionState::Finished(ExecutionTerminal::Released)
             );
             assert_eq!(
                 observation.snapshot().model_send,
@@ -1012,7 +1009,7 @@ mod tests {
                 LocalDeliveryState::InProgress
             );
             assert!(!connection.is_finished());
-            assert_eq!(received.admissions.load(Ordering::SeqCst), 1);
+            assert_eq!(received.input_checks.load(Ordering::SeqCst), 1);
             assert_eq!(received.sends.load(Ordering::SeqCst), 1);
             let second = bounded(normal_request(addr)).await;
             assert_eq!(second.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
@@ -1020,7 +1017,7 @@ mod tests {
                 second.json::<serde_json::Value>().await.unwrap()["error"],
                 "concurrency_limit"
             );
-            assert_eq!(received.admissions.load(Ordering::SeqCst), 1);
+            assert_eq!(received.input_checks.load(Ordering::SeqCst), 1);
             assert_eq!(received.sends.load(Ordering::SeqCst), 1);
             match stop {
                 None => {
@@ -1205,7 +1202,7 @@ mod tests {
             bounded(normal_request(addr)).await.status(),
             reqwest::StatusCode::SERVICE_UNAVAILABLE
         );
-        assert_eq!(received.admissions.load(Ordering::SeqCst), 1);
+        assert_eq!(received.input_checks.load(Ordering::SeqCst), 1);
         assert_eq!(received.sends.load(Ordering::SeqCst), 1);
         let deadline = observation.deadline();
         tokio::time::pause();
@@ -1219,7 +1216,7 @@ mod tests {
         );
         assert_eq!(
             observation.snapshot().execution,
-            ExecutionState::Finished(ExecutionTerminal::ReleaseAuthorized)
+            ExecutionState::Finished(ExecutionTerminal::Released)
         );
         assert_eq!(
             observation.snapshot().model_send,
@@ -1319,7 +1316,7 @@ mod tests {
         let terminal = observation.snapshot().execution;
         assert_eq!(
             terminal,
-            ExecutionState::Finished(ExecutionTerminal::ReleaseAuthorized)
+            ExecutionState::Finished(ExecutionTerminal::Released)
         );
         assert_eq!(
             observation.snapshot().local_delivery,
@@ -1610,7 +1607,7 @@ mod tests {
         assert_eq!(snapshot.local_delivery, LocalDeliveryState::Completed);
         assert_eq!(
             snapshot.execution,
-            ExecutionState::Finished(ExecutionTerminal::ReleaseAuthorized)
+            ExecutionState::Finished(ExecutionTerminal::Released)
         );
         assert_eq!(snapshot.model_send, ModelSendState::ResponseReceived);
         assert_eq!(snapshot.stop_reason, None);

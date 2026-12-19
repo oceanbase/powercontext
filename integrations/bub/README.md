@@ -83,12 +83,11 @@ using the command above. On an older core, configuring assembly raises an explic
 
 ## Leave prompt-time context to the gateway
 
-When Bub sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
-model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
-and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The plugin adds such a block before each model call, so turn recall off.
-Leave event capture off as well, because the gateway captures the turns instead. Keep the defaults where Bub calls its
-model directly, because the gateway does not carry that traffic.
+When Bub sends model requests through the PowerContext gateway, the gateway prepares context for a new user turn,
+reuses the first block throughout its tool loop, and captures turns when `PC_GATEWAY_SEDIMENT=on`. Disable the plugin's
+prompt recall and event capture to avoid duplicate injection and duplicate capture. Privacy modes inspect any prepared
+marker inserted by the plugin as ordinary input. Keep the plugin defaults
+when Bub calls its model directly, because the gateway does not carry that traffic.
 
 ### Turn the plugin's prompt recall off
 
@@ -100,17 +99,14 @@ export POWERCONTEXT_BUB_PROMPT_RECALL=false
 ```
 
 With recall off, the plugin sends no preparation request and adds no context to a model call. It also does not offer
-`powercontext.context`, because Bub keeps a tool's result in the session's tape and replays it with every later model
-call, and the gateway does not remove the plugin's prepared context from a tool result; Core would reject every later
-request of that session. A call to it is answered as an unknown tool. `powercontext.search` and `powercontext.remember`
-keep working. With event capture off, the plugin stores no events and sends no flushes. The turns the gateway
-captures become Memory through the Server's scheduled extraction, which needs both a generation model and
+`powercontext.context`; calls to that tool are answered as unknown. `powercontext.search` and `powercontext.remember`
+keep working. With event capture off, the plugin stores no events and sends no flushes. Gateway-captured turns become
+Memory through the Server's scheduled extraction, which needs both a generation model and
 `POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS`; neither is set by default. See
 [Server configuration](../../docs/en/docs/operate/configuration.md#server).
 
-The context the plugin adds before a model call is not stored in the tape, so an existing session can continue behind
-the gateway. Start a new session (a new `--session-id`), or reset the tape with Bub's `tape.reset` command, only if the
-session already called `powercontext.context`.
+Existing tape content remains historical input. Switching to Gateway injection does not require deleting the tape to
+satisfy a context credential or marker-ownership check.
 
 ### Point Bub at the gateway
 
@@ -123,41 +119,33 @@ export BUB_API_BASE=http://127.0.0.1:8787/gateway/v1
 export BUB_API_KEY="$PC_GATEWAY_API_KEY"
 ```
 
-The `openai` provider uses the Responses route, and Bub streams every model call. On the Responses route the gateway
-calls the model without streaming and replays the checked response as a stream, so a streamed turn completes and is
-captured. Do not set `"api_format": "chat"` in `BUB_CLIENT_ARGS` or use the `openai-compatible` provider, which speak
-Chat Completions: the gateway forwards a streamed request on that route. An enforcing Core withholds streamed Chat
-Completions responses, and the gateway returns HTTP 400. With a non-enforcing Core, including the default `disabled`
-mode, the gateway releases the stream unchanged. With `PC_GATEWAY_SEDIMENT=on`, it also assembles the assistant's
-text from a terminal stream and captures the completed turn.
+Bub streams every model call. The `openai` provider uses Responses. The `openai-compatible` provider and
+`"api_format": "chat"` in `BUB_CLIENT_ARGS` use Chat Completions. With privacy scans disabled, the Gateway forwards
+supported streams as they arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams
+live and buffers Responses for replay. In `enforcing` mode the Gateway checks complete output before delivery.
+With `PC_GATEWAY_SEDIMENT=on`, the Gateway captures completed turns.
 
-### Choose the Core target
+### Choose the privacy mode
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-mode, including `disabled`. Without one, Core withholds each request with `target_unsupported`, and the gateway returns
-HTTP 400 for every turn. See
-[Configure a supported target](../../docs/en/docs/operate/inference-protection.md#configure-a-supported-target).
+Gateway owns its model endpoint and credentials. Core does not require a duplicate Gateway target profile or approve
+its model window/output settings. Core's target configuration still applies to Core's own embedding and generation.
 
-Bub 0.6.1 sends `max_output_tokens` on every Responses request, set by `BUB_MAX_TOKENS` (16384 unless set). By default
-it sends neither `store` nor `prompt_cache_key`. An enforcing Core admits its requests when:
+`disabled` performs no content scans. `shadow` and `advisory` observe rendered non-recall input before recall without
+blocking or output scans. `enforcing` requires complete input and output checks; Core separately checks the final
+recall block. Historical blocks carry no binding or fixed lifetime, and source edits do not trigger re-preparation.
 
-- Bub sends `store: false`. Core withholds a Responses request without it with `provider_state_unsupported`, and the
-  gateway returns HTTP 400 for every turn. Bub passes its completion arguments to every model call, and their
-  `extra_body` is merged into the request body:
+Bub 0.6.1 sends `max_output_tokens` on each Responses request, set by `BUB_MAX_TOKENS` (16384 unless set). It sends
+neither `store` nor `prompt_cache_key` by default. Enforcing content coverage requires a self-contained Responses
+request with `store: false`; omitted or enabled provider-side state is withheld with `provider_state_unsupported`.
+Set the argument passed to model calls:
 
-  ```bash
-  export BUB_COMPLETION_ARGS='{"extra_body": {"store": false}}'
-  ```
+```bash
+export BUB_COMPLETION_ARGS='{"extra_body": {"store": false}}'
+```
 
-- the target declares `context_window_tokens`, `max_output_tokens` at least `BUB_MAX_TOKENS`, and
-  `validated_utf8_token_bound`;
-- the target lists in `response_models` the model names the provider returns when they differ from the model in
-  `BUB_MODEL`. Otherwise Core withholds each response with `response_model_mismatch`.
-
-The window check counts each UTF-8 byte of the request as a token, so leave room in `context_window_tokens` for Bub's
-tool definitions, system prompt and session tape. Restart the gateway after changing Core's mode, because it discovers
-the mode at startup. See [Context reuse and final admission](../../docs/en/docs/operate/context-protection.md) and
-[Inference privacy protection](../../docs/en/docs/operate/inference-protection.md) before choosing a mode.
+Restart Gateway after changing Core's privacy mode. See
+[Context history and privacy checks](../../docs/en/docs/operate/context-protection.md) for the full execution order,
+failure behavior and coordinated upgrade requirements.
 
 ### Configure the gateway
 

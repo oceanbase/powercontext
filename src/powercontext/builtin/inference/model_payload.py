@@ -21,6 +21,7 @@ inspection. Usage decoding preserves unknown provider counts as unknown.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -315,9 +316,10 @@ def nested_json_text(strings: tuple[str, ...], max_depth: int) -> tuple[tuple[st
             if work > work_limit:
                 raise _InvalidCarrier
             try:
-                _value, nested, repeated = _parse_json_document(text, max_depth)
+                value, nested, repeated = _parse_json_document(text, max_depth)
             except json.JSONDecodeError:
                 continue  # Ordinary prose/code need not itself be a JSON document.
+            nested += joined_content_text(value)
             work += sum(len(value.encode("utf-8")) for value in nested)
             if work > work_limit:
                 raise _InvalidCarrier
@@ -331,6 +333,38 @@ def nested_json_text(strings: tuple[str, ...], max_depth: int) -> tuple[tuple[st
     if any(text.lstrip().startswith(("{", "[")) for text in pending):
         raise _InvalidCarrier
     return tuple(expanded), duplicate
+
+
+def rendered_text_evidence(text: str, max_depth: int) -> tuple[tuple[str, ...], bool]:
+    """Retain literal text and bounded JSON evidence from a final context.
+
+    The Markdown renderer prefixes every historical line with ``>     ``.
+    Removing that fixed presentation prefix restores multiline JSON, while the
+    caller also inspects the original complete rendering. JSON decoding here
+    only locates document boundaries; the shared decoder retains all evidence.
+    """
+    logical = "\n".join(line.removeprefix(">     ") for line in text.splitlines())
+    decoder = json.JSONDecoder()
+    documents: list[str] = []
+    cursor = 0
+    work = 0
+    work_limit = max(256, len(logical)) * 8
+    for opening in re.finditer(r"[\[{]", logical):
+        start = opening.start()
+        if start < cursor:
+            continue
+        try:
+            _value, end = decoder.raw_decode(logical, start)
+        except json.JSONDecodeError as error:
+            work += max(1, error.pos - start)
+        else:
+            work += end - start
+            documents.append(logical[start:end])
+            cursor = end
+        if work > work_limit:
+            raise _InvalidCarrier
+    decoded, duplicate = nested_json_text(tuple(documents), max_depth)
+    return (logical, *decoded), duplicate
 
 
 def complete_response(value: dict[str, object], protocol: PrivacyProtocol) -> bool:

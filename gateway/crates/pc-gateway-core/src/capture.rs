@@ -155,7 +155,6 @@ pub(crate) fn keep_prefix(
             conversation_id,
             request_body: sent.clone(),
             response_output,
-            prepared_contexts: call.prepared_contexts.clone(),
             session_id: call
                 .headers
                 .iter()
