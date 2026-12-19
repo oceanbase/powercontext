@@ -235,6 +235,8 @@ async function prepareTurn(
   input: { sessionID: string; messageID: string; prompt: string },
 ): Promise<void> {
   if (!runtime.config.promptRecall && !runtime.config.capturePrompts) return
+  // An OpenCode 1 client may submit new text under the same message ID; the earlier text's context must not outlive it.
+  runtime.turns.delete(turnKey(input.sessionID, input.messageID))
   const signal = createTimeoutSignal(runtime.config.httpBudgetMs)
   try {
     const context = await runtime.resolveSessionContext(input.sessionID)

@@ -6685,6 +6685,7 @@ async function capturePrompt(runtime, input) {
 }
 async function prepareTurn(runtime, input) {
 	if (!runtime.config.promptRecall && !runtime.config.capturePrompts) return;
+	runtime.turns.delete(turnKey(input.sessionID, input.messageID));
 	const signal = createTimeoutSignal(runtime.config.httpBudgetMs);
 	try {
 		const context = await runtime.resolveSessionContext(input.sessionID);

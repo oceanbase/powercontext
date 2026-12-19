@@ -164,6 +164,58 @@ describe('PowerContextPlugin', () => {
     expect(calls[2]?.body.metadata.origin).toBe('opencode')
   })
 
+  it.each(['empty', 'failed'] as const)(
+    'drops the earlier context when a message ID is submitted again and preparation is %s',
+    async (outcome) => {
+      process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+        const body = init.body ? JSON.parse(String(init.body)) : undefined
+        const binding = bindingResponse(url, body)
+        if (binding) return binding
+        if (url.endsWith('/v1/context/prepare')) {
+          if (String(body.query).includes('revised')) {
+            if (outcome === 'failed') return Response.json({ detail: 'unavailable' }, { status: 503 })
+            return Response.json({
+              schema: 'powercontext.prepared-context.v1',
+              status: 'empty',
+              content: null,
+              content_bytes: 0,
+            })
+          }
+          const content = String(body.query).includes('changelog') ? 'Changelog context.' : 'Parser context.'
+          return Response.json({
+            schema: 'powercontext.prepared-context.v1',
+            status: 'ready',
+            content,
+            content_bytes: Buffer.byteLength(content),
+          })
+        }
+        return Response.json({ position: 7 }, { status: 202 })
+      }))
+      const hooks = await PowerContextPlugin(pluginInput())
+      const message = (id: string, text: string) => ({
+        info: { id, sessionID: 'session-1', role: 'user' },
+        parts: [{ type: 'text', text, messageID: id, sessionID: 'session-1' }],
+      })
+      const submit = async (incoming: ReturnType<typeof message>) => hooks['chat.message']?.(
+        { sessionID: 'session-1', messageID: incoming.info.id },
+        { message: incoming.info, parts: incoming.parts } as any,
+      )
+
+      await submit(message('msg-1', 'continue the parser work'))
+      await submit(message('msg-2', 'then update the changelog'))
+      const revised = message('msg-1', 'revised: rename the parser instead')
+      await submit(revised)
+
+      await hooks['experimental.chat.messages.transform']?.({}, { messages: [revised] } as any)
+      expect(revised.parts).toHaveLength(1)
+
+      const other = message('msg-2', 'then update the changelog')
+      await hooks['experimental.chat.messages.transform']?.({}, { messages: [other] } as any)
+      expect(other.parts[1]?.text).toBe('PowerContext host-supplied context.\n\nChangelog context.')
+    },
+  )
+
   it('captures without preparing or injecting context when prompt recall is disabled', async () => {
     process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
     process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
