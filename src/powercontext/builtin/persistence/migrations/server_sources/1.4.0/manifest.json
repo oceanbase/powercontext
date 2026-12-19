@@ -383,7 +383,7 @@
       "id": "scope_descriptors",
       "revision": "000",
       "kind": "data",
-      "module": "scope_descriptors.py",
+      "module": "scope_descriptors_000.py",
       "depends_on": [
         "source_collection"
       ],

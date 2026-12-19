@@ -786,3 +786,105 @@ def test_scope_descriptors_repair_preserves_registered_vector_profile(tmp_path) 
             assert stored.dimension == 1024
     finally:
         engine.dispose()
+
+
+def test_scope_descriptors_rejects_incompatible_processing_configuration(tmp_path) -> None:
+    import json
+
+    from typer.testing import CliRunner
+
+    from powercontext.builtin.persistence.migrations import MigrationError
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+    from powercontext.server.database_migration import app as db_migrate_app
+    from powercontext.server.settings import RuntimeConfig
+
+    db_path = tmp_path / "incompatible_processing.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    env_file = tmp_path / "scope_descriptors.env"
+    env_file.write_text(
+        (
+            f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\n"
+            f"POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{db_path}\n"
+            "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE=dedicated\n"
+        ),
+        encoding="utf-8",
+    )
+    cli = CliRunner()
+    verify_res = cli.invoke(db_migrate_app, ["verify", "--bundle", "scope-descriptors", "--env-file", str(env_file)])
+    assert verify_res.exit_code != 0, verify_res.output
+    assert json.loads(verify_res.stdout)["error"] == "incompatible_processing_configuration"
+
+    incompatible_settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+        runtime=RuntimeConfig(artifact_processing_supervisor_mode="dedicated"),
+    )
+    with pytest.raises(MigrationError) as raised:
+        deployment_runner(incompatible_settings, bundle="scope-descriptors").apply(
+            accepted=True,
+            maintenance_confirmed=True,
+        )
+    assert raised.value.code == "incompatible_processing_configuration"
+
+
+def test_scope_descriptors_resource_versions_and_loads_after_freeze(tmp_path) -> None:
+    import hashlib
+    import json
+    import shutil
+
+    import schema_release as schema
+
+    from powercontext.builtin.persistence.migrations import MigrationBundle
+    from powercontext.builtin.persistence.migrations.maintenance import MaintenanceConnections
+    from powercontext.builtin.persistence.migrations.scope_descriptors import ScopeDescriptorsMigrationRunner
+
+    repo_root = Path(__file__).resolve().parents[1]
+    copy_root = tmp_path / "repo"
+    migrations_dir = copy_root / "src/powercontext/builtin/persistence/migrations"
+    shutil.copytree(repo_root / schema.SERVER, copy_root / schema.SERVER)
+    shutil.copytree(
+        repo_root / "src/powercontext/builtin/persistence/migrations/server_sources",
+        migrations_dir / "server_sources",
+    )
+
+    upgrade_support = json.loads((repo_root / "release/upgrade-support.json").read_text(encoding="utf-8"))
+    upgrade_support["target_version"] = "1.6.4"
+    (copy_root / "release").mkdir(parents=True, exist_ok=True)
+    (copy_root / "release/upgrade-support.json").write_text(
+        json.dumps(upgrade_support, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (copy_root / "openapi").mkdir(parents=True, exist_ok=True)
+    (copy_root / "openapi/powercontext.yaml").write_text("info:\n  version: 1.6.4\n", encoding="utf-8")
+
+    assert schema.freeze(copy_root, "1.6.4") == "v1_6_4"
+
+    resources = copy_root / schema.SERVER
+    frozen_module = resources / "scope_descriptors_v1_6_4.py"
+    assert frozen_module.is_file()
+    assert not (resources / "scope_descriptors_000.py").exists()
+
+    manifest = json.loads((resources / "manifest.json").read_text(encoding="utf-8"))
+    step = next(item for item in manifest["domain_steps"] if item["id"] == "scope_descriptors")
+    assert step["revision"] == "v1_6_4"
+    assert step["module"] == "scope_descriptors_v1_6_4.py"
+
+    frozen_bundle = MigrationBundle(resources)
+    runner = ScopeDescriptorsMigrationRunner(
+        MaintenanceConnections(SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'frozen.db'}")),
+        frozen_bundle,
+        configuration={"processing_manifest": {}},
+        evidence_directory=tmp_path / "evidence",
+    )
+    expected_impl = hashlib.sha256(
+        (repo_root / "src/powercontext/builtin/persistence/migrations/scope_descriptors.py").read_bytes()
+        + frozen_module.read_bytes()
+    ).hexdigest()
+    assert runner._checksum_inputs["implementation"] == expected_impl
+    assert callable(runner._module["count_invalid_scope_descriptors"])
+    assert callable(runner._module["repair_scope_descriptors"])

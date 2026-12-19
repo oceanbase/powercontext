@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import runpy
 from pathlib import Path
 
@@ -26,12 +27,26 @@ from typing_extensions import override
 from .bundle import sqlite_inventory
 from .connections import BackendIdentity
 from .maintenance import ManagedMaintenanceRunner
-from .models import digest
+from .models import MigrationError, digest
 from .mysql_schema import mysql_inventory
 from .server_readiness import check_server_schema
 
-_FROZEN_MODULE_PATH = Path(__file__).parent / "server_resources" / "scope_descriptors.py"
-_FROZEN_MODULE = runpy.run_path(str(_FROZEN_MODULE_PATH))
+
+def _registered_module_path(resources_dir: Path | None = None) -> Path:
+    base = resources_dir or (Path(__file__).parent / "server_resources")
+    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    for step in manifest.get("domain_steps", ()):
+        if step.get("id") == "scope_descriptors":
+            return base / str(step["module"])
+    raise MigrationError("invalid_bundle", "Missing scope_descriptors domain registration.")
+
+
+def _load_frozen_module(resources_dir: Path | None = None) -> tuple[Path, dict]:
+    module_path = _registered_module_path(resources_dir)
+    return module_path, runpy.run_path(str(module_path))
+
+
+_FROZEN_MODULE_PATH, _FROZEN_MODULE = _load_frozen_module()
 count_invalid_scope_descriptors = _FROZEN_MODULE["count_invalid_scope_descriptors"]
 repair_scope_descriptors = _FROZEN_MODULE["repair_scope_descriptors"]
 
@@ -43,9 +58,13 @@ class ScopeDescriptorsMigrationRunner(ManagedMaintenanceRunner):
     affected_objects: tuple[str, ...] = ("pc_scopes",)
     supports_vector_profile: bool = True
 
-    def __init__(self, *args, **kwargs):
-        checksum = hashlib.sha256(Path(__file__).read_bytes() + _FROZEN_MODULE_PATH.read_bytes()).hexdigest()
+    def __init__(self, connections, bundle, *args, **kwargs):
+        module_path, module = _load_frozen_module(bundle.directory)
+        self._module = module
+        checksum = hashlib.sha256(Path(__file__).read_bytes() + module_path.read_bytes()).hexdigest()
         super().__init__(
+            connections,
+            bundle,
             *args,
             implementation_checksum=checksum,
             **kwargs,
@@ -54,7 +73,10 @@ class ScopeDescriptorsMigrationRunner(ManagedMaintenanceRunner):
     @override
     def _state(self, connection: Connection, identity: BackendIdentity) -> tuple[str, bool, bool]:
         check_server_schema(connection)
-        required = count_invalid_scope_descriptors(connection) > 0
+        self.bundle.domains.validate(
+            connection, self.bundle.head, backend=identity.product, configuration=self.configuration
+        )
+        required = self._module["count_invalid_scope_descriptors"](connection) > 0
         snapshot = hashlib.sha256()
         rows = connection.execute(
             text(
@@ -72,5 +94,5 @@ class ScopeDescriptorsMigrationRunner(ManagedMaintenanceRunner):
 
     @override
     def _apply_operation(self, connection: Connection, guard) -> None:
-        repair_scope_descriptors(connection)
+        self._module["repair_scope_descriptors"](connection)
         guard()
