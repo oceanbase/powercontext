@@ -23,7 +23,24 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
-from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE, SOURCE_JOURNAL_HEADS_TABLE
+from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE, SCOPES_TABLE, SOURCE_JOURNAL_HEADS_TABLE
+
+
+async def enabled_processing_scopes(
+    connection: AsyncConnection, scope_ids: tuple[str, ...], *, admit: bool = False
+) -> frozenset[str]:
+    """Filter a bounded admission page, retaining unmanaged SDK journals."""
+    if not scope_ids:
+        return frozenset()
+    table = SCOPES_TABLE
+    statement = (
+        select(table.c.scope_id, table.c.processing_enabled)
+        .where(table.c.scope_id.in_(scope_ids))
+        .order_by(table.c.scope_id)
+    )
+    # Dispatch only inspects already-admitted requests. The worker checks the switch again.
+    rows = await connection.execute(statement.with_for_update() if admit else statement)
+    return frozenset(scope_ids).difference(scope_id for scope_id, enabled in rows if not enabled)
 
 
 async def enabled_profile_scopes(connection: AsyncConnection, scope_ids: tuple[str, ...]) -> frozenset[str]:
@@ -56,6 +73,11 @@ class SourceProcessingPendingProvider:
     async def reconcile(self, after_scope_id: str | None, limit: int, *, fence: ArtifactProcessingFence) -> str | None:
         heads = SOURCE_JOURNAL_HEADS_TABLE
         statement = select(heads.c.scope_id, heads.c.position).order_by(heads.c.scope_id).limit(limit)
+        statement = statement.where(
+            ~select(SCOPES_TABLE.c.scope_id)
+            .where(SCOPES_TABLE.c.scope_id == heads.c.scope_id, SCOPES_TABLE.c.processing_enabled.is_(False))
+            .exists()
+        )
         if after_scope_id is not None:
             statement = statement.where(heads.c.scope_id > after_scope_id)
         if self._family == "profile":

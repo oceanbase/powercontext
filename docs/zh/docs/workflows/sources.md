@@ -9,6 +9,8 @@ description: 采集证据、查看 Source 记录并配置后续处理。
 
 Sources 在信息被筛选为长期知识之前保留原始证据：Content Source 保存采集文本，其他 Source 类型引用 Connector 提供的外部材料，Work Contract 与 Task Outcome 也会写入对应 Source 记录。
 
+要把一条消息分发到其他 Scope 并复用原文，请参阅[跨 Scope 共享 Source](share-sources.md)。
+
 ## 采集与检查
 
 1. **写入 Content Source**：选择已有 Scope，参考 [API Quick Start](../develop/api-quickstart.md) 通过 `POST /v1/sources/content` 采集内容并保留返回的 Source 引用。
@@ -17,9 +19,10 @@ Sources 在信息被筛选为长期知识之前保留原始证据：Content Sour
 
 ### `metadata` 返回约定
 
-- **原样返回**：列表接口在每个条目上返回、详情接口在记录本身返回随 Content Source 写入的 `metadata`。
-- **空值区分**：无调用方元数据的记录（含历史记录）返回 `{}`；连接不支持该字段的旧 Server 时可能返回 `null`，仅显式 `{}` 表示无元数据。
+- **原样返回**：对于 Content Source 原文，列表和详情接口都原样返回采集时的 `metadata`。
+- **空值区分**：无调用方元数据的原文（含历史记录）返回 `{}`。旧 Server 返回 `null` 或省略该字段时，无法判断是否有元数据。
 - **身份隔离**：`metadata` 不参与 `content_digest`、Source 身份或 journal position 计算。
+- **共享引用**：对于已交付的引用，Server 将来源和接收方视角写入 `metadata.scope_reference`。请用顶层 `storage_kind` 区分引用和原文。
 
 采集成功即表示证据已持久化保存，后续是否提炼为记忆取决于后台处理与模型提取结果。追溯结果时请保留原始 Source 引用，避免在同一身份下篡改内容重提。
 

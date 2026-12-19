@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -131,6 +131,7 @@ class ServerModels:
         self._embedding = embedding
         self._generation = generation
         self._inference = inference
+        self.before_request: Callable[[], Awaitable[None]] | None = None
 
     @property
     def embedding_available(self) -> bool:
@@ -147,6 +148,8 @@ class ServerModels:
     async def embed(self, texts: Sequence[str], /) -> tuple[tuple[float, ...], ...]:
         if self._embedding is None:
             raise ModelUnavailable("the Server has no embedding model")  # noqa: TRY003
+        if self.before_request is not None:
+            await self.before_request()
         result = await self._embedding.embed(tuple(texts))
         return tuple(tuple(float(value) for value in vector) for vector in result.vectors)
 
@@ -181,6 +184,8 @@ class ServerModels:
         settings: dict[str, Any] = dict(self._inference.generation_model_settings)
         if max_tokens is not None:
             settings["max_tokens"] = max_tokens
+        if self.before_request is not None:
+            await self.before_request()
         async with asyncio.timeout(self._inference.generation_timeout_seconds):
             response = await model_request(self._generation, history, model_settings=cast(Any, settings))
         return "".join(part.content for part in response.parts if isinstance(part, TextPart))

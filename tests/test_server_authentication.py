@@ -14,12 +14,19 @@
 
 import asyncio
 import json
+import os
 import threading
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
-from powercontext.server.authentication import MultiBearerAuthenticationProvider
+from powercontext.server.authentication import (
+    AuthenticationRejectedError,
+    AuthenticationRequest,
+    AuthenticationUnavailableError,
+    MultiBearerAuthenticationProvider,
+)
 
 
 def test_timed_out_identity_probes_share_the_inflight_read_and_observe_rotation(tmp_path, monkeypatch):
@@ -63,5 +70,49 @@ def test_timed_out_identity_probes_share_the_inflight_read_and_observe_rotation(
         assert not (await provider.readiness()).ready
         path.write_text(valid)
         assert (await provider.readiness()).ready
+
+    asyncio.run(scenario())
+
+
+def test_identity_rotation_with_unchanged_size_and_mtime_applies_to_the_next_request(tmp_path):
+    path = tmp_path / "identities.json"
+
+    def configure(name: str) -> None:
+        identity = {
+            "credential_id": name,
+            "token_digest": sha256(name.encode()).hexdigest(),
+            "subject": {"type": "user", "id": name},
+        }
+        path.write_text(json.dumps({"identities": [identity]}), encoding="utf-8")
+        path.chmod(0o600)
+
+    def request(name: str) -> AuthenticationRequest:
+        return AuthenticationRequest("http", {"authorization": f"Bearer {name}"}, None)
+
+    async def scenario():
+        configure("first")
+        provider = MultiBearerAuthenticationProvider(path)
+        assert (await provider.authenticate(request("first"))).subject.id == "first"
+        before = path.stat()
+        configure("other")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert path.stat().st_size == before.st_size
+        with pytest.raises(AuthenticationRejectedError):
+            await provider.authenticate(request("first"))
+        current = await provider.authenticate(request("other"))
+        assert current.subject.id == current.credential_id == "other"
+        assert provider.principals() == (current.subject,)
+
+        if os.name == "posix":
+            path.chmod(0o644)
+            with pytest.raises(AuthenticationUnavailableError):
+                await provider.authenticate(request("other"))
+            assert not (await provider.readiness()).ready
+            path.chmod(0o600)
+        path.write_text("{}", encoding="utf-8")
+        with pytest.raises(AuthenticationUnavailableError):
+            await provider.authenticate(request("other"))
+        configure("other")
+        assert await provider.authenticate(request("other")) == current
 
     asyncio.run(scenario())

@@ -88,6 +88,12 @@ from powercontext.builtin.persistence.errors import (
     InvalidStoredPayloadError,
     RepositoryNotFoundError,
 )
+from powercontext.builtin.persistence.source_references import (
+    ReferenceEnvelope,
+    subscription_needs_scan,
+    validate_binding,
+)
+from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HANDLES_TABLE,
     ARTIFACT_HEADS_TABLE,
@@ -111,14 +117,17 @@ from powercontext.builtin.persistence.tables import (
     SCOPES_TABLE,
     SKILL_PACKAGES_TABLE,
     SOURCE_COLLECT_TARGETS_TABLE,
+    SOURCE_CURSORS_TABLE,
     SOURCE_DEFINITION_MANIFESTS_TABLE,
     SOURCE_JOURNAL_HEADS_TABLE,
     SOURCE_RUNNERS_TABLE,
+    SOURCE_SUBSCRIPTIONS_TABLE,
     SOURCES_TABLE,
     TOPIC_MEMORY_REVISION_PUBLICATIONS_TABLE,
 )
 from powercontext.builtin.records import ArtifactRevisionActor, InvalidBaseAccessRequestError
 from powercontext.builtin.scope.models import ScopeExternalReference
+from powercontext.builtin.sources import CONTENT_SOURCE_ADAPTER, SourceCursor
 from powercontext.builtin.sources.observation_validation import (
     validate_source_definition_manifest,
     validate_source_observation,
@@ -167,7 +176,6 @@ _EXCLUDED_RECORD_CLASSES = (
     "restore_receipts",
     "scope_default_selection",
     "search_projections",
-    "source_cursors",
     "usage_statistics",
 )
 
@@ -180,6 +188,8 @@ RecordType = Literal[
     "source_journal_head",
     "source",
     "source_evidence_binding",
+    "source_subscription",
+    "source_cursor",
     "source_runner",
     "source_collect_target",
     "skill_package",
@@ -307,7 +317,13 @@ class _RecordSpec:
 
 
 _SPECS: dict[RecordType, _RecordSpec] = {
-    "scope": _RecordSpec(SCOPES_TABLE, ("scope_id",), ("title", "summary", "parent_scope_id", "version")),
+    "scope": _RecordSpec(
+        SCOPES_TABLE,
+        ("scope_id",),
+        ("title", "summary", "parent_scope_id", "version", "processing_enabled"),
+        schema_version=2,
+        earlier_payloads={1: ("title", "summary", "parent_scope_id", "version")},
+    ),
     "scope_context_reference": _RecordSpec(SCOPE_CONTEXT_REFERENCES_TABLE, ("scope_id", "referenced_scope_id"), ()),
     "scope_external_reference": _RecordSpec(
         SCOPE_EXTERNAL_REFERENCES_TABLE,
@@ -329,12 +345,43 @@ _SPECS: dict[RecordType, _RecordSpec] = {
     "source": _RecordSpec(
         SOURCES_TABLE,
         ("scope_id", "source_type", "source_id"),
-        ("payload", "journal_position"),
+        (
+            "payload",
+            "journal_position",
+            "origin_scope_id",
+            "origin_source_type",
+            "origin_source_id",
+            "origin_key",
+            "source_state",
+            "share_frozen",
+        ),
+        schema_version=2,
+        earlier_payloads={1: ("payload", "journal_position")},
     ),
     "source_evidence_binding": _RecordSpec(
         SOURCE_EVIDENCE_BINDINGS_TABLE,
         ("scope_id", "source_type", "source_id"),
         ("material_digest", "definition_name", "definition_version", "manifest_fingerprint", "declaration"),
+    ),
+    "source_cursor": _RecordSpec(SOURCE_CURSORS_TABLE, ("scope_id", "binding_name"), ("cursor", "generation")),
+    "source_subscription": _RecordSpec(
+        SOURCE_SUBSCRIPTIONS_TABLE,
+        ("target_scope_id", "source_scope_id", "revision"),
+        (
+            "rule",
+            "subject_id",
+            "purpose",
+            "authority",
+            "start_after",
+            "stop_after",
+            "distribution_watermark",
+            "blocked_position",
+            "blocked_reason",
+            "conflict_count",
+            "last_conflict_position",
+            "last_conflict_reason",
+        ),
+        scope_field="target_scope_id",
     ),
     # A runner travels with the targets assigned to it so its name stays bound to the same principal.
     # Its capabilities and last-seen time are refreshed by its next sync.
@@ -447,7 +494,21 @@ _SPECS: dict[RecordType, _RecordSpec] = {
             "target_artifact_id",
             "target_revision",
             "reason",
+            "input_sources",
         ),
+        schema_version=2,
+        earlier_payloads={
+            1: (
+                "family",
+                "proposal",
+                "source_refs",
+                "artifact_refs",
+                "target_family",
+                "target_artifact_id",
+                "target_revision",
+                "reason",
+            )
+        },
     ),
     "candidate_head": _RecordSpec(
         CANDIDATE_HEADS_TABLE,
@@ -926,6 +987,8 @@ class PortableBundleService:
             raise BundleFormatError("Artifact content does not match the target family decoder") from error
 
     def _validate_source(self, record: _Record, /, *, supported_source_types: frozenset[str] | None) -> None:
+        if record.payload["origin_scope_id"] is not None or record.payload["source_state"] == "purged":
+            return  # Reference envelopes and tombstones have their own validated representation.
         if (
             _source_observation(record) is None
             and supported_source_types is not None
@@ -1231,6 +1294,10 @@ def _row_values(record: _Record) -> dict[str, Any]:
         values["searchable_text"] = None
     elif record.record_type == "memory_entry_head":
         values["searchable_text"] = str(record.payload["entry_content_hash"])
+    elif record.record_type == "source_subscription":
+        values["needs_scan"] = subscription_needs_scan(
+            record.payload["stop_after"], record.payload["distribution_watermark"], record.payload["blocked_reason"]
+        )
     elif record.record_type == "scope":
         values["scope_id_search"] = str(record.identity["scope_id"])
         values["title_search"] = str(record.payload["title"])
@@ -1309,12 +1376,21 @@ def _staged_records(source: Path) -> Iterator[sqlite3.Connection]:
     with tempfile.TemporaryDirectory(prefix="powercontext-records-") as directory:
         connection = sqlite3.connect(Path(directory) / "records.db")
         try:
-            connection.execute("CREATE TABLE records (sequence INTEGER PRIMARY KEY, kind TEXT, document BLOB)")
-            connection.executemany(
-                "INSERT INTO records(kind, document) VALUES (?, ?)",
-                ((record.record_type, _canonical_json(_record_document(record))) for record in _iter_records(source)),
+            connection.execute(
+                "CREATE TABLE records (sequence INTEGER PRIMARY KEY, kind TEXT, is_reference INTEGER, document BLOB)"
             )
-            connection.execute("CREATE INDEX records_kind ON records(kind, sequence)")
+            connection.executemany(
+                "INSERT INTO records(kind, is_reference, document) VALUES (?, ?, ?)",
+                (
+                    (
+                        record.record_type,
+                        record.payload.get("origin_scope_id") is not None,
+                        _canonical_json(_record_document(record)),
+                    )
+                    for record in _iter_records(source)
+                ),
+            )
+            connection.execute("CREATE INDEX records_kind ON records(kind, is_reference, sequence)")
             connection.commit()
             yield connection
         finally:
@@ -1322,14 +1398,14 @@ def _staged_records(source: Path) -> Iterator[sqlite3.Connection]:
 
 
 def _staged_type_records(staged: sqlite3.Connection, kind: RecordType) -> Iterator[_Record]:
-    for row in staged.execute("SELECT document FROM records WHERE kind = ? ORDER BY sequence", (kind,)):
+    for row in staged.execute("SELECT document FROM records WHERE kind = ? ORDER BY is_reference, sequence", (kind,)):
         yield _parse_record(json.loads(row[0]))
 
 
 def _staged_batches(staged: sqlite3.Connection, kind: RecordType) -> Iterator[tuple[_Record, ...]]:
     batch: list[_Record] = []
     size = 0
-    for row in staged.execute("SELECT document FROM records WHERE kind = ? ORDER BY sequence", (kind,)):
+    for row in staged.execute("SELECT document FROM records WHERE kind = ? ORDER BY is_reference, sequence", (kind,)):
         batch.append(_parse_record(json.loads(row[0])))
         size += len(row[0])
         if len(batch) >= 100 or size >= 1024 * 1024:
@@ -1462,7 +1538,13 @@ def _validate_manifest(manifest: object) -> None:  # noqa: C901 - manifest field
             for key, value in counts.items()
         )
         or sum(cast(dict[str, int], counts).values()) != manifest["record_count"]
-        or manifest["excluded_record_classes"] != list(_EXCLUDED_RECORD_CLASSES)
+        or (
+            manifest["excluded_record_classes"] != list(_EXCLUDED_RECORD_CLASSES)
+            and (
+                counts.get("source_cursor")
+                or manifest["excluded_record_classes"] != sorted((*_EXCLUDED_RECORD_CLASSES, "source_cursors"))
+            )
+        )
         or not _valid_digest(manifest["total_digest"])
     ):
         raise BundleFormatError("manifest has invalid checksums")
@@ -1516,6 +1598,10 @@ def _parse_record(value: object) -> _Record:
     else:
         # Staging and target comparisons use the current schema, so the verified record is re-identified in it.
         payload = {name: payload.get(name) for name in spec.payload}
+        if typed == "scope":
+            payload["processing_enabled"] = True
+        elif typed == "source":
+            payload.update(source_state="active", share_frozen=False)
         current = {**canonical, "schema_version": spec.schema_version, "payload": payload}
         record = _Record(
             record_type=typed, identity=identity, payload=payload, digest=_digest(current), archived_digest=digest
@@ -1581,6 +1667,8 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
     if kind == "scope":
         strings("title", "summary", "parent_scope_id", nullable=("parent_scope_id",))
         integers("version", positive=True)
+        if not isinstance(payload["processing_enabled"], bool):
+            raise BundleFormatError("scope has invalid processing switch")
     elif kind == "scope_context_reference":
         if identity["scope_id"] == identity["referenced_scope_id"]:
             raise BundleFormatError("scope cannot reference itself")
@@ -1643,6 +1731,33 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
     elif kind == "source":
         bytes_values("payload")
         integers("journal_position", positive=True)
+        origin_fields = ("origin_scope_id", "origin_source_type", "origin_source_id")
+        strings(*origin_fields, nullable=origin_fields)
+        bytes_values("origin_key", nullable=("origin_key",))
+        if not isinstance(payload["share_frozen"], bool) or payload["source_state"] not in ("active", "purged"):
+            raise BundleFormatError("source has invalid lifecycle state")
+        if any(payload[field] is not None for field in (*origin_fields, "origin_key")):
+            if not all(payload[field] for field in origin_fields):
+                raise BundleFormatError("source has incomplete origin identity")
+            try:
+                _ = ReferenceEnvelope.read(_row_values(record)).grant
+            except (InvalidStoredPayloadError, ValueError) as error:
+                raise BundleFormatError("source has invalid reference envelope") from error
+        elif payload["source_state"] == "purged" and (
+            identity["source_type"] != "content" or _database_value(payload["payload"]) != b""
+        ):
+            raise BundleFormatError("source has invalid tombstone")
+    elif kind == "source_cursor":
+        bytes_values("cursor")
+        integers("generation")
+    elif kind == "source_subscription":
+        optional = ("subject_id", "purpose", "blocked_reason", "last_conflict_reason")
+        strings("rule", *optional, nullable=optional)
+        bytes_values("authority", nullable=("authority",))
+        integers("start_after", "distribution_watermark", "conflict_count")
+        for field in ("stop_after", "blocked_position", "last_conflict_position"):
+            if payload[field] is not None:
+                integers(field)
     elif kind in {"recurrence_match", "recurrence_observation"}:
         bytes_values("payload")
         _recurrence_value(record)
@@ -1740,6 +1855,7 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
             nullable=("target_family", "target_artifact_id", "reason"),
         )
         bytes_values("proposal", "source_refs", "artifact_refs")
+        bytes_values("input_sources", nullable=("input_sources",))
         target = (payload["target_family"], payload["target_artifact_id"], payload["target_revision"])
         if target != (None, None, None) and (
             target[0] is None
@@ -1904,6 +2020,13 @@ async def _validate_selected_scopes(connection: AsyncConnection, scopes: tuple[s
     ).scalars()
     if any(str(scope_id) not in selected for scope_id in referenced):
         raise BundleFormatError("selected scope set omits a referenced context scope")
+    for target, origin in (
+        (SOURCES_TABLE.c.scope_id, SOURCES_TABLE.c.origin_scope_id),
+        (SOURCE_SUBSCRIPTIONS_TABLE.c.target_scope_id, SOURCE_SUBSCRIPTIONS_TABLE.c.source_scope_id),
+    ):
+        missing = select(origin).where(target.in_(scopes), origin.not_in(scopes)).limit(1)
+        if await connection.scalar(missing) is not None:
+            raise BundleFormatError("selected scope set omits a shared Source origin scope")
     publication_sources = (
         await connection.execute(
             select(ARTIFACT_PUBLICATIONS_TABLE.c.source_scope_id).where(
@@ -1976,9 +2099,12 @@ def _validate_dependencies(
 ) -> Iterator[tuple[set[str], set[str], sqlite3.Connection]]:
     """Validate dependencies with disk-backed identities and bounded metadata."""
 
-    heads, packages = _dependency_metadata(source)
+    heads, packages, pending_from = _dependency_metadata(source)
     required_sources: set[str] = set()
     required_families: set[str] = set()
+    counts: Counter[str] = Counter()
+    shared: set[str] = set()
+    content_reader = SourceRepository((CONTENT_SOURCE_ADAPTER,))
     with _identity_index(source) as index:
 
         def contains(record_type: str, identity: Mapping[str, object]) -> bool:
@@ -1995,15 +2121,205 @@ def _validate_dependencies(
             _validate_candidate_record(record, index, candidate_decoder)
             _validate_observation_record(record, index)
             _validate_skill_package_dependency(record, packages)
-            if record.record_type == "source":
+            if record.record_type == "source_subscription":
+                _validate_subscription(index, record, heads, contains)
+                shared.update((str(record.identity["source_scope_id"]), str(record.identity["target_scope_id"])))
+            elif record.record_type == "source_cursor":
+                _validate_source_cursor(record, heads.get(str(record.identity["scope_id"]), 0))
+            elif record.record_type == "candidate_version" and record.payload["input_sources"] is not None:
+                _validate_candidate_inputs(index, record)
+            elif record.record_type == "source":
+                scope = str(record.identity["scope_id"])
+                counts[scope] += 1
+                _validate_shared_source(index, record, shared, pending_from.get(scope), content_reader)
                 if int(record.payload["journal_position"]) > heads.get(str(record.identity["scope_id"]), -1):
                     raise BundleFormatError("source journal snapshot is inconsistent")
                 if _source_observation(record) is None:
                     required_sources.add(str(record.identity["source_type"]))
             required_families.update(_required_artifact_families((record,)))
+        # Identity indexing already guarantees distinct positive positions below the head.
+        # Distribution must also be able to visit every still-unconsumed position.
+        if any(counts[scope] != heads.get(scope, 0) for scope in shared):
+            raise BundleFormatError("shared Source journal has a gap")
         _validate_publication_chains(index)
         _validate_tag_sets(index, maximum=maximum)
         yield required_sources, required_families, index
+
+
+def _validate_source_cursor(record: _Record, head: int) -> None:
+    try:
+        cursor = SourceCursor.model_validate_json(_row_values(record)["cursor"], strict=True)
+    except ValueError as error:
+        raise BundleFormatError("invalid Source processing cursor") from error
+    if not 0 <= cursor.sequence <= head:
+        raise BundleFormatError("Source processing cursor exceeds its journal")
+
+
+def _validate_shared_source(
+    index: sqlite3.Connection, record: _Record, shared: set[str], pending_after: int | None, reader: SourceRepository
+) -> None:
+    payload = record.payload
+    if payload["origin_scope_id"] is not None:
+        shared.update((str(record.identity["scope_id"]), payload["origin_scope_id"]))
+        _validate_source_reference(index, record)
+        return
+    purged = payload["source_state"] == "purged"
+    pending = (
+        record.identity["source_type"] == "content"
+        and pending_after is not None
+        and payload["journal_position"] > pending_after
+    )
+    if not (purged or pending or payload["share_frozen"]):
+        return
+    binding = _indexed_payload(index, "source_evidence_binding", record.identity)
+    if purged:
+        return
+    # A freshly recomputed archive checksum cannot attest to the material consumed at delivery.
+    # Check the saved binding against the original bytes, including outstanding subscription inputs.
+    try:
+        reader.verified_original(_row_values(record), binding)
+    except (
+        InvalidStoredPayloadError,
+        IdentityMismatchError,
+        RepositoryNotFoundError,
+        SourceError,
+        ValueError,
+        TypeError,
+    ) as error:
+        raise BundleFormatError("shared Source content differs from accepted evidence") from error
+
+
+def _dependency_document(record: _Record) -> bytes | None:
+    if record.record_type in {"candidate_version", "source_definition"}:
+        return _canonical_json(_record_document(record))
+    if record.record_type == "source":
+        # Preserve the identity and lifecycle on disk without duplicating Source bodies.
+        return _canonical_json({key: value for key, value in record.payload.items() if key != "payload"})
+    if record.record_type in {"source_evidence_binding", "source_subscription"}:
+        return _canonical_json(record.payload)
+    return None
+
+
+def _indexed_payload(index: sqlite3.Connection, kind: str, identity: Mapping[str, object]) -> dict[str, Any]:
+    row = index.execute(
+        "SELECT document FROM identities WHERE record_type = ? AND identity = ?", (kind, _identity_key(identity))
+    ).fetchone()
+    if row is None:
+        raise BundleFormatError(f"missing Source dependency: {kind}")
+    return json.loads(row[0])
+
+
+def _origin_identity(scope: str, payload: Mapping[str, Any], identity: Mapping[str, object]) -> dict[str, object]:
+    if payload["origin_scope_id"] is None:
+        return {"scope_id": scope, "source_type": identity["source_type"], "source_id": identity["source_id"]}
+    return {key: payload["origin_" + key] for key in ("scope_id", "source_type", "source_id")}
+
+
+def _validate_source_reference(index: sqlite3.Connection, record: _Record) -> None:
+    scope = str(record.identity["scope_id"])
+    origin = _origin_identity(scope, record.payload, record.identity)
+    original = _indexed_payload(index, "source", origin)
+    if original["origin_scope_id"] is not None or not original["share_frozen"]:
+        raise BundleFormatError("reference requires a frozen original Source")
+    try:
+        validate_binding(
+            _indexed_payload(index, "source_evidence_binding", record.identity),
+            _indexed_payload(index, "source_evidence_binding", origin),
+        )
+    except InvalidStoredPayloadError as error:
+        raise BundleFormatError("shared Source evidence differs from origin") from error
+    envelope = ReferenceEnvelope.read(_row_values(record))
+    if envelope.revision is None:
+        return
+    subscription = _indexed_payload(
+        index,
+        "source_subscription",
+        {
+            "target_scope_id": scope,
+            "source_scope_id": origin["scope_id"],
+            "revision": envelope.revision,
+        },
+    )
+    if (
+        subscription["rule"] == "stopped"
+        or not subscription["start_after"] < original["journal_position"] <= subscription["distribution_watermark"]
+        or (subscription["subject_id"], subscription["purpose"], _database_value(subscription["authority"]))
+        != (envelope.subject_id, envelope.purpose, envelope.grant)
+    ):
+        raise BundleFormatError("source reference does not match its subscription")
+
+
+def _validate_subscription(
+    index: sqlite3.Connection,
+    record: _Record,
+    heads: dict[str, int],
+    contains: Callable[[str, Mapping[str, object]], bool],
+) -> None:
+    scope = str(record.identity["source_scope_id"])
+    payload = record.payload
+    start, stop, watermark = payload["start_after"], payload["stop_after"], payload["distribution_watermark"]
+    rule = payload["rule"]
+    head = heads.get(scope, 0)
+    revision = int(record.identity["revision"])
+    if (
+        scope == record.identity["target_scope_id"]
+        or not contains("scope", {"scope_id": scope})
+        or rule not in ("all", "related", "stopped")
+        or (rule == "related" and not payload["subject_id"])
+        or not start <= watermark <= (head if stop is None else stop) <= head
+        or (rule == "stopped" and (revision == 1 or stop != start))
+        or ((payload["blocked_position"] is None) != (payload["blocked_reason"] is None))
+        or payload["blocked_position"] not in (None, watermark + 1)
+        or ((payload["last_conflict_position"] is None) != (payload["last_conflict_reason"] is None))
+        or ((payload["last_conflict_position"] is None) != (payload["conflict_count"] == 0))
+        or (
+            payload["last_conflict_position"] is not None and not start < payload["last_conflict_position"] <= watermark
+        )
+    ):
+        raise BundleFormatError("invalid Source subscription or journal interval")
+    if revision > 1:
+        previous = _indexed_payload(index, "source_subscription", {**record.identity, "revision": revision - 1})
+        if (
+            previous["stop_after"] is None
+            or previous["stop_after"] > start
+            or (previous["rule"] != "stopped" and previous["stop_after"] != start)
+            or previous["rule"] == rule == "stopped"
+        ):
+            raise BundleFormatError("inconsistent Source subscription revisions")
+
+
+def _validate_candidate_inputs(index: sqlite3.Connection, record: _Record) -> None:
+    scope = str(record.identity["scope_id"])
+    dependencies = _decoded_bytes_json(record.payload["input_sources"], "candidate inputs")
+    if not isinstance(dependencies, list) or not dependencies:
+        raise BundleFormatError("invalid candidate inputs")
+    for item in cast(list[Any], dependencies):
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"ref", "origin_scope_id", "origin_ref", "material_digest"}
+            or not _valid_digest(item["material_digest"])
+        ):
+            raise BundleFormatError("invalid candidate input")
+        try:
+            local = SourceRef.model_validate(item["ref"])
+            origin = SourceRef.model_validate(item["origin_ref"])
+        except ValueError as error:
+            raise BundleFormatError("invalid candidate input reference") from error
+        identity = {"scope_id": scope, "source_type": local.source_type, "source_id": local.source_id}
+        source = _indexed_payload(index, "source", identity)
+        expected = {
+            "scope_id": item["origin_scope_id"],
+            "source_type": origin.source_type,
+            "source_id": origin.source_id,
+        }
+        if _origin_identity(scope, source, identity) != expected:
+            raise BundleFormatError("candidate input has an inconsistent Source origin")
+        binding = index.execute(
+            "SELECT document FROM identities WHERE record_type='source_evidence_binding' AND identity=?",
+            (_identity_key(identity),),
+        ).fetchone()
+        if binding and json.loads(binding[0])["material_digest"] != item["material_digest"]:
+            raise BundleFormatError("candidate input has inconsistent Source evidence")
 
 
 def _index_publication_dependencies(index: sqlite3.Connection, record: _Record, /) -> None:
@@ -2477,8 +2793,11 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
     _validate_embedded_references(record, contains)
 
 
-def _dependency_metadata(source: Path, /) -> tuple[dict[str, int], dict[tuple[str, str], tuple[str, int, int, int]]]:
+def _dependency_metadata(
+    source: Path, /
+) -> tuple[dict[str, int], dict[tuple[str, str], tuple[str, int, int, int]], dict[str, int]]:
     heads: dict[str, int] = {}
+    pending_from: dict[str, int] = {}
     packages: dict[tuple[str, str], tuple[str, int, int, int]] = {}
     scopes: list[_Record] = []
     for record in _iter_records(source):
@@ -2486,6 +2805,12 @@ def _dependency_metadata(source: Path, /) -> tuple[dict[str, int], dict[tuple[st
             scopes.append(record)
         if record.record_type == "source_journal_head":
             heads[str(record.identity["scope_id"])] = int(record.payload["position"])
+        if record.record_type == "source_subscription":
+            scope = str(record.identity["source_scope_id"])
+            watermark = record.payload["distribution_watermark"]
+            stop = record.payload["stop_after"]
+            if stop is None or stop > watermark:
+                pending_from[scope] = min(watermark, pending_from.get(scope, watermark))
         if record.record_type != "skill_package":
             continue
         try:
@@ -2510,7 +2835,7 @@ def _dependency_metadata(source: Path, /) -> tuple[dict[str, int], dict[tuple[st
             snapshot.reference.archive_size,
         )
     _ordered_scope_records(scopes)
-    return heads, packages
+    return heads, packages, pending_from
 
 
 def _validate_skill_package_dependency(
@@ -2611,9 +2936,7 @@ def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
                     (
                         record.record_type,
                         _identity_key(record.identity),
-                        _canonical_json(_record_document(record))
-                        if record.record_type in {"candidate_version", "source_definition"}
-                        else None,
+                        _dependency_document(record),
                     ),
                 )
                 for identity in _unique_identities(record):

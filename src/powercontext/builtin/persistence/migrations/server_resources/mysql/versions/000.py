@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add the processing intent claim and report columns through the registered MySQL DDL executor."""
+"""Add processing intent claims and reports, Scope-owned Source sharing and subscription progress."""
 
 from alembic import context
 

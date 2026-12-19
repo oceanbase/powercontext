@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add the claim and report columns to processing intents."""
+"""Add processing intent claims and reports, Scope-owned Source sharing and subscription progress."""
 
 import json
 from pathlib import Path

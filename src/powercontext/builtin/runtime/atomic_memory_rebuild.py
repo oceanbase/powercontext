@@ -203,7 +203,18 @@ async def _evidence_history(
                 # positions introduced by a later schema revision.
                 inputs.append((reference, by_revision.get((reference.artifact_id, reference.revision), ())))
                 after = scope_id, reference.artifact_id, reference.revision
-            yield await evidence.verify_many(connection, scope_id, inputs, sources=sources)
+            annotations = await evidence.verify_many(connection, scope_id, inputs, sources=sources)
+            # Body availability is a live verification result. The persisted projection
+            # describes the accepted binding, which a later purge cannot rewrite.
+            yield tuple(_retained_binding(item) for item in annotations)
+
+
+def _retained_binding(annotation):
+    if not any(source.verification for source in annotation.sources):
+        return annotation
+    return annotation.model_copy(
+        update={"sources": tuple(source.model_copy(update={"verification": None}) for source in annotation.sources)}
+    )
 
 
 def _obsolete_evidence():

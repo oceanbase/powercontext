@@ -340,3 +340,71 @@ def test_enforced_cron_qualifies_before_authorization_but_keeps_explicit_and_ena
                     await supervisor._lose_leadership()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("pause_after_enqueue", [False, True])
+def test_scope_switch_preserves_dirty_profile_work_across_automatic_scans(tmp_path, monkeypatch, pause_after_enqueue):
+    from powercontext.builtin.scope import ScopeMutation
+
+    clock = _Clock()
+    monkeypatch.setattr(processing, "database_utc_now", clock.read)
+
+    async def scenario():
+        config = _config(tmp_path)
+        assert isinstance(config.database, SQLiteConfig)
+        async with SQLiteProfile.open(config.database, tables=BUILTIN_TABLES) as profile:
+            contexts = RelationalContexts(database=profile.database)
+            generator = _Generator()
+            contexts.profiles.generator = generator
+            scope = await _scope(contexts, "paused", enabled=True)
+
+            async def switch(enabled):
+                current = await contexts.scopes.get(scope)
+                await contexts.scopes.update(
+                    scope,
+                    ScopeMutation(
+                        title=current.title,
+                        summary=current.summary,
+                        expected_version=current.version,
+                        processing_enabled=enabled,
+                    ),
+                )
+
+            async def work(assignment):
+                return await process_family_invocation(contexts, assignment, config=config)
+
+            launcher = _Launcher(profile.database, on_work=work)
+            binding = replace(_artifact_processing_bindings(config, contexts, ())[0], launcher=launcher)
+            supervisor = ArtifactProcessingSupervisor(
+                database=profile.database, bindings=(binding,), lease_mode="single-process"
+            )
+            await supervisor._acquire()
+            state = supervisor._families[BINDING]
+            try:
+                if pause_after_enqueue:
+                    await supervisor._produce(state)
+                    assert await supervisor._queue.size(BINDING) == 1
+                await switch(False)
+                await _scan(supervisor, state)
+                pending = await _intent(profile.database, BINDING, scope)
+                assert pending.requested_generation == (1 if pause_after_enqueue else 0)
+                assert pending.handled_generation == 0
+                # A queued message is discarded but the original request survives subsequent scans.
+                await supervisor._produce(state)
+                assert await supervisor._queue.size(BINDING) == 0
+                assert await _reported(supervisor) == set()
+                assert pending.dirty_generation > pending.clean_generation
+                assert not launcher.assignments and not generator.inputs
+                await switch(True)
+                if not pause_after_enqueue:
+                    clock.fire()
+                await _scan(supervisor, state)
+                assert [item.scope_id for item in launcher.assignments] == [scope]
+                completed = await _intent(profile.database, BINDING, scope)
+                assert completed.requested_generation == completed.handled_generation == 1
+                assert completed.clean_generation == completed.dirty_generation
+                assert len(generator.inputs) == 1
+            finally:
+                await supervisor._lose_leadership()
+
+    asyncio.run(scenario())

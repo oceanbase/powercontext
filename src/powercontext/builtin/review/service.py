@@ -17,7 +17,8 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any, TypeAlias, cast
 
 from pydantic import ValidationError
@@ -62,7 +63,7 @@ from powercontext.builtin.persistence.dream import DreamRepository
 from powercontext.builtin.persistence.errors import RepositoryError, RepositoryNotFoundError
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
 from powercontext.builtin.persistence.family_management import HandoffManagementWriter, PromptManagementWriter
-from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess
+from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess, check_processing_inputs
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.skill_packages import SkillPackageRepository
 from powercontext.builtin.persistence.sources import StoredSource
@@ -101,6 +102,21 @@ ReviewedArtifact: TypeAlias = Experience | Skill
 ReviewedDraft: TypeAlias = ExperienceDraft | SkillDraft
 ReviewedCandidate: TypeAlias = Candidate[ReviewedProposal]
 CandidateCommitHook = Callable[[AsyncConnection, Candidate[Any]], Awaitable[None]]
+
+
+_generation_inputs: ContextVar[tuple[str, tuple[SourceRef, ...], int | None] | None] = ContextVar(
+    "review_generation_inputs", default=None
+)
+
+
+@contextmanager
+def generation_inputs(scope_id: str, refs: tuple[SourceRef, ...], scope_version: int | None):
+    """Keep model-only dependencies out of the public Review adapter and its formal citations."""
+    token = _generation_inputs.set((scope_id, refs, scope_version) if refs else None)
+    try:
+        yield
+    finally:
+        _generation_inputs.reset(token)
 
 
 class ReviewService:
@@ -391,6 +407,15 @@ class ReviewService:
             candidate_id=candidate_id,
         )
         candidate = (await self._candidates.create_many(connection, self._scope_id, (candidate,)))[0]
+        inputs = _generation_inputs.get()
+        if inputs is not None:
+            scope_id, refs, version = inputs
+            if scope_id != self._scope_id:
+                raise InvalidCandidateError("evidence", "generation inputs belong to another Scope")
+            await check_processing_inputs(
+                connection, scope_id, self._sources.repository, refs, expected_version=version, for_update=True
+            )
+            await self._candidates.bind_inputs(connection, scope_id, (candidate,), self._sources.repository, refs)
         if on_commit is not None:
             await on_commit(connection, candidate)
         if self.approve_generated is not None:
@@ -731,6 +756,14 @@ class ReviewService:
                 return _reviewed_candidate(await decide_profile(self, connection, candidate_id, expected_version))
             if current.version != expected_version:
                 raise CandidateConflictError(candidate_id, expected_version, current.version)
+            if not await self._candidates.inputs_available(
+                connection, self._scope_id, current, self._sources.repository
+            ):
+                return _reviewed_candidate(
+                    await self._candidates.reject(
+                        connection, self._scope_id, candidate_id, expected_version, "source_input_unavailable"
+                    )
+                )
             _validate_approval_lineage(_reviewed_candidate(current))
             await self._lock_generic_review_inputs(
                 connection,

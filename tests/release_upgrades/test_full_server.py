@@ -1119,7 +1119,8 @@ def test_preserved_history_and_cursors(target, historical):
     expected = historical["continuation"]
     page = target.get("/v1/scopes", params={"limit": 1, "cursor": historical["cursor"]})
     assert page.status_code == 200
-    assert page.json()["items"] == expected["items"]
+    # Scopes created before the processing switch existed retain processing by default.
+    assert page.json()["items"] == [{"processing_enabled": True, **item} for item in expected["items"]]
     assert bool(page.json()["next_cursor"]) == bool(expected["next_cursor"])
     if expected["next_cursor"]:
         # New tokens have new expiry times; both old and newly issued tokens

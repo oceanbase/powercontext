@@ -22,6 +22,7 @@ import pytest
 from powercontext.builtin.artifacts.experience import ExperienceContent
 from powercontext.builtin.artifacts.generation import MAX_GENERATION_EVIDENCE_CHARS, ArtifactGenerationInput
 from powercontext.builtin.artifacts.skill import SkillContent
+from powercontext.builtin.inference.budget import hard_limit_decision
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
@@ -42,6 +43,7 @@ from powercontext.builtin.runtime import (
 )
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.source_eligibility import SourceNotEligibleError
+from powercontext.sources import SourceRef
 
 
 async def _create_scope(runtime: BuiltinRuntime, idempotency_key: str = "project") -> str:
@@ -349,6 +351,96 @@ def test_managed_skill_generation_enforces_origin_specific_lineage() -> None:
                     )
                 )
             assert len(skill_generator.inputs) == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_experience_review_depends_only_on_shared_context_that_fits(oversized: bool) -> None:
+    async def scenario() -> None:
+        generator = _ExperienceGenerator(_experience())
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()), experience_generator=generator
+        ) as runtime:
+            assert runtime.source_sharing is not None
+            origin, user = await _create_scope(runtime, "group"), await _create_scope(runtime, "user")
+            inputs = []
+            question_text = "x" * (MAX_GENERATION_EVIDENCE_CHARS + 1) if oversized else "How do we test the contract?"
+            for name, content, metadata in (
+                ("Q", question_text, {}),
+                (
+                    "R",
+                    "Regenerate the client before testing.",
+                    {"context_ref": {"source_type": "content", "source_id": "Q"}},
+                ),
+            ):
+                await runtime.sources.for_scope(origin).capture(
+                    CaptureSource(source_id=name, content=content, metadata=metadata)
+                )
+                shared = await runtime.source_sharing.share(origin, "content", name, [{"scope_id": user}])
+                inputs.append(SourceRef.model_validate(shared["results"][0]["source_ref"]))
+
+            question, reply = inputs
+            service = runtime.experience.for_scope(user)
+            if oversized:
+                with pytest.raises(InferenceBudgetExceededError):
+                    await service.generate(GenerateExperienceRequest(sources=(reply, question)))
+            result = await service.generate(GenerateExperienceRequest(sources=(reply,)))
+            seen = (reply,) if oversized else (reply, question)
+            assert [item.evidence_id for item in generator.inputs[0].evidence] == [
+                f"source:content/{ref.source_id}" for ref in seen
+            ]
+            assert result.candidate is not None and result.candidate.sources == (reply,)
+
+            await runtime.source_sharing.purge(origin, "content", "Q")
+            decision = await runtime.review.for_scope(user).approve(
+                ApproveCandidateRequest(candidate_id=result.candidate.candidate_id, expected_version=1)
+            )
+            assert decision.status.value == ("approved" if oversized else "rejected")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_skill_drops_optional_context_only_on_pre_dispatch_input_rejection(sent: bool) -> None:
+    class LimitedSkillGenerator(_SkillGenerator):
+        async def generate(self, value: ArtifactGenerationInput, /) -> SkillContent | None:
+            if len(value.evidence) > 1:
+                error = InferenceBudgetExceededError(
+                    hard_limit_decision(
+                        operation="skill.generate",
+                        dimension="input_tokens",
+                        estimated_value=501,
+                        limit_value=500,
+                        unit="tokens",
+                    )
+                )
+                error.requests_sent = int(sent)
+                raise error
+            return await super().generate(value)
+
+    async def scenario() -> None:
+        generator = LimitedSkillGenerator(_skill())
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), skill_generator=generator) as runtime:
+            scope = await _create_scope(runtime)
+            sources = runtime.sources.for_scope(scope)
+            await sources.capture(CaptureSource(source_id="Q", content="How do we validate the contract?", metadata={}))
+            reply = await sources.capture(
+                CaptureSource(
+                    source_id="R",
+                    content="Regenerate the client, then run contract tests.",
+                    metadata={"context_ref": {"source_type": "content", "source_id": "Q"}},
+                )
+            )
+            request = GenerateSkillRequest(origin=SkillGenerationOrigin.SOURCE, sources=(reply.source_ref,))
+            service = runtime.skill.for_scope(scope)
+            if sent:
+                with pytest.raises(InferenceBudgetExceededError):
+                    await service.generate(request)
+            else:
+                result = await service.generate(request)
+                assert result.candidate is not None and result.candidate.sources == (reply.source_ref,)
+                assert [item.evidence_id for item in generator.inputs[0].evidence] == ["source:content/R"]
 
     asyncio.run(scenario())
 

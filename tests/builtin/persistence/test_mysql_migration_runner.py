@@ -1270,6 +1270,7 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
         ("CREATE TABLE pc_memory_artifact_archive", "s1400"),
         ("CREATE TABLE pc_atomic_memory_evidence_schema", "v1_5_0_001"),
         ("CREATE TABLE pc_source_evidence_bindings", "v1_5_0_001"),
+        ("ALTER TABLE pc_sources ADD COLUMN origin_key", "v1_6_3"),
     ],
     ids=(
         "retained-copy",
@@ -1278,6 +1279,7 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
         "next-revision",
         "evidence-marker",
         "evidence-bindings",
+        "source-sharing",
     ),
 )
 def test_mysql_full_server_interruption_preserves_history_and_original_maintenance(

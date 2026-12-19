@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from contextlib import nullcontext
+from functools import partial
 from typing import Protocol, runtime_checkable
 
 from powercontext.artifacts import ArtifactRef
@@ -28,7 +30,10 @@ from powercontext.builtin.artifacts.handoff.errors import (
     InvalidHandoffReferenceError,
 )
 from powercontext.builtin.artifacts.handoff.generation import rollover_draft_violation
-from powercontext.builtin.artifacts.handoff.generation_metadata import HandoffGenerationReceipts
+from powercontext.builtin.artifacts.handoff.generation_metadata import (
+    HandoffGenerationInputs,
+    HandoffGenerationReceipts,
+)
 from powercontext.builtin.artifacts.handoff.hints import render_handoff_hint
 from powercontext.builtin.artifacts.handoff.models import (
     Handoff,
@@ -56,6 +61,7 @@ from powercontext.builtin.artifacts.handoff.protocols import (
 )
 from powercontext.builtin.artifacts.prompt import PromptError
 from powercontext.builtin.artifacts.prompt.service import ScopedPrompts, current_prompt, prompt_operation
+from powercontext.builtin.inference.input_guard import recheck_model_retries
 from powercontext.builtin.processing_diagnostics import observe_processing_failure
 from powercontext.builtin.source_eligibility import SourceNotEligibleError
 from powercontext.errors import RevisionConflictError
@@ -71,6 +77,13 @@ class _BatchHandoffEvidenceResolver(Protocol):
         citations: Sequence[HandoffCitation],
         /,
     ) -> tuple[HandoffGenerationEvidence, ...]: ...
+
+
+@runtime_checkable
+class _GenerationInputResolver(Protocol):
+    async def generation_inputs(
+        self, refs: tuple[SourceRef, ...], /, *, expected_version: int | None = None
+    ) -> tuple[int, HandoffGenerationInputs]: ...
 
 
 class HandoffService:
@@ -113,22 +126,42 @@ class HandoffService:
             evidence = await self._evidence_resolver.resolve_many(action.evidence)
         else:
             evidence = tuple([await self._evidence_resolver.resolve(citation) for citation in action.evidence])
-        draft = await self._generation_pipeline.generate(
-            HandoffGenerationRequest(
-                objective=action.objective,
-                rollover_reasons=action.rollover_reasons,
-                evidence=evidence,
-                max_bytes=action.max_bytes,
-            )
+        refs = tuple(c.source_ref for c in action.evidence if isinstance(c, HandoffSourceCitation))
+        inputs = None
+        resolver = self._evidence_resolver
+        version = None
+        if refs and isinstance(resolver, _GenerationInputResolver):
+            version, inputs = await resolver.generation_inputs(refs)
+        guard = (
+            recheck_model_retries(partial(resolver.generation_inputs, refs, expected_version=version))
+            if refs and isinstance(resolver, _GenerationInputResolver)
+            else nullcontext()
         )
+        with guard:
+            draft = await self._generation_pipeline.generate(
+                HandoffGenerationRequest(
+                    objective=action.objective,
+                    rollover_reasons=action.rollover_reasons,
+                    evidence=evidence,
+                    max_bytes=action.max_bytes,
+                )
+            )
+        if refs and isinstance(resolver, _GenerationInputResolver):
+            _, current_inputs = await resolver.generation_inputs(refs, expected_version=version)
+            if current_inputs != inputs:
+                raise PromptError("invalid_handoff_generation")
         self._validate_generated_draft(action, draft)
         selection = current_prompt("handoff.generate")
         if selection is not None and self._generation_receipts is not None:
             draft = draft.model_copy(
-                update={"generation": self._generation_receipts.issue(self.scope_id, selection, draft)}
+                update={"generation": self._generation_receipts.issue(self.scope_id, selection, draft, inputs=inputs)}
             )
         elif draft.generation is not None:
             raise PromptError("invalid_handoff_generation")
+        elif inputs is not None:
+            # Injected SDK pipelines without a Prompt have no public provenance
+            # receipt. Keep their dependencies on the in-process draft.
+            draft._generation_inputs = inputs
         return draft
 
     async def finalize(self, draft: HandoffDraft, /) -> PreparedHandoff:
@@ -144,12 +177,14 @@ class HandoffService:
                 )
             await self._validate_evidence(content)
             current = await self._backend.latest(self.artifact_id)
-            return PreparedHandoff(
+            prepared = PreparedHandoff(
                 scope_id=self.scope_id,
                 base=None if current is None else current.as_ref(),
                 content=content,
                 generation=draft.generation,
             )
+            prepared._generation_inputs = draft._generation_inputs
+            return prepared
 
     async def commit(
         self,
@@ -165,13 +200,16 @@ class HandoffService:
             Handoff.family, "handoff.commit", self.scope_id, storage_location="handoff-commit-storage"
         ):
             self._require_prepared(prepared)
+            inputs = prepared._generation_inputs
             if prepared.generation is None:
                 if prepared.content.generation is not None:
                     raise PromptError("invalid_handoff_generation")
             else:
                 if self._generation_receipts is None:
                     raise PromptError("invalid_handoff_generation")
-                metadata = self._generation_receipts.verify(self.scope_id, prepared.generation, prepared.content)
+                metadata, inputs = self._generation_receipts.verify_with_inputs(
+                    self.scope_id, prepared.generation, prepared.content
+                )
                 prepared = prepared.model_copy(
                     update={"content": prepared.content.model_copy(update={"generation": metadata})}
                 )
@@ -186,6 +224,7 @@ class HandoffService:
                 sources=(*additional_sources, *_source_lineage(prepared.content)),
                 artifacts=_artifact_lineage(prepared.content) + _generation_lineage(prepared.content),
             )
+            draft._generation_inputs = inputs
             if current is None:
                 return await self._backend.create(self.artifact_id, draft)
             return await self._backend.revise(current, draft)

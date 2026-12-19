@@ -364,5 +364,9 @@ def generate_scope_id() -> str:
 
 
 def _draft_digest(draft: ScopeDraft) -> str:
-    payload = draft.model_dump_json(exclude={"idempotency_key"})
+    # Preserve creation receipts from releases where processing was always enabled.
+    excluded = {"idempotency_key"}
+    if draft.processing_enabled:
+        excluded.add("processing_enabled")
+    payload = draft.model_dump_json(exclude=excluded)
     return hashlib.sha256(payload.encode()).hexdigest()

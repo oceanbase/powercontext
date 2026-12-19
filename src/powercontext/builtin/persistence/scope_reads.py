@@ -207,11 +207,12 @@ async def source_processing_directory(
                 name: row[name] for name in ("family", "artifact_id", "revision")
             })
     items = []
-    for row in page:
-        stored = source_repo.decode_source(row)
+    for stored in await source_repo.resolve_rows(connection, scope, page):
+        if stored.unavailable:
+            continue
         item = _source_record(scope, stored).model_dump(mode="json")
         item["saved_at"] = stored.saved_at.isoformat() if stored.saved_at else None
-        refs = representatives.get(str(row["source_id"]), [])
+        refs = representatives.get(stored.ref.source_id, [])
         item["has_artifact"] = bool(refs)
         item["artifact_families"] = [ref["family"] for ref in refs]
         item["artifact_representatives"] = refs

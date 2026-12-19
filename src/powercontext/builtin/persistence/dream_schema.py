@@ -128,5 +128,7 @@ def _check_candidate_constraints(inspector: Inspector, names: set[str]) -> None:
                 tuple(f"{key['referred_table']}.{column}" for column in key["referred_columns"]),
                 ondelete,
             ))
-        if not set(table.c.keys()) <= columns or not required_checks <= checks or not required_keys <= actual_keys:
+        # Unmanaged SDK startup adds this nullable provenance column after this preflight.
+        required_columns = set(table.c.keys()) - {"input_sources"}
+        if not required_columns <= columns or not required_checks <= checks or not required_keys <= actual_keys:
             raise DreamSchemaNotReadyError("migration_required", "Candidate columns or constraints need upgrading")

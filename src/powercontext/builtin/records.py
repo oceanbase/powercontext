@@ -49,6 +49,12 @@ class SourceRecord(_RecordModel):
     position: int
     content_digest: str
     handoff_receipt: bool = Field(default=False, exclude=True)
+    storage_kind: Literal["inline", "scope_reference"] = "inline"
+    origin_scope_id: str | None = None
+    origin_ref: SourceRef | None = None
+    reference_state: Literal["active"] | None = None
+    subject_id: str | None = None
+    purpose: str | None = None
 
 
 class SourceRecordPage(_RecordModel):

@@ -4718,12 +4718,324 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          description: The original Source or the original behind the reference was purged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/InvalidRequest"
         "503":
           $ref: "#/components/responses/Unavailable"
         "500":
           $ref: "#/components/responses/InternalError"
+  /v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share:
+    post:
+      tags: [sources]
+      summary: Share one original Source with consuming Scopes
+      description: >-
+        Requires admin and read on the originating Scope. Each target requires contribute permission
+        and commits independently. Retry the original identity and same targets after a lost response.
+      operationId: share_source
+      x-powercontext-access: {resolver: share_source_access}
+      parameters:
+        - name: scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+        - name: source_type
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '.*\S.*'
+        - name: source_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShareSourceRequest"
+      responses:
+        "200":
+          description: Operation completed.
+          headers:
+            X-PowerContext-Request-ID:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareSourceResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge:
+    post:
+      tags: [sources]
+      summary: Purge an original Source body
+      description: >-
+        An administrator of the originating Scope may clear an eligible original. Repeated calls are
+        idempotent. The tombstone retains the identity and prevents reading any dependent reference.
+      operationId: purge_source
+      x-powercontext-access: {resolver: path_scope_admin_access}
+      parameters:
+        - name: scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+        - name: source_type
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '.*\S.*'
+        - name: source_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+      responses:
+        "200":
+          description: Operation completed.
+          headers:
+            X-PowerContext-Request-ID:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurgeSourceResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}:
+    put:
+      tags: [sources]
+      summary: Create or revise a Source subscription
+      description: >-
+        Requires admin and read on the originating Scope and contribute on the consumer. Starts after
+        the current origin journal head. Only eligible originals marked publish_to_subscribers are distributed.
+      operationId: put_source_subscription
+      x-powercontext-access: {resolver: put_source_subscription_access}
+      parameters:
+        - name: scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+        - name: source_scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutSourceSubscriptionRequest"
+      responses:
+        "200":
+          description: The subscription was revised or replayed.
+          headers:
+            X-PowerContext-Request-ID:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceSubscriptionRevision"
+        "201":
+          description: The subscription was created.
+          headers:
+            X-PowerContext-Request-ID:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceSubscriptionRevision"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    get:
+      tags: [sources]
+      summary: List revisions for a pair of Scopes
+      description: >-
+        Returns revisions in descending order. The distribution watermark counts examined origin positions,
+        independent of processing progress in the consuming Scope.
+      operationId: list_source_subscriptions
+      x-powercontext-access: {resolver: path_scope_read_access}
+      parameters:
+        - name: scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+        - name: source_scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+        - name: before_revision
+          in: query
+          schema: {type: integer, minimum: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      responses:
+        "200":
+          description: Operation completed.
+          headers:
+            X-PowerContext-Request-ID:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceSubscriptionPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop:
+    post:
+      tags: [sources]
+      summary: Stop a Source subscription
+      description: >-
+        An administrator of either Scope may stop delivery after the current origin journal head.
+        Authorized pending deliveries through that boundary continue. Existing references are retained.
+      operationId: stop_source_subscription
+      x-powercontext-access: {resolver: stop_source_subscription_access}
+      parameters:
+        - name: scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+        - name: source_scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StopSourceSubscriptionRequest"
+      responses:
+        "200":
+          description: Operation completed.
+          headers:
+            X-PowerContext-Request-ID:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceSubscriptionRevision"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /v1/scopes/{scope_id}/artifacts:
     post:
       tags: [artifacts]
@@ -7363,6 +7675,10 @@ components:
       additionalProperties: false
       required: [scope_id, title, summary, context_references, external_references, version]
       properties:
+        processing_enabled:
+          type: boolean
+          default: true
+          description: Allow Source-driven Artifact processing, subject to the configured family policies.
         scope_id:
           type: string
           minLength: 1
@@ -7422,6 +7738,10 @@ components:
       additionalProperties: false
       required: [title, summary, idempotency_key]
       properties:
+        processing_enabled:
+          type: boolean
+          default: true
+          description: Allow Source-driven Artifact processing, subject to the configured family policies.
         title:
           type: string
           minLength: 1
@@ -7463,6 +7783,9 @@ components:
       additionalProperties: false
       required: [expected_version, title, summary]
       properties:
+        processing_enabled:
+          type: boolean
+          description: Omit to preserve the current processing setting.
         expected_version:
           type: integer
           minimum: 1
@@ -14514,10 +14837,145 @@ components:
           maxLength: 1024
           pattern: '.*\S.*'
           nullable: true
+    SourceDeliveryStatus:
+      type: string
+      enum: [delivered, existing, failed]
+    SourceSubscriptionRule:
+      type: string
+      description: Related requires subject_id and matches the original's related_subject_ids metadata.
+      enum: [all, related]
+    SourceSubscriptionRevisionRule:
+      type: string
+      enum: [all, related, stopped]
+    SourceShareTarget:
+      type: object
+      additionalProperties: false
+      required: [scope_id]
+      properties:
+        scope_id: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*'}
+        subject_id: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*', nullable: true}
+        purpose: {type: string, minLength: 1, maxLength: 512, pattern: '.*\S.*', nullable: true}
+    ShareSourceRequest:
+      type: object
+      additionalProperties: false
+      required: [targets]
+      properties:
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/SourceShareTarget"
+    SourceShareResult:
+      type: object
+      required: [scope_id, status]
+      properties:
+        scope_id: {type: string}
+        status:
+          $ref: "#/components/schemas/SourceDeliveryStatus"
+        source_ref:
+          $ref: "#/components/schemas/SourceTypeReference"
+          nullable: true
+        journal_position: {type: integer, minimum: 1, nullable: true}
+        reason:
+          type: string
+          nullable: true
+          description: Stable reason code for a failed delivery.
+    ShareSourceResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/SourceShareResult"
+    PurgeSourceResponse:
+      type: object
+      required: [source_state]
+      properties:
+        source_state:
+          type: string
+          enum: [purged]
+    PutSourceSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, rule]
+      properties:
+        expected_revision:
+          type: integer
+          minimum: 0
+          description: Zero for the first subscription, otherwise the current revision.
+        rule:
+          $ref: "#/components/schemas/SourceSubscriptionRule"
+        subject_id: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*', nullable: true}
+        purpose: {type: string, minLength: 1, maxLength: 512, pattern: '.*\S.*', nullable: true}
+    StopSourceSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: {type: integer, minimum: 1}
+    ListSourceSubscriptionsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        before_revision: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 50}
+    SourceSubscriptionRevision:
+      type: object
+      required: [target_scope_id, source_scope_id, revision, rule, start_after, distribution_watermark, conflict_count]
+      properties:
+        target_scope_id: {type: string}
+        source_scope_id: {type: string}
+        revision: {type: integer, minimum: 1}
+        rule:
+          $ref: "#/components/schemas/SourceSubscriptionRevisionRule"
+        subject_id: {type: string, nullable: true}
+        purpose: {type: string, nullable: true}
+        start_after: {type: integer, minimum: 0}
+        stop_after: {type: integer, minimum: 0, nullable: true}
+        distribution_watermark: {type: integer, minimum: 0}
+        blocked_position: {type: integer, minimum: 0, nullable: true}
+        blocked_reason: {type: string, nullable: true}
+        conflict_count: {type: integer, minimum: 0}
+        last_conflict_position: {type: integer, minimum: 1, nullable: true}
+        last_conflict_reason: {type: string, nullable: true}
+    SourceSubscriptionPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SourceSubscriptionRevision"
+        next_before_revision: {type: integer, minimum: 1, nullable: true}
     SourceRecord:
       type: object
       required: [scope_id, source_type, source_id, content, position, content_digest]
       properties:
+        storage_kind:
+          type: string
+          enum: [inline, scope_reference]
+          default: inline
+          description: References resolve their original without storing another copy of its body.
+        origin_scope_id:
+          type: string
+          nullable: true
+          description: Scope owning the original, only present for references.
+        origin_ref:
+          $ref: "#/components/schemas/SourceTypeReference"
+          nullable: true
+        reference_state:
+          type: string
+          enum: [active]
+          nullable: true
+          description: Resolved state of a readable reference. Unavailable references have no public body.
+        subject_id:
+          type: string
+          nullable: true
+        purpose:
+          type: string
+          nullable: true
         receipt_identity:
           $ref: "#/components/schemas/HandoffReceiptIdentity"
           nullable: true

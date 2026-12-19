@@ -18,11 +18,12 @@ from __future__ import annotations
 
 from typing import Annotated, ClassVar, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, InstanceOf, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, InstanceOf, PrivateAttr, field_validator, model_validator
 
 from powercontext.artifacts import Artifact, ArtifactDraft, ArtifactRef
 from powercontext.builtin.artifacts.handoff.generation_metadata import (
     HandoffGenerationEnvelope,
+    HandoffGenerationInputs,
     HandoffGenerationMetadata,
 )
 from powercontext.sources import Source, SourceRef
@@ -260,6 +261,7 @@ class HandoffDraft(_HandoffValue):
     """Inspectable and correctable content before Handoff finalization."""
 
     generation: HandoffGenerationEnvelope | None = Field(default=None, exclude_if=lambda value: value is None)
+    _generation_inputs: HandoffGenerationInputs | None = PrivateAttr(default=None)
 
     objective: Annotated[str, Field(max_length=MAX_HANDOFF_TEXT_LENGTH)]
     state: Annotated[
@@ -324,12 +326,14 @@ class HandoffArtifactDraft(ArtifactDraft[HandoffContent]):
 
     family: ClassVar[str] = "handoff"
     model_config = ConfigDict(frozen=True)
+    _generation_inputs: HandoffGenerationInputs | None = PrivateAttr(default=None)
 
 
 class PreparedHandoff(_HandoffValue):
     """Finalized temporary Handoff associated with one scope and observed head."""
 
     generation: HandoffGenerationEnvelope | None = Field(default=None, exclude_if=lambda value: value is None)
+    _generation_inputs: HandoffGenerationInputs | None = PrivateAttr(default=None)
 
     schema_version: Literal["powercontext.prepared-handoff.v1"] = Field(
         default="powercontext.prepared-handoff.v1",

@@ -53,6 +53,7 @@ def test_release140_compatibility_commands_preserve_source_and_share_full_upgrad
         connection.execute("INSERT INTO independent_extension VALUES ('keep')")
     original = runner.database.read_bytes()
     candidates = _candidate_rows(runner.database)
+    candidates["pc_candidate_versions"] = [(*row, None) for row in candidates["pc_candidate_versions"]]
 
     for command in ("processing-migrate", "atomic-memory-rebuild-projection", "atomic-memory-migrate"):
         result = CliRunner().invoke(cli, ["server", command, "--action", "apply", "--maintenance-confirmed"])

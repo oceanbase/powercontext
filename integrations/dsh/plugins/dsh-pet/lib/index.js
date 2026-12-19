@@ -1507,6 +1507,69 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	share_source: {
+		method: "POST",
+		path: "/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [
+			"scope_id",
+			"source_type",
+			"source_id"
+		],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	purge_source: {
+		method: "POST",
+		path: "/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [
+			"scope_id",
+			"source_type",
+			"source_id"
+		],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	list_source_subscriptions: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}",
+		location: "query",
+		scopeMode: "none",
+		pathParameters: ["scope_id", "source_scope_id"],
+		queryParams: ["before_revision", "limit"],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	put_source_subscription: {
+		method: "PUT",
+		path: "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id", "source_scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200, 201],
+		emptyStatuses: []
+	},
+	stop_source_subscription: {
+		method: "POST",
+		path: "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id", "source_scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	create_artifact: {
 		method: "POST",
 		path: "/v1/scopes/{scope_id}/artifacts",

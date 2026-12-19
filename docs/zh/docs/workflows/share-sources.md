@@ -1,0 +1,127 @@
+---
+title: 跨 Scope 共享 Source
+description: 共享一条文本消息、订阅后续消息，并管理已交付引用的访问权限。
+---
+
+# 跨 Scope 共享 Source
+
+团队只记录一次决定，小林的个人 Scope 收到一条引用，拥有自己的 Source ID 和 journal 位置。读取引用时可以看到原文和元数据。各 Scope 可以独立加工自己的 journal。
+
+在一次性[本地 Server](../develop/api-quickstart.md) 上依次执行以下 Python 代码。示例会创建两个 Scope，共享一条消息，订阅后续消息，最后清除第一条消息。全程无需模型。如果 Server 启用了 Bearer 认证，请为该 Server 设置 `POWERCONTEXT_TOKEN`。
+
+## 选择在哪个 Scope 加工消息
+
+```python
+import json
+import os
+import time
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+base = os.environ.get("POWERCONTEXT_URL", "http://127.0.0.1:8000").rstrip("/")
+
+
+def api(method, path, data=None):
+    headers = {"Content-Type": "application/json"}
+    if token := os.environ.get("POWERCONTEXT_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    body = None if data is None else json.dumps(data).encode()
+    request = Request(base + "/v1" + path, data=body, headers=headers, method=method)
+    with urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+def create_scope(title, enabled):
+    return api("POST", "/scopes", {
+        "title": title, "summary": "Planning", "idempotency_key": str(uuid4()),
+        "processing_enabled": enabled,
+    })["scope_id"]
+
+
+group = create_scope("Team", False)
+personal = create_scope("Lin", True)
+```
+
+`processing_enabled` 默认为 `true`。示例关闭了团队 Scope 的加工开关，它仍可保存和分发消息，Source 驱动的生成和 flush 不会推进加工游标。已有制品仍可读取，也可以手工写入。修改时向 `PUT /v1/scopes/{scope_id}` 提交当前 Scope 字段和 `expected_version`，省略开关会保留原值。重新开启后从原游标继续，仍受模型配置和各类制品策略限制。
+
+## 交付一条消息
+
+请选择已采集、适合生成且非空的纯文本 Content Source。结构化对象或数组、Working Note、交接回执、Task Outcome 和引用都不能共享。能读取引用的人可以看到完整正文和元数据，共享前请检查两者。
+
+```python
+api("POST", "/sources/content", {
+    "scope_id": group, "source_id": "M1", "content": "Lin will publish the schedule on Friday.",
+})
+original = f"/scopes/{group}/sources/content/M1"
+result = api("POST", original + "/share", {
+    "targets": [{"scope_id": personal, "subject_id": "lin", "purpose": "Follow up on tasks"}],
+})["results"][0]
+if result["status"] == "failed":
+    raise RuntimeError(result["reason"])
+ref = result["source_ref"]
+inbox = f"/scopes/{personal}/sources"
+record = api("GET", f"{inbox}/{ref['source_type']}/{ref['source_id']}")
+print(record["content"], record["origin_scope_id"], record["origin_ref"])
+```
+
+每次请求传入 1 至 100 个目标。即使 HTTP 返回 200，也要逐项检查结果。首次交付返回 `delivered`。按相同参数重试会返回 `existing`，引用和位置均不变。用途或主体冲突时返回 `failed` 和原因。首次交付后，原文和接收方视角就固定下来。
+
+原文的 `storage_kind=inline`。可读引用返回 `storage_kind=scope_reference`、`reference_state=active`、`origin_scope_id` 和 `origin_ref`。在个人 Scope 读取详情时，使用**本地** Source ID。列表会隐藏不可用记录。
+
+## 订阅新消息
+
+订阅从当前 journal 末尾之后开始。需要历史消息时，逐条主动共享。发布方必须把 `metadata.publish_to_subscribers` 设为 JSON 布尔值 `true`。大群建议用 `related` 限制分发范围，此时必须提供 `subject_id`，且它要匹配 `metadata.related_subject_ids` 中的一项。该字段应为非空白字符串组成的数组。`all` 接收所有标记为向订阅者发布的合格消息。这些字段都不授予权限。
+
+```python
+pair = f"/scopes/{personal}/source-subscriptions/{group}"
+subscription = api("PUT", pair, {
+    "expected_revision": 0, "rule": "related", "subject_id": "lin", "purpose": "Follow up on tasks",
+})
+api("POST", "/sources/content", {
+    "scope_id": group, "source_id": "M2", "content": "Lin moved the deadline to Monday.",
+    "metadata": {"publish_to_subscribers": True, "related_subject_ids": ["lin"]},
+})
+deadline = time.monotonic() + 15
+while True:
+    current = api("GET", pair + "?limit=1")["items"][0]
+    if current["blocked_reason"] or current["distribution_watermark"] > subscription["start_after"]:
+        break
+    if time.monotonic() > deadline:
+        raise TimeoutError(current)
+    time.sleep(0.5)
+print(current, api("GET", inbox)["items"])
+```
+
+分发水位表示已检查到的 journal 位置，包含规则跳过的消息，不代表模型加工进度。消息缺失时可检查 `blocked_position`、`blocked_reason`、`conflict_count` 和 `last_conflict_reason`。用 `?before_revision=<next_before_revision>` 翻阅更早的修订。修改规则或停止订阅时，把当前修订号传入 `expected_revision`。如果收到 HTTP 409，先读取当前修订，再决定是否重试。
+
+## 控制大群开销并为简短回复提供前文
+
+每个群和每个消费者各自复用一个 Scope。订阅、停止和消息分发都不会创建 Scope。如果 64 人都用 `all` 订阅，发布一条消息最多会增加 64 条引用和 64 条证据绑定。每个开启加工的消费者都可能独立产生模型费用。消息很短时，引用、授权记录和索引的总开销可能超过逐份复制。每次变更订阅还会保留一个修订。
+
+后台每批对每个订阅修订最多检查 128 个 journal 位置。使用 `related` 时，后台仍会为每位订阅者检查区间，但只给匹配的人写入引用。群只负责存储和分发时，可以关闭 `processing_enabled`。
+
+停止订阅会固定该修订的最后一个可交付位置。只要原授权仍然有效，后台就会继续检查该修订，直到水位追上截止位置。已完成的修订保留在订阅历史中，退出轮询索引的活跃范围。每个接收方独立提交。某次事务回滚时，该接收方保留上一次已提交的水位，其他接收方可以继续。
+
+对于“可以”这样的回复，用 `metadata.context_ref` 指定同一原文 Scope 中的前文，例如 `{"source_type":"content","source_id":"M1"}`。如果接收方需要 M1，请在回复之前单独交付 M1。生成时每条输入最多补读一条前文，且前文必须在本次窗口上界内已进入本地 journal，仍可读且符合加工资格。补读使用窗口剩余名额，共用文本和模型预算。后台不会继续追溯，M1 迟到也不会触发已完成窗口的重放。
+
+## 停止分发或清除消息
+
+停止订阅后，只要原授权有效，后台仍会处理到 `stop_after`。已经交付的引用仍可读取。重新建立订阅时，从那时的 journal 末尾开始。
+
+```python
+print(api("POST", pair + "/stop", {"expected_revision": subscription["revision"]}))
+```
+
+只有确定要永久清除示例中的 M1 时，才执行下面这一步。它会影响原文及其**全部**引用。此后有权限的详情请求返回 410，重复清除仍然成功。M2 和已经提交的制品保留，若需删除这些制品，请另行处理。
+
+```python
+print(api("POST", original + "/purge"))
+```
+
+## 管理权限与升级
+
+启用[访问控制](scopes-and-access.md)后，主动共享、创建或修改订阅要求原文 Scope 的 `scope.admin` 和 `scope.read`，以及接收 Scope 的 `scope.contribute`。请使用与业务数据同库的内置关系型授权存储，直接为主体绑定角色。后台身份也要有原文 Scope 的读取权限和接收 Scope 的贡献权限。后台权限缺失时分发会阻塞，补齐后继续。任一方的 Scope 管理员都能停止订阅，只有原文 Scope 的管理员可执行清除。
+
+查看订阅和读取引用需要接收 Scope 的 `scope.read`。引用还依赖首次交付时用到的具体角色绑定。成员退群时，应用应撤销对应绑定。后台将停止使用这份授权投递，引用详情返回 403。重新授权不会恢复旧引用，需要新建订阅才能继续接收后续消息。关闭访问控制的部署无法按成员撤权。
+
+升级 Server 前，请先升级会拒绝未知响应字段的客户端，包括旧版严格校验的 Python SDK。Scope 和 Source 读取响应都增加了字段。已有部署请按[数据库迁移指南](../operate/database-migrations.md)操作。

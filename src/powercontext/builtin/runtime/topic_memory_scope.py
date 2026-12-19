@@ -26,6 +26,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGe
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
+from powercontext.builtin.persistence.generation_sources import require_processing_enabled
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE, TOPIC_MEMORY_PROCESSING_TARGETS_TABLE
@@ -181,6 +182,7 @@ class TopicMemoryScopeProcessor:
             # Lock the Source head before the intent, matching capture's order.
             # SQLite's no-op UPDATE also establishes a real write transaction.
             await lock_source_head(connection, assignment.scope_id)
+            await require_processing_enabled(connection, assignment.scope_id, for_update=True)
             try:
                 intent = await self._require_claim(connection, assignment)
             except ArtifactProcessingClaimLostError:
@@ -251,6 +253,7 @@ class TopicMemoryScopeProcessor:
                 source_after = 0 if cursor is None else cursor.cursor.sequence
                 if source_after >= target.source_through:
                     await lock_source_head(connection, assignment.scope_id)
+                    await require_processing_enabled(connection, assignment.scope_id, for_update=True)
                     if self._commit_authorizer is not None:
                         await self._commit_authorizer(connection, assignment.scope_id, ())
                     # Acknowledging validates the claim, after the Source head and the target are locked.

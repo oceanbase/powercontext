@@ -33,6 +33,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
+from powercontext.builtin.artifacts.generation import SourceGuide, shared_evidence_guide, source_chronology
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -142,11 +143,14 @@ class AtomicMemoryEvidence(BaseModel):
     content: JsonValue
     source_metadata: JsonValue
     via_artifact: ArtifactRef | None = None
+    is_reference: SkipJsonSchema[bool] = Field(default=False, exclude=True)
+    recording: SkipJsonSchema[dict[str, str | int | None] | None] = Field(default=None, exclude=True)
 
 
 class AtomicMemoryExtractionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     evidence: tuple[AtomicMemoryEvidence, ...]
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
     # Routing metadata for the Gateway callback, excluded from model input and its schema.
     scope_id: SkipJsonSchema[str | None] = Field(default=None, exclude=True)
 
@@ -415,6 +419,8 @@ async def project_atomic_memory_evidence(
         content=body,
         source_metadata=_compact_source_metadata(value, body=body, body_from_text_projection=body_from_text_projection),
         via_artifact=via_artifact,
+        is_reference=stored.origin_ref is not None,
+        recording=source_chronology(stored) if stored.origin_ref is not None else None,
     )
 
 

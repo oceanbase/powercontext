@@ -386,6 +386,7 @@ def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_orde
                     parent_scope_id=first.scope_id,
                     context_references=(root.scope_id,),
                     external_references=(ScopeExternalReference(kind="ticket", value="OPS-1"),),
+                    processing_enabled=False,
                     idempotency_key="first-leaf",
                 )
             )
@@ -411,6 +412,7 @@ def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_orde
             resolved = await scopes.resolve_selection(ScopeSelection(mode="subtree", root_scope_id=root.scope_id))
 
             assert tuple(scope.scope_id for scope in resolved) == tuple(scope.scope_id for scope in expected)
+            assert [scope.processing_enabled for scope in resolved] == [True, True, True, True, False]
             assert resolved[-1].context_references == (root.scope_id,)
             assert resolved[-1].external_references == (ScopeExternalReference(kind="ticket", value="OPS-1"),)
             assert sorted(repository.loaded) == sorted(scope.scope_id for scope in expected)
