@@ -47,6 +47,7 @@ from powercontext.builtin.inference.budget import (
     admit_request,
     raise_if_rejected,
 )
+from powercontext.builtin.inference.dispatch import record_dispatch
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceConfigurationError
 from powercontext.builtin.inference.model_payload import PrivacyProtocol, contains_opaque_content
 from powercontext.builtin.inference.tokens import TokenEstimator, resolve_token_estimator
@@ -348,6 +349,7 @@ async def _admit_http_request(request: httpx2.Request) -> None:
     _require_output_limit(exchange, max(outputs))
     _require_admission(exchange, estimate_http_request(body, estimator=exchange.estimator))
     exchange.sent_requests += 1
+    record_dispatch()
 
 
 def _require_output_limit(exchange: _RequestExchange, output: int) -> None:
@@ -396,6 +398,7 @@ def admit_claude_cli_request(prompt: bytes, max_tokens: int | None) -> None:
         ),
     )
     exchange.sent_requests += 1
+    record_dispatch()
 
 
 class BudgetedModel(WrapperModel):
@@ -457,6 +460,7 @@ class BudgetedModel(WrapperModel):
             estimate = estimate_outbound_request(messages, settings, parameters, estimator=exchange.estimator)
             _require_admission(exchange, estimate.model_copy(update={"scope": "complete_request"}))
             exchange.sent_requests += 1
+            record_dispatch()
 
     @override
     async def request(

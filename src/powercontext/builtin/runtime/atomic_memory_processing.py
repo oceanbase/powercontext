@@ -54,7 +54,6 @@ from powercontext.builtin.artifacts.atomic_memory.one_pass import (
 )
 from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
     PrefixedExtractionUnavailable,
-    count_prefixed_dispatches,
     prefix_handle,
     prefix_start,
     source_records,
@@ -97,6 +96,7 @@ from powercontext.builtin.inference import (
     embed_unique,
 )
 from powercontext.builtin.inference.budget import AdmissionDecision
+from powercontext.builtin.inference.dispatch import count_dispatches
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.inference.protocols import StructuredGenerator
@@ -342,11 +342,11 @@ class AtomicMemorySourceWindowProcessor:
     @contextmanager
     def _extraction_budget_errors(self, value, preview):
         """Retain Source-input identity while recording the actual request's rejection facts."""
-        with count_prefixed_dispatches() as dispatches:
+        with count_dispatches() as dispatches:
             try:
                 yield
             except InferenceBudgetExceededError as error:
-                error.requests_sent += dispatches.requests
+                error.requests_sent = max(error.requests_sent, dispatches.requests)
                 decision = error.decision
                 if (
                     error.requests_sent != 0
@@ -733,7 +733,7 @@ class AtomicMemorySourceWindowProcessor:
         return finalized
 
     async def _prepare(self, scope_id, eligible, pipeline, context):
-        with count_prefixed_dispatches():
+        with count_dispatches():
             return await self._prepare_window(scope_id, eligible, pipeline, context)
 
     async def _prepare_window(self, scope_id, eligible, pipeline, context):  # noqa: C901 - keep recovery in the authorized window
