@@ -25,6 +25,7 @@ export interface ResolvedConfig {
   scopeId: string | undefined
   authorization: string | undefined
   capturePrompts: boolean
+  confirmDurableWrites: boolean
   /** Prepare context for each prompt and add it to the system prompt; off when the gateway injects context. */
   promptRecall: boolean
   /** The Pi provider that routes model requests through the gateway; only it receives the workspace Scope header. */
@@ -45,6 +46,7 @@ const DEFAULTS: ResolvedConfig = {
   scopeId: undefined,
   authorization: undefined,
   capturePrompts: true,
+  confirmDurableWrites: true,
   promptRecall: true,
   gatewayProvider: undefined,
   requestTimeoutMs: 3000,
@@ -116,6 +118,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     scopeId: envString(env, 'POWERCONTEXT_PI_SCOPE_ID'),
     authorization: envString(env, 'POWERCONTEXT_PI_AUTHORIZATION') ?? storedAuthorization('pi', env, transport.baseUrl!),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_PI_CAPTURE_PROMPTS') ?? DEFAULTS.capturePrompts,
+    confirmDurableWrites: envBoolean(env, 'POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES') ?? DEFAULTS.confirmDurableWrites,
     promptRecall: envBoolean(env, 'POWERCONTEXT_PI_PROMPT_RECALL') ?? DEFAULTS.promptRecall,
     gatewayProvider: envString(env, 'POWERCONTEXT_PI_GATEWAY_PROVIDER'),
     requestTimeoutMs,

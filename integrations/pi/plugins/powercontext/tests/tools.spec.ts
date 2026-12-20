@@ -41,6 +41,7 @@ function createRuntime(fetch: FetchFn): PluginRuntime {
       scopeId: undefined,
       authorization: undefined,
       capturePrompts: true,
+      confirmDurableWrites: true,
       promptRecall: true,
       requestTimeoutMs: 1000,
       httpBudgetMs: 4000,

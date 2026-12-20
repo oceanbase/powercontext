@@ -27,6 +27,7 @@ describe('Pi configuration', () => {
       POWERCONTEXT_PI_SCOPE_ID: 'project:demo',
       POWERCONTEXT_PI_AUTHORIZATION: 'Bearer token',
       POWERCONTEXT_PI_CAPTURE_PROMPTS: 'false',
+      POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES: 'false',
       POWERCONTEXT_PI_PROMPT_RECALL: 'off',
       POWERCONTEXT_PI_GATEWAY_PROVIDER: ' powercontext-gateway ',
       POWERCONTEXT_PI_REQUEST_TIMEOUT_MS: '1200',
@@ -39,6 +40,7 @@ describe('Pi configuration', () => {
       scopeId: 'project:demo',
       authorization: 'Bearer token',
       capturePrompts: false,
+      confirmDurableWrites: false,
       promptRecall: false,
       gatewayProvider: 'powercontext-gateway',
       requestTimeoutMs: 1200,
@@ -49,6 +51,14 @@ describe('Pi configuration', () => {
       flushMaxCalls: 4,
       diagnostics: 'off',
     })
+  })
+
+  it('requires confirmation by default and rejects invalid confirmation settings', () => {
+    expect(resolveConfig({}).confirmDurableWrites).toBe(true)
+    expect(resolveConfig({ POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES: 'true' }).confirmDurableWrites).toBe(true)
+    expect(() => resolveConfig({ POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES: 'sometimes' })).toThrow(
+      'POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES must be a boolean',
+    )
   })
 
   it('prepares context for each prompt unless prompt recall is turned off', () => {
