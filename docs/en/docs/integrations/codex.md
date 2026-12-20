@@ -155,6 +155,10 @@ Codex runs such a call with the Agent's own arguments only when the hook produce
 cannot start, exits with an error before the hook's code runs, or exceeds the hook's 10-second timeout. The call can
 then still reach only the Scopes that the saved credential is authorized for.
 
+For a transport failure or HTTP 502, 503 or 504, `PreToolUse` retries the read-only Scope lookup once after 300 ms
+if the original HTTP budget permits. Both attempts use the same binding keys and deadline. The hook never retries
+the MCP tool call or a binding write.
+
 To keep later sessions in one Git root on an existing Scope, bind that checkout:
 
 ```bash
