@@ -20,7 +20,8 @@ a real Supervisor on a shared queue; their Worker is a stand-in that only
 acknowledges its request. It runs on the database-table queue, and on the
 Redis queue when POWERCONTEXT_TEST_REDIS_URL names a real Redis server. In the
 other case, several connections put and pop the queue table at once. Each case
-creates and drops its own database, and the Redis case its own keys.
+creates and drops its own database, and the Redis case its own keys. The Redis
+case disconnects only the nodes' own connections.
 """
 
 from __future__ import annotations
@@ -37,7 +38,8 @@ from collections import Counter
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import pytest
@@ -79,22 +81,36 @@ def oceanbase_url():
         asyncio.run(execute(f"DROP DATABASE `{name}`"))
 
 
+class _SharedRedis(NamedTuple):
+    """The Redis server of the nodes: a client of the test's own, the queue's key, and the nodes' connection name."""
+
+    client: Any
+    key: str
+    client_name: str
+
+
 @pytest.fixture(params=["database", "redis"])
 def shared_queue(request):
-    """The node options of one shared queue: none for the queue table, a key prefix of their own on Redis."""
+    """The node options of one shared queue, and the Redis server when the queue is on Redis."""
 
     if request.param == "database":
-        yield []
+        yield [], None
         return
     url = os.environ.get("POWERCONTEXT_TEST_REDIS_URL")
     if not url:
         pytest.skip("requires a real Redis server")
     import redis
 
-    prefix = f"powercontext-test:{uuid4().hex}:"
-    client = redis.Redis.from_url(url)
+    prefix, client_name = f"powercontext-test:{uuid4().hex}:", f"powercontext-test-{uuid4().hex}"
+    # Every node connection carries the name, so that the test disconnects the nodes and no other client.
+    parts = urlsplit(url)
+    nodes_url = urlunsplit(parts._replace(query=urlencode([*parse_qsl(parts.query), ("client_name", client_name)])))
+    client = redis.Redis.from_url(url, decode_responses=True)
     try:
-        yield ["--redis-url", url, "--redis-prefix", prefix]
+        yield (
+            ["--redis-url", nodes_url, "--redis-prefix", prefix],
+            _SharedRedis(client, f"{prefix}{BINDING}", client_name),
+        )
     finally:
         keys = list(client.scan_iter(match=f"{prefix}*"))
         if keys:
@@ -115,8 +131,10 @@ def _wait(condition, describe):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX signals")
 def test_two_processes_share_a_queue_and_one_takes_over_an_expired_claim(oceanbase_url, shared_queue, tmp_path):  # noqa: C901
-    events_path, hold_marker = tmp_path / "events.jsonl", tmp_path / "hold"
+    events_path, hold_marker, pause_marker = tmp_path / "events.jsonl", tmp_path / "hold", tmp_path / "pause"
     hold_marker.touch()
+    pause_marker.touch()
+    node_options, redis_server = shared_queue
     intents = ArtifactProcessingIntentRepository()
 
     async def database(action, tables=()):
@@ -159,11 +177,13 @@ def test_two_processes_share_a_queue_and_one_takes_over_an_expired_claim(oceanba
                     node,
                     "--events",
                     str(events_path),
-                    "--hold-scope",
+                    "--hold",
                     "held",
-                    "--hold-while",
                     str(hold_marker),
-                    *shared_queue,
+                    "--hold",
+                    "paused-",
+                    str(pause_marker),
+                    *node_options,
                 ],
                 env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
                 stdin=subprocess.DEVNULL,
@@ -195,22 +215,32 @@ def test_two_processes_share_a_queue_and_one_takes_over_an_expired_claim(oceanba
         assert {event["node"] for event in started()} == {"one", "two"}
         assert all(row.claim_token is None for row in rows(scopes).values())
 
-        if shared_queue:
-            # While new work arrives, the nodes lose their Redis connections and the queue is emptied. The master
-            # puts the lost messages again, and each Scope still runs once.
-            import redis
-
+        if redis_server is not None:
+            # Paused Scopes fill every Worker slot, so that new work stays queued.
+            paused = [f"paused-{index}" for index in range(4)]
+            asyncio.run(database(lambda connection: request(connection, paused)))
+            _wait(lambda: alive(processes) and {event["scope"] for event in started()} >= set(paused), output)
             again = [f"again-{index:02d}" for index in range(8)]
             asyncio.run(database(lambda connection: request(connection, again)))
-            client = redis.Redis.from_url(shared_queue[1])
-            try:
-                client.client_kill_filter(_type="normal", skipme=True)
-                client.delete(f"{shared_queue[3]}{BINDING}")
-            finally:
-                client.close()
-            _wait(lambda: alive(processes) and handled(again), output)
+
+            def queued():
+                members = redis_server.client.zrange(redis_server.key, 0, -1)
+                return {member.rpartition(":")[0] for member in members}
+
+            _wait(lambda: alive(processes) and queued() >= set(again), output)
+
+            # The nodes lose their Redis connections, and the queued messages are lost.
+            nodes = [c["id"] for c in redis_server.client.client_list() if c["name"] == redis_server.client_name]
+            assert nodes
+            for client_id in nodes:
+                redis_server.client.client_kill_filter(_id=client_id)
+            assert redis_server.client.delete(redis_server.key) == 1
+            pause_marker.unlink()
+
+            # The master puts the lost messages again, and each Scope still runs once.
+            _wait(lambda: alive(processes) and handled(paused + again), output)
             runs = Counter(event["scope"] for event in started())
-            assert runs == dict.fromkeys(scopes + again, 1), runs
+            assert runs == dict.fromkeys(scopes + paused + again, 1), runs
 
         # A node dies while it holds a claim.
         asyncio.run(database(lambda connection: request(connection, ["held"])))

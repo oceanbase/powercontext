@@ -1184,6 +1184,12 @@ _PROCESSING_QUEUES: dict[str, Callable[[RuntimeConfig, AsyncDatabase], ArtifactP
 }
 
 
+def open_artifact_processing_queue(runtime: RuntimeConfig, database: AsyncDatabase) -> ArtifactProcessingQueue:
+    """Open a new handle on the configured queue; the caller closes it."""
+
+    return _PROCESSING_QUEUES[runtime.artifact_processing_queue](runtime, database)
+
+
 def artifact_processing_queue_options(runtime: RuntimeConfig, database: AsyncDatabase) -> dict[str, Any]:
     """The queue settings of one new Supervisor, the same for built-in and plugin-only Supervisors.
 
@@ -1191,7 +1197,7 @@ def artifact_processing_queue_options(runtime: RuntimeConfig, database: AsyncDat
     """
 
     return {
-        "queue": _PROCESSING_QUEUES[runtime.artifact_processing_queue](runtime, database),
+        "queue": open_artifact_processing_queue(runtime, database),
         "queue_limit": runtime.artifact_processing_queue_limit,
         "scan_interval_seconds": runtime.artifact_processing_scan_interval_seconds,
         "pop_interval_seconds": runtime.artifact_processing_pop_interval_seconds,
