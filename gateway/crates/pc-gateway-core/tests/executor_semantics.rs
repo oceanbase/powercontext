@@ -4387,6 +4387,46 @@ fn independent_memory(text: &str) -> Result<PrepareContextResult, GateError> {
     })
 }
 
+#[tokio::test]
+async fn denied_preparation_preserves_another_conversations_active_turn() {
+    for status in [403, 401, 404] {
+        let responses = vec![
+            chat_tool_call_response(),
+            chat_final_response("B"),
+            chat_final_response("A continued"),
+            chat_final_response("A new turn"),
+        ];
+        let (executor, renderer, transport, gate) = harness(vec![], responses, 1);
+        let executor = executor.with_protection_mode(ProtectionMode::Disabled);
+        gate.prepare_queue.lock().unwrap().extend([
+            independent_memory("snapshot"),
+            Err(GateError::GateRejected(status.into())),
+            Err(GateError::GateRejected(status.into())),
+        ]);
+
+        for (conversation, step) in [("A", 0), ("B", 0), ("A", 1), ("A", 0)] {
+            let mut request = tool_loop_call("question", step, false);
+            request.conversation_id = Some(conversation.into());
+            let outcome = executor
+                .run(
+                    request_control(),
+                    request,
+                    renderer.as_ref(),
+                    &NoopEvidenceSink,
+                )
+                .await;
+            assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+        }
+        let sent = sends(&transport);
+        let injected = "snapshot\n\nquestion";
+        assert_eq!(extract_user_text(&sent[0]), injected);
+        assert_eq!(extract_user_text(&sent[1]), "question");
+        assert_eq!(extract_user_text(&sent[2]), injected, "HTTP {status}");
+        assert_eq!(extract_user_text(&sent[3]), "question");
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 3);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn independent_tool_turn_keeps_the_same_prefix_until_terminal_and_never_checks() {
     let mut responses = (0..19)
