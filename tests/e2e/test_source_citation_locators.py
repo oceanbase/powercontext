@@ -81,6 +81,7 @@ def test_locators_survive_upgrade_reopen_http_and_mcp(tmp_path):
         connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN claim_expires_at")
         connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN last_report")
         connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN report_generation")
+        connection.execute("DROP TABLE pc_artifact_processing_queue")
         connection.execute("DROP TABLE pc_sources_subscriptions")
         connection.execute("DROP INDEX ix_pc_sources_origin")
         connection.execute("DROP INDEX uq_pc_sources_scope_origin")

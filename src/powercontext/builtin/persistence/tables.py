@@ -702,6 +702,18 @@ ARTIFACT_PROCESSING_INTENTS_TABLE = Table(
     Index("ix_pc_processing_intent_dirty", "binding_name", "is_dirty", "pending_sequence"),
 )
 
+# Messages of the database-table processing queue. A message may be lost or repeated: the intent row
+# decides what runs. Every deployment has the table, whichever queue it selects.
+ARTIFACT_PROCESSING_QUEUE_TABLE = Table(
+    "pc_artifact_processing_queue",
+    SHARED_METADATA,
+    Column("binding_name", identity_string(MAX_BINDING_NAME_LENGTH), primary_key=True),
+    Column("scope_id", identity_string(MAX_SCOPE_ID_LENGTH), primary_key=True),
+    Column("put_at", DateTime(timezone=False).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
+    Column("report_generation", BigInteger, nullable=False),
+    Index("ix_pc_processing_queue_put", "binding_name", "put_at"),
+)
+
 TOPIC_MEMORY_PROCESSING_TARGETS_TABLE = Table(
     "pc_topic_memory_processing_targets",
     SHARED_METADATA,
@@ -1233,6 +1245,7 @@ SHARED_TABLES = (
     ARTIFACT_PROCESSING_AUTO_WAVE_TARGETS_TABLE,
     ARTIFACT_PROCESSING_SEQUENCES_TABLE,
     ARTIFACT_PROCESSING_INTENTS_TABLE,
+    ARTIFACT_PROCESSING_QUEUE_TABLE,
     TOPIC_MEMORY_PROCESSING_TARGETS_TABLE,
     ARTIFACT_PROCESSING_SCHEMA_TABLE,
     ARTIFACT_PROCESSING_MIGRATION_RECEIPTS_TABLE,

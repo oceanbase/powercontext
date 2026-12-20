@@ -50,7 +50,9 @@ def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_p
             connection.execute("ALTER TABLE pc_sources ADD COLUMN origin_scope_id VARCHAR(256)")
     if managed:
         upgraded = SQLiteMigrationRunner(database, server_bundle(), configuration=config)
-        assert upgraded.plan().revisions == ("000",)
+        plan = upgraded.plan()
+        assert plan.revisions == ("000",)
+        assert {"pc_sources_subscriptions", "pc_artifact_processing_queue"} <= set(plan.affected_objects)
         assert apply(upgraded).revision == "000"
         assert upgraded.verify().state == "ready" and not apply(upgraded).changed
     else:
@@ -72,3 +74,4 @@ def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_p
         assert connection.execute("SELECT position FROM pc_source_journal_heads").fetchall() == [(1,)]
         assert not connection.execute("SELECT input_sources FROM pc_candidate_versions").fetchall()
         assert not connection.execute("SELECT * FROM pc_sources_subscriptions").fetchall()
+        assert not connection.execute("SELECT * FROM pc_artifact_processing_queue").fetchall()

@@ -1390,11 +1390,15 @@ def test_memory_dream_approval_and_skill_preserve_exact_provenance(database: Dat
     asyncio.run(scenario())
 
 
-def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(database: DatabaseConfig) -> None:
+@pytest.mark.parametrize("queue", ["memory", "database"])
+def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(
+    database: DatabaseConfig, queue: str
+) -> None:
     from powercontext.builtin.artifacts.experience import EXPERIENCE_INCUBATION_CURSOR_NAME
     from powercontext.builtin.persistence.cursors import SourceCursorRepository
     from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
     from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
+    from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
     from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider
     from powercontext.builtin.scope import ScopeMutation
     from tests.e2e.dream_support import Controller
@@ -1444,6 +1448,7 @@ def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(datab
             async with ArtifactProcessingSupervisor(
                 database=db,
                 bindings=(binding,),
+                queue=DatabaseArtifactProcessingQueue(db) if queue == "database" else None,
                 lease_mode="single-process",
                 scan_interval_seconds=0.02,
                 pop_interval_seconds=0.01,

@@ -315,7 +315,7 @@ class RuntimeConfig(BaseModel):
     artifact_processing_supervisor_mode: Literal["global", "dedicated"] = "global"
     artifact_processing_families: tuple[str, ...] | None = None
     worker_reuse: bool = False
-    artifact_processing_queue: Literal["memory"] = "memory"
+    artifact_processing_queue: Literal["memory", "database"] = "memory"
     artifact_processing_queue_limit: int = Field(default=100, ge=1)
     artifact_processing_scan_interval_seconds: float = Field(default=1, gt=0)
     artifact_processing_pop_interval_seconds: float = Field(default=1, gt=0)
