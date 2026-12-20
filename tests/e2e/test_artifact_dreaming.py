@@ -1390,6 +1390,100 @@ def test_memory_dream_approval_and_skill_preserve_exact_provenance(database: Dat
     asyncio.run(scenario())
 
 
+def test_pausing_source_processing_keeps_explicit_artifact_dreams_runnable(database: DatabaseConfig) -> None:
+    from powercontext.builtin.artifacts.experience import EXPERIENCE_INCUBATION_CURSOR_NAME
+    from powercontext.builtin.persistence.cursors import SourceCursorRepository
+    from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+    from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
+    from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider
+    from powercontext.builtin.scope import ScopeMutation
+    from tests.e2e.dream_support import Controller
+
+    async def scenario() -> None:
+        dispatched = asyncio.Event()
+
+        class DispatchController(Controller):
+            async def start(self, assignment):
+                handle = await super().start(assignment)
+                dispatched.set()
+                return handle
+
+        controller = DispatchController()
+        generator = NoChangeGenerator()
+        async with open_builtin_runtime(
+            config(database),
+            controller=controller,
+            dispatch_processing=False,
+            candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()),
+            dream_generator=generator,
+        ) as runtime:
+            scope, root, citation = await seed(runtime)
+
+            async def set_processing(enabled: bool) -> None:
+                assert runtime.scopes is not None
+                current = await runtime.scopes.get(scope)
+                await runtime.scopes.update(
+                    scope,
+                    ScopeMutation(
+                        title=current.title,
+                        summary=current.summary,
+                        expected_version=current.version,
+                        processing_enabled=enabled,
+                    ),
+                )
+
+            db = runtime.primary_database
+            name = EXPERIENCE_INCUBATION_CURSOR_NAME
+            binding = ArtifactProcessingBinding(
+                name,
+                "experience",
+                controller,
+                pending_provider=SourceProcessingPendingProvider(db, name, "experience"),
+            )
+            dreams = runtime.dream.for_scope(scope)
+            async with ArtifactProcessingSupervisor(
+                database=db,
+                bindings=(binding,),
+                lease_mode="single-process",
+                scan_interval_seconds=0.02,
+                pop_interval_seconds=0.01,
+            ):
+                # Pause after Supervisor dispatch, before the Worker starts the attempt.
+                direct = await dreams.create(
+                    CreateDreamRunRequest(
+                        operation="refine_experience", artifacts=(citation,), sources=(root,), idempotency_key="direct"
+                    )
+                )
+                await asyncio.wait_for(dispatched.wait(), timeout=15)
+                await set_processing(False)
+                await process_pending(runtime)
+                run = await dreams.get(GetDreamRunRequest(run_id=direct.run_id))
+                assert (run.status, run.attempt_count) == ("queued", 0)
+                assert not generator.inputs
+                await set_processing(True)
+                await process_pending(runtime)
+                run = await dreams.get(GetDreamRunRequest(run_id=direct.run_id))
+                assert (run.status, run.attempt_count) == ("succeeded", 1)
+
+                # Cross the normal fairness threshold without yielding to paused Source work.
+                await set_processing(False)
+                for index in range(5):
+                    accepted = await dreams.create(
+                        CreateDreamRunRequest(
+                            operation="refine_experience", artifacts=(citation,), idempotency_key=f"paused-{index}"
+                        )
+                    )
+                    await process_pending(runtime)
+                    run = await dreams.get(GetDreamRunRequest(run_id=accepted.run_id))
+                    assert (run.status, run.outcome) == ("succeeded", "no_change")
+            async with db.transaction() as connection:
+                assert await SourceCursorRepository().load(connection, scope, name) is None
+                intent = await ArtifactProcessingIntentRepository().load(connection, scope, name)
+                assert intent is not None and intent.dirty_generation > intent.clean_generation
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("operation", ["refine_experience", "derive_skill"])
 def test_explicit_dream_no_change_is_terminal_without_a_candidate(
     database: DatabaseConfig, operation: DreamOperation

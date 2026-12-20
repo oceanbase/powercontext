@@ -1418,7 +1418,9 @@ class ArtifactProcessingSupervisor:
             )
             # Keep paused requests durable without filling the queue on every scan.
             enabled = (
-                await enabled_processing_scopes(connection, tuple(row.scope_id for row in rows))
+                await enabled_processing_scopes(
+                    connection, tuple(row.scope_id for row in rows), requested_binding=binding.binding_name
+                )
                 if isinstance(binding.pending_provider, SourceProcessingPendingProvider)
                 else None
             )
@@ -1633,7 +1635,8 @@ class ArtifactProcessingSupervisor:
                 # Domain rows first, the intent row last, as content writes lock them.
                 # A Scope can be paused after the message was put.
                 if isinstance(binding.pending_provider, SourceProcessingPendingProvider) and (
-                    scope not in await enabled_processing_scopes(connection, (scope,))
+                    scope
+                    not in await enabled_processing_scopes(connection, (scope,), requested_binding=binding.binding_name)
                 ):
                     return None
                 allowed = binding.invocation_scope_filter

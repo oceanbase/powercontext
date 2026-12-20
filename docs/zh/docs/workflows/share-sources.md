@@ -44,6 +44,8 @@ personal = create_scope("Lin", True)
 
 `processing_enabled` 默认为 `true`。示例关闭了团队 Scope 的加工开关，它仍可保存和分发消息，Source 驱动的生成和 flush 不会推进加工游标。已有制品仍可读取，也可以手工写入。修改时向 `PUT /v1/scopes/{scope_id}` 提交当前 Scope 字段和 `expected_version`，省略开关会保留原值。重新开启后从原游标继续，仍受模型配置和各类制品策略限制。
 
+当 Dream 和 Source 加工共用队列时，Worker 在每次开始执行前检查队首请求。暂停 Source 加工后，只选用已有制品的 Dream 仍可执行，且不会推进 Source 游标。直接选用 Source 的 Dream 则保留在队首，等恢复后再执行，不消耗尝试次数。
+
 ## 交付一条消息
 
 请选择已采集、适合生成且非空的纯文本 Content Source。结构化对象或数组、Working Note、交接回执、Task Outcome 和引用都不能共享。能读取引用的人可以看到完整正文和元数据，共享前请检查两者。

@@ -51,6 +51,8 @@ and manual writes still work. To change the setting, send the current Scope fiel
 to `PUT /v1/scopes/{scope_id}`. Omitting the flag preserves it. Re-enabling resumes from the saved cursor,
 subject to the configured models and family policies.
 
+When Dream and Source processing share a queue, the worker checks the request at the front before starting an attempt. While Source processing is paused, a Dream that selects only existing Artifacts can run without advancing the Source cursor. A Dream that selects Sources directly stays queued until processing resumes, without spending an attempt.
+
 ## Deliver one message
 
 Use a captured, nonblank plain-text Content Source eligible for generation. Structured objects or arrays,

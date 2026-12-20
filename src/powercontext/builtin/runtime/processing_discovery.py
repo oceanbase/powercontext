@@ -27,9 +27,13 @@ from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE, SCOP
 
 
 async def enabled_processing_scopes(
-    connection: AsyncConnection, scope_ids: tuple[str, ...], *, admit: bool = False
+    connection: AsyncConnection,
+    scope_ids: tuple[str, ...],
+    *,
+    admit: bool = False,
+    requested_binding: str | None = None,
 ) -> frozenset[str]:
-    """Filter a bounded admission page, retaining unmanaged SDK journals."""
+    """Filter a bounded page. Only previously requested work can include explicit Dreams."""
     if not scope_ids:
         return frozenset()
     table = SCOPES_TABLE
@@ -40,7 +44,21 @@ async def enabled_processing_scopes(
     )
     # Dispatch only inspects already-admitted requests. The worker checks the switch again.
     rows = await connection.execute(statement.with_for_update() if admit else statement)
-    return frozenset(scope_ids).difference(scope_id for scope_id, enabled in rows if not enabled)
+    paused = tuple(scope_id for scope_id, enabled in rows if not enabled)
+    enabled = frozenset(scope_ids).difference(paused)
+    if not paused or requested_binding is None:
+        return enabled
+
+    # An explicit Dream over existing Artifacts shares the worker, but consumes no Source window.
+    from powercontext.builtin.dream.bindings import operations_for_binding
+    from powercontext.builtin.persistence.dream import DreamRepository
+
+    pending = await DreamRepository().next_pending_by_scope(
+        connection, paused, operations_for_binding(requested_binding), binding=requested_binding
+    )
+    return enabled.union(
+        scope for scope, record in pending.items() if record.request is not None and not record.request.sources
+    )
 
 
 async def enabled_profile_scopes(connection: AsyncConnection, scope_ids: tuple[str, ...]) -> frozenset[str]:
