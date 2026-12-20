@@ -73,9 +73,41 @@ pin: false
 
 ## 03｜PowerContext 核心设计三大拆解
 
-![AAIF 北京 Meetup 现场演讲页：PowerContext 架构全景图，展示 Coding Agent 生态接入、捕捉证据—经验蒸馏—检索与注入—交接与反馈四步数据飞轮、Context Pack 有界组装、SQLite/OceanBase/seekDB 混合检索底座及上下文治理与可解释性体系。](../../../assets/blog/from-session-memory-to-context-runtime/architecture-slide.jpg)
-
-*AAIF 北京 Meetup 现场分享页：PowerContext 架构全景*
+<figure class="fig" id="fig-powercontext-architecture">
+<div class="fig-canvas" style="--fw:960;--fh:524" role="img" aria-label="PowerContext 上下文运行时架构：展示多 Agent 生态接入、证据捕捉—制品提炼—混合召回—上下文包组装四阶段流转、SQLite/OceanBase/seekDB 存储与混合检索底座、上下文治理与溯源，以及来自下一位 Agent 的异步反馈回路。">
+<svg viewBox="0 0 960 524">
+<path class="fig-wire" d="M204 156 L246 156" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire accent" d="M460 139 L494 139" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire accent" d="M604 182 L604 191 Q604 200 595 200 L362 200 Q356 200 356 206 L356 212" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire" d="M356 312 L356 360" marker-end="url(#fig-arrow)" marker-start="url(#fig-arrow)"/>
+<path class="fig-wire accent" d="M460 262 L494 262" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire accent" d="M708 262 L722 262 Q732 262 732 252 L732 189 Q732 180 741 180 L750 180" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire dashed muted" d="M858 132 L858 30 Q858 20 848 20 L230 20 Q220 20 220 30 L220 108 Q220 118 230 118 L246 118" marker-end="url(#fig-arrow-muted)"/>
+<path class="fig-wire dashed muted thin" d="M656 306 L656 360" marker-end="url(#fig-arrow-muted)"/>
+</svg>
+<div class="fig-panel" style="--x:0;--y:40;--w:204;--h:282"><header><b>Agent 生态</b></header></div>
+<div class="fig-card center" style="--x:14;--y:92;--w:176;--h:64"><b>编程 Agent</b><span>Codex · Claude Code</span></div>
+<div class="fig-card center" style="--x:14;--y:168;--w:176;--h:64"><b>更多 Agent</b><span>DSH · Hermes · Pi</span></div>
+<div class="fig-card center" style="--x:14;--y:244;--w:176;--h:64"><b>接入接口</b><span>CLI · HTTP · MCP</span></div>
+<div class="fig-panel outline accent" style="--x:236;--y:40;--w:488;--h:282"><header><b>PowerContext Runtime</b><span>Scope 隔离 · 可追溯</span></header></div>
+<div class="fig-box" style="--x:252;--y:96;--w:208;--h:86"><b>1. 捕捉证据源</b><span>对话、代码、文档、工具</span></div>
+<div class="fig-box" style="--x:500;--y:96;--w:208;--h:86"><b>2. 提炼制品</b><span>记忆、画像、经验与技能</span></div>
+<div class="fig-box" style="--x:252;--y:218;--w:208;--h:88"><b>3. 检索与排序</b><span>混合召回、重排与保鲜</span></div>
+<div class="fig-box accent" style="--x:500;--y:218;--w:208;--h:88"><b>4. 上下文包组装</b><span>Scope 分区、有界、带溯源</span></div>
+<div class="fig-box solid" style="--x:756;--y:132;--w:204;--h:96"><b>下一位 Agent</b><span>通过 Handoff 无缝接续</span></div>
+<div class="fig-panel" style="--x:0;--y:366;--w:580;--h:156"><header><b>存储与混合检索底座</b></header></div>
+<div class="fig-card center" style="--x:16;--y:416;--w:172;--h:42"><b>SQLite</b></div>
+<div class="fig-card center" style="--x:204;--y:416;--w:172;--h:42"><b>OceanBase</b></div>
+<div class="fig-card center" style="--x:392;--y:416;--w:172;--h:42"><b>seekDB</b></div>
+<div class="fig-card center" style="--x:16;--y:468;--w:548;--h:40"><span>全文检索（FTS5 / BM25）+ 向量检索（HNSW）→ 混合召回与重排</span></div>
+<div class="fig-panel" style="--x:604;--y:366;--w:356;--h:156"><header><b>上下文治理与可解释性</b></header></div>
+<div class="fig-rows" style="--x:618;--y:416;--w:328;--h:92;--cols:5.4em 1fr"><div><span>版本溯源</span><span>类 Git 版本与证据下钻</span></div><div><span>精确引用</span><span>定位原始证据出处</span></div><div><span>审核观测</span><span>审核、停用与链路观测</span></div></div>
+<span class="fig-label muted small" style="--x:366;--y:336">存储与混合召回</span>
+<span class="fig-label muted small center" style="--x:540;--y:0">任务结果与反馈回路（异步）</span>
+<span class="fig-label muted small" style="--x:666;--y:336">引用与链路观测</span>
+</div>
+<figcaption>图 1：PowerContext Runtime 采集多 Agent 证据源，基于混合检索底座提炼版本化制品，为下一位 Agent 按需组装有界且带引用的上下文包，并通过异步回路（虚线）回传任务结果与观测记录。</figcaption>
+</figure>
 
 ### 拆解一：打破多 Agent 孤岛，换个工具说句“继续”就行
 
