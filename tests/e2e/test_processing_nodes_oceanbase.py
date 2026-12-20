@@ -16,9 +16,11 @@
 
 Set POWERCONTEXT_TEST_OCEANBASE_URL to a disposable OceanBase MySQL tenant
 with database create/drop rights. In one case two separate processes each run
-a real Supervisor on the database-table queue; their Worker is a stand-in that
-only acknowledges its request. In the other, several connections put and pop
-the queue at once. Each case creates and drops its own database.
+a real Supervisor on a shared queue; their Worker is a stand-in that only
+acknowledges its request. It runs on the database-table queue, and on the
+Redis queue when POWERCONTEXT_TEST_REDIS_URL names a real Redis server. In the
+other case, several connections put and pop the queue table at once. Each case
+creates and drops its own database, and the Redis case its own keys.
 """
 
 from __future__ import annotations
@@ -77,6 +79,29 @@ def oceanbase_url():
         asyncio.run(execute(f"DROP DATABASE `{name}`"))
 
 
+@pytest.fixture(params=["database", "redis"])
+def shared_queue(request):
+    """The node options of one shared queue: none for the queue table, a key prefix of their own on Redis."""
+
+    if request.param == "database":
+        yield []
+        return
+    url = os.environ.get("POWERCONTEXT_TEST_REDIS_URL")
+    if not url:
+        pytest.skip("requires a real Redis server")
+    import redis
+
+    prefix = f"powercontext-test:{uuid4().hex}:"
+    client = redis.Redis.from_url(url)
+    try:
+        yield ["--redis-url", url, "--redis-prefix", prefix]
+    finally:
+        keys = list(client.scan_iter(match=f"{prefix}*"))
+        if keys:
+            client.delete(*keys)
+        client.close()
+
+
 def _events(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
@@ -89,7 +114,7 @@ def _wait(condition, describe):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX signals")
-def test_two_processes_share_the_database_queue_and_one_takes_over_an_expired_claim(oceanbase_url, tmp_path):  # noqa: C901
+def test_two_processes_share_a_queue_and_one_takes_over_an_expired_claim(oceanbase_url, shared_queue, tmp_path):  # noqa: C901
     events_path, hold_marker = tmp_path / "events.jsonl", tmp_path / "hold"
     hold_marker.touch()
     intents = ArtifactProcessingIntentRepository()
@@ -138,6 +163,7 @@ def test_two_processes_share_the_database_queue_and_one_takes_over_an_expired_cl
                     "held",
                     "--hold-while",
                     str(hold_marker),
+                    *shared_queue,
                 ],
                 env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
                 stdin=subprocess.DEVNULL,
@@ -168,6 +194,23 @@ def test_two_processes_share_the_database_queue_and_one_takes_over_an_expired_cl
         assert runs == dict.fromkeys(scopes, 1), runs
         assert {event["node"] for event in started()} == {"one", "two"}
         assert all(row.claim_token is None for row in rows(scopes).values())
+
+        if shared_queue:
+            # While new work arrives, the nodes lose their Redis connections and the queue is emptied. The master
+            # puts the lost messages again, and each Scope still runs once.
+            import redis
+
+            again = [f"again-{index:02d}" for index in range(8)]
+            asyncio.run(database(lambda connection: request(connection, again)))
+            client = redis.Redis.from_url(shared_queue[1])
+            try:
+                client.client_kill_filter(_type="normal", skipme=True)
+                client.delete(f"{shared_queue[3]}{BINDING}")
+            finally:
+                client.close()
+            _wait(lambda: alive(processes) and handled(again), output)
+            runs = Counter(event["scope"] for event in started())
+            assert runs == dict.fromkeys(scopes + again, 1), runs
 
         # A node dies while it holds a claim.
         asyncio.run(database(lambda connection: request(connection, ["held"])))
