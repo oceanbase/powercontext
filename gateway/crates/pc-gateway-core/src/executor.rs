@@ -752,11 +752,12 @@ where
             )
         });
         let list_key = renderer.message_list_key();
-        let (payload, mut managed) = loop {
+        let (payload, mut managed, sent_block) = loop {
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
             let enrich = StageTimer::new(evidence, CallStage::Enrich);
+            let mut injected_block = None;
             if without_recall {
                 // A new candidate always starts with the complete client request,
                 // including steering. It still needs its own before_send allow.
@@ -773,6 +774,9 @@ where
                 {
                     recall.rewritten_query = prepared.rewritten_query;
                     self.inject(&mut call, &prepared.block, &prepared.binding, list_key);
+                    if !call.prepared_contexts.is_empty() {
+                        injected_block = Some(prepared.block);
+                    }
                 }
             } else {
                 recall.record_query(RecallQueryPath::Bypass);
@@ -837,7 +841,7 @@ where
                 {
                     return ManagedOutcome::GatePaused("invalid_independent_target".into());
                 }
-                break (payload, None);
+                break (payload, None, None);
             }
             let payload_body = match String::from_utf8(payload.bytes.clone().to_vec()) {
                 Ok(text) => text,
@@ -976,7 +980,7 @@ where
                     })
                     .fold(0, u64::saturating_add),
             );
-            break (payload, Some((admission, model_payload)));
+            break (payload, Some((admission, model_payload)), injected_block);
         };
         // The original rendering is only needed until one candidate is admitted.
         drop(recall);
@@ -1352,8 +1356,8 @@ where
                         if let Err(stop) = execution.checkpoint() {
                             return stop;
                         }
-                        if let Some((id, key)) =
-                            managed_key.filter(|_| (200..300).contains(&raw.status))
+                        if let Some((id, key)) = managed_key
+                            .filter(|_| !without_recall && (200..300).contains(&raw.status))
                         {
                             // A withheld response cannot establish a tool branch.
                             let mut tools = recording.take_stream_tools();
@@ -1372,7 +1376,7 @@ where
                                 &call.scope_id,
                                 id,
                                 key,
-                                call.prepared_contexts.last().map(|c| c.binding.as_str()),
+                                sent_block.as_ref(),
                                 tools,
                             );
                         }
@@ -1507,6 +1511,13 @@ where
                     // the original budget. A smaller result stays request-local.
                     max_bytes = self.prepare_budget(base).min(policy.turn_budget);
                     if max_bytes < 512 {
+                        // The minimum applies only to a fresh prepare. A live block
+                        // still goes through the rendered size and admission checks.
+                        if let Some(old) = renewal_fallback() {
+                            policy.record_query(RecallQueryPath::Replay);
+                            recording.sink().record_prepare(PrepareResult::Replay);
+                            return Some(old);
+                        }
                         policy.record_query(RecallQueryPath::Bypass);
                         self.turn_counters.record_skipped_prepare();
                         recording.prepare_skipped();
@@ -1576,13 +1587,17 @@ where
                                 // An empty result can be a degraded search. A different
                                 // block cannot renew the bytes already seen by the model.
                                 let previous = renewal_fallback();
-                                if prepared.is_none()
-                                    || previous.as_ref().is_some_and(|old| {
-                                        prepared.as_ref().is_some_and(|new| old.block != new.block)
-                                    })
-                                {
-                                    guard.fallback = true;
-                                    return previous;
+                                match (&mut prepared, previous) {
+                                    (Some(new), Some(old)) if new.block == old.block => {
+                                        // Preserve the identity of in-flight tool calls
+                                        // while replacing only the proof and its expiry.
+                                        new.block = old.block;
+                                    }
+                                    (Some(_), None) => {} // Recovery after expiry.
+                                    (_, previous) => {
+                                        guard.fallback = true;
+                                        return previous;
+                                    }
                                 }
                             }
                         }
@@ -1769,7 +1784,7 @@ where
                             !text.is_empty() && text.len() as u64 == context.content_bytes
                         })
                         .map(|text| PreparedBlock {
-                            block: text.clone(),
+                            block: Arc::from(text.as_str()),
                             binding: String::new(),
                             rewritten_query: None,
                         })
@@ -1779,7 +1794,7 @@ where
         } else {
             match (prepared.content(), prepared.binding()) {
                 (Some(content), Some(binding)) if !content.is_empty() => Some(PreparedBlock {
-                    block: content.to_owned(),
+                    block: Arc::from(content),
                     binding: binding.to_owned(),
                     rewritten_query: None,
                 }),

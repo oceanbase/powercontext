@@ -222,7 +222,9 @@ For recall queries over 8,192 Unicode characters, the Gateway keeps the first 4,
 
 On managed routes, concurrent user requests in one Gateway process share a single context preparation when the Scope, conversation identity, history through the last user message, code injection setting and preparation budget (`max_bytes`) match. For example, a large tool definition can leave less room for recall. The Gateway prepares a separate result for a request with a larger recall budget. Each request still has its own Core checks before sending and releasing, and its own model call. If initial preparation fails, waiting requests proceed to the checks without injection and a later request can try again.
 
-A client can shorten or omit `tools` when it sends a tool result. The Gateway uses the tool call ID to find the original result, including an empty result, and checks the full continuation against its current limits. If several budgets were used for the same turn and the call ID cannot identify a single result, the Gateway skips replay. Core still enforces required memory.
+A client can shorten or omit `tools` when it sends a tool result. The Gateway uses the tool call ID to find the original preparation budget and its current result, including an empty result. It checks the full continuation against its current limits. If several budgets were used for the same turn and the call ID cannot identify a single result, the Gateway skips replay. Core still enforces required memory.
+
+For example, two requests for the same turn and budget can return tool calls A and B. If Core requires a refresh on A, the Gateway discards the rejected block. B can use the refreshed result after its own checks. If B renews the same bytes while A is still running, A’s tool call remains eligible once Core releases it.
 
 The gateway identifies the conversation from the first of these request headers with a valid value:
 
@@ -243,8 +245,8 @@ The combined deployment default skips injection if no explicit or inferred ID is
 
 **Long tool calls.** Managed replay lasts up to five minutes or until the Core binding expires, whichever comes first. A tool continuation with full history can renew a previously admitted, nonempty result once it is at least 60 seconds old and has at most 125 seconds left. The threshold accounts for the 120-second HTTP timeout plus a five-second margin for Core checks.
 
-- **Before expiry.** The Gateway accepts a new binding only for a byte-identical block. If renewal fails, returns an empty result or returns different text, the Gateway rechecks the original block and binding for the initiating request and each waiter. Each can reuse them only while valid and within its input budget. The original expiry stays in effect, and a later tool step can try again. If the binding expires during generation, Core can still withhold the response and the Gateway returns HTTP 409 `context-refresh-required`.
-- **After expiry.** The Gateway can recognize the turn for up to 30 more minutes using only its key and expiry metadata. It prepares again from the last user text, with no expired context, binding or rewritten query. The result can change. Eviction, restart and provider-managed history prevent this recovery.
+- **Before expiry.** The Gateway accepts a new binding only for a byte-identical block. The 512-byte minimum applies only to a new preparation. If the remaining budget falls below that minimum, or renewal fails or returns empty or different content, the Gateway rechecks the original block and binding for the initiating request and each waiter. Each can reuse them only while valid and within its input budget. The original expiry stays in effect, and a later tool step can try again. If the binding expires during generation, Core can still withhold the response and the Gateway returns HTTP 409 `context-refresh-required`.
+- **After expiry.** The Gateway can recognize the turn for up to 30 more minutes using the turn key, expiry metadata and a bounded set of tool call ID fingerprints. It prepares again from the last user text, with no expired context, binding or rewritten query. The result can change. Eviction, restart and provider-managed history prevent this recovery.
 
 Concurrent continuations share preparation. Each request still needs its own Core checks before sending and releasing.
 

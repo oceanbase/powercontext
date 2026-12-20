@@ -199,7 +199,9 @@ const RENEW_LEAD_MS: u64 = 125 * 1000;
 /// 一次准备的结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PreparedBlock {
-    pub block: String,
+    // Only a verified byte-identical renewal shares this allocation. A fresh
+    // preparation starts a new identity even if it returns the same text.
+    pub block: Arc<str>,
     pub binding: String,
     pub rewritten_query: Option<String>,
 }
@@ -220,7 +222,8 @@ struct Entry {
     prepared: Option<PreparedBlock>,
     expires_ms: u64,
     stored_at: Instant,
-    admitted: bool,
+    // A previously admitted injection makes this turn eligible to reprepare.
+    recoverable: bool,
     managed: Option<ManagedRelease>,
     pending: HashSet<Option<u64>>,
     omitted_model: Option<u64>,
@@ -228,7 +231,7 @@ struct Entry {
 
 impl Entry {
     fn recovery_marker(&self) -> bool {
-        self.admitted && self.prepared.is_none()
+        self.recoverable && self.prepared.is_none()
     }
 
     fn retain(&mut self, now_ms: u64, now: Instant) -> bool {
@@ -240,14 +243,14 @@ impl Entry {
             return true;
         }
         self.prepared = None; // Drop text, binding and any rewritten query together.
-        self.admitted
+        self.recoverable
             && now_ms < self.expires_ms.saturating_add(MAX_RECOVERY_MS)
             && age < Duration::from_millis(MAX_REPLAY_MS + MAX_RECOVERY_MS)
     }
 
     fn needs_renewal(&self, now_ms: u64) -> bool {
         let age_ms = self.stored_at.elapsed().as_millis() as u64;
-        self.admitted
+        self.recoverable
             && age_ms >= MIN_RENEW_AGE_MS
             && (self.expires_ms <= now_ms.saturating_add(RENEW_LEAD_MS)
                 || age_ms >= MAX_REPLAY_MS - RENEW_LEAD_MS)
@@ -410,7 +413,7 @@ impl ReplayCache {
         scope: &str,
         id: &str,
         key: (u64, u32),
-        binding: Option<&str>,
+        sent_block: Option<&Arc<str>>,
         tools: Vec<Option<u64>>,
     ) {
         let mut entries = lock(&self.entries);
@@ -423,11 +426,12 @@ impl ReplayCache {
         ) else {
             return;
         };
-        // A concurrent refresh or a request-local omission must not associate
-        // these tool calls with a different cached result.
-        if entry.recovery_marker() || entry.prepared.as_ref().map(|p| p.binding.as_str()) != binding
-        {
-            return;
+        // A sibling may have renewed the proof while the provider was running.
+        // Match the actual injection, never a replacement after invalidation.
+        match (&entry.prepared, sent_block) {
+            (Some(current), Some(sent)) if Arc::ptr_eq(&current.block, sent) => {}
+            (None, None) if !entry.recovery_marker() => {}
+            _ => return,
         }
         let released = entry.managed.get_or_insert_with(|| ManagedRelease {
             user: key.0,
@@ -565,7 +569,7 @@ impl ReplayCache {
         if let Some(entry) = lock(&self.entries).iter_mut().find(|entry| {
             entry.scope_id == scope && entry.conversation_id == id && entry.anchor == anchor
         }) {
-            entry.admitted |= entry
+            entry.recoverable |= entry
                 .prepared
                 .as_ref()
                 .is_some_and(|p| p.binding == binding);
@@ -592,15 +596,26 @@ impl ReplayCache {
         anchor: u64,
         rejected_binding: Option<&str>,
     ) {
-        lock(&self.entries).retain(|e| {
-            e.scope_id != scope_id
-                || e.conversation_id != conversation_id
-                || e.anchor != anchor
-                || rejected_binding.is_some_and(|binding| {
-                    e.prepared
-                        .as_ref()
-                        .is_none_or(|block| block.binding != binding)
-                })
+        lock(&self.entries).retain_mut(|e| {
+            if e.scope_id != scope_id || e.conversation_id != conversation_id || e.anchor != anchor
+            {
+                return true;
+            }
+            let Some(binding) = rejected_binding else {
+                return false;
+            };
+            if e.prepared
+                .as_ref()
+                .is_none_or(|block| block.binding != binding)
+            {
+                return true;
+            }
+            // Discard the rejected proof, bytes and rewrite. Already released
+            // branches can still reprepare, even if Core rejected a renewed
+            // proof on its very first check.
+            e.prepared = None;
+            e.recoverable = e.managed.is_some();
+            e.recoverable
         });
     }
 
@@ -661,7 +676,7 @@ impl ReplayCache {
             prepared,
             expires_ms,
             stored_at: Instant::now(),
-            admitted: false,
+            recoverable: false,
             managed,
             pending: HashSet::new(),
             omitted_model: None,

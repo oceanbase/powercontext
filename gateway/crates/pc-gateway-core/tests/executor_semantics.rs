@@ -2725,6 +2725,14 @@ async fn typed_parts_pointer_targets_text_field() {
 
 /// 工具循环的第 `step` 个请求：同一条用户消息之后跟着 `step` 轮工具调用与输出。
 fn tool_loop_call(user_text: &str, step: usize, responses: bool) -> ManagedCall {
+    tool_branch_call(user_text, 0..step, responses)
+}
+
+fn tool_branch_call(
+    user_text: &str,
+    ids: impl IntoIterator<Item = usize>,
+    responses: bool,
+) -> ManagedCall {
     let mut c = call();
     c.inject_context = true;
     c.conversation_id = Some("conversation-a".into());
@@ -2741,7 +2749,7 @@ fn tool_loop_call(user_text: &str, step: usize, responses: bool) -> ManagedCall 
         extra_fields: Default::default(),
         tool_call_id: None,
     }];
-    for i in 0..step {
+    for i in ids {
         let id = format!("call_{i}");
         if responses {
             for item in [
@@ -3364,6 +3372,52 @@ fn renewed_recall(content: &str) -> PrepareContextResult {
         reuse.binding = "renewed-proof".into();
     }
     fresh
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_replays_a_fitting_live_block_below_the_minimum_renewal_budget() {
+    use pc_gateway_protocol::OpenAiChatRenderer;
+
+    let tool = || {
+        let mut c = tool_loop_call("hello", 1, false);
+        c.request.messages.last_mut().unwrap().content = vec![serde_json::json!("t".repeat(2048))];
+        c
+    };
+    let original = OpenAiChatRenderer
+        .render(&tool().request, None)
+        .unwrap()
+        .bytes;
+    // "snapshot" and its escaped separator need twelve bytes on the wire.
+    for (room, fits) in [(300, true), (11, false)] {
+        let (executor, _, transport, gate) =
+            harness(allow_runs(4), (0..4).map(|_| raw_response()).collect(), 2);
+        let executor = executor.with_input_limit(original.len() + room);
+        *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("snapshot")));
+        let run = |c| executor.run(request_control(), c, &OpenAiChatRenderer, &NoopEvidenceSink);
+        assert!(matches!(
+            run(tool_loop_call("hello", 0, false)).await,
+            ManagedOutcome::Released { .. }
+        ));
+        // Repeat the same tool result before renewal, during renewal and after expiry.
+        for seconds in [174, 6, 121] {
+            tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+            assert!(matches!(run(tool()).await, ManagedOutcome::Released { .. }));
+        }
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+        assert_eq!(gate.seen.lock().unwrap().len(), 8);
+        let checked = sends(&gate);
+        let upstream = transport.sends.lock().unwrap();
+        for i in 1..=3 {
+            assert_eq!(upstream[i], checked[i].0.as_bytes());
+            if fits && i < 3 {
+                assert!(checked[i].0.contains("snapshot"));
+                assert_eq!(checked[i].1[0].binding, checked[0].1[0].binding);
+            } else {
+                assert_eq!(upstream[i], original);
+                assert!(checked[i].1.is_empty());
+            }
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -5166,27 +5220,15 @@ async fn managed_continuations_follow_the_released_tool_across_budget_changes() 
                 }
                 call
             };
-            let response = |id| {
-                if responses {
-                    responses_output(serde_json::json!([{
-                        "type":"function_call", "call_id":id, "name":"run", "arguments":"{}"
-                    }]))
-                } else {
-                    delivered(serde_json::json!({"choices":[{
-                        "finish_reason":"tool_calls","message":{"role":"assistant","content":null,
-                        "tool_calls":[{"id":id,"type":"function","function":{"name":"run","arguments":"{}"}}]}
-                    }]}))
-                }
-            };
             let (executor, _, transport, gate) = harness(
                 allow_runs(7),
                 vec![
-                    response("call_0"),
+                    tool_response("call_0", responses),
                     raw_response(),
-                    response("call_1"),
+                    tool_response("call_1", responses),
                     raw_response(),
                     raw_response(),
-                    response("call_0"),
+                    tool_response("call_0", responses),
                     raw_response(),
                 ],
                 2,
@@ -5234,6 +5276,149 @@ async fn managed_continuations_follow_the_released_tool_across_budget_changes() 
             assert_eq!(checked[4].1[0].binding, checked[2].1[0].binding);
             assert!(checked[6].1.is_empty());
         }
+    }
+}
+
+fn tool_response(id: &str, responses: bool) -> SendOutcome {
+    if responses {
+        responses_output(serde_json::json!([{
+            "type":"function_call", "call_id":id, "name":"run", "arguments":"{}"
+        }]))
+    } else {
+        delivered(serde_json::json!({"choices":[{
+            "finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":id,"type":"function","function":{"name":"run","arguments":"{}"}}]}
+        }]}))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_tool_branches_share_refreshed_memory_after_revocation() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        for renew_first in [false, true] {
+            let mut checks = allow_runs(2);
+            checks.push(refresh_required());
+            checks.extend(allow_runs(3));
+            let (executor, _, transport, gate) = harness(
+                checks,
+                vec![
+                    tool_response("call_0", responses),
+                    tool_response("call_1", responses),
+                    tool_response("call_2", responses),
+                    raw_response(),
+                    raw_response(),
+                ],
+                2,
+            );
+            let mut results = vec![Ok(reuse_result("forgotten-memory"))];
+            if renew_first {
+                // Even a new proof can require a refresh on its first admission.
+                results.push(Ok(renewed_recall("forgotten-memory")));
+            }
+            results.push(Ok(reuse_result("remaining-memory")));
+            gate.prepare_queue.lock().unwrap().extend(results);
+            // Two user requests release distinct tools. The first tool triggers
+            // a refresh and releases another tool before its sibling continues.
+            for ids in [&[][..], &[], &[0], &[1], &[0, 2]] {
+                if renew_first && ids == [0] {
+                    tokio::time::advance(std::time::Duration::from_secs(180)).await;
+                }
+                let call = tool_branch_call("hello", ids.iter().copied(), responses);
+                let outcome = executor
+                    .run(request_control(), call, &renderer, &NoopEvidenceSink)
+                    .await;
+                assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+            }
+            let checked = sends(&gate);
+            assert_eq!(checked.len(), 6);
+            assert!(checked[2].0.contains("forgotten-memory"));
+            let sent = transport.sends.lock().unwrap();
+            assert_eq!(sent.len(), 5);
+            for (i, (body, locations)) in checked[3..].iter().enumerate() {
+                assert_eq!(sent[i + 2], body.as_bytes());
+                assert!(!body.contains("forgotten-memory"));
+                assert!(
+                    body.contains("remaining-memory"),
+                    "Responses={responses}, send after refresh={i}"
+                );
+                assert_eq!(locations[0].binding, "opaque-binding");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_tool_branches_keep_a_late_release_after_identical_renewal() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        let mut checks = allow_runs(6);
+        // A sends, then B sends and releases, then A releases.
+        checks.swap(3, 4);
+        let (executor, _, transport, gate) = harness(
+            checks,
+            vec![
+                tool_response("call_0", responses),
+                tool_response("call_1", responses),
+                tool_response("call_2", responses),
+                raw_response(),
+                raw_response(),
+                raw_response(),
+            ],
+            2,
+        );
+        gate.prepare_queue.lock().unwrap().extend([
+            Ok(reuse_result("same-memory")),
+            Ok(renewed_recall("same-memory")),
+        ]);
+        let run = |ids: &[usize]| {
+            let call = tool_branch_call("hello", ids.iter().copied(), responses);
+            executor.run(request_control(), call, &renderer, &NoopEvidenceSink)
+        };
+        assert!(matches!(run(&[]).await, ManagedOutcome::Released { .. }));
+        tokio::time::advance(std::time::Duration::from_secs(170)).await;
+        let hold = Arc::new(tokio::sync::Notify::new());
+        transport
+            .send_holds
+            .lock()
+            .unwrap()
+            .push_back(Some(hold.clone()));
+        let (a, b) = tokio::join!(biased; run(&[0]), async {
+            assert_eq!(transport.sends.lock().unwrap().len(), 2);
+            tokio::time::advance(std::time::Duration::from_secs(10)).await;
+            let b = run(&[0]).await;
+            hold.notify_one();
+            b
+        });
+        for outcome in [
+            a,
+            b,
+            run(&[0, 1]).await,
+            run(&[0, 2]).await,
+            run(&[0, 3]).await,
+        ] {
+            assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+        }
+        let checked = sends(&gate);
+        assert_eq!(checked.len(), 6);
+        assert_eq!(checked[1].1[0].binding, "opaque-binding");
+        for (i, (body, locations)) in checked[2..5].iter().enumerate() {
+            assert!(
+                body.contains("same-memory"),
+                "Responses={responses}, send after renewal={i}"
+            );
+            assert_eq!(locations[0].binding, "renewed-proof");
+        }
+        // A tool the Gateway never released must not inherit either branch.
+        assert!(checked[5].1.is_empty());
     }
 }
 
@@ -5300,8 +5485,16 @@ async fn a_large_tool_output_cannot_limit_recovery_for_a_smaller_sibling() {
 
 #[tokio::test]
 async fn an_oversized_replay_preserves_tool_output_and_keeps_the_snapshot_for_other_branches() {
-    let (executor, renderer, transport, gate) =
-        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    let (executor, renderer, transport, gate) = harness(
+        allow_runs(4),
+        vec![
+            tool_response("call_0", false),
+            tool_response("call_1", false),
+            raw_response(),
+            raw_response(),
+        ],
+        2,
+    );
     let executor = executor.with_input_limit(1024);
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(&"m".repeat(400))));
     let mut large = tool_loop_call("fix", 1, false);
@@ -5311,6 +5504,9 @@ async fn an_oversized_replay_preserves_tool_output_and_keeps_the_snapshot_for_ot
         tool_loop_call("fix", 0, false),
         large,
         tool_loop_call("fix", 1, false),
+        // The oversized request released call_1 without memory. Its child
+        // must not inherit the block that still belongs to call_0.
+        tool_loop_call("fix", 2, false),
     ] {
         let outcome = executor
             .run(
@@ -5323,7 +5519,8 @@ async fn an_oversized_replay_preserves_tool_output_and_keeps_the_snapshot_for_ot
         assert!(matches!(outcome, ManagedOutcome::Released { .. }));
     }
     let checked = sends(&gate);
-    assert_eq!(checked.len(), 3);
+    assert_eq!(checked.len(), 4);
+    assert!(checked[3].1.is_empty());
     assert_eq!(checked[0].1.len(), 1);
     assert_eq!(checked[2].1.len(), 1);
     assert_eq!(checked[0].1[0].binding, checked[2].1[0].binding);

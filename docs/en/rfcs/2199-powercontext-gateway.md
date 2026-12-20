@@ -409,9 +409,12 @@ Look up the same anchor first. Ordinarily, validate and reuse its block without 
 
 **Current managed turn cache.** One Gateway process can share an initial preparation across requests for the
 same turn and preparation budget. A tool continuation with full history can renew an admitted nonempty block
-near expiry. The Gateway accepts a fresh binding only for byte-identical content. If renewal fails or returns
-empty or different content, the Gateway rechecks the original block and binding for the initiating request and
-each waiter. Reuse requires a valid binding, sufficient space and both Core checks. After expiry, the Gateway
+near expiry. The Gateway accepts a new binding only for byte-identical content. A request sent under the
+original binding can still establish a tool branch when Core releases it after renewal.
+A Core refresh discards the rejected block but keeps the original budget
+for previously released tool calls. If the budget cannot support a new preparation, or renewal fails or
+returns empty or different content, the Gateway rechecks the original block and binding for each request.
+Reuse requires a valid binding, sufficient space and both Core checks. After expiry, the Gateway
 discards the block, binding and rewritten query. A retained turn key permits fresh preparation from the latest
 user text. The result can change and requires fresh Core admission.
 
