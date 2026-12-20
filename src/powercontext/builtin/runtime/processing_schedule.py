@@ -59,7 +59,8 @@ def next_attempt_at(
 ) -> datetime:
     """Return the database time from which the Scope may be put again.
 
-    New requests do not shorten the wait; only a manual disposition that clears the report lifts a block earlier.
+    New requests do not shorten the wait; only a manual disposition or an accepted Dream request that clears the
+    report lifts a block earlier.
     """
 
     if report.category == "blocked":

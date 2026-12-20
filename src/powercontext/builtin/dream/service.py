@@ -229,6 +229,9 @@ class DreamService:
             )
             if await self.repository.pending_count(connection, scope_id) >= self.max_pending_per_scope:
                 raise DreamError("capacity_exceeded")
+            # The Run has its own evidence and budget, so a block of the Family's Source window must not hold it
+            # until the recheck time. The block check lets the Dream through and a later check finds the block again.
+            await self.intents.lift_block(connection, scope_id, binding)
             intent = await self.intents.request(connection, scope_id, binding)
             record = DreamRecord(
                 run=DreamRun(
