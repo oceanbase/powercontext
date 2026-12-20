@@ -632,6 +632,10 @@ def test_pre_tool_hook_retries_only_scope_resolution_within_the_original_budget(
     requests = []
     now = 100.0
 
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
     def send(request, *, timeout):
         nonlocal now
         requests.append((request.full_url, request.data, timeout))
@@ -646,6 +650,7 @@ def test_pre_tool_hook_retries_only_scope_resolution_within_the_original_budget(
 
     monkeypatch.setenv("POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS", "4")
     monkeypatch.setenv("POWERCONTEXT_CODEX_REQUEST_TIMEOUT_SECONDS", "3")
+    monkeypatch.setattr(scope_binding_client, "sleep", wait)
     monkeypatch.setattr(bind_tools_module, "monotonic", lambda: now)
     monkeypatch.setattr(scope_binding_client, "monotonic", lambda: now)
     monkeypatch.setattr(scope_binding_client, "open_bounded", send)
@@ -656,7 +661,7 @@ def test_pre_tool_hook_retries_only_scope_resolution_within_the_original_budget(
     first, second = requests
     assert first[0].endswith("/v1/scope-bindings/resolve")
     assert first[:2] == second[:2]
-    assert 0 < second[2] <= 2.0
+    assert second[2] == pytest.approx(1.7)
 
 
 @pytest.mark.parametrize(("status", "attempts"), [(401, 1), (403, 1), (404, 1), (409, 1), (422, 1), (503, 2)])
@@ -699,24 +704,36 @@ def test_pre_tool_hook_does_not_retry_a_truncated_client_error(
     assert len(requests) == 1
 
 
-def test_pre_tool_hook_skips_retry_when_the_budget_is_spent(
+@pytest.mark.parametrize(("remaining", "expected_delays"), [(0.0, []), (0.31, []), (0.8, []), (0.9, [0.3])])
+def test_pre_tool_hook_skips_retry_without_enough_time_for_a_lookup(
     bind_tools_module: ModuleType,
     scope_binding_client: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    remaining: float,
+    expected_delays: list[float],
 ) -> None:
     calls = []
-    now = 100.0
+    delays = []
+    now = 0.0
 
     def send(request, *, timeout):
         nonlocal now
         calls.append(request.full_url)
-        now += 10.0
+        now = 4.0 - remaining
         raise TimeoutError
 
+    def wake_late(seconds: float) -> None:
+        nonlocal now
+        delays.append(seconds)
+        now += seconds + 0.2  # Simulate scheduling delay after the backoff.
+
+    monkeypatch.setenv("POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS", "4")
     monkeypatch.setattr(bind_tools_module, "monotonic", lambda: now)
     monkeypatch.setattr(scope_binding_client, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "sleep", wake_late)
     monkeypatch.setattr(scope_binding_client, "open_bounded", send)
     assert _run_hook(bind_tools_module, monkeypatch)["permissionDecision"] == "deny"
+    assert delays == expected_delays
     assert len(calls) == 1
 
 
