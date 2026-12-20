@@ -66,8 +66,10 @@ impl ActiveTurn {
         // Walk children before parents. Only a tool consumed by a completed
         // continuation can release its own parent here.
         for stream in self.streams.iter().rev() {
-            // A completed stream can leave several choices waiting for tools.
-            let answered = stream.progress.terminal_answer() && stream.delivered();
+            // A client can read the end marker and ask again before the socket
+            // owner records its flush. Tool choices still have to be consumed.
+            let answered =
+                stream.observation.reply_handed_off() && stream.progress.terminal_answer();
             let tools = stream.progress.replay_tools();
             if (!answered && tools.is_empty())
                 || tools.iter().any(|tool| !self.consumed.contains(tool))
@@ -234,7 +236,7 @@ fn fingerprint(id: &str) -> u64 {
 }
 
 impl ReplayCache {
-    // Upstream HTTP EOF can lag behind a locally flushed SSE answer. Retire
+    // Upstream HTTP EOF can lag behind the final SSE frame. Retire
     // that generation before either the guidance or the memory lookup.
     fn retire_delivered(&self, active: &mut HashMap<TurnKey, ActiveTurn>, key: &TurnKey) {
         if active.get_mut(key).is_some_and(ActiveTurn::finished) {

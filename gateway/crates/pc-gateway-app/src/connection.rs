@@ -65,7 +65,6 @@ const COMPLETION_GRACE: std::time::Duration = std::time::Duration::from_secs(20)
 struct ModelState {
     work: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     work_waker: Option<Waker>,
-    reply_complete: bool,
     control: Option<RequestControl>,
     lifecycle: Option<RequestLifecycle>,
     permit: Option<OwnedSemaphorePermit>,
@@ -136,18 +135,19 @@ impl ModelConnection {
         }
     }
 
-    /// The client has been handed the reply's protocol end, or the whole upstream body.
+    /// Publish the terminal frame before a client can act on it from another connection.
     pub(crate) fn reply_complete(&self) {
-        self.state.lock().unwrap().reply_complete = true;
+        if let Some(lifecycle) = self.lifecycle() {
+            lifecycle.hand_off_reply_end();
+        }
     }
 
     /// Hyper flushes the socket only after draining its pending body frames.
     /// Chat and Responses clients can act on the flushed terminal event before
     /// HTTP EOF. A request deadline does not change when that delivery occurred.
     fn flushed(&self) {
-        let state = self.state.lock().unwrap();
-        if state.reply_complete {
-            if let Some(lifecycle) = &state.lifecycle {
+        if let Some(lifecycle) = &self.state.lock().unwrap().lifecycle {
+            if lifecycle.observation().reply_handed_off() {
                 lifecycle.complete_local_delivery();
             }
         }
@@ -156,7 +156,11 @@ impl ModelConnection {
     /// Owned execution that is still running after its complete reply was handed over.
     fn completing(&self) -> bool {
         let state = self.state.lock().unwrap();
-        state.work.is_some() && state.reply_complete
+        state.work.is_some()
+            && state
+                .lifecycle
+                .as_ref()
+                .is_some_and(|lifecycle| lifecycle.observation().reply_handed_off())
     }
 
     /// Advance the owned execution. Resolves once when it finishes; pending while there is none.
