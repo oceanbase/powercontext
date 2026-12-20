@@ -78,7 +78,7 @@ export const MCP_OPERATIONS = {
     "readOnly": true
   },
   "get_connection_identity": {
-    "readOnly": true
+    "readOnly": false
   },
   "get_dream_run": {
     "readOnly": true
