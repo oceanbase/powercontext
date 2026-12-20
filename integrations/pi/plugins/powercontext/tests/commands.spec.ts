@@ -113,6 +113,35 @@ describe('/pc command', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])('skips only the write prompt when opted out with hasUI=%s', async (hasUI) => {
+    const messages: string[] = []
+    vi.spyOn(console, 'log').mockImplementation(message => messages.push(message))
+    const confirm = vi.fn(async () => false)
+    const context = {
+      cwd: '/workspace/repo', hasUI,
+      ui: { confirm, notify: (message: string) => messages.push(message) },
+    }
+    const requests: unknown[] = []
+    const plugin = runtime(async (url, init) => {
+      requests.push([new URL(String(url)).pathname, JSON.parse(String(init?.body))])
+      return Response.json({ ok: true })
+    })
+    plugin.config.confirmDurableWrites = false
+
+    await handlePcCommand('remember keep API async', plugin, context)
+    await handlePcCommand('flush', plugin, context)
+    await handlePcCommand('remember token=secret', plugin, context)
+
+    expect(confirm).not.toHaveBeenCalled()
+    expect(messages.map(message => JSON.parse(message))).toMatchObject([
+      { ok: true }, { ok: true }, { ok: false, code: 'secret_rejected' },
+    ])
+    expect(requests).toEqual([
+      ['/v1/memory/remember', { kind: 'agent-note', text: 'keep API async', scope_id: 'scope:demo' }],
+      ['/v1/memory/flush', { scope_id: 'scope:demo' }],
+    ])
+  })
+
   it('reports an unavailable command instead of throwing when scope resolution fails', async () => {
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
     const context = {

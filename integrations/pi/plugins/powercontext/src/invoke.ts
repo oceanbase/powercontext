@@ -57,7 +57,9 @@ export interface ScopedOperationRuntime {
 export async function confirmDurableWrite(
   context: DurableWriteConfirmationContext,
   operation: string,
+  required: boolean,
 ): Promise<ToolResult | undefined> {
+  if (required === false) return undefined
   if (!context.hasUI) {
     return {
       ok: false,

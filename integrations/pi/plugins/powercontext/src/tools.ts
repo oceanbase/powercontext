@@ -320,7 +320,7 @@ async function invoke(
   mutates = false,
 ): Promise<ToolResult> {
   if (mutates) {
-    const confirmation = await confirmDurableWrite(context, `${operationId} operation`)
+    const confirmation = await confirmDurableWrite(context, `${operationId} operation`, runtime.config.confirmDurableWrites)
     if (confirmation) return confirmation
   }
   return invokeScopedOperation(runtime, { cwd: context.cwd, signal }, operationId, payload)

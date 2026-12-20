@@ -181,6 +181,29 @@ describe('Pi native tool surface', () => {
     })
   })
 
+  it('still checks secrets and requires a resolved Scope for unattended Memory writes', async () => {
+    const registered: Array<Record<string, unknown>> = []
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }))
+    const runtime = createRuntime(fetch)
+    runtime.config.confirmDurableWrites = false
+    registerTools({ registerTool: (tool: Record<string, unknown>) => registered.push(tool) } as never, runtime)
+    const remember = registeredTool<{ kind: string; text: string }>(registered, 'pc_remember')
+    const context = { cwd: '/workspace/repo', hasUI: false, ui: { confirm: vi.fn() } }
+    const write = async (text: string) => (await remember.execute(
+      'call', { kind: 'agent-note', text }, new AbortController().signal, () => undefined, context,
+    )).details
+
+    expect(await write('token=secret')).toMatchObject({ ok: false, code: 'secret_rejected' })
+    expect(await write('keep API async')).toMatchObject({ ok: true })
+    runtime.resolveScope = async () => { throw new Error('scope unavailable') }
+    expect(await write('another note')).toMatchObject({ ok: false, code: 'unavailable' })
+    expect(context.ui.confirm).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      scope_id: 'project:demo', kind: 'agent-note', text: 'keep API async',
+    })
+  })
+
   it('routes Memory State and Stats as read-only current-Scope operations', async () => {
     const registered: Array<Record<string, unknown>> = []
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ok: true })))
@@ -625,14 +648,21 @@ describe('Pi native tool surface', () => {
     ])
   })
 
-  it('routes structured work payloads to their scoped APIs unchanged after confirmation', async () => {
+  it.each([
+    { hasUI: true, confirmDurableWrites: true },
+    { hasUI: true, confirmDurableWrites: false },
+    { hasUI: false, confirmDurableWrites: false },
+  ])('routes scoped work writes with hasUI=$hasUI and confirmDurableWrites=$confirmDurableWrites', async ({
+    hasUI, confirmDurableWrites,
+  }) => {
     const registered: Array<Record<string, unknown>> = []
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ok: true })))
     const runtime = createRuntime(fetch)
+    runtime.config.confirmDurableWrites = confirmDurableWrites
     registerTools({ registerTool: (tool: Record<string, unknown>) => registered.push(tool) } as never, runtime)
     const context = {
       cwd: '/workspace/repo',
-      hasUI: true,
+      hasUI,
       ui: { confirm: vi.fn(async () => true) },
     }
     const signal = new AbortController().signal
@@ -670,7 +700,7 @@ describe('Pi native tool surface', () => {
       'call-outcome', { source_id: 'outcome-1', outcome }, signal, () => undefined, context,
     )
 
-    expect(context.ui.confirm).toHaveBeenCalledTimes(4)
+    expect(context.ui.confirm).toHaveBeenCalledTimes(confirmDurableWrites ? 4 : 0)
     expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
       ['http://127.0.0.1:8000/v1/work/contracts/create', { source_id: 'contract-1', contract, scope_id: 'project:demo' }],
       ['http://127.0.0.1:8000/v1/work/handoffs/prepare-current', { source_id: 'boundary-1', handoff, scope_id: 'project:demo' }],
