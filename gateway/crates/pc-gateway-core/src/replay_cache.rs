@@ -203,6 +203,7 @@ struct Entry {
 pub(crate) struct ReplayCache {
     active: Mutex<HashMap<TurnKey, ActiveTurn>>,
     entries: Mutex<VecDeque<Entry>>,
+    // The turn entry owns the omission. A stale true only triggers an extra lookup.
     has_omissions: AtomicBool,
 }
 
@@ -343,10 +344,6 @@ impl ReplayCache {
         }) {
             entry.prepared = None;
         }
-    }
-
-    pub(crate) fn forget_scope(&self, scope: &str) {
-        lock(&self.entries).retain(|e| e.scope_id != scope);
     }
 
     /// 在最后一个并行工具分支完成后移除该回合的准备结果。
