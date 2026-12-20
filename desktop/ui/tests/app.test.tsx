@@ -39,6 +39,7 @@ import type {
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
 import { answerConfirmation } from "./confirmation";
+import { pasteInto } from "./paste";
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
   desktopApi: {
@@ -70,6 +71,7 @@ afterEach(() => {
   vi.useRealTimers();
   globalThis.localStorage?.clear();
   vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 function connectedMemoryState(): DesktopState {
@@ -1323,7 +1325,7 @@ test.each(["switching services", "editing the current service"] as const)(
         name: "Connection name",
       }) as HTMLInputElement;
       await user.clear(name);
-      await user.type(name, "Other service");
+      await pasteInto(user, name, "Other service");
       await user.click(within(dialog).getByRole("button", { name: "Save" }));
       expect(
         await within(dialog).findByText(
@@ -1362,8 +1364,12 @@ async function submitQuickConnect(
   dialog: HTMLElement,
   name: string,
 ) {
-  await user.type(within(dialog).getByLabelText("Connection name"), name);
-  await user.type(within(dialog).getByLabelText("Credential"), "fixture-token");
+  await pasteInto(user, within(dialog).getByLabelText("Connection name"), name);
+  await pasteInto(
+    user,
+    within(dialog).getByLabelText("Credential"),
+    "fixture-token",
+  );
   await user.click(
     within(dialog).getByRole("button", { name: "Confirm and connect" }),
   );
@@ -1506,23 +1512,21 @@ test.each([
       }),
     );
     const dialog = screen.getByRole("dialog");
-    await user.type(
-      within(dialog).getByLabelText("Connection name"),
-      "Memory service",
-    );
-    await user.type(
-      within(dialog).getByLabelText("Credential"),
-      "fixture-token",
-    );
+    await user.click(within(dialog).getByLabelText("Connection name"));
+    await user.paste("Memory service");
+    const credential = within(dialog).getByLabelText(
+      "Credential",
+    ) as HTMLInputElement;
+    await user.click(credential);
+    await user.paste("fixture-token");
     if (outcome === "restricted" || outcome === "dismissed") {
-      const credential = within(dialog).getByLabelText(
-        "Credential",
-      ) as HTMLInputElement;
+      expect(credential.value).toBe("fixture-token");
       fireEvent.change(within(dialog).getByLabelText("Server address"), {
         target: { value: "https://restricted.example.com" },
       });
       expect(credential.value).toBe("");
-      await user.type(credential, "fixture-token-for-restricted-target");
+      await user.click(credential);
+      await user.paste("fixture-token-for-restricted-target");
     }
     expect(
       within(dialog).queryByRole("combobox", {
@@ -1533,8 +1537,19 @@ test.each([
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );
     expect(desktopApi.save).toHaveBeenCalledWith(
-      expect.objectContaining({ caPem: null }),
+      expect.objectContaining({ name: "Memory service", caPem: null }),
     );
+    if (outcome === "restricted" || outcome === "dismissed") {
+      expect(desktopApi.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: "https://restricted.example.com",
+          credential: {
+            secret: "fixture-token-for-restricted-target",
+            storage: "persistent",
+          },
+        }),
+      );
+    }
     expect(
       within(dialog).getByRole<HTMLButtonElement>("button", {
         name: "Connecting…",
@@ -1580,15 +1595,6 @@ test.each([
         screen.queryByRole("button", { name: "View connection" }),
       ).toBeNull();
       expect(desktopApi.selectScope).not.toHaveBeenCalled();
-      expect(desktopApi.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          endpoint: "https://restricted.example.com",
-          credential: {
-            secret: "fixture-token-for-restricted-target",
-            storage: "persistent",
-          },
-        }),
-      );
     } else {
       expect(
         await within(dialog).findByText(
@@ -2141,12 +2147,12 @@ test.each(["retry", "dismiss"] as const)(
     });
     if (action === "retry") {
       await user.clear(address);
-      await user.type(address, "https://elsewhere.example.com");
+      await pasteInto(user, address, "https://elsewhere.example.com");
       await user.click(submit);
       expect(within(retry).getByText("Enter a credential")).toBeTruthy();
       expect(desktopApi.save).toHaveBeenCalledTimes(1);
       await user.clear(address);
-      await user.type(address, connected.profiles[0].endpoint);
+      await pasteInto(user, address, connected.profiles[0].endpoint);
     }
     await user.click(submit);
     expect(desktopApi.save).toHaveBeenNthCalledWith(
@@ -2302,9 +2308,13 @@ test.each([
     expect(
       dialog.queryByRole("button", { name: "Advanced settings" }),
     ).toBeNull();
-    await user.type(dialog.getByLabelText("Connection name"), "Memory service");
+    await pasteInto(
+      user,
+      dialog.getByLabelText("Connection name"),
+      "Memory service",
+    );
     fireEvent.change(address, { target: { value: httpsEndpoint } });
-    await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+    await pasteInto(user, dialog.getByLabelText("Credential"), "fixture-token");
     const advanced = dialog.getByRole("button", { name: "Advanced settings" });
     expect(advanced.getAttribute("aria-expanded")).toBe("false");
     expect(
@@ -2314,7 +2324,7 @@ test.each([
     const caField = dialog.getByRole<HTMLTextAreaElement>("textbox", {
       name: "CA certificate (PEM, optional)",
     });
-    await user.type(caField, "invalid certificate");
+    await pasteInto(user, caField, "invalid certificate");
     await user.click(advanced);
     const connect = dialog.getByRole("button", { name: "Confirm and connect" });
     await user.click(connect);
@@ -2339,7 +2349,11 @@ test.each([
       expect(
         dialog.queryByRole("button", { name: "Advanced settings" }),
       ).toBeNull();
-      await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+      await pasteInto(
+        user,
+        dialog.getByLabelText("Credential"),
+        "fixture-token",
+      );
     }
     await user.click(connect);
 
@@ -2392,7 +2406,6 @@ test("closing the existing-service dialog restores focus without scrolling the p
     ).getByRole("button", { name: "取消" }),
   );
   expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-  focus.mockRestore();
 });
 
 function homeStatistics(scopeId: string): ExactScopeStatistics {
@@ -3028,8 +3041,12 @@ test("clears an invalidation error after reconnecting through Quick Connect", as
       name: "Connect an existing PowerContext service",
     }),
   );
-  await user.type(dialog.getByLabelText("Connection name"), replacement.name);
-  await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+  await pasteInto(
+    user,
+    dialog.getByLabelText("Connection name"),
+    replacement.name,
+  );
+  await pasteInto(user, dialog.getByLabelText("Credential"), "fixture-token");
   await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
 
   await screen.findByText("Connected to Replacement service");
@@ -3639,7 +3656,7 @@ test("clears startup loading when saving a connection edit supersedes an in-flig
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const nameInput = within(dialog).getByLabelText("Connection name");
   await user.clear(nameInput);
-  await user.type(nameInput, "Memory service renamed");
+  await pasteInto(user, nameInput, "Memory service renamed");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await screen.findByText("Memory service renamed");
 
@@ -3918,7 +3935,7 @@ test("does not disconnect a newer service when superseded startup activation cle
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const nameInput = within(dialog).getByLabelText("Connection name");
   await user.clear(nameInput);
-  await user.type(nameInput, "Memory service edited");
+  await pasteInto(user, nameInput, "Memory service edited");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await screen.findByText("Memory service edited");
 
@@ -4262,7 +4279,11 @@ test("preserves the saved profile for credential replacement after startup activ
   const dialog = within(
     screen.getByRole("dialog", { name: "Edit connection" }),
   );
-  await user.type(dialog.getByLabelText("Credential"), "replacement-fixture");
+  await pasteInto(
+    user,
+    dialog.getByLabelText("Credential"),
+    "replacement-fixture",
+  );
   await user.click(dialog.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(desktopApi.save).toHaveBeenCalledWith(
@@ -4424,7 +4445,7 @@ test("first run starts with a simple service decision while disconnected feature
   expect((screen.getByLabelText("Server 地址") as HTMLInputElement).value).toBe(
     "http://127.0.0.1:8000",
   );
-  await user.type(screen.getByLabelText("连接名称"), "本机服务");
+  await pasteInto(user, screen.getByLabelText("连接名称"), "本机服务");
   await user.click(screen.getByRole("button", { name: "确认并连接" }));
   expect(screen.queryByText("请输入 Server 地址")).toBeNull();
   expect(screen.getByText("请输入凭据")).toBeTruthy();
@@ -4654,7 +4675,7 @@ test.each(["deleted", "edited"] as const)(
         name: "Connection name",
       });
       await user.clear(nameInput);
-      await user.type(nameInput, "Renamed service");
+      await pasteInto(user, nameInput, "Renamed service");
       await user.click(
         within(editDialog).getByRole("button", { name: "Save" }),
       );
