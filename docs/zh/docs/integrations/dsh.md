@@ -124,6 +124,37 @@ Web 和 Desktop 共用已保存的 `hosts.dsh` 连接设置及 `$DSH_HOME/powerc
 已有界面和模型 patch 可以保留。setup 会检查合成后的 PowerContext 连接设置；冲突处理和动态配置限制见
 [远程连接配置](../operate/connect-remote-server.md)。原生 include 文件必须存在，循环引用、不支持的文件类型或无法验证的动态结构会在保存前报错。
 
+### 其他 DSH 主目录
+
+应用可以使用自己的 `DSH_HOME` 运行 DSH。对同一个 `DSH_HOME` 运行 setup、doctor 和移除操作，才能连接、检查或断开该主目录：
+
+```bash
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --profile example-acp
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext doctor dsh
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --remove
+```
+
+每个主目录都有独立的 Skill、凭据、已保存 profile 和 DSH 命令，因此连接一个主目录不会替换另一个主目录的连接。
+`hosts.dsh` 中的 Server URL 和 HTTP consent 由所有主目录共享，因为插件读取这些设置时不知道当前主目录。
+请将管理该主目录的 DSH 命令放在 `PATH` 中，或传入 `--dsh-command`。不指定 Agent 名称运行
+`powercontext doctor` 时，只有选定主目录存在记录才会检查 DSH，因此另一个主目录的连接不会被当成
+`~/.dsh` 的失败检查。
+
+Client settings 会在 `hosts.dsh` 顶层的 `profile` 和 `dsh_command` 字段中记录默认主目录 `~/.dsh`，
+旧版本也会读取这些字段。其他主目录的记录位于 `hosts.dsh.homes` 下，并以解析后的绝对路径作为键：
+
+```json
+{
+  "server_url": "http://127.0.0.1:8000",
+  "allow_insecure_http": false,
+  "profile": "web",
+  "dsh_command": null,
+  "homes": {
+    "/Users/me/Library/Application Support/Example/dsh": {"profile": "example-acp", "dsh_command": null}
+  }
+}
+```
+
 ## 使用自定义的 Responses API provider
 
 插件把 Server 的 MCP 工具注册到 DSH，DSH 在每次模型请求中都会带上这些工具的定义。
