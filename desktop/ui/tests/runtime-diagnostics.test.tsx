@@ -31,6 +31,7 @@ import type {
   OpsInspectionReply,
   OpsLocalModelStatusReply,
   OpsReferences,
+  ObservedOperation,
   ReadinessStatus,
   RuntimeCapabilities,
   RuntimeFact,
@@ -38,7 +39,10 @@ import type {
 } from "../src/generated/ipc";
 import { App } from "../src/app/App";
 import { defaultDesktopPreferences } from "../src/app/desktop-preferences";
-import { runtimeLabel } from "../src/app/diagnostics-messages";
+import {
+  diagnosticsMessages,
+  runtimeLabel,
+} from "../src/app/diagnostics-messages";
 import { RuntimeDiagnostics } from "../src/app/RuntimeDiagnostics";
 import { SettingsPage } from "../src/app/SettingsPage";
 
@@ -746,13 +750,11 @@ describe("Runtime status & session diagnostics", () => {
           endpoint: "http://127.0.0.1:8000",
           authentication: "unauthenticated_loopback",
           caPem: null,
-          compatibility: null,
           credentialState: "not_required",
         },
       ],
       reports: [active.report],
       active,
-      compatibilityProfiles: [],
       pendingCredentialCleanup: 0,
       lastWrite: null,
     };
@@ -971,5 +973,19 @@ describe("Runtime status & session diagnostics", () => {
     await openSection("Connected Server");
     expect(await screen.findByText("Degraded")).toBeTruthy();
     expect(screen.queryByText("API process responded")).toBeNull();
+  });
+
+  test("provides bilingual labels for every observed operation in the current IPC contract", () => {
+    const operations: ObservedOperation[] = [
+      "list_atomic_memories",
+      "replace_artifact",
+      "get_atomic_memory_state",
+      "change_atomic_memory_lifecycle",
+    ];
+
+    for (const operation of operations) {
+      expect(diagnosticsMessages.zh.operations[operation]).toBeTruthy();
+      expect(diagnosticsMessages.en.operations[operation]).toBeTruthy();
+    }
   });
 });
