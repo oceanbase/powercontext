@@ -4730,6 +4730,26 @@
                   ],
                   "explicit_scope_id": null
                 }
+              },
+              {
+                "method": "POST",
+                "path": "/v1/scope-bindings/resolve",
+                "headers": "client",
+                "body": {
+                  "binding_keys": [
+                    {
+                      "external_id": "thread-a",
+                      "integration": "codex",
+                      "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "codex",
+                      "kind": "workspace"
+                    }
+                  ],
+                  "explicit_scope_id": null
+                }
               }
             ],
             "stdout": [
