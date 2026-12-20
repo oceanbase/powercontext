@@ -21,9 +21,11 @@ import pytest
 
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.memory.reranking import MemoryRerankDecision
+from powercontext.builtin.artifacts.profile.service import RelationalProfileService
 from powercontext.builtin.inference import InferenceTimeoutError, InferenceUsage
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import BuiltinConfig, PrepareContextRequest, PreparedContext, open_builtin_runtime
+from powercontext.builtin.runtime.atomic_memory import ScopedAtomicMemory
 from powercontext.builtin.scope import ScopeDraft
 
 
@@ -119,6 +121,7 @@ def test_failed_rank_keeps_input_and_unknown_output(tmp_path):
                 )
             assert len(reranker.calls) == 1 and len(records) == 1
             record = records[0]
+            assert record["diagnostics_payload"]["failed_stage"] == "atomic-memory.rerank"
             snapshots = record["diagnostics_payload"]["text_snapshots"]
             before = next(row for row in snapshots if row["stage"] == "rerank-input")
             after = next(row for row in snapshots if row["stage"] == "rerank-output")
@@ -158,5 +161,41 @@ def test_text_extraction_failure_does_not_change_prepared_context(tmp_path, monk
             assert observed == ordinary
             assert len(records) == 1 and records[0]["status"] == "ready"
             assert records[0]["diagnostics_payload"]["text_capture_complete"] is False
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("reader", "operation", "expected_stage"),
+    [
+        (ScopedAtomicMemory, "search", "atomic-memory.search"),
+        (RelationalProfileService, "context_profiles", "profile.read"),
+    ],
+)
+def test_failed_recall_identifies_the_reader(tmp_path, monkeypatch, reader, operation, expected_stage):
+    async def fail_read(*args, **kwargs):
+        raise InferenceTimeoutError(operation, 1)
+
+    monkeypatch.setattr(reader, operation, fail_read)
+
+    async def scenario():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/read.db"))
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = await runtime.scopes.create(
+                ScopeDraft(title="Failed read", summary="Read timeout", idempotency_key="read")
+            )
+            records = []
+
+            async def sink(record):
+                records.append(record)
+
+            request = PrepareContextRequest.model_validate({
+                "query": "budget",
+                "assembly": {"sections": [{"family": "memory", "limit": 1}, {"family": "profile", "limit": 1}]},
+            })
+            with pytest.raises(InferenceTimeoutError):
+                await runtime.context.for_scope(scope.scope_id).prepare(request, diagnostic_sink=sink)
+            assert records[0]["diagnostics_payload"]["failed_stage"] == expected_stage
 
     asyncio.run(scenario())

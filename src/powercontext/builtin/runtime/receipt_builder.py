@@ -177,7 +177,14 @@ class ReceiptEvidence:
             results.sort(key=position)
         for item in self.search_results:
             if item["outcome"] == "failed" and item["round"] == self.round:
-                self.active_stage = "profile.read" if item["family"] == "profile" else f"{item['family']}.search"
+                family = item["family"]
+                if family == "atomic-memory" and any(
+                    rank["round"] == self.round and rank["scope_id"] == item["scope_id"] and rank["outcome"] == "failed"
+                    for rank in self.rerank_results
+                ):
+                    self.active_stage = "atomic-memory.rerank"
+                else:
+                    self.active_stage = "profile.read" if family == "profile" else f"{family}.search"
                 break
 
     def text_snapshot(
