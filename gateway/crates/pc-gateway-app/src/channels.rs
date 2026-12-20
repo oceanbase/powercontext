@@ -536,6 +536,22 @@ impl ChannelConfig {
         }
     }
 
+    pub fn subscription_auth(&self) -> Result<Option<SubscriptionAuth>, String> {
+        let Some(kind) = self.subscription()? else {
+            return Ok(None);
+        };
+        let path = if kind == Subscription::Claude {
+            PathBuf::from("cli-managed")
+        } else {
+            self.subscription_credentials
+                .clone()
+                .ok_or_else(|| format!("channel {:?} requires subscription_credentials", self.id))?
+        };
+        SubscriptionAuth::new(kind, path)
+            .map(Some)
+            .map_err(|error| format!("channel {:?}: {error}", self.id))
+    }
+
     pub fn model_map(&self) -> Result<BTreeMap<String, String>, String> {
         match &self.models {
             None => Ok(BTreeMap::new()),
@@ -620,13 +636,15 @@ fn parse_channels(raw: &str) -> Result<Vec<ChannelConfig>, String> {
 /// Parse the optional channel document. `Ok(None)` means the legacy
 /// single-channel environment layout should be used.
 pub fn configs_from_env() -> Result<Option<Vec<ChannelConfig>>, String> {
-    let inline = std::env::var("PC_GATEWAY_CHANNELS").ok();
+    let inline = std::env::var_os("PC_GATEWAY_CHANNELS");
     let path = std::env::var_os("PC_GATEWAY_CHANNELS_FILE");
     let raw = match (inline, path) {
         (Some(_), Some(_)) => {
             return Err("set only one of PC_GATEWAY_CHANNELS and PC_GATEWAY_CHANNELS_FILE".into());
         }
-        (Some(value), None) => value,
+        (Some(value), None) => value
+            .into_string()
+            .map_err(|_| "PC_GATEWAY_CHANNELS must be valid UTF-8")?,
         (None, Some(path)) => std::fs::read_to_string(path)
             .map_err(|_| "cannot read PC_GATEWAY_CHANNELS_FILE".to_string())?,
         (None, None) => return Ok(None),
