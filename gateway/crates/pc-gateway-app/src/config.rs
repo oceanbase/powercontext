@@ -116,7 +116,6 @@ impl DeploymentConfig {
         if let Some(configs) = &channels {
             for config in configs {
                 config.subscription()?;
-                config.model_map()?;
             }
         }
         let default_scope =
@@ -354,11 +353,14 @@ fn bearer_value(name: &str, value: Option<String>) -> Result<String, String> {
 fn injection_mode(setting: Option<&str>, core: &CoreEndpoint) -> Injection {
     match setting {
         Some("on") => Injection::All,
+        Some("conversations") => Injection::ConversationsOnly,
         Some("off") => Injection::Off,
         None if matches!(core, CoreEndpoint::Uds(_)) => Injection::ConversationsOnly,
         None => Injection::Off,
         Some(_) => {
-            tracing::warn!("PC_GATEWAY_INJECTION must be on or off; injection disabled");
+            tracing::warn!(
+                "PC_GATEWAY_INJECTION must be on, conversations or off; injection disabled"
+            );
             Injection::Off
         }
     }
@@ -492,9 +494,42 @@ mod tests {
     }
 
     #[test]
+    fn conversations_value_selects_conversation_injection_in_any_deployment() {
+        for core in [
+            CoreEndpoint::Uds("/tmp/powercontext.sock".into()),
+            http_endpoint(),
+        ] {
+            assert_eq!(
+                injection_mode(Some("conversations"), &core),
+                Injection::ConversationsOnly
+            );
+        }
+    }
+
+    #[test]
     fn unknown_injection_values_never_enable_injection() {
-        let uds = CoreEndpoint::Uds("/tmp/powercontext.sock".into());
-        assert_eq!(injection_mode(Some("true"), &uds), Injection::Off);
-        assert_eq!(injection_mode(Some(""), &uds), Injection::Off);
+        for core in [
+            CoreEndpoint::Uds("/tmp/powercontext.sock".into()),
+            http_endpoint(),
+        ] {
+            for value in [
+                "true",
+                "",
+                "ON",
+                " on",
+                "Off",
+                "off ",
+                "Conversations",
+                " conversations",
+                "conversations\n",
+                "conversation",
+            ] {
+                assert_eq!(
+                    injection_mode(Some(value), &core),
+                    Injection::Off,
+                    "{value:?}"
+                );
+            }
+        }
     }
 }

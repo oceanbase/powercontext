@@ -3573,25 +3573,148 @@ async fn models_route_proxies_to_the_configured_upstream_with_its_credential() {
 }
 
 #[tokio::test]
-async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
+async fn models_route_lists_kimi_aliases_without_credentials_and_routes_them_on_both_apis() {
+    let files = GatewayFiles::new();
+    let credentials = files.path().join("kimi.json");
     let gateway = Gateway::start_with_env(
-        Vec::new(),
-        None,
-        &[("PC_GATEWAY_UPSTREAM_URL_CHAT", "")],
+        vec![],
+        Some(("before_send", "withhold")),
+        &[
+            ("PC_GATEWAY_SUBSCRIPTION", "kimi"),
+            (
+                "PC_GATEWAY_SUBSCRIPTION_CREDENTIALS",
+                credentials.to_str().unwrap(),
+            ),
+            (
+                "PC_GATEWAY_SUBSCRIPTION_MODELS",
+                r#"{"coding":"fixture-upstream"}"#,
+            ),
+        ],
         true,
     )
     .await;
-    let response = gateway
-        .client
-        .get(format!("{}/models", gateway.base))
-        .bearer_auth("gateway-test-key")
+    let origin = gateway.base.trim_end_matches("/gateway/v1");
+    for path in ["/gateway/v1/models", "/v1/models", "/models"] {
+        let get = || gateway.client.get(format!("{origin}{path}"));
+        assert_eq!(get().send().await.unwrap().status(), 401, "{path}");
+        let response = get().bearer_auth("gateway-test-key").send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({"object":"list","data":[
+                {"id":"coding","object":"model","created":0,"owned_by":"powercontext"}
+            ]}),
+            "{path}"
+        );
+    }
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+    assert!(gateway.peers.checks.lock().unwrap().is_empty());
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+    // Only inference needs a grant. Withhold the rendered payload at Core before any provider I/O.
+    std::fs::write(&credentials, json!({
+        "schema":"powercontext.gateway.oauth.v1","subscription":"kimi","device_id":"fixture",
+        "access_token":"synthetic","refresh_token":"synthetic","token_type":"Bearer","expires_at":32_503_680_000_i64
+    }).to_string()).unwrap();
+    for (route, mut body) in [
+        ("chat/completions", request("chat", "simple", false)),
+        ("responses", request("responses", "simple", false)),
+    ] {
+        body["model"] = json!("coding");
+        assert_eq!(gateway.post(route, &body).await.status(), 400);
+        let check = gateway.peers.checks.lock().unwrap().pop().unwrap();
+        assert_eq!(check["phase"], "before_send");
+        let payload: Value =
+            serde_json::from_str(check["payload"]["body"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["model"], "fixture-upstream");
+    }
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn models_route_only_advertises_unambiguous_subscription_ids() {
+    let channels = json!([
+        {"id":"work","adapter":"kimi","subscription_credentials":"/synthetic/work",
+         "models":["shared","direct","conflict"]},
+        {"id":"home","adapter":"kimi","subscription_credentials":"/synthetic/home",
+         "models":{"shared":"other","work/conflict":"literal","conflict":"another"}},
+        {"id":"api","upstream_api_key":"private-key","models":["api-only"]}
+    ])
+    .to_string();
+    let gateway = Gateway::start_with_binding(
+        vec![],
+        None,
+        &[("PC_GATEWAY_CHANNELS", &channels)],
+        true,
+        true,
+        false,
+    )
+    .await;
+    let get = || {
+        gateway
+            .client
+            .get(format!("{}/models", gateway.base))
+            .bearer_auth("gateway-test-key")
+    };
+    let response: Value = get().send().await.unwrap().json().await.unwrap();
+    let ids = |body: Value| {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    // Both "conflict" and "work/conflict" are ambiguous for work, even with the prefix.
+    assert_eq!(
+        ids(response),
+        [
+            "direct",
+            "home/conflict",
+            "home/shared",
+            "home/work/conflict",
+            "work/shared"
+        ]
+    );
+    let selected: Value = get()
+        .header("X-PowerContext-Channel", "work")
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert_eq!(ids(selected), ["conflict", "direct", "shared"]);
     assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
+    for settings in [
+        &[("PC_GATEWAY_UPSTREAM_URL_CHAT", "")][..],
+        &[
+            ("PC_GATEWAY_SUBSCRIPTION", "kimi"),
+            (
+                "PC_GATEWAY_SUBSCRIPTION_CREDENTIALS",
+                "/synthetic/missing.json",
+            ),
+        ],
+    ] {
+        let gateway = Gateway::start_with_env(Vec::new(), None, settings, true).await;
+        let response = gateway
+            .client
+            .get(format!("{}/models", gateway.base))
+            .bearer_auth("gateway-test-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body, json!({"object": "list", "data": []}));
+        assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
