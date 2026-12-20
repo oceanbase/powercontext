@@ -540,13 +540,20 @@ class TopicMemoryProcessor:
         self._usage_reporter = usage_reporter
         if generation_concurrency < 1:
             raise ValueError("generation_concurrency must be positive")  # noqa: TRY003
-        self._concurrency = generation_concurrency
+        self._generation_concurrency = generation_concurrency
         self._history_max = history_max_candidates
         self._history_threshold = history_rrf_threshold
         self._history_min = history_min_candidates
         self._id_factory = (lambda: str(uuid4())) if id_factory is None else id_factory
         self._prompt_refs: Mapping[str, ArtifactRef] = prompt_refs or {}
         self._used_stages: set[str] = set()
+
+    @property
+    def _concurrency(self) -> int:
+        # Searches and the budget reservation before each generation use nested transactions.
+        if self._generation_concurrency > 1 and self._database.owns_shared_transaction():
+            return 1
+        return self._generation_concurrency
 
     def _used_prompt_refs(self) -> tuple[ArtifactRef, ...]:
         """Custom Prompt revisions of the stages this run actually invoked, in a stable order."""

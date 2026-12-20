@@ -847,7 +847,9 @@ class AtomicMemorySourceWindowProcessor:
         )
         # Only rank snapshots are independent. Admit bodies and mutate the shared workset in entry order.
         external_policy = not local_policy and context is not None and context.access is not None
-        concurrency = 1 if external_policy else self.config.generation_concurrency
+        # A child task would wait on the shared connection held by this task.
+        inline = external_policy or self.application.database.owns_shared_transaction()
+        concurrency = 1 if inline else self.config.generation_concurrency
         results = []
         seen: set[str] = set()
         while len(results) < len(requests):

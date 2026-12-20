@@ -20,6 +20,7 @@ import logging
 import pickle
 import threading
 from collections import deque
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -297,7 +298,8 @@ async def _repositories(config: SQLiteConfig | None = None, *, embedding_profile
     return profile, opened, SourceRepository(SOURCE_ADAPTERS), topics
 
 
-def test_processor_create_and_noop_advance_cursor_atomically() -> None:
+@pytest.mark.parametrize("shared_transaction", [False, True])
+def test_processor_create_and_noop_advance_cursor_atomically(shared_transaction: bool) -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
         try:
@@ -333,9 +335,11 @@ def test_processor_create_and_noop_advance_cursor_atomically() -> None:
                 stages=stages,
                 publisher=publisher,
                 id_factory=lambda: next(artifact_ids),
+                generation_concurrency=2,
             )
 
-            assert (await processor.process(_assignment())).outcome.value == "succeeded"
+            async with asyncio.timeout(5), profile.database.transaction() if shared_transaction else nullcontext():
+                assert (await processor.process(_assignment())).outcome.value == "succeeded"
             async with profile.database.transaction() as connection:
                 page = await topics.browse_current(connection, "scope-a", limit=10)
                 cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
@@ -1442,22 +1446,23 @@ def test_planner_allows_independent_candidate_components() -> None:
                 )
             ),
         )
-        processor = TopicMemoryProcessor(
-            database=cast(Any, None),
-            sources=cast(Any, None),
-            topics=cast(Any, None),
-            stages=replace(stages, evolver=Evolver()),
-            generation_concurrency=2,
-            publisher=cast(Any, None),
-        )
         evidence = (
             TopicMemoryEvidence(evidence_id="evidence-0001", source_type="note", content="first"),
             TopicMemoryEvidence(evidence_id="evidence-0002", source_type="note", content="second"),
         )
 
-        proposals = await processor._plan(
-            probes, (), evidence, cast(Any, {"candidate-0001": object(), "candidate-0002": object()})
-        )
+        async with SQLiteProfile.open(SQLiteConfig(), tables=()) as profile:
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=cast(Any, None),
+                topics=cast(Any, None),
+                stages=replace(stages, evolver=Evolver()),
+                generation_concurrency=2,
+                publisher=cast(Any, None),
+            )
+            proposals = await processor._plan(
+                probes, (), evidence, cast(Any, {"candidate-0001": object(), "candidate-0002": object()})
+            )
         assert [item.content.title for item in proposals] == ["first", "second"]
 
     asyncio.run(scenario())
