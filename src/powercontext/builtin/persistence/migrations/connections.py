@@ -47,7 +47,7 @@ from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 
 from .locking import local_migration_lock
-from .models import MigrationError, digest
+from .models import MigrationError, digest, migration_storage_error
 from .oceanbase import oceanbase_migration_lock, pending_run
 
 _T = TypeVar("_T")
@@ -83,6 +83,7 @@ class MaintenanceConnections:
         self.evidence_directory = evidence_directory.expanduser().resolve() if evidence_directory is not None else None
         self.lock_coordination = lock_coordination
         self.acknowledge_previous_run = acknowledge_previous_run
+        self.seekdb_inode: tuple[int, int] | None = None
 
     def coordination(self, identity: BackendIdentity) -> dict[str, str]:
         if isinstance(self.config, SQLiteConfig):
@@ -110,6 +111,7 @@ class MaintenanceConnections:
         if isinstance(self.config, SQLiteConfig):
             return self._sqlite(operation, self.config, writable=writable)
         if isinstance(self.config, SeekDBConfig):
+            self.seekdb_inode = None
             path = self.config.path.expanduser().resolve()
             identity = BackendIdentity(
                 "seekdb",
@@ -250,6 +252,7 @@ class MaintenanceConnections:
                             sync.exec_driver_sql("START TRANSACTION")
                         result = operation(sync, identity, verify)
                         verify()
+                        self.seekdb_inode = inode
                         return result
 
                     return await connection.run_sync(execute)
@@ -369,6 +372,9 @@ def _oceanbase_identity(connection: Connection) -> BackendIdentity:
             return _standalone_seekdb_identity(connection)
         raise MigrationError("unsupported_target", "OceanBase maintenance requires a MySQL user tenant.")
     except (SQLAlchemyError, ValueError, TypeError) as error:
+        # Metadata grants are part of the documented identity-probe contract.
+        if (storage := migration_storage_error(error)) is not None and storage.code != "database_access_denied":
+            raise storage from error
         raise MigrationError(
             "target_identity_unavailable", "The connected OceanBase identity could not be verified."
         ) from error

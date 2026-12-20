@@ -2,27 +2,59 @@ name: Build Docker image
 
 on:
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Optional full upstream commit SHA; empty builds the selected workflow ref
+        type: string
+        default: ''
+      package_version:
+        description: Optional expected package version for the selected source
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Verified upstream source commit; empty builds the selected workflow ref
+        type: string
+        default: ''
+      package_version:
+        description: Verified release version; empty derives the checkout version
+        type: string
+        default: ''
 
 permissions:
   contents: read
-
-concurrency:
-  group: docker-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   IMAGE_NAME: powercontext-server
 
 jobs:
   build:
-    name: Build Linux amd64 and arm64 images
-    runs-on: powercontext-ci-standard
+    name: Build and test Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: powercontext-ci-standard
+          # Embedded SeekDB must execute natively; the internal pools are x86-64.
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
 
     steps:
-      - name: Check out
+      - name: Check out workflow tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
+
+      - name: Check out image source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.source_ref && 'oceanbase/powercontext' || github.repository }}
+          ref: ${{ inputs.source_ref || github.sha }}
+          path: source
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -33,15 +65,15 @@ jobs:
           version: "0.10.12"
           enable-cache: true
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
-
       - name: Set up Docker Buildx
         id: buildx
         uses: ./.github/actions/setup-buildx
 
       - name: Resolve image metadata
         id: metadata
+        env:
+          RELEASE_VERSION: ${{ inputs.package_version }}
+          SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           python - <<'PY'
           import os
@@ -51,15 +83,19 @@ jobs:
 
           package_version = subprocess.check_output(
               ["uvx", "--from", "hatchling", "--with", "hatch-vcs", "hatchling", "version"],
-              text=True,
+              text=True, cwd="source",
           ).strip()
-          source_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          source_sha = subprocess.check_output(["git", "-C", "source", "rev-parse", "HEAD"], text=True).strip()
 
+          if os.environ["SOURCE_REF"] and source_sha != os.environ["SOURCE_REF"]:
+              raise SystemExit("Image source differs from the verified release commit")
+          if os.environ["RELEASE_VERSION"] and package_version != os.environ["RELEASE_VERSION"]:
+              raise SystemExit("Image package version differs from the verified release")
           safe_version = re.sub(r"[^A-Za-z0-9_.-]+", "-", package_version).strip("-.")
           if not safe_version:
               raise SystemExit("Project version does not produce a valid Docker tag")
           image_tag = f"{safe_version}-{source_sha[:12]}"
-          artifact_name = f"powercontext-server-{image_tag}-docker-images"
+          artifact_name = f"docker-images-{os.environ['GITHUB_RUN_ID']}"
           with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
               output.write(f"package_version={package_version}\n")
               output.write(f"source_sha={source_sha}\n")
@@ -70,8 +106,10 @@ jobs:
       - name: Build Docker image archives
         env:
           IMAGE_TAG: ${{ steps.metadata.outputs.image_tag }}
+          ARCH: ${{ matrix.arch }}
           BUILD_CACHE_BACKEND: ${{ steps.buildx.outputs.cache-backend }}
         run: |
+          set -euo pipefail
           mkdir -p docker-images
           mirror="${PC_CI_PYTHON_MIRROR:-https://mirrors.aliyun.com/pypi/simple/}"
           if [ -n "${PC_CI_PACKAGE_CACHE_ENDPOINT:-}" ]; then
@@ -81,42 +119,50 @@ jobs:
             export no_proxy="${no_proxy:+$no_proxy,}$cache_host"
           fi
 
-          for platform in linux/amd64 linux/arm64; do
-            platform_suffix="${platform//\//-}"
-            output_file="docker-images/${IMAGE_NAME}-${IMAGE_TAG}-${platform_suffix}.tar"
-            cache=()
-            if [ "$BUILD_CACHE_BACKEND" = s3 ]; then
-              cache_source="type=s3,endpoint_url=$PC_CI_CACHE_ENDPOINT,bucket=$PC_CI_CACHE_BUCKET,region=$PC_CI_CACHE_REGION,use_path_style=true,prefix=buildkit/,name=${IMAGE_NAME}-${platform_suffix}"
-              cache=(--cache-from "$cache_source" --cache-to "$cache_source,mode=max,ignore-error=true")
-            fi
+          platform="linux/$ARCH"
+          platform_suffix="linux-$ARCH"
+          output_file="docker-images/$ARCH/image.tar"
+          mkdir -p "docker-images/$ARCH"
+          cache=()
+          if [ "$BUILD_CACHE_BACKEND" = s3 ]; then
+            cache_source="type=s3,endpoint_url=$PC_CI_CACHE_ENDPOINT,bucket=$PC_CI_CACHE_BUCKET,region=$PC_CI_CACHE_REGION,use_path_style=true,prefix=buildkit/,name=${IMAGE_NAME}-${platform_suffix}"
+            cache=(--cache-from "$cache_source" --cache-to "$cache_source,mode=max,ignore-error=true")
+          fi
 
-            docker buildx build \
+          docker buildx build \
               --file docker/Dockerfile \
               --platform "$platform" \
-              --tag "${IMAGE_NAME}:${IMAGE_TAG}" \
+              --tag "${IMAGE_NAME}:${IMAGE_TAG}-${ARCH}" \
               --build-arg "POWERCONTEXT_VERSION=${{ steps.metadata.outputs.package_version }}" \
               --build-arg "POWERCONTEXT_SOURCE_REVISION=${{ steps.metadata.outputs.source_sha }}" \
+              --label "org.opencontainers.image.source=https://github.com/oceanbase/powercontext" \
+              --label "org.opencontainers.image.version=${{ steps.metadata.outputs.package_version }}" \
+              --label "org.opencontainers.image.revision=${{ steps.metadata.outputs.source_sha }}" \
               --build-arg "PC_CI_PYTHON_MIRROR=$mirror" \
               --build-arg "NO_PROXY=${NO_PROXY:-}" \
               --build-arg "no_proxy=${no_proxy:-}" \
               "${cache[@]}" \
               --output "type=docker,dest=${output_file}" \
-              .
-          done
+              source
 
-      - name: Verify Linux amd64 default seekdb and SQLite override
+      - name: Verify native architecture, version, default seekdb and SQLite overrides
         env:
           IMAGE_TAG: ${{ steps.metadata.outputs.image_tag }}
         run: |
-          image_archive="docker-images/${IMAGE_NAME}-${IMAGE_TAG}-linux-amd64.tar"
-          docker load --input "$image_archive"
-          python3 scripts/ci_docker_smoke.py --image "${IMAGE_NAME}:${IMAGE_TAG}" --output docker-smoke
+          set -euo pipefail
+          image="${IMAGE_NAME}:${IMAGE_TAG}-${{ matrix.arch }}"
+          docker load --input "docker-images/${{ matrix.arch }}/image.tar"
+          test "$(docker image inspect "$image" --format '{{.Architecture}}')" = '${{ matrix.arch }}'
+          docker run --rm --entrypoint python "$image" -c \
+            'import os, sys; from importlib.metadata import version; assert version("powercontext") == sys.argv[1]; assert os.getuid() == 10001' \
+            '${{ steps.metadata.outputs.package_version }}'
+          python3 scripts/ci_docker_smoke.py --image "$image" --source-root source --output docker-smoke
 
       - name: Upload Docker smoke diagnostics
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: docker-smoke-${{ github.sha }}-${{ github.run_attempt }}
+          name: docker-smoke-${{ github.run_id }}-${{ matrix.arch }}-${{ github.run_attempt }}
           path: docker-smoke/
           if-no-files-found: ignore
           retention-days: 7
@@ -124,15 +170,16 @@ jobs:
       - name: Upload Docker image archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ steps.metadata.outputs.artifact_name }}
-          path: docker-images/*.tar
+          name: ${{ steps.metadata.outputs.artifact_name }}-${{ matrix.arch }}
+          path: docker-images/
+          overwrite: true
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
 
       - name: Summarize build
         env:
-          ARTIFACT_NAME: ${{ steps.metadata.outputs.artifact_name }}
+          ARTIFACT_NAME: ${{ steps.metadata.outputs.artifact_name }}-${{ matrix.arch }}
           SOURCE_SHA: ${{ steps.metadata.outputs.source_sha }}
         run: |
           {
@@ -141,6 +188,5 @@ jobs:
             echo "- Source SHA: \`$SOURCE_SHA\`"
             echo "- Artifact: \`$ARTIFACT_NAME\`"
             echo "- Retention: 30 days"
-            echo "- Runtime acceptance: Linux amd64, default seekdb and explicit SQLite, including volume persistence"
-            echo "- Linux arm64: build only; runtime acceptance was not run"
+            echo "- Runtime acceptance: native Linux ${{ matrix.arch }}, default seekdb and both SQLite overrides, including volume persistence"
           } >> "$GITHUB_STEP_SUMMARY"

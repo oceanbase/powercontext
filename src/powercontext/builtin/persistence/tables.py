@@ -618,6 +618,15 @@ ARTIFACT_PROCESSING_INTENTS_TABLE = Table(
     Column("handled_generation", BigInteger, nullable=False, server_default="0"),
     Column("last_auto_scan_generation", BigInteger, nullable=False, server_default="0"),
     Column("consecutive_dream_attempts", BigInteger, nullable=False, server_default="0"),
+    # Markers mirror the counters so discovery reads an index range instead of comparing two columns per row.
+    Column("is_requested", Boolean, nullable=False, server_default="0"),
+    Column("is_dirty", Boolean, nullable=False, server_default="0"),
+    # The claim names the one invocation allowed to commit for this row; database time decides its expiry.
+    Column("claim_token", String(36), nullable=True),
+    Column("claim_expires_at", DateTime(timezone=False).with_variant(DATETIME(fsp=6), "mysql"), nullable=True),
+    # Canonical JSON of the last failure or block. The generation advances on every assignment, also a clear.
+    Column("last_report", _canonical_payload_type(), nullable=True),
+    Column("report_generation", BigInteger, nullable=False, server_default="0"),
     CheckConstraint("pending_sequence > 0", name="ck_pc_processing_intent_sequence"),
     CheckConstraint(
         "clean_generation >= 0 AND clean_generation <= dirty_generation",
@@ -629,6 +638,8 @@ ARTIFACT_PROCESSING_INTENTS_TABLE = Table(
     ),
     CheckConstraint("last_auto_scan_generation >= 0", name="ck_pc_processing_intent_scan"),
     Index("ix_pc_processing_intent_binding_sequence", "binding_name", "pending_sequence"),
+    Index("ix_pc_processing_intent_requested", "binding_name", "is_requested", "pending_sequence"),
+    Index("ix_pc_processing_intent_dirty", "binding_name", "is_dirty", "pending_sequence"),
 )
 
 TOPIC_MEMORY_PROCESSING_TARGETS_TABLE = Table(

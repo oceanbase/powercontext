@@ -2,6 +2,7 @@
 title: Codex
 description: Connect Codex to PowerContext for automatic context recall, prompt capture, and explicit Memory and Handoff operations.
 status: official
+icon: codex
 ---
 
 # Codex
@@ -163,10 +164,15 @@ uv run --frozen --quiet --project "$PLUGIN_ROOT" python "$PLUGIN_ROOT/scripts/sc
 
 `$PLUGIN_ROOT` is the installed Codex plugin root, the same value the hooks use. In an ordinary terminal, replace it
 with that directory, such as `powercontext/powercontext/<version>` in the plugin cache or
-`integrations/codex/plugins/powercontext` in this repository. The command stores a binding with
-`integration=codex` and `kind=workspace`. Its external id is the SHA-256 of the Git root path. It does not create a
-Scope, and it does not derive a `scope_id` from the path, remote, or branch. Run the script again without
-`--bind-scope` to print the Scope resolved for that directory. `--clear-scope` removes only that workspace binding.
+`integrations/codex/plugins/powercontext` in this repository. The command stores a cross-host workspace binding with
+`integration=shared` and `kind=workspace` (resolved ahead of any legacy `integration=codex` binding), so binding a
+checkout once applies across every PowerContext host on the machine. Its external id is the SHA-256 of the real Git
+root path. It does not create a Scope, and it does not derive a `scope_id` from the path, remote, or branch. Run the
+script again without `--bind-scope` to print the Scope resolved for that directory, or pass `--diagnose` to inspect
+`matched_key` (`"explicit"`, `"<integration>:<kind>:<id>"`, or `"default"`). `--clear-scope` removes both the shared
+workspace binding and Codex's legacy workspace binding for that checkout, which also unbinds the checkout for every
+other PowerContext host (hosts that still have older per-host bindings fall back to them); re-bind with
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`.
 
 `POWERCONTEXT_CODEX_SCOPE_ID` still takes precedence. A Session that already started keeps the Session binding written
 at startup. A new Session in that Git root uses the workspace binding when no explicit variable and no earlier Session
@@ -324,14 +330,18 @@ This adds inference latency to each prompt and is not the normal interactive set
 When Codex sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Codex stores the plugin's prepared context in
 developer messages and resends it with the thread history. The gateway omits complete PowerContext prepared-context
-blocks from those messages before Core and the model receive the request. The request and response still go through
-Core's normal checks.
+blocks before preparing the model request. Managed routes retain Core's normal checks. When Core confirms
+independent execution at startup, the Gateway contacts Core for memory operations without per-request checks.
 
 Keep the plugin defaults where Codex calls its model directly, because the gateway does not carry that traffic. With a
 ChatGPT subscription, the gateway can reuse the Codex CLI sign-in through an
 [OAuth subscription](../operate/deploy-server.md#gateway-oauth-subscriptions) (`PC_GATEWAY_SUBSCRIPTION=codex`) while
-Codex points at the gateway. To route Codex through the gateway, configure Core, Codex, the plugin, and the gateway as
-follows.
+Codex points at the gateway.
+
+On an independent subscription route, keep the usual HTTP client configuration. The Gateway can send only
+new tool results to Codex over an upstream WebSocket when the rendered prefix, previous outputs and settings
+match. After a disconnect, the next request sends full history. The Gateway never automatically resends an
+uncertain model write. See [Gateway OAuth subscriptions](../operate/deploy-server.md#gateway-oauth-subscriptions).
 
 ### Run Core in a non-enforcing mode
 

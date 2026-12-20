@@ -418,6 +418,7 @@ def test_access_audit_time_range_filters_results_and_binds_the_cursor() -> None:
                     },
                 )
                 assert changed_filter.status_code == 422
+                assert changed_filter.json()["error"]["details"] == {"reason": "cursor"}
 
                 invalid = await client.post(
                     "/v1/access/audit/list",
@@ -425,6 +426,7 @@ def test_access_audit_time_range_filters_results_and_binds_the_cursor() -> None:
                     json=payload | {"time_range": {"start": now.isoformat(), "end": now.isoformat()}},
                 )
                 assert invalid.status_code == 422
+                assert invalid.json()["error"]["details"] == {"reason": "time-range"}
 
     asyncio.run(scenario())
 
@@ -628,6 +630,54 @@ def test_access_binding_replace_is_generic_and_atomic() -> None:
             }
             assert response.json()["current"]["role"] == "scope.viewer"
             assert removed_special_case.status_code == 404
+
+    asyncio.run(scenario())
+
+
+def test_task_outcome_pre_authorization_validation_returns_safe_field_details() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            bob_bearer = "bob-token"
+            payload: dict[str, Any] = {
+                "scope_id": "scope-a",
+                "source_id": "outcome-a",
+                "outcome": {
+                    "schema": "powercontext.task-outcome.v1",
+                    "trust": "untrusted_observation",
+                    "objective": "Review a task",
+                    "status": "private-test-status",
+                    "summary": "Review completed",
+                    "observations": [],
+                    "checks": [{"name": "Build", "status": "passed", "evidence": []}],
+                    "produced_artifacts": [{"family": "memory", "revision": 1}],
+                    "remaining_work": [" "],
+                },
+            }
+            async with _client(_app(service, principal=BOB, token=bob_bearer)) as client:
+                invalid = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
+                assert invalid.status_code == 422
+                error = invalid.json()["error"]
+                assert error["code"] == "invalid_request"
+                assert [{"loc": item["loc"], "type": item["type"]} for item in error["details"]["errors"]] == [
+                    {"loc": ["body", "outcome", "status"], "type": "enum"},
+                    {"loc": ["body", "outcome", "observations"], "type": "too_short"},
+                    {"loc": ["body", "outcome", "checks", 0, "basis"], "type": "missing"},
+                    {"loc": ["body", "outcome", "produced_artifacts", 0, "artifact_id"], "type": "missing"},
+                    {"loc": ["body", "outcome", "remaining_work", 0], "type": "string_pattern_mismatch"},
+                ]
+                assert "private-test-" not in invalid.text
+
+                payload["outcome"]["observations"] = [{"text": "Build completed", "basis": "declared", "evidence": []}]
+                payload["outcome"].update(status="succeeded", checks=[], produced_artifacts=[], remaining_work=[])
+                denied = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
+                assert denied.status_code == 403
+                assert denied.json()["error"]["details"] is None
 
     asyncio.run(scenario())
 
@@ -1259,6 +1309,49 @@ def test_artifact_search_uses_path_scope_permission_without_unrelated_owner_chec
                 assert context.audit.operation == "search_artifacts"
                 assert context.audit.transport == "http"
                 assert context.audit.request_id == ready.headers["x-powercontext-request-id"]
+
+    asyncio.run(scenario())
+
+
+def test_enforced_access_reports_generation_body_shape_errors() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            app = _app(service, principal=ADMIN, token="admin-token")  # noqa: S106 - test credential.
+            async with _client(app) as client:
+                for payload, location in (
+                    (
+                        {
+                            "scope_id": "scope-a",
+                            "source_refs": [],
+                            "artifact_refs": [],
+                            "target": {"kind": "experience", "scope_id": "scope-a"},
+                        },
+                        ["body", "target", "family"],
+                    ),
+                    (
+                        {
+                            "scope_id": "scope-a",
+                            "source_refs": [],
+                            "artifact_refs": [
+                                {"family": "experience", "artifact_id": "artifact-a", "revision": 1, "kind": "x"}
+                            ],
+                        },
+                        ["body", "artifact_refs", 0, "kind"],
+                    ),
+                ):
+                    response = await client.post("/v1/experience/generate", headers=_auth("admin-token"), json=payload)
+
+                    assert response.status_code == 422, response.text
+                    body = response.json()
+                    assert body["error"]["code"] == "invalid_request"
+                    assert any(error["loc"] == location for error in body["error"]["details"]["errors"])
 
     asyncio.run(scenario())
 

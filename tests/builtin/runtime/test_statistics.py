@@ -221,7 +221,10 @@ def test_prepare_returns_before_recall_accounting_and_drains_at_boundary(
         started = asyncio.Event()
         release = asyncio.Event()
         database = tmp_path / "recall-accounting.db"
-        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"))
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"),
+            runtime=RuntimeConfig(recall_token_flush_timeout_seconds=5),
+        )
         result = None
 
         async def paused_estimate(self, build):

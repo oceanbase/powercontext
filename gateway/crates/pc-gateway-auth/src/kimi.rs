@@ -26,6 +26,8 @@ use std::path::Path;
 
 pub(super) const CHAT_TARGET: &str = "https://api.kimi.com/coding/v1/chat/completions";
 pub(super) const RESPONSES_TARGET: &str = "https://api.kimi.com/coding/v1/responses";
+// Kimi serves the OAuth API on auth.kimi.com and the browser page on www.kimi.com.
+const VERIFICATION_HOSTS: &[&str] = &["www.kimi.com", "auth.kimi.com"];
 
 pub(super) fn validate_target(target: &str) -> Result<(), AuthError> {
     http::validate_target(
@@ -90,13 +92,13 @@ impl Kimi {
             default_bearer: true,
             headers: identity(&data)?,
         };
-        let token = authorize_device(&self.oauth, &http, "auth.kimi.com", &[], present).await?;
+        let token = authorize_device(&self.oauth, &http, VERIFICATION_HOSTS, &[], present).await?;
         managed::update(&mut data, &token, now_seconds()?)?;
         persist_store(path, &data, false)
     }
 }
 
-fn identity(data: &Value) -> Result<Vec<(String, String)>, AuthError> {
+pub(super) fn identity(data: &Value) -> Result<Vec<(String, String)>, AuthError> {
     let mut headers = vec![(
         "user-agent".into(),
         format!("PowerContextGateway/{}", env!("CARGO_PKG_VERSION")),

@@ -16,7 +16,7 @@ openapi: 3.0.3
 info:
   title: PowerContext API
   description: Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.
-  version: 1.6.2
+  version: 1.6.3
 x-powercontext-feature-contracts:
   connection.identity: {major: 1, minor: 0}
   access.principal: {major: 1, minor: 0}
@@ -3037,8 +3037,8 @@ paths:
       - processing
       summary: Inspect existing artifact processing evidence
       description: Read bounded existing progress, safe blocks and Dream outcomes for one Scope and family without invoking
-        models, readiness probes, processing, retries or business-state writes. Requires Scope read access. Local observations
-        are not remote worker coverage.
+        models, readiness probes, processing, retries or business-state writes. Requires Scope read access. The executor
+        state is read from the Scope's processing intent and is reported only by a process that runs background processing.
       operationId: get_artifact_processing_status
       x-powercontext-access:
         resolver: path_scope_read_access
@@ -3188,10 +3188,7 @@ paths:
         in: query
         required: false
         schema:
-          type: string
-          enum:
-          - refine_experience
-          - derive_skill
+          $ref: '#/components/schemas/DreamOperation'
       - name: cursor
         in: query
         required: false
@@ -3208,6 +3205,8 @@ paths:
       responses:
         "426":
           $ref: "#/components/responses/ClientUpgradeRequired"
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '200':
           description: The requested Dream state.
           headers:
@@ -5500,13 +5499,90 @@ paths:
           $ref: "#/components/responses/Unavailable"
         "500":
           $ref: "#/components/responses/InternalError"
+  /v1/scopes/{scope_id}/prompt-assignment:
+    get:
+      tags: [prompts]
+      summary: Read the Scope deployment guidance assignment.
+      operationId: get_deployment_prompt_assignment
+      x-powercontext-access: {action: server.admin, resource: {type: server}}
+      parameters:
+        - name: scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+      responses:
+        "200":
+          description: Current Scope assignment, with revision zero when no assignment has been stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentPromptAssignment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      tags: [prompts]
+      summary: Set or clear the Scope deployment guidance assignment.
+      operationId: set_deployment_prompt_assignment
+      x-powercontext-access: {action: server.admin, resource: {type: server}}
+      parameters:
+        - name: scope_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '.*\S.*'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetDeploymentPromptAssignment"
+      responses:
+        "200":
+          description: Current Scope assignment, with revision zero when no assignment has been stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentPromptAssignment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /v1/scopes/{scope_id}/prompts/{prompt_key}:
     get:
       tags: [prompts]
       summary: Read scoped Prompt configuration and built-in defaults
       description: >-
         Read one saved Prompt head and the current Runtime's built-in instructions without creating a revision
-        or calling inference. Auto selects the built-in instructions even when an Auto revision exists.
+        or calling inference. Auto uses the assigned deployment guidance when available for this operation.
         Disabled built-in operations remain readable; effective and builtin are null for externally managed
         components. Status describes availability, not whether returning the configured text executes it.
         A saved head additionally requires its Artifact read permission. artifact_etag is the condition for
@@ -7913,7 +7989,7 @@ components:
         budget:
           $ref: '#/components/schemas/DreamBudget'
         prompt_version:
-          default: powercontext.dream.v1.4
+          default: powercontext.dream.v1.5
           type: string
         model_config_id:
           type: string
@@ -9017,7 +9093,7 @@ components:
         last_error_code:
           type: string
           nullable: true
-          description: Known failure category from the last observed failed attempt for this Scope and binding.
+          description: Known failure category of the failure report stored on this Scope and binding's processing intent.
         last_error_stage:
           type: string
           nullable: true
@@ -9026,7 +9102,7 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: Time of that failed attempt in the current local retry cycle.
+          description: Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds.
     ArtifactProcessingBlock:
       type: object
       additionalProperties: false
@@ -9229,7 +9305,7 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/ArtifactProcessingEvidence'
-      description: Passive evidence for one Scope and family. Consumption, invocation acknowledgement, local execution, blocks
+      description: Passive evidence for one Scope and family. Consumption, invocation acknowledgement, execution, blocks
         and historical Dream outcomes are independent. Idle does not prove publication. Missing execution observations do not
         prove stopped work.
     ArtifactProcessingSummaryState:
@@ -9279,7 +9355,7 @@ components:
     ProcessingObservation:
       type: object
       additionalProperties: false
-      description: Durable invocation counters plus an optional local scheduler sample. Acknowledgement is not artifact creation. Missing local coverage does not imply stopped work.
+      description: Durable invocation counters plus the scheduling state read from the Scope's processing intent, which only a process that runs background processing reports. Acknowledgement is not artifact creation. A missing scheduling state does not imply stopped work.
       required: [binding, state, observed_at]
       properties:
         binding:
@@ -9318,7 +9394,7 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: Local lower bound, not the durable age of all pending work.
+          description: When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work.
         running_seconds:
           type: number
           minimum: 0
@@ -9345,7 +9421,7 @@ components:
         last_error_code:
           type: string
           nullable: true
-          description: Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message.
+          description: Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message.
         last_error_stage:
           type: string
           nullable: true
@@ -9354,15 +9430,15 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: UTC time the local supervisor observed this failure, not the child event time or a durable history.
+          description: UTC database time at which the failure was reported, not the child event time or a durable history.
         last_error_worker_id:
           type: string
           nullable: true
-          description: Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label.
+          description: Existing execution identity of the invocation that reported the failure. Not a metric label.
         last_error_trace_id:
           type: string
           nullable: true
-          description: Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation.
+          description: Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report.
     BootstrapDeliveryReading:
       type: object
       additionalProperties: false
@@ -9464,7 +9540,7 @@ components:
         include_processing:
           type: boolean
           default: false
-          description: Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
+          description: Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history.
     WorkClaimBasis:
       description: >-
         Use declared for inspected conversation or repository facts, even when the user calls progress verified.
@@ -10909,6 +10985,12 @@ components:
           minLength: 1
           maxLength: 65536
           description: Present only for allow, bound to this phase, identity, target, policy, and exact payload.
+        early_release:
+          type: boolean
+          description: >-
+            Present and true only on a before_send allow issued while protection is disabled. The
+            executor may forward the response of this request to its caller while it arrives. The
+            completed response still requires before_release with this request's binding.
         target_endpoint:
           type: string
           maxLength: 2048
@@ -14264,6 +14346,15 @@ components:
         mode:
           type: string
           enum: [auto, custom]
+        system_prompt_id:
+          type: string
+          nullable: true
+          description: Deployment entry actually selected for this operation.
+        system_prompt_version:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Version of the selected deployment entry.
         artifact:
           nullable: true
           allOf:
@@ -14280,6 +14371,30 @@ components:
           nullable: true
           allOf:
             - $ref: "#/components/schemas/BuiltinPromptInstructions"
+    DeploymentPromptAssignment:
+      type: object
+      additionalProperties: false
+      required: [entry_id, revision]
+      properties:
+        entry_id:
+          type: string
+          nullable: true
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+        revision:
+          type: integer
+          minimum: 0
+    SetDeploymentPromptAssignment:
+      type: object
+      additionalProperties: false
+      required: [entry_id, expected_revision]
+      properties:
+        entry_id:
+          type: string
+          nullable: true
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+        expected_revision:
+          type: integer
+          minimum: 0
     GeneratePromptDemonstrationsRequest:
       type: object
       additionalProperties: false

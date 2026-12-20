@@ -970,6 +970,22 @@ class ScopedPromptApplication:
     async def read_configuration(self, key: str, /) -> PromptConfiguration:
         return (await self.read_configurations((key,)))[0]
 
+    async def read_assignment(self) -> tuple[str | None, int]:
+        async with self._runtime._scope_operation(self.scope_id):
+            service = self._runtime._prompt_service
+            if service is None:
+                raise PromptError("prompt_customization_unavailable")
+            assignment = await service.read_assignment(self.scope_id)
+            return (None, 0) if assignment is None else (assignment.content.entry_id, assignment.revision)
+
+    async def write_assignment(self, entry_id: str | None, expected_revision: int, /) -> tuple[str | None, int]:
+        async with self._runtime._scope_operation(self.scope_id):
+            service = self._runtime._prompt_service
+            if service is None:
+                raise PromptError("prompt_customization_unavailable")
+            assignment = await service.write_assignment(self.scope_id, entry_id, expected_revision)
+            return (None, 0) if assignment is None else (assignment.content.entry_id, assignment.revision)
+
     async def read_configurations(self, keys: tuple[str, ...], /) -> tuple[PromptConfiguration, ...]:
         async with self._runtime._scope_operation(self.scope_id):
             service = self._runtime._prompt_service
@@ -2185,17 +2201,18 @@ class ScopedContextApplication:
                 dropped = sum(len(group.hits) for group in before) - sum(len(group.hits) for group in after)
                 evidence.omitted[(family, "family_limit")] += dropped
         atomic = self._runtime.atomic_memory
+        query = request.query.strip()
         topic_embedding = topic_reuse.get(self.scope_id)
         if (
             self.scope_id not in topic_reuse
             and atomic is not None
             and self._runtime._topic_memory_embedding_model is atomic._application.embedding_model
-            and bounded_topic_memory_query(request.query.strip()) == request.query
+            and bounded_topic_memory_query(query) == query
         ):
             topic_embedding = shared_embedding
         topic_outcome = (
             await self._topic_memory_hits(
-                request.query.strip(),
+                query,
                 builder.topic_memory_candidate_limit,
                 admission=admission,
                 reuse=topic_embedding,
@@ -2253,7 +2270,7 @@ class ScopedContextApplication:
                     policy = self._runtime.recall_sufficiency_policy
                     try:
                         result = await atomic.for_scope(scope_id).search(
-                            request.query,
+                            request.query.strip(),
                             limit=memory_limit,
                             mode="auto",
                             admission=admission,

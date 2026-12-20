@@ -16,7 +16,6 @@
 
 import asyncio
 import os
-import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -24,14 +23,14 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server, wait_for
-from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P
+from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
 
 @asynccontextmanager
 async def dashboard(tmp_path, extra_plugin="", *, extra_env=None):
     playwright = pytest.importorskip("playwright.async_api")
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + extra_plugin)
     async with (
@@ -65,7 +64,7 @@ async def dashboard(tmp_path, extra_plugin="", *, extra_env=None):
             page = await context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            await context.tracing.start(screenshots=True, snapshots=True)
+            await context.tracing.start(screenshots=False, snapshots=True)
             try:
                 yield call, page, page.frame_locator("iframe"), origin, playwright.expect
                 assert not errors, errors
@@ -217,8 +216,13 @@ def test_dashboard_keeps_saved_settings_when_reselecting_a_library(tmp_path, sel
     async def scenario():
         async with dashboard(tmp_path) as (call, page, frame, origin, expect):
             space = (await call("GET", "/me/default-space"))["space_scope_id"]
-            for title in ("Settings A", "Settings B"):
-                await library(call, title, space)
+            kb = await library(call, "Settings A", space)
+            await library(call, "Settings B", space)
+            await call(
+                "PATCH",
+                f"/scopes/{kb['scope_id']}/settings",
+                json={"version": kb["version"], "chunking": {"table_row_mode": "per_row", "max_chunks_per_doc": 350}},
+            )
             await page.goto(origin + "/dashboard/plugins/knowledge-base")
 
             async def select(title):
@@ -243,8 +247,13 @@ def test_dashboard_keeps_saved_settings_when_reselecting_a_library(tmp_path, sel
             await configure(300, 280)
             rows = (await call("GET", "/knowledge-bases", params={"space_scope_id": space}))["items"]
             saved = next(row for row in rows if row["value"]["title"] == "Settings A")
-            assert saved["version"] == 3
-            assert saved["value"]["chunking"] == {"max_chars": 280, "overlap": 40}
+            assert saved["version"] == 4
+            assert saved["value"]["chunking"] == {
+                "max_chars": 280,
+                "overlap": 40,
+                "table_row_mode": "per_row",
+                "max_chunks_per_doc": 350,
+            }
             assert next(row for row in rows if row["value"]["title"] == "Settings B")["version"] == 1
 
     asyncio.run(scenario())
@@ -358,14 +367,22 @@ def test_dashboard_cross_library_retrieval_chunk_removal_and_forget(tmp_path):
             await frame.get_by_role("button", name="定位分块", exact=True).first.click()
             await expect(frame.locator(".reader-content .markdown-body")).to_have_count(1)
             await expect(frame.locator(".reader-content .markdown-body")).to_contain_text("quartz")
+
+            async def confirm(title: str) -> None:
+                dialog = frame.get_by_role("dialog", name=title, exact=True)
+                # The dialog moves focus inside after its entrance animation finishes.
+                await expect(dialog.locator(":focus")).to_have_count(1)
+                await dialog.get_by_role("button", name="确认", exact=True).click()
+
             await frame.get_by_role("button", name="分块更多操作").click()
             await frame.get_by_role("menuitem", name="移除分块", exact=True).click()
-            await frame.get_by_role("button", name="确认", exact=True).click()
+            await confirm("移除分块")
+            await expect(frame.get_by_role("dialog")).to_have_count(0)
             await expect(frame.get_by_role("combobox", name="文档版本")).to_be_visible()
             await expect(frame.get_by_text("v2 · 当前版本", exact=True)).to_be_visible()
             await frame.get_by_role("button", name="文档更多操作").click()
             await frame.get_by_role("menuitem", name="遗忘文档", exact=True).click()
-            await frame.get_by_role("button", name="确认", exact=True).click()
+            await confirm("遗忘文档")
             await expect(frame.get_by_role("alert")).to_contain_text("文档已遗忘")
             await frame.get_by_role("button", name="back", exact=True).click()
             await expect(frame.get_by_role("textbox", name="检索问题")).to_have_value("quartz")
@@ -414,6 +431,29 @@ def test_dashboard_html_table_hit_has_visible_cell_text_without_embedding_html(t
             await expect(frame.locator(".reader-content .markdown-body")).to_contain_text(
                 "Quartz Check the backups & logs"
             )
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_renders_code_nested_in_a_list_as_literal_markup(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb = await library(call, "Code reader", space)
+            await upload(
+                call,
+                tmp_path,
+                kb,
+                "snippets.html",
+                "<html><body><article><h1>Guide</h1><ul><li>Run this:<pre><code>&lt;div&gt;hello&lt;/div&gt;\n"
+                "&lt;span&gt;world&lt;/span&gt;</code></pre></li></ul></article></body></html>",
+            )
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Code reader")
+            await frame.get_by_role("button", name="浏览", exact=True).click()
+            code = frame.locator(".markdown-body pre code")
+            await expect(code).to_contain_text("<div>hello</div>")
+            await expect(code).to_contain_text("<span>world</span>")
 
     asyncio.run(scenario())
 

@@ -281,6 +281,18 @@ pub async fn remember_memory<R: tauri::Runtime>(
     manager(&window, &state)?.remember(generation, &text).await
 }
 #[tauri::command]
+pub async fn list_atomic_memories<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    lifecycle: Option<crate::transport::wire::AtomicMemoryState>,
+    cursor: Option<String>,
+) -> Result<crate::transport::wire::ListAtomicMemoryResponse, ApiFailure> {
+    manager(&window, &state)?
+        .list_atomic_memories(generation, lifecycle, cursor.as_deref())
+        .await
+}
+#[tauri::command]
 pub async fn search_memory<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
@@ -300,6 +312,43 @@ pub async fn atomic_memory_entry<R: tauri::Runtime>(
 ) -> Result<crate::transport::AtomicMemoryDetail, ApiFailure> {
     manager(&window, &state)?
         .atomic_memory_entry(generation, &artifact)
+        .await
+}
+#[tauri::command]
+pub async fn atomic_memory_state<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact_id: String,
+) -> Result<crate::transport::wire::AtomicMemoryStateResponse, ApiFailure> {
+    manager(&window, &state)?
+        .atomic_memory_state(generation, &artifact_id)
+        .await
+}
+#[tauri::command]
+pub async fn replace_atomic_memory<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact: crate::transport::wire::ArtifactReference,
+    kind: String,
+    text: String,
+    description: Option<String>,
+) -> Result<crate::connections::session::AtomicMemoryEditOutcome, ApiFailure> {
+    manager(&window, &state)?
+        .replace_atomic_memory(generation, &artifact, &kind, &text, description.as_deref())
+        .await
+}
+#[tauri::command]
+pub async fn forget_atomic_memory<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact: crate::transport::wire::ArtifactReference,
+    state_version: i64,
+) -> Result<crate::connections::session::WriteOutcome, ApiFailure> {
+    manager(&window, &state)?
+        .forget_atomic_memory(generation, &artifact, state_version)
         .await
 }
 #[tauri::command]
@@ -438,9 +487,8 @@ pub async fn connect_local_server<R: tauri::Runtime>(
         return Err(SafeError::StaleContext.into());
     }
     let host = ops.inner().clone();
-    let qualifications = manager.state()?.compatibility_profiles;
-    let (endpoint, qualification, version) =
-        tauri::async_runtime::spawn_blocking(move || host.connection_target(&qualifications))
+    let (endpoint, version) =
+        tauri::async_runtime::spawn_blocking(move || host.connection_target())
             .await
             .map_err(|_| SafeError::ProcessFailure)?
             .map_err(|error| match error {
@@ -457,9 +505,7 @@ pub async fn connect_local_server<R: tauri::Runtime>(
                 }
                 _ => SafeError::ProcessFailure,
             })?;
-    manager
-        .connect_local(generation, endpoint, qualification, version)
-        .await
+    manager.connect_local(generation, endpoint, version).await
 }
 
 #[tauri::command]

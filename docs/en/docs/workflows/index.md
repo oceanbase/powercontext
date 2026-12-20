@@ -25,6 +25,7 @@ those belong to [deployment and operations](../operate/index.md), outside this d
 | Understand boundaries, roles, and deployment relationships first | Architecture and responsibilities | [Architecture and responsibilities](architecture.md) |
 | Isolate projects and control access | Scope | [Scopes and access](scopes-and-access.md) |
 | Capture raw evidence or references to external material | Source | [Sources and capture](sources.md), [Ingest text files](ingest-text-files-with-opendal.md) |
+| Import documents, search their contents, and check the source of a match | Knowledge-base plugin | [Knowledge-base plugin](knowledge-base.md) |
 | Read revisions and choose a write workflow | Artifact | [Artifacts](artifacts.md) |
 | Find relevant current artifacts and configure Topic or Atomic fusion | Artifact search | [Search Artifacts](search-artifacts.md), [Fusion algorithms and parameters](search-fusion.md) |
 | Save and recall durable facts, decisions, and constraints | Memory | [Memory and context](memory-and-context.md) |

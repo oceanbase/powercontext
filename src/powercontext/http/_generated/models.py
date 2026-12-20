@@ -1442,7 +1442,10 @@ class ProcessingObservation(BaseModel):
     dirty_generation: Annotated[StrictInt, Field(ge=0)] = 0
     clean_generation: Annotated[StrictInt, Field(ge=0)] = 0
     pending_since: Annotated[
-        AwareDatetime | None, Field(description="Local lower bound, not the durable age of all pending work.")
+        AwareDatetime | None,
+        Field(
+            description="When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work."
+        ),
     ] = None
     running_seconds: Annotated[StrictFloat | None, Field(ge=0.0)] = None
     next_check_seconds: Annotated[
@@ -1456,7 +1459,7 @@ class ProcessingObservation(BaseModel):
     last_error_code: Annotated[
         StrictStr | None,
         Field(
-            description="Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message."
+            description="Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message."
         ),
     ] = None
     last_error_stage: Annotated[
@@ -1468,19 +1471,19 @@ class ProcessingObservation(BaseModel):
     last_error_at: Annotated[
         AwareDatetime | None,
         Field(
-            description="UTC time the local supervisor observed this failure, not the child event time or a durable history."
+            description="UTC database time at which the failure was reported, not the child event time or a durable history."
         ),
     ] = None
     last_error_worker_id: Annotated[
         StrictStr | None,
         Field(
-            description="Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label."
+            description="Existing execution identity of the invocation that reported the failure. Not a metric label."
         ),
     ] = None
     last_error_trace_id: Annotated[
         StrictStr | None,
         Field(
-            description="Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation."
+            description="Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report."
         ),
     ] = None
 
@@ -2225,6 +2228,12 @@ class ContextCheckResult(BaseModel):
             description="Present only for allow, bound to this phase, identity, target, policy, and exact payload.",
             max_length=65536,
             min_length=1,
+        ),
+    ] = None
+    early_release: Annotated[
+        StrictBool | None,
+        Field(
+            description="Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding."
         ),
     ] = None
     target_endpoint: Annotated[
@@ -3989,6 +3998,12 @@ class PromptConfiguration(BaseModel):
     status: Status4
     reason: Annotated[Reason2 | None, Field(...)]
     mode: Mode4
+    system_prompt_id: Annotated[
+        StrictStr | None, Field(description="Deployment entry actually selected for this operation.")
+    ] = None
+    system_prompt_version: Annotated[
+        StrictInt | None, Field(description="Version of the selected deployment entry.", ge=1)
+    ] = None
     artifact: Annotated[ArtifactReference | None, Field(...)]
     artifact_etag: Annotated[
         StrictStr | None,
@@ -3996,6 +4011,22 @@ class PromptConfiguration(BaseModel):
     ]
     effective: Annotated[PromptInstructions | None, Field(...)]
     builtin: Annotated[BuiltinPromptInstructions | None, Field(...)]
+
+
+class DeploymentPromptAssignment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    entry_id: Annotated[StrictStr | None, Field(pattern="^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+    revision: Annotated[StrictInt, Field(ge=0)]
+
+
+class SetDeploymentPromptAssignment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    entry_id: Annotated[StrictStr | None, Field(pattern="^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+    expected_revision: Annotated[StrictInt, Field(ge=0)]
 
 
 class GeneratePromptDemonstrationsRequest(BaseModel):
@@ -5422,13 +5453,18 @@ class ArtifactProcessingExecutor(BaseModel):
     retry_failures: Annotated[StrictInt | None, Field(ge=0)]
     last_error_code: Annotated[
         StrictStr | None,
-        Field(description="Known failure category from the last observed failed attempt for this Scope and binding."),
+        Field(
+            description="Known failure category of the failure report stored on this Scope and binding's processing intent."
+        ),
     ] = None
     last_error_stage: Annotated[
         StrictStr | None, Field(description="Safe observation boundary of that failure, when known.")
     ] = None
     last_error_at: Annotated[
-        AwareDatetime | None, Field(description="Time of that failed attempt in the current local retry cycle.")
+        AwareDatetime | None,
+        Field(
+            description="Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds."
+        ),
     ] = None
 
 
@@ -5552,7 +5588,7 @@ class GetStatsRequest(BaseModel):
     include_processing: Annotated[
         StrictBool,
         Field(
-            description="Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history."
+            description="Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history."
         ),
     ] = False
 
@@ -6329,7 +6365,7 @@ class DreamRun(BaseModel):
     input_manifest: DreamInputManifest | None = None
     usage: DreamUsage | None = None
     budget: DreamBudget | None = None
-    prompt_version: StrictStr = "powercontext.dream.v1.4"
+    prompt_version: StrictStr = "powercontext.dream.v1.5"
     model_config_id: Annotated[StrictStr | None, Field(...)]
     historical_data: Annotated[
         dict[str, Any] | None,

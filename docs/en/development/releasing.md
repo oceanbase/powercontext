@@ -200,7 +200,7 @@ CI upgrade acceptance, so a passing gate does not certify its upgrade path. Sour
 from public PyPI and recorded with the target artifact.
 
 The source-specific chains start at `s1300` for 1.3.0 and `r1400` for 1.4.0, join the shared
-`s1400 → s1401 → s1402` path, and continue through `v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006`.
+`s1400 → s1401 → s1402` path, and continue through `v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3`.
 They share the target contract while preserving their frozen execution
 history and journal lineage for subsequent registered upgrades. Application versions do not identify schema
 checkpoints. In particular, 1.4.0 already has current Candidate envelopes: its bridge preserves those records and
@@ -260,7 +260,7 @@ the GitHub Release page: run the command above before that action. `make publish
 ### Publish from the GitHub Actions page
 
 For an existing published Release, open **Actions → Release → Run workflow**, select `master`, and enter
-`powercontext-v1.6.2` in `release_tag`. Leave `skip_upgrade_acceptance` unchecked and click **Run workflow**.
+`powercontext-v1.6.3` in `release_tag`. Leave `skip_upgrade_acceptance` unchecked and click **Run workflow**.
 Workflow changes must be merged into `master` first. The run uses its workflow commit for gate tooling and the
 selected tag for package builds and acceptance suites. All twelve cases must pass before package publication;
 no support table, fixed Release wording, or policy-mode change is required.
@@ -368,3 +368,21 @@ Core's Python and SQLite requirements and provider CLI requirements are separate
 macOS builds target macOS 15+; macOS binaries are unsigned and not notarized.
 These packages do not include Core or provider CLIs, and do not establish real-provider acceptance. See
 [Gateway installation](../docs/operate/install-gateway.md). Docker distribution is separate future work.
+
+## Container publication
+
+The `Release` workflow publishes stable Server images after both `release-verify` and `gateway-release-verify`
+succeed, provided upgrade acceptance was not skipped. The release tag must include these workflows. Images are
+built from the verified source SHA and tested natively on Linux amd64 and arm64 before the exact tested archives
+are pushed to Docker Hub, Quay and GHCR. Automatic publication does not promote `latest`.
+
+For an existing stable Release, select the default branch under **Actions → Publish Docker images → Run workflow**,
+enter `release_tag`, and select `publish` to push. Leave `publish` unchecked for a build-and-test run; select `latest`
+only to explicitly promote that release. This also supports publishing older releases after the workflows are merged.
+No additional PR or cross-repository personal access token is needed for each release.
+
+The existing `DOCKER_USERNAME`, `DOCKER_PASSWORD`, `QUAY_IO_USERNAME` and `QUAY_IO_PASSWORD` organization secrets
+must be accessible to this repository and authorize writes. GHCR uses the workflow's `GITHUB_TOKEN` with
+`packages: write`. No new required repository variable is introduced. See the
+[container publication guide](https://github.com/oceanbase/powercontext/blob/master/docker/README.md#build-and-publish-images) for image names, optional namespace
+overrides, GHCR access/visibility, artifact retention and recovery from partial publication.
