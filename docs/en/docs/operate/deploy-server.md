@@ -339,7 +339,7 @@ Managed requests still follow Core's send and release checks. It returns HTTP 50
 
 | `reason` | Meaning |
 | --- | --- |
-| `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` explicitly disables model traffic. |
+| `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` or all channels have both Chat and Responses disabled in compatible mode. Required mode can use Core-resolved targets. |
 | `core_unavailable` | Initial Core discovery is pending or retrying. |
 | `core_identity_rejected` | Core rejected authentication or did not confirm the fixed deployment and service Principal. |
 | `core_permission_denied` | Core denied a required permission such as `server.observe`. |

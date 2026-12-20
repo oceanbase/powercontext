@@ -67,6 +67,7 @@ use std::time::Duration;
 /// leaves non-model routes available without guessing any capability.
 struct ModelRoutes {
     channels: ChannelRegistry,
+    ready: bool,
     independent: bool,
     max_body_bytes: usize,
     budget: Option<capacity::MemoryBudget>,
@@ -78,6 +79,7 @@ impl ModelRoutes {
     fn for_test(channels: ChannelRegistry) -> Self {
         Self {
             channels,
+            ready: true,
             independent: false,
             max_body_bytes: 1024 * 1024,
             budget: None,
@@ -109,14 +111,6 @@ pub struct AppState {
     /// 部署选择的目标绑定模式；`bound` 时 Core 是唯一目标来源。
     pub target_posture: TargetPosture,
     pub degrade: pc_gateway_core::DegradePolicy,
-}
-
-impl AppState {
-    fn model_ready(&self) -> bool {
-        self.models
-            .get()
-            .is_some_and(|routes| routes.max_body_bytes != 0)
-    }
 }
 
 /// Deployment-selected destination policy, independent of the fixed Core identity.
@@ -626,8 +620,15 @@ async fn main() {
         }
 
         tracing::info!(independent, "Core capability discovery complete");
+        let ready = model_body_bytes != 0
+            && registry.iter().any(|channel| {
+                (target_posture == TargetPosture::Bound && channel.subscription_kind().is_none())
+                    || channel.chat_enabled()
+                    || channel.responses_enabled()
+            });
         ModelRoutes {
             channels: registry,
+            ready,
             independent,
             max_body_bytes: model_body_bytes,
             budget,
@@ -751,7 +752,9 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState, readiness: Readi
             get(
                 move |axum::extract::State((state, _)): axum::extract::State<
                     proxy::SharedProxy,
-                >| async move { readiness.response(state.model_ready()) },
+                >| async move {
+                    readiness.response(state.models.get().map(|routes| routes.ready))
+                },
             ),
         )
         .route(
@@ -773,7 +776,7 @@ async fn healthz(
     axum::Json(serde_json::json!({
         "status": "ok",
         "service": "pc-gateway",
-        "model_ready": state.model_ready(),
+        "model_ready": state.models.get().is_some_and(|routes| routes.ready),
         "last_recall_succeeded": state.telemetry.last_recall_succeeded(),
     }))
 }

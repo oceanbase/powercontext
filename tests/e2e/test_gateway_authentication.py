@@ -398,6 +398,22 @@ def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_
             assert resumed.status_code == 200, resumed.text
 
 
+def test_compatible_gateway_with_both_model_routes_disabled_is_not_ready(gateway_binary, tmp_path):
+    with core_and_recordings() as core_base:
+        environment = gateway_environment() | {
+            "PC_GATEWAY_CORE_BASE": core_base,
+            "PC_GATEWAY_API_KEY": _KEY,
+            "PC_GATEWAY_UPSTREAM_URL_CHAT": "",
+            "PC_GATEWAY_UPSTREAM_URL_RESPONSES": "",
+        }
+        with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+            assert gateway.get("/healthz").json()["model_ready"] is False
+            readiness = gateway.get("/readyz")
+            assert readiness.status_code == 503
+            assert readiness.json()["reason"] == "model_disabled"
+            assert readiness.json()["restart_required"] is True
+
+
 @pytest.mark.parametrize("provider_settings", [{}, {"PC_GATEWAY_UPSTREAM_API_KEY": "unused\nkey"}])
 @pytest.mark.parametrize("target_binding", ["compatible", "required"])
 def test_disabled_model_listener_is_live_but_not_ready(gateway_binary, tmp_path, provider_settings, target_binding):

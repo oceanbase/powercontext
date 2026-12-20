@@ -204,7 +204,7 @@ async fn settle<T>(mut ready: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-async fn report(readiness: &Readiness, model_ready: bool) -> (StatusCode, Value) {
+async fn report(readiness: &Readiness, model_ready: Option<bool>) -> (StatusCode, Value) {
     let response = readiness.response(model_ready);
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
@@ -225,7 +225,7 @@ async fn startup_retries_temporary_timeouts_and_rate_limits() {
         assert!(snapshot.is_none());
         let recovery = recovery.expect("temporary discovery failure starts recovery");
         assert_eq!(
-            report(&readiness, false).await.0,
+            report(&readiness, None).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
 
@@ -250,10 +250,10 @@ async fn startup_retries_temporary_timeouts_and_rate_limits() {
         };
         assert!(Readiness::recovered(receiver).await.is_some());
         assert_eq!(
-            report(&readiness, false).await.0,
+            report(&readiness, None).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        assert_eq!(report(&readiness, true).await.0, StatusCode::OK);
+        assert_eq!(report(&readiness, Some(true)).await.0, StatusCode::OK);
         advance(Duration::from_secs(60)).await;
         assert!(core.calls.try_recv().is_err());
     }
@@ -281,7 +281,7 @@ async fn managed_discovery_binds_capabilities_and_does_not_check_the_default_sco
     assert_eq!(snapshot.unwrap().identity, Some(expected_identity()));
     assert!(recovery.is_none());
     assert_eq!(
-        report(&readiness, true).await,
+        report(&readiness, Some(true)).await,
         (
             StatusCode::OK,
             json!({

@@ -215,6 +215,8 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 "PC_GATEWAY_CORE_BASE": f"http://127.0.0.1:{core_port}",
                 "PC_GATEWAY_CORE_TOKEN": "transport-admin",
                 "PC_GATEWAY_TARGET_BINDING": "required",
+                "PC_GATEWAY_UPSTREAM_URL_CHAT": "",
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES": "",
                 "PC_GATEWAY_LISTEN": f"127.0.0.1:{gateway_port}",
                 "PC_GATEWAY_UPSTREAM_PROFILE": "model",
                 "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "model",
@@ -239,6 +241,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                         await asyncio.sleep(0.05)
                 else:
                     pytest.fail("Gateway listener did not start")
+                assert (await gateway.get("/readyz")).status_code == 200
                 path = f"/gateway/v1/{route}"
                 payload = {"model": "test"} | (
                     {"max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]}

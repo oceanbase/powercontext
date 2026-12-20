@@ -103,17 +103,17 @@ impl Readiness {
             .cloned()
     }
 
-    pub fn response(&self, model_ready: bool) -> Response {
-        let (status, body) = if model_ready {
-            (
+    pub fn response(&self, model_ready: Option<bool>) -> Response {
+        let (status, body) = match model_ready {
+            Some(true) => (
                 StatusCode::OK,
                 json!({
                     "status": "ready", "restart_required": false,
                     "default_scope": {"status": "not_checked"}
                 }),
-            )
-        } else {
-            match self {
+            ),
+            Some(false) => not_ready("model_disabled", true),
+            None => match self {
                 Self::Disabled => not_ready("model_disabled", true),
                 Self::Starting => not_ready(ProbeFailure::Unavailable.code(), false),
                 Self::StartupFailed(reason) => not_ready(reason.code(), true),
@@ -123,7 +123,7 @@ impl Readiness {
                     }
                     Err(reason) => not_ready(reason.code(), true),
                 },
-            }
+            },
         };
         (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
     }

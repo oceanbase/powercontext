@@ -232,6 +232,14 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
                     rejected = await gateway.get("/readyz")
                     assert rejected.status_code == 503, rejected.text
                     assert rejected.json()["reason"] == "core_identity_rejected"
+                    assert rejected.json()["restart_required"] is True
+                    for route in ("chat/completions", "responses"):
+                        response = await gateway.post(
+                            f"/gateway/v1/{route}", headers={"Authorization": "Bearer gateway-key"}, json={}
+                        )
+                        assert response.status_code == 503
+                        assert "/readyz" in response.json()["detail"]
+                        assert "automatically" not in response.json()["detail"]
                 auth_phase = ""
                 async with _live_gateway(gateway_binary, env, tmp_path) as gateway:
                     ready = {

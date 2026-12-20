@@ -322,7 +322,7 @@ Gateway 就绪探测不会调用这两个端点。
 
 | `reason` | 含义 |
 | --- | --- |
-| `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` 显式禁用模型流量。 |
+| `model_disabled` | 设置了 `PC_GATEWAY_MAX_BODY_BYTES=0`，或在 compatible 模式下所有通道都关闭了 Chat 和 Responses。required 模式可使用 Core 解析的目标。 |
 | `core_unavailable` | 初次 Core 发现仍在进行或重试。 |
 | `core_identity_rejected` | Core 拒绝认证，或未确认固定的部署和 service Principal。 |
 | `core_permission_denied` | Core 拒绝了 `server.observe` 等必需权限。 |

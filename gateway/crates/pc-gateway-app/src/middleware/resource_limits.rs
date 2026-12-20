@@ -91,7 +91,7 @@ impl GatewayMiddleware for ResourceLimits {
                 return reject(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "input_capacity_unconfirmed",
-                    "Core capability discovery pending; model routes recover automatically",
+                    "Model routes unavailable. Check /readyz for the cause and whether a restart is required.",
                 );
             }
             // 1) 请求体上限：优先用 Content-Length 预检（零拷贝拒绝）。
