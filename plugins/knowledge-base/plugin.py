@@ -72,6 +72,18 @@ plugin = ArtifactPlugin(
             route("GET", "/scopes/{scope_id}/imports/{request_id}", "status"),
             route("POST", "/scopes/{scope_id}/imports/{request_id}/retry", "retry_import", RetryImport, write=True),
             route("GET", "/scopes/{scope_id}/documents", "documents"),
+            route("GET", "/scopes/{scope_id}/tree", "kb_list_tree"),
+            route("GET", "/scopes/{scope_id}/documents/{document_id}/outline", "kb_get_outline"),
+            route(
+                "GET",
+                "/scopes/{scope_id}/documents/{document_id}/revisions/{revision}/sections",
+                "kb_read_section",
+            ),
+            route(
+                "GET",
+                "/scopes/{scope_id}/documents/{document_id}/revisions/{revision}/links",
+                "kb_list_links",
+            ),
             route("POST", "/scopes/{scope_id}/documents/{document_id}/reprocess", "reprocess", Reprocess, write=True),
             route("GET", C, "chunks_list"),
             route("GET", C + "/{chunk_id}", "chunk_get"),

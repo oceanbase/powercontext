@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
-from pc_knowledge_base.content import ContentError, Snapshots, parse, relative_path
+from pc_knowledge_base.content import ContentError, Snapshots, extract_markdown_links, parse, relative_path
 from pc_knowledge_base.store import Store
 
 from powercontext.builtin.plugins.storage import SQLitePluginStorage
@@ -213,3 +213,65 @@ def test_reference_destination_larger_than_chunk_budget_requires_larger_chunks()
     chunks = parse(body, "guide.md", {"max_chars": 800, "overlap": 40})
     assert len(chunks) == 1
     assert f'href="{url}"' in MarkdownIt().render(chunks[0]["text"])
+
+
+def test_reference_definition_newlines_do_not_duplicate_links_in_overlapping_chunks():
+    source = "xxxxx [a] [b] [c]" + " y" * 9 + "\n\n[a]: a.md\n[b]: b.md\n[c]: c.md\n"
+    chunks = parse(source.encode(), "guide.md", {"max_chars": 80, "overlap": 20})
+    assert len(chunks) == 2
+    assert all("[c]" in chunk["text"] for chunk in chunks)
+    edges = extract_markdown_links(chunks, "guide.md")
+    assert [edge["target_path"] for edge in edges] == ["a.md", "b.md", "c.md"]
+
+
+def test_link_positions_follow_commonmark_lines_after_unicode_separator():
+    label = "[a](a.md)"
+    source = "ppp\u2028" + "x" * 54 + "\nyyy " + label + " " + "z" * 100
+    chunks = parse(source.encode(), "guide.md", {"max_chars": 80, "overlap": 16})
+    (edge,) = extract_markdown_links(chunks, "guide.md")
+    evidence = next(chunk for chunk in chunks if chunk["chunk_id"] == edge["source_chunk_id"])
+    assert label in evidence["text"]
+
+
+@pytest.mark.parametrize("prefix_size", [319, 329])
+def test_editing_an_overlapping_paragraph_preserves_authored_link_counts(tmp_path, prefix_size):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from tests.knowledge_base.test_retrieval_optimization import indexed_library
+
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            label = "[dict](d.md)"
+            source = "x" * prefix_size + " " + label + " " + "z" * 430
+            await ingest("src", "c", "guide.md", source, max_chars=360, overlap=40)
+            head = await kb.ctx.reads("s1").get("src")
+            head.lineage = SimpleNamespace(sources=[])
+            blocks = await store.blocks("s1", "src", head.content["result_id"])
+            first, copied = blocks[:2]
+            assert label in first["text"] and label in copied["text"] and not copied["source_links"]
+            writer = MagicMock()
+            writer.get = AsyncMock(return_value=head)
+            tx = writer.transaction.return_value.__aenter__.return_value
+
+            async def edit(new_text, added):
+                request = SimpleNamespace(
+                    scope_id="s1",
+                    artifact_id="src",
+                    expected_revision=1,
+                    content={"operation": "edit_chunk", "chunk_id": copied["chunk_id"], "text": new_text},
+                )
+                await kb.update_artifact(request, writer)
+                head.content = tx.put.await_args.kwargs["content"]
+                edges = await store.links_out("s1", "src", head.content["result_id"])
+                assert sum(e["source_chunk_id"] == copied["chunk_id"] for e in edges) == added
+                assert len(edges) == 1 + added and all(e["target_path"] == "d.md" for e in edges)
+
+            unrelated = copied["text"][:-1] + "!"
+            await edit(unrelated, 0)
+            adjacent = unrelated.replace(label + " ", label + ": ")
+            await edit(adjacent, 0)
+            await edit(adjacent + " additional " + label, 1)
+            await edit(adjacent, 0)
+
+    asyncio.run(scenario())

@@ -2410,11 +2410,11 @@ async def _open_pydantic_ai_model(
         from powercontext.builtin.inference.claude_cli import ClaudeCliModel
 
         inferred_model = ClaudeCliModel(model_name.split(":", 1)[1])
-    elif model_name.split(":", 1)[0] in {"qwen", "kimi"}:
-        from pydantic_ai.models.openai import OpenAIChatModel
+    elif model_name.startswith(("openai-chat:", "deepseek:", "qwen:", "kimi:")):
+        from powercontext.builtin.inference.openai_chat import OpenAIChatUsageModel
 
         prefix, identifier = model_name.split(":", 1)
-        inferred_model = OpenAIChatModel(identifier, provider=create_provider(prefix))
+        inferred_model = OpenAIChatUsageModel(identifier, provider=create_provider(prefix))
     elif model_name.startswith("gemini-cli:"):
         from pydantic_ai.models.google import GoogleModel
 

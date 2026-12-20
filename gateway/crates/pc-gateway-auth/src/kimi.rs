@@ -98,7 +98,7 @@ impl Kimi {
     }
 }
 
-fn identity(data: &Value) -> Result<Vec<(String, String)>, AuthError> {
+pub(super) fn identity(data: &Value) -> Result<Vec<(String, String)>, AuthError> {
     let mut headers = vec![(
         "user-agent".into(),
         format!("PowerContextGateway/{}", env!("CARGO_PKG_VERSION")),

@@ -409,6 +409,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -511,6 +516,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -632,6 +642,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -760,6 +775,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -948,6 +968,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -1057,6 +1082,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -1142,6 +1172,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -1240,6 +1275,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -1353,6 +1393,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -1455,6 +1500,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -1553,6 +1603,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -1635,6 +1690,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -1746,6 +1806,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -1851,6 +1916,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -1962,6 +2032,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -2067,6 +2142,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -2178,6 +2258,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -2286,6 +2371,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -2391,6 +2481,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -2519,6 +2614,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -2635,6 +2735,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -2734,6 +2839,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -2850,6 +2960,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3021,6 +3136,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -3126,6 +3246,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3237,6 +3362,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -3345,6 +3475,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3499,6 +3634,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -3570,6 +3710,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -3638,6 +3783,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3715,6 +3865,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -3783,6 +3938,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3860,6 +4020,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3965,6 +4130,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -4067,6 +4237,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -4135,6 +4310,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4231,6 +4411,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4338,6 +4523,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -4429,6 +4619,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -4500,6 +4695,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4575,6 +4775,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4666,6 +4871,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -4729,6 +4939,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4832,6 +5047,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4958,6 +5178,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -5039,6 +5264,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -5137,6 +5367,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -5211,6 +5446,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -5291,6 +5531,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -5364,6 +5609,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -5441,6 +5691,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -5501,6 +5756,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -5714,6 +5974,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "claude-code",
                       "kind": "workspace"
                     }
@@ -5804,6 +6069,11 @@
                       "external_id": "session-a",
                       "integration": "claude-code",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",

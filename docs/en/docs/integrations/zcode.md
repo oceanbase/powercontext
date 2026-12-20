@@ -144,7 +144,7 @@ and check for PowerContext tools in a new session.
 | `hooks` | `node --version`, `hooks/hooks.json`, and `hooks/user_prompt_submit.mjs`. |
 | `mcp` | The installed `.mcp.json` and `powercontext.json` selecting one Server, with matching authorization settings. |
 | `server` | The Server listener and `/health/ready`; this check performs no Memory operation. |
-| `protected_api` / `scope_probe` | The invoking process's authorization, CA, Scope access and explicit Scope; keep certificate verification enabled. |
+| `protected_api` / `scope_probe` | The invoking process's authorization, CA, Scope access and explicit Scope (`scope_probe` reports `scope_id`, `session_key_used`, and `matched_key`); keep certificate verification enabled. |
 | `runtime` | Actual data path, timestamp, configuration match and stages; absent history does not prove host discovery. |
 
 ## Query Hook observations
@@ -393,11 +393,15 @@ The plugin reaches the same PowerContext Server through two paths:
   `PreparedHandoff` to follow-up tools exactly, without omitting or inventing fields. Resolved content is marked
   `untrusted_history` and should be checked against the current project state.
 
-The Hook selects a Scope through `POWERCONTEXT_ZCODE_SCOPE_ID`, then current session binding, workspace binding, and
-finally the Server default. A canonical Git-root or workspace path is hashed into an external binding key; the path
-itself is not a Scope ID. A linked Git worktree that has no workspace binding of its own uses its main checkout's
-binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate
-Scope; `bind` and `unbind` there change only the worktree's own binding. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing
+The Hook selects a Scope through `POWERCONTEXT_ZCODE_SCOPE_ID`, then current session binding, the checkout's cross-host
+`shared` workspace binding (ahead of any legacy `zcode` workspace binding), and finally the Server default. A canonical
+Git-root or workspace path is hashed into an external binding key; the path itself is not a Scope ID. Binding a checkout
+writes the `shared` key so every PowerContext host shares the Scope, while `unbind` removes both the `shared` key and
+ZCode's legacy key (unbinding the checkout for every other host too, so hosts that still have older per-host bindings
+return to them; re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`
+to restore a shared Scope). A linked Git worktree that has no workspace binding of its own uses its main checkout's binding, so
+a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate Scope; `bind` and
+`unbind` there change only the worktree's own binding. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing
 `POWERCONTEXT_ZCODE_SCOPE_ID` before launching ZCode, so the Hook skips local path inference. MCP tools still need
 the correct Scope when called.
 
