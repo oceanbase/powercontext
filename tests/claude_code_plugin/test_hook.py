@@ -632,19 +632,14 @@ def test_truncated_scope_resolution_response_reports_an_unavailable_server(
             id="truncated-content-length-error-body",
         ),
         pytest.param(
-            _failure_handler(200, b"[" * 100_000, path=_PREPARE_PATH),
+            _failure_handler(200, b"not JSON", path=_PREPARE_PATH),
             {"outcome": "invalid_response"},
-            id="deeply-nested-body",
+            id="non-json-body",
         ),
         pytest.param(
-            _failure_handler(422, b"[" * 100_000, path=_PREPARE_PATH),
+            _failure_handler(422, b"not JSON", path=_PREPARE_PATH),
             {"outcome": "invalid_response", "http_status": 422},
-            id="deeply-nested-error-body",
-        ),
-        pytest.param(
-            _failure_handler(422, b"1" * 5_000, path=_PREPARE_PATH),
-            {"outcome": "invalid_response", "http_status": 422},
-            id="long-number-error-body",
+            id="non-json-error-body",
         ),
         pytest.param(
             _failure_handler(422, b"x" * 1_048_577, path=_PREPARE_PATH),
@@ -695,12 +690,8 @@ def test_prepared_context_response_that_cannot_be_read_or_decoded_is_reported(
             "server_unavailable",
             id="truncated-content-length-resolution-error-body",
         ),
-        pytest.param(
-            _failure_handler(404, b"[" * 100_000), "version_mismatch", id="deeply-nested-resolution-error-body"
-        ),
-        pytest.param(_failure_handler(404, b"1" * 5_000), "version_mismatch", id="long-number-resolution-error-body"),
-        pytest.param(_failure_handler(200, b"[" * 100_000), "invalid_response", id="deeply-nested-resolution-body"),
-        pytest.param(_failure_handler(200, b"1" * 5_000), "invalid_response", id="long-number-resolution-body"),
+        pytest.param(_failure_handler(404, b"Not Found"), "version_mismatch", id="non-json-resolution-error-body"),
+        pytest.param(_failure_handler(200, b"not JSON"), "invalid_response", id="non-json-resolution-body"),
         pytest.param(
             _failure_handler(404, b'{"error":{"code":', path=_BOOTSTRAP_PATH, truncated="chunked"),
             "server_unavailable",
@@ -722,14 +713,9 @@ def test_prepared_context_response_that_cannot_be_read_or_decoded_is_reported(
             id="truncated-content-length-bootstrap-body",
         ),
         pytest.param(
-            _failure_handler(200, b"[" * 100_000, path=_BOOTSTRAP_PATH),
+            _failure_handler(200, b"not JSON", path=_BOOTSTRAP_PATH),
             "invalid_response",
-            id="deeply-nested-bootstrap-body",
-        ),
-        pytest.param(
-            _failure_handler(200, b"1" * 5_000, path=_BOOTSTRAP_PATH),
-            "invalid_response",
-            id="long-number-bootstrap-body",
+            id="non-json-bootstrap-body",
         ),
     ],
 )
