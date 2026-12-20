@@ -949,6 +949,7 @@ impl ConnectionManager {
                 | SafeError::Timeout
                 | SafeError::Server
                 | SafeError::Busy
+                | SafeError::Unauthorized
                 | SafeError::AuthenticationUnavailable
                 | SafeError::RuntimeNotReady
         )
