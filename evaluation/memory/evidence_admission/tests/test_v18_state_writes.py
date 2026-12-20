@@ -16,15 +16,90 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 
 from powercontext_eval_evidence_admission.manifests import EvaluationError, read_json
+from powercontext_eval_evidence_admission.models import digest
+from powercontext_eval_evidence_admission.v18 import workflow
 from powercontext_eval_evidence_admission.v18.core import dump
+
+
+@pytest.fixture
+def prepared_session(tmp_path, monkeypatch):
+    manifest = {"rows": []}
+    monkeypatch.setattr(workflow, "load", lambda _directory, **_kwargs: manifest)
+    monkeypatch.setattr(workflow, "committed_freeze", lambda: {"identity_hash": "synthetic-freeze"})
+    dump(tmp_path / "preflight.json", {"passed": True, "preparation_hash": digest(manifest)})
+    dump(tmp_path / "state.json", {"state": "prepared", "records": [], "known_charge_cny": "0"})
+    return tmp_path
+
+
+@pytest.mark.parametrize("competitor", ["initialize", "run"])
+def test_initialization_excludes_competing_session_operations(prepared_session, monkeypatch, competitor):
+    directory = prepared_session
+    original = (directory / "state.json").read_bytes()
+    entered = Event()
+    release = Event()
+
+    def pause_state_read(path):
+        value = read_json(path)
+        if path == directory / "state.json" and not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=10), "initialization was not released"
+        return value
+
+    monkeypatch.setattr(workflow, "read_json", pause_state_read)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        initializing = executor.submit(workflow.initialize_live, directory)
+        try:
+            assert entered.wait(timeout=10), "initialization did not read state"
+            with pytest.raises(EvaluationError, match="v18_session_already_running"):
+                if competitor == "initialize":
+                    workflow.initialize_live(directory)
+                else:
+                    asyncio.run(workflow.run_next(directory))
+            assert (directory / "state.json").read_bytes() == original
+        finally:
+            release.set()
+        assert initializing.result(timeout=10)["state"] == "ready"
+
+    # The winning initializer releases the lock; a later initializer sees current state and cannot reset it.
+    state = read_json(directory / "state.json")
+    state.update(records=[{"call_id": "synthetic-call"}], next_call=1, known_charge_cny="0.02")
+    with workflow.locked(directory):
+        dump(directory / "state.json", state)
+    progressed = (directory / "state.json").read_bytes()
+    with pytest.raises(EvaluationError, match="v18_already_initialized_no_reset"):
+        workflow.initialize_live(directory)
+    assert (directory / "state.json").read_bytes() == progressed
+
+
+def test_initialization_respects_execution_lock_and_preserves_audit(prepared_session):
+    directory = prepared_session
+    state = {
+        "state": "in_flight",
+        "records": [{"call_id": "synthetic-call"}],
+        "next_call": 1,
+        "known_charge_cny": "0.02",
+    }
+    dump(directory / "state.json", state)
+    audit = directory / "audit" / "synthetic-call.attempt.json"
+    dump(audit, {"outcome": "returned", "known_charge_cny": "0.02"}, new=True)
+    originals = {p: p.read_bytes() for p in (directory / "state.json", audit)}
+    with workflow.locked(directory), ThreadPoolExecutor(max_workers=1) as executor:
+        initializing = executor.submit(workflow.initialize_live, directory)
+        with pytest.raises(EvaluationError, match="v18_session_already_running"):
+            initializing.result(timeout=10)
+    assert all(p.read_bytes() == value for p, value in originals.items())
+    # The failed initialization must not disturb the owning lock or leave a lock behind.
+    with workflow.locked(directory):
+        assert read_json(directory / "state.json") == state
 
 
 def test_state_write_ignores_and_preserves_abandoned_temporaries(tmp_path):

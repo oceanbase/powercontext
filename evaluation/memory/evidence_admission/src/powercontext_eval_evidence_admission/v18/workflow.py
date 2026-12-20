@@ -155,16 +155,19 @@ async def preflight(directory, *, progress=None):
 
 
 def initialize_live(directory):
-    manifest = load(directory)
-    preflight = read_json(directory / "preflight.json")
-    if not preflight["passed"] or preflight["preparation_hash"] != digest(manifest):
-        raise EvaluationError("v18_preflight_not_bound_to_preparation")
-    state = read_json(directory / "state.json")
-    if state["state"] != "prepared":
-        raise EvaluationError("v18_already_initialized_no_reset")
-    state.update(state="ready", mode="live", next_call=0, freeze=committed_freeze(), preparation_hash=digest(manifest))
-    dump(directory / "state.json", state)
-    return {"state": "ready", "planned_calls": len(calls_for(manifest)), "freeze": state["freeze"]}
+    with locked(directory):
+        manifest = load(directory)
+        preflight = read_json(directory / "preflight.json")
+        if not preflight["passed"] or preflight["preparation_hash"] != digest(manifest):
+            raise EvaluationError("v18_preflight_not_bound_to_preparation")
+        state = read_json(directory / "state.json")
+        if state["state"] != "prepared":
+            raise EvaluationError("v18_already_initialized_no_reset")
+        state.update(
+            state="ready", mode="live", next_call=0, freeze=committed_freeze(), preparation_hash=digest(manifest)
+        )
+        dump(directory / "state.json", state)
+        return {"state": "ready", "planned_calls": len(calls_for(manifest)), "freeze": state["freeze"]}
 
 
 async def run_next(directory, *, execute_live=False, transport=None, api_key=None):
