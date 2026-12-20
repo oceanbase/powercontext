@@ -315,7 +315,7 @@ powercontext server run
 
 | 现象 | 调整 |
 | --- | --- |
-| 有空闲 Worker 时新任务开始得慢 | 减小 `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` 或 `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`。有空闲 Worker 时，任务从被接受到开始执行，最多经过一个扫描间隔加一个取出间隔。Worker 全忙时，排队的任务要等有 Worker 结束才开始，减小这两个间隔不会让它更早开始 |
+| 有空闲 Worker 时新任务开始得慢 | 减小 `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` 或 `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`。有空闲 Worker 时，间隔越短，被接受的任务等待扫描和取出的时间越短。队列有积压，或多个进程争抢同一批队列消息时，还可能多等一些时间。Worker 全忙时，排队的任务要等有 Worker 结束才开始，减小这两个间隔不会让它更早开始 |
 | Leader 的扫描查询在数据库上占用明显 | 增大 `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS`，取出间隔不必跟着调整 |
 | 后台进程很多，对队列表的访问过于频繁 | 增大 `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` |
 | 模型服务被限流 | 按后台进程数下调对应的 `*_MAX_WORKERS` |
