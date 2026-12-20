@@ -35,7 +35,33 @@ fn version_and_help_do_not_start_the_gateway() {
             assert!(text.contains(option_env!("PC_GATEWAY_BUILD_COMMIT").unwrap_or("unknown")));
         } else {
             assert!(text.contains("Usage: pc-gateway"));
+            assert!(text.contains("subscription-status"));
             assert!(text.contains("PC_GATEWAY_*"));
         }
+    }
+}
+
+#[test]
+fn subscription_status_omits_configuration_values_on_error() {
+    use std::ffi::OsStr;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStrExt;
+
+    for channels in [
+        OsStr::new(r#"[{"id":"test","adapter":"private-value"}]"#),
+        #[cfg(unix)]
+        OsStr::from_bytes(b"[{\"id\":\"test\",\"api_key\":\"private-value\xff\"}]"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .arg("subscription-status")
+            .env_clear()
+            .env("PC_GATEWAY_CHANNELS", channels)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("configuration"));
+        assert!(!error.contains("private-value"));
     }
 }
