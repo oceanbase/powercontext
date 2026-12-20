@@ -50,6 +50,8 @@ from powercontext.builtin.runtime.composition import (
 )
 from powercontext.builtin.runtime.family_processing import FamilyWorkerSpec, run_family_worker
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest, processing_capabilities
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWorkerSpec, run_topic_memory_worker
@@ -357,13 +359,18 @@ def test_composition_opens_one_global_or_four_dedicated_controllers(
     asyncio.run(scenario())
 
 
-def test_configured_queue_limit_and_intervals_reach_every_supervisor(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("queue", "implementation"),
+    [("memory", InMemoryArtifactProcessingQueue), ("database", DatabaseArtifactProcessingQueue)],
+)
+def test_configured_queue_limit_and_intervals_reach_every_supervisor(tmp_path: Path, queue, implementation) -> None:
     async def scenario() -> None:
         config = BuiltinConfig(
             database=_sqlite(tmp_path / "queue-settings.db"),
             inference=InferenceConfig(generation_model="test"),
             runtime=RuntimeConfig(
                 artifact_processing_supervisor_mode="dedicated",
+                artifact_processing_queue=queue,
                 artifact_processing_queue_limit=7,
                 artifact_processing_scan_interval_seconds=3,
                 artifact_processing_pop_interval_seconds=0.5,
@@ -376,6 +383,7 @@ def test_configured_queue_limit_and_intervals_reach_every_supervisor(tmp_path: P
                 (controller._queue_limit, controller._scan_interval, controller._pop_interval)
                 for controller in group.supervisors
             } == {(7, 3, 0.5)}
+            assert all(type(controller._queue) is implementation for controller in group.supervisors)
 
     asyncio.run(scenario())
 
