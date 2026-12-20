@@ -106,6 +106,8 @@ flowchart LR
 
 设为 `false` 后，存取、主动共享、订阅收发、手工写制品和读取已有制品照常。自动调度、启动积压发现、显式生成和 flush 都跳过或拒绝 Source 驱动的加工，不能按成功处理或推进游标。
 
+当 Dream 和 Source 加工共用队列时，Worker 在每次开始执行前检查队首请求。暂停 Source 加工后，只选用已有制品的 Dream 仍可执行，且不会推进 Source 游标。直接选用 Source 的 Dream 则保留在队首，等恢复后再执行，不消耗尝试次数。
+
 加工接纳、提交和开关变更按 Scope 版本串行。若先关闭，丢弃在途输出并保留待处理进度。已提交结果保留，已发送的模型请求可能仍会执行。重新开启后，按原游标和 dirty intent 继续处理，不重复交付。
 
 # Reference-level explanation

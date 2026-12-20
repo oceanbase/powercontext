@@ -106,6 +106,8 @@ Add `processing_enabled` to `pc_scopes`. Creation defaults to `true`. Updates us
 
 With `false`, storage, reads, direct sharing, incoming and outgoing subscriptions, manual Artifact writes, and reads of existing Artifacts remain available. Automatic scheduling, startup backlog discovery, explicit generation, and flush skip or reject Source-driven processing without marking it successful or advancing cursors.
 
+When Dream and Source processing share a queue, the worker checks the request at the front before starting an attempt. While Source processing is paused, a Dream that selects only existing Artifacts can run without advancing the Source cursor. A Dream that selects Sources directly stays queued until processing resumes, without spending an attempt.
+
 Serialize processing admission, commits, and switch changes against the Scope version. If disabling wins, discard in-flight output and retain pending work. Committed results remain, and already dispatched model requests may still run. Reenabling resumes from existing cursors and dirty intents without redelivery.
 
 # Reference-level explanation
