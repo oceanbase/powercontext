@@ -32,7 +32,8 @@ PYO3_PYTHON=/tmp/topic-build/bin/python cargo test --locked --manifest-path rust
 ```
 
 Build the experiment wheel from this PR checkout. Build the core wheel from the fixed reference commit using
-[Build the frozen reference core](FROZEN-CORE.md), including its distribution-version and source-byte checks.
+[Build the frozen reference core](FROZEN-CORE.md), including its distribution-version and source-byte checks
+and composite replay layout.
 Install that same core wheel in both target venvs; install the experiment wheel only in the candidate venv.
 Run acceptance from outside the checkout with an absolute interpreter path and no `PYTHONPATH`.
 A `.pyi` describes the extension to type tools; it is not an executable Python fallback.
@@ -108,13 +109,20 @@ The GIL is retained. Parallel throughput was not measured because no concurrent 
 
 ### Reproduce the frozen result
 
-`TASK` is this directory, `REPO` the repository root. Use separate `REFERENCE` and `NATIVE` venvs built from
+`TASK` and `REPO` must point into the composite replay layout prepared by FROZEN-CORE.md, not the outer
+checkout. Use separate `REFERENCE` and `NATIVE` venvs built from
 exactly CPython3.14.5. Follow [Build the frozen reference core](FROZEN-CORE.md) to export commit
-`1840db817ac6e3f39ce7645c89733648e8892419`, build its recorded distribution identity and install that same wheel
-in both environments. A core wheel built directly from the PR checkout has a different VCS version and is rejected,
+`1840db817ac6e3f39ce7645c89733648e8892419`, build its recorded distribution identity, prepare the candidate
+experiment alongside the frozen reference files, and install the same core wheel in both environments.
+A core wheel built directly from the PR checkout has a different VCS version and is rejected,
 even when its chunking/model sources are unchanged. The reference venv must have no experimental distribution;
 the candidate venv additionally installs the local native wheel. `pip check` and installed module hashes are part
 of installation evidence. Do not install editable copies of the main package.
+
+Failed recording validation, serialization or corpus-size checks preserve both existing artifacts. Recording
+stages complete UTF-8 files before replacement; two-file replacement is not a crash-atomic transaction, and
+interrupted publication must be restored from the verified snapshot. The manifest also binds the recorder
+source; updating its fingerprint does not authorize replacing the frozen golden.
 
 The committed golden is authoritative. Recording is an explicit operation only when intentionally freezing a
 new reference; a failed verification never rerecords it. Runtime, Unicode/Pydantic, source and golden hash drift

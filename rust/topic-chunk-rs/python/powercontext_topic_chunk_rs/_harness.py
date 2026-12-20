@@ -156,23 +156,36 @@ def record() -> dict[str, Any]:
         raise RuntimeError(message)
     from powercontext.builtin.artifacts.topic_memory.chunking import chunk_topic_memory_detail
 
+    runtime_info = runtime()
+    reference = fingerprint()
     rows = [{"id": case["id"], "expected": outcome(chunk_topic_memory_detail, case)} for case in cases()]
-    (CORPUS / "golden.jsonl").write_text(
-        "".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows)
-    )
+    golden = "".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows).encode("utf-8")
     manifest = {
         "schema": 1,
-        "runtime": runtime(),
-        "reference": fingerprint(),
-        "golden_sha256": digest(CORPUS / "golden.jsonl"),
+        "runtime": runtime_info,
+        "reference": reference,
+        "golden_sha256": hashlib.sha256(golden).hexdigest(),
         "cases": len(rows),
         "normalization": "No traceback/addresses recorded; exception type/text/args and all Pydantic errors preserved. str-repeat encodes only verified uniform strings; expansion is char*count.",
     }
-    (CORPUS / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-    size = sum(path.stat().st_size for path in CORPUS.iterdir() if path.is_file())
+    manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    size = len(golden) + len(manifest_bytes)
+    size += sum(
+        path.stat().st_size
+        for path in CORPUS.iterdir()
+        if path.is_file() and path.name not in ("golden.jsonl", "manifest.json")
+    )
     if size > 2 * 1024 * 1024:
         message = f"Corpus exceeds 2MiB: {size}"
         raise RuntimeError(message)
+    # Stage both complete files before replacing either; all validation above is read-only.
+    # The two replacements are not a cross-file crash-atomic transaction.
+    with tempfile.TemporaryDirectory(prefix=".record-", dir=CORPUS) as temporary:
+        staging = Path(temporary)
+        (staging / "golden.jsonl").write_bytes(golden)
+        (staging / "manifest.json").write_bytes(manifest_bytes)
+        (staging / "golden.jsonl").replace(CORPUS / "golden.jsonl")
+        (staging / "manifest.json").replace(CORPUS / "manifest.json")
     return {"recorded": len(rows), "corpus_bytes": size}
 
 

@@ -22,7 +22,7 @@
     "tests/e2e/test_topic_memory_generic_api.py": "6e18190521dbd3cbf13adcfef48e17923eaac1f94f4fc3218df63eb60a43f33a",
     "uv.lock": "2cf2069dc06554f3170ab624eb47c3b846826dcc07daaa82a2b894f5ed746742",
     "rust/topic-chunk-rs/tools/harness.py": "5fa49258de98fd92af8e4ac23fdcbfba14831abe90ecdaaf54b4f4f969c5487e",
-    "rust/topic-chunk-rs/python/powercontext_topic_chunk_rs/_harness.py": "031dda78d062e526099af3c15330b51c1596400aec02f6b3b0c5f952513bec1c",
+    "rust/topic-chunk-rs/python/powercontext_topic_chunk_rs/_harness.py": "33684c5c135a671b36f1143d2d03b287c8e39c2bd5f09ea46c4fafe7319184d2",
     "rust/topic-chunk-rs/tools/generate_unicode_tables.py": "056d42c298d645a44eb86d95080d9a958db81bce19afd6636677bff5ac7e681e",
     "rust/topic-chunk-rs/src/unicode_tables.rs": "43db83576ae1d1eaf3f1b78dec94fa26586221e44134f0661814517571ecde64",
     "rust/topic-chunk-rs/corpus/cases.json": "17a61f620301636d423b2415c75901d905df28c66aa43d0885e668b77eb9f7bb"

@@ -75,7 +75,81 @@ this override to a core built from the current PR or another revision.
 
 The verification establishes the recorded distribution version and reference module bytes. Archive the new
 wheel's actual SHA-256 with the run; identical wheel container bytes to the original build are not required.
-The harness, runtime comparison, reference fingerprints, corpus manifest and golden remain unchanged.
+The runtime identity, frozen reference fingerprints and golden remain unchanged. The manifest
+tracks the reviewed harness bytes; changing the recorder requires a reviewed harness-fingerprint update,
+not rerecording the business oracle.
+
+## Prepare the frozen replay layout
+
+The launcher derives its reference root from the directory containing the experiment. Installing the frozen
+wheel alone does not redirect those reads. Run frozen acceptance from the following composite layout, not
+from the outer PR or merged checkout:
+
+```text
+frozen-core-build/source/
+  src/, tests/, configuration, uv.lock  # exact 1840db817 export
+  rust/topic-chunk-rs/                  # current candidate source tree
+```
+
+After building the core above, copy the candidate into the exported tree. This includes tracked and non-ignored
+untracked experiment files, so a local uncommitted fix can also be tested. Deleted files and ignored build
+artifacts are excluded. The snapshot records HEAD, task status and every copied file hash; archive it with the
+actual wheel hashes. For a published reproduction, use a clean checkout at the exact candidate commit being
+reviewed. Build the native wheel from that same candidate tree, without changing it between build and replay.
+Do not replace the outer checkout's core, tests or lockfile.
+
+```bash
+python3 - "$REPO" "$CORE_SOURCE" "$CORE_BUILD/candidate-snapshot.json" <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+source, replay, snapshot = map(Path, sys.argv[1:])
+prefix = "rust/topic-chunk-rs"
+target = replay / prefix
+target.mkdir(parents=True)  # requires a fresh layout; never merge stale candidate files
+inventory = subprocess.check_output(
+    ["git", "-C", str(source), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", prefix]
+).decode("utf-8").split("\0")
+hashes = {}
+for relative in sorted(set(inventory) - {""}):
+    original = source / relative
+    if original.is_symlink():
+        raise SystemExit(f"Candidate symlink is not supported: {relative}")
+    if not original.is_file():
+        continue
+    data = original.read_bytes()
+    destination = replay / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(data)
+    hashes[relative] = hashlib.sha256(data).hexdigest()
+manifest = json.loads((target / "corpus/manifest.json").read_text(encoding="utf-8"))
+for relative, expected in manifest["reference"].items():
+    if hashlib.sha256((replay / relative).read_bytes()).hexdigest() != expected:
+        raise SystemExit(f"Replay source mismatch: {relative}")
+if hashlib.sha256((target / "corpus/golden.jsonl").read_bytes()).hexdigest() != manifest["golden_sha256"]:
+    raise SystemExit("Replay golden mismatch")
+snapshot.write_text(json.dumps({
+    "candidate_head": subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip(),
+    "candidate_status": subprocess.check_output(
+        ["git", "-C", str(source), "status", "--porcelain=v1", "--untracked-files=all", "--", prefix], text=True
+    ),
+    "reference_commit": "1840db817ac6e3f39ce7645c89733648e8892419",
+    "candidate_files": hashes,
+}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+print("Frozen reference, current candidate and unchanged golden verified")
+PY
+# All subsequent README and TOOL-ACCEPTANCE commands use these paths.
+REPO="$CORE_SOURCE"
+TASK="$REPO/rust/topic-chunk-rs"
+```
+
+The reference files remain byte-for-byte frozen even after master updates its lockfile or tests. Candidate
+files come from the current review, not an older experiment. All existing reference, installed-candidate and
+golden checks remain active. Do not run `record` to repair a failed replay. This reproduces the frozen experiment;
+it does not replace validation against the current merged production sources.
 
 ## Install the same core in both environments
 
@@ -99,6 +173,7 @@ uv pip check --python "$NATIVE/bin/python"
 command. The reference environment must not contain that distribution. Run from outside the checkout using
 absolute interpreter paths and no `PYTHONPATH`; do not install editable copies or resolve the core from PyPI.
 
-Then run the existing README diff/gate commands and TOOL-ACCEPTANCE.md workflow. They still check the exact
+Then run the README diff/gate commands and TOOL-ACCEPTANCE.md workflow with the replay `REPO` and `TASK`
+set above. Focused and SQLite/API acceptance must also collect tests from this replay `REPO`. They still check the exact
 Python executable, Python/Unicode/Pydantic versions, installed module bytes, local reference fingerprints and
 golden hash. A different interpreter build or changed reference/lock must fail rather than rerecord the golden.
