@@ -4744,6 +4744,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
