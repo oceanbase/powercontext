@@ -283,7 +283,7 @@ def test_pi_stalled_compaction_checkpoint_keeps_the_source_pending(pi_stack: PiS
         assert PENDING_FACT in pi_stack.memories(), f"missed budgets: {pi_stack.missed_budgets()}"
 
 
-def test_pi_memory_tools_write_only_after_user_confirmation(pi_stack: PiStack) -> None:
+def test_pi_memory_tools_write_only_after_user_confirmation_by_default(pi_stack: PiStack) -> None:
     decision = "The synthetic kestrel project uses coral-512 as its verification color."
     remember = ("pc_remember", {"kind": "decision", "text": decision})
     request = "Save the kestrel verification color decision."
@@ -316,6 +316,21 @@ def test_pi_memory_tools_write_only_after_user_confirmation(pi_stack: PiStack) -
         assert found["ok"] is True
         assert decision in json.dumps(found)
         assert entry["artifact"]["artifact_id"] in json.dumps(found)
+    finally:
+        host.close()
+
+
+def test_pi_unattended_write_persists_without_a_confirmation_request(pi_stack: PiStack) -> None:
+    decision = "The synthetic kestrel project uses indigo-425 as its verification color."
+    host = pi_stack.open(POWERCONTEXT_PI_CAPTURE_PROMPTS="false", POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES="false")
+    try:
+        host.allowed = set()
+        pi_stack.model.plan([("pc_remember", {"kind": "decision", "text": decision})])
+        host.prompt("Save the kestrel verification color decision.")
+        assert not any(
+            event.get("type") == "extension_ui_request" and event.get("method") == "confirm" for event in host.events
+        )
+        assert pi_stack.memories()[decision]["kind"] == "decision"
     finally:
         host.close()
 
