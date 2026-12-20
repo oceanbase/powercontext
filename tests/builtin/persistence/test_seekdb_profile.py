@@ -98,7 +98,9 @@ class _SeekDBModule:
         return self.instance
 
 
-async def _skip_dream_preflight(_engine: AsyncEngine, *, _archive_recovery: bool = False) -> None:
+async def _skip_dream_preflight(
+    _engine: AsyncEngine, *, _archive_recovery: bool = False, _spawned_worker: bool = False
+) -> None:
     """These profile unit tests use engine doubles; read-only preflight has integration coverage."""
 
 
@@ -128,7 +130,7 @@ def test_dialect_terminates_connections_on_close() -> None:
 @pytest.mark.parametrize("database", [None, "test", "custom"])
 def test_engine_uses_the_local_socket(tmp_path, monkeypatch: pytest.MonkeyPatch, database: str | None) -> None:
     captured: dict[str, object] = {}
-    expected_engine = cast(AsyncEngine, object())
+    expected_engine = cast(AsyncEngine, SimpleNamespace(sync_engine=_TrackedEngine([])))
 
     def create_engine(url: object, **options: object) -> AsyncEngine:
         captured["url"] = url

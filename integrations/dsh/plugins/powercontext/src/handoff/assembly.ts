@@ -65,6 +65,8 @@ export function createHandoffServices({ root, authority, catalog, client, signal
       }
       const capabilities = readBoundary ? await client.request('get_capabilities', {}, context.signal) : undefined
       assertInstaller()
+      await preflight.verifyForDispatch(context, binding)
+      assertInstaller()
       const value = capabilities?.kind === 'json' ? capabilities.value : undefined
       const enabled = value && typeof value === 'object' && !Array.isArray(value)
         && (value as Record<string, unknown>).handoff_generation === true

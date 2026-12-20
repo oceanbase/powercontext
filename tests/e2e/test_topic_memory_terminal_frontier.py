@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 
 import httpx
+import pytest
 from pydantic import AnyHttpUrl
 from sqlalchemy import insert, select
 
@@ -97,6 +98,40 @@ async def _wait(predicate):
             await asyncio.sleep(0.01)
 
 
+async def _wait_for_initial_block(database, scope):
+    """Wait for the first flush to persist its block and release the claim."""
+    async with asyncio.timeout(10):
+        while True:
+            async with database.transaction() as connection:
+                row = await ArtifactProcessingIntentRepository().schedule(connection, scope, BINDING)
+            if (
+                row is not None
+                and row.claim_token is None
+                and row.report is not None
+                and row.report.category == "blocked"
+                and row.report.request_generation == row.requested_generation
+            ):
+                return row
+            await asyncio.sleep(0.02)
+
+
+async def _flush_while_blocked(client, database, scope, blocked_schedule):
+    await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
+    if blocked_schedule is None:
+        blocked_schedule = await _wait_for_initial_block(database, scope)
+    for _ in range(3):
+        await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
+        await asyncio.sleep(0.03)
+    # Ordinary flushes leave the block in place across restart until a manual retry or a due recheck.
+    async with database.transaction() as connection:
+        current = await ArtifactProcessingIntentRepository().schedule(connection, scope, BINDING)
+    assert current is not None and current.claim_token is None
+    assert current.requested_generation > blocked_schedule.requested_generation
+    assert current.report == blocked_schedule.report
+    assert current.report_generation == blocked_schedule.report_generation
+    return current
+
+
 async def _snapshot(database, scope):
     async with database.transaction() as connection:
         budget = (await connection.execute(select(BUDGETS))).mappings().one_or_none()
@@ -106,15 +141,16 @@ async def _snapshot(database, scope):
     return None if budget is None else dict(budget), 0 if cursor is None else cursor.cursor.sequence, pending, intent
 
 
-async def _wait_for_retry_acknowledgement(database, scope, retry_generation):
-    # An earlier flush can cover the sources before the retry generation is acknowledged.
+async def _recovered_snapshot(database, scope, supervisor, launches):
+    # A retry may arrive after a Worker claimed an older request generation.
+    # Wait for the newer intent and any no-op catch-up Worker to finish too.
     async with asyncio.timeout(60):
         while True:
-            async with database.transaction() as connection:
-                intent = await ArtifactProcessingIntentRepository().load(connection, scope, BINDING)
-            assert intent is not None
-            if intent.handled_generation >= retry_generation:
-                return
+            snapshot = await _snapshot(database, scope)
+            intent = snapshot[3]
+            completed = supervisor.family_status["topic-memory"]["completed"]
+            if launches and completed == len(launches) and intent.requested_generation == intent.handled_generation:
+                return snapshot
             await asyncio.sleep(0.01)
 
 
@@ -133,16 +169,21 @@ async def _disable_processing(database: SQLiteConfig):
         assert progress.complete
 
 
+@pytest.mark.parametrize("flush_after_claim", [False, True], ids=["concurrent-retry", "newer-intent-after-claim"])
 def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_changes(  # noqa: C901 - one recovery lifecycle
-    tmp_path, monkeypatch, caplog
+    tmp_path, monkeypatch, caplog, flush_after_claim
 ):
     caplog.set_level(logging.WARNING, logger="powercontext.builtin.runtime.artifact_processing")
     monkeypatch.setenv("OPENAI_API_KEY", "local-test-provider")
     launches = []
+    release_worker = asyncio.Event()
     original_start = SpawnArtifactProcessingWorkerLauncher.start
 
     async def observe_start(self, assignment):
         launches.append(assignment)
+        if flush_after_claim and len(launches) == 1:
+            async with asyncio.timeout(60):
+                await release_worker.wait()
         return await original_start(self, assignment)
 
     monkeypatch.setattr(SpawnArtifactProcessingWorkerLauncher, "start", observe_start)
@@ -154,6 +195,7 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
         scope = None
         retained = None
         retained_block = None
+        blocked_schedule = None
         accepted = None
         retry_request = None
         database_config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'terminal.db'}")
@@ -188,8 +230,8 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                 if model is None:
                     assert scope is not None and accepted is not None and retry_request is not None
                     before = await _snapshot(database, scope)
-                    launches_before = len(launches)
                     calls_before = provider.calls
+                    launches_before = tuple(launches)
                     assert await client.retry_topic_memory_processing(retry_request) == accepted
                     assert (
                         await client.get_topic_memory_processing_block(
@@ -197,7 +239,7 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                         )
                     ) == accepted.block
                     assert await _snapshot(database, scope) == before
-                    assert len(launches) == launches_before and provider.calls == calls_before
+                    assert tuple(launches) == launches_before and provider.calls == calls_before
                     continue
                 if scope is None:
                     scope = (await client.get_default_scope()).scope_id
@@ -226,25 +268,17 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                     retained = (await _snapshot(database, scope))[0]
                 # Startup readiness may probe the endpoint independently of processing.
                 calls_before_flush = provider.calls
-                await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
-                await _wait(
-                    lambda warnings_before=warnings_before: (
-                        len([r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"])
-                        > warnings_before
-                    )
-                )
-                for _ in range(3):
-                    await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
-                    await asyncio.sleep(0.03)
+                blocked_schedule = await _flush_while_blocked(client, database, scope, blocked_schedule)
                 budget, cursor, pending, intent = await _snapshot(database, scope)
                 assert budget == retained and cursor == 0 and pending.source_through == 2
                 assert intent.handled_generation == 0 and intent.requested_generation > 0
                 assert not launches and provider.calls == calls_before_flush
                 assert supervisor.family_status["topic-memory"]["failed"] == 0
-                assert (
-                    len([r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"])
-                    == warnings_before + 1
-                )
+                # The block is stored with the Scope, so it is reported when it is first found and not
+                # again by later checks or by a restarted process.
+                assert len([
+                    r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"
+                ]) == warnings_before + (1 if retained_block is None else 0)
                 status = await client.get_topic_memory_processing_status(
                     TopicMemoryProcessingStatusRequest(scope_id=scope)
                 )
@@ -272,12 +306,15 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                     assert accepted == repeated
                     assert accepted.block.blocked_at == retained_block.blocked_at
                     assert accepted.block.retried_at is not None
-                    retry_generation = accepted.block.retry_request_generation
-                    assert retry_generation is not None
-                    await _wait_for_retry_acknowledgement(database, scope, retry_generation)
-                    budget, cursor, pending, intent = await _snapshot(database, scope)
+                    if flush_after_claim:
+                        try:
+                            await _wait(lambda: bool(launches))
+                            await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
+                        finally:
+                            release_worker.set()
+                    budget, cursor, pending, intent = await _recovered_snapshot(database, scope, supervisor, launches)
                     assert budget is None and cursor == 2 and pending is None
-                    assert intent.requested_generation == intent.handled_generation == retry_generation
+                    assert intent.requested_generation == intent.handled_generation
                     assert provider.calls == calls_before_flush + 1
                     assert supervisor.family_status["topic-memory"]["failed"] == 0
                     assert await client.retry_topic_memory_processing(retry_request) == accepted

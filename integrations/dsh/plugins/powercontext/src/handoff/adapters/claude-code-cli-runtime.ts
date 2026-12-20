@@ -365,7 +365,7 @@ export function createClaudeCodeCliReceiver(options: ClaudeCodeCliRuntimeOptions
       if (typeof endpoint !== 'string' || !endpoint.trim()) return undefined
       targetEnv.CLAUDE_PLUGIN_OPTION_SERVER_URL = endpoint
       if (typeof opts.allow_insecure_http === 'boolean') targetEnv.CLAUDE_PLUGIN_OPTION_ALLOW_INSECURE_HTTP = String(opts.allow_insecure_http)
-      const parsed = object(JSON.parse(await command(options.pythonExecutable, ['-c', PROBE, pluginRoot, cwd, endpoint,
+      const parsed = object(JSON.parse(await command(options.pythonExecutable, ['-I', '-c', PROBE, pluginRoot, cwd, endpoint,
         usesHelper ? 'headers-helper' : 'static-header'], targetEnv, signal, cwd)))
       if (!parsed || typeof parsed.serverIdentity !== 'string' || !parsed.serverIdentity
         || typeof parsed.scopeId !== 'string' || !parsed.scopeId) return undefined

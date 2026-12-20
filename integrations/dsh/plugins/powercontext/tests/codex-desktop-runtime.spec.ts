@@ -102,6 +102,7 @@ afterEach(async () => { if (temp) await rm(temp, { recursive: true, force: true 
 
 it('observes target tools, trusted hooks, Scope and sandbox package readability', async () => {
   const f = await fixture()
+  await writeFile(join(f.cwd, 'json.py'), 'raise RuntimeError("workspace module must not be imported")\n')
   const runtime = createCodexDesktopRuntime(f.options)
   expect(await runtime.checkIntegration(target, signal)).toEqual({ state: 'ready' })
   const env = await runtime.resolveEnvironment(target, f.cwd, signal)

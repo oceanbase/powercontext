@@ -549,6 +549,7 @@ from powercontext.http import (
     CreateSubjectSourceRequest,
     CreateSubjectSourceResponse,
     CreateWorkContractRequest,
+    DeploymentPromptAssignment,
     DownloadRemoteSkillPackageRequest,
     DreamRun,
     DreamRunPage,
@@ -682,6 +683,7 @@ from powercontext.http import (
     ServerAccessResource,
     ServerInfo,
     SetDefaultScopeRequest,
+    SetDeploymentPromptAssignment,
     SetScopeBindingRequest,
     SkillArtifact,
     SkillGovernance,
@@ -856,6 +858,7 @@ from powercontext.http._generated.operations import (
     GET_CONNECTION_IDENTITY,
     GET_CONNECTOR_CHECKPOINT,
     GET_DEFAULT_SCOPE,
+    GET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     GET_DREAM_RUN,
     GET_EXPERIENCE,
     GET_HANDOFF_REPORT,
@@ -948,6 +951,7 @@ from powercontext.http._generated.operations import (
     SEARCH_MEMORY,
     SEARCH_TOPIC_MEMORY,
     SET_DEFAULT_SCOPE,
+    SET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     SET_SCOPE_BINDING,
     SUBMIT_SOURCE_OBSERVATION,
     SYNC_SOURCE_RUNNER,
@@ -1699,7 +1703,9 @@ def create_app(
     _add_route(app, LIST_ARTIFACT_REVISIONS, list_artifact_revisions)
     _add_route(app, GET_ARTIFACT_RENDERING, get_artifact_rendering)
     _add_route(app, GENERATE_PROMPT_DEMONSTRATIONS, generate_prompt_demonstrations)
-    _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration)
+    _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration, response_model_exclude_unset=True)
+    _add_route(app, GET_DEPLOYMENT_PROMPT_ASSIGNMENT, get_deployment_prompt_assignment)
+    _add_route(app, SET_DEPLOYMENT_PROMPT_ASSIGNMENT, set_deployment_prompt_assignment)
     _add_route(app, REPLACE_ARTIFACT, replace_artifact)
     _add_route(app, CAPTURE_CONTENT_SOURCE, capture_content_source)
     _add_route(app, CAPTURE_CONTENT_SOURCES, capture_content_sources)
@@ -3498,6 +3504,25 @@ async def list_artifact_revisions(
     )
 
 
+async def get_deployment_prompt_assignment(
+    scope_id: _ScopePathId,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+) -> DeploymentPromptAssignment:
+    entry_id, revision = await application.prompts.for_scope(scope_id).read_assignment()
+    return DeploymentPromptAssignment(entry_id=entry_id, revision=revision)
+
+
+async def set_deployment_prompt_assignment(
+    scope_id: _ScopePathId,
+    request: SetDeploymentPromptAssignment,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+) -> DeploymentPromptAssignment:
+    entry_id, revision = await application.prompts.for_scope(scope_id).write_assignment(
+        request.entry_id, request.expected_revision
+    )
+    return DeploymentPromptAssignment(entry_id=entry_id, revision=revision)
+
+
 async def get_prompt_configuration(
     scope_id: _ScopePathId,
     prompt_key: Annotated[PromptKey, Path()],
@@ -3515,8 +3540,11 @@ async def get_prompt_configuration(
             context=_access_audit_context(GET_PROMPT_CONFIGURATION.operation_id),
         )
     response.headers["Cache-Control"] = "no-store"
+    excluded = {"deployment_entry_missing"}
+    if result.system_prompt_id is None:
+        excluded.update(("system_prompt_id", "system_prompt_version"))
     return PromptConfiguration.model_validate({
-        **result.model_dump(mode="json"),
+        **result.model_dump(mode="json", exclude=excluded),
         "artifact_etag": None if result.artifact is None else _artifact_etag(result.artifact.revision),
     })
 
@@ -4737,6 +4765,15 @@ async def query_code(
     return CodeQueryResponse.model_validate_json(result.model_dump_json(by_alias=True))
 
 
+@asynccontextmanager
+async def _context_decision_audit(access: AccessControlService | None) -> AsyncIterator[None]:
+    if access is None:
+        yield
+        return
+    async with access.defer_decision_audit():
+        yield
+
+
 async def prepare_context(
     request: PrepareContextRequest,
     application: Annotated[ServerApplication, Depends(_require_application)],
@@ -4767,12 +4804,13 @@ async def prepare_context(
                 context=_access_audit_context(PREPARE_CONTEXT.operation_id),
             )
 
-        result = await scoped.prepare(
-            prepared_request,
-            authorize_scopes=authorize_scopes,
-            atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
-            **reuse_arguments,
-        )
+        async with _context_decision_audit(access):
+            result = await scoped.prepare(
+                prepared_request,
+                authorize_scopes=authorize_scopes,
+                atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
+                **reuse_arguments,
+            )
     return mapping.prepare_context_result_response(result)
 
 
@@ -4855,13 +4893,14 @@ async def check_context(
                 context=_access_audit_context(CHECK_CONTEXT.operation_id),
             )
 
-    result = await scoped.check(
-        checked_request,
-        binding_identity=_context_binding_identity(),
-        resolve_target=x_powercontext_resolve_target,
-        atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
-        authorize_scopes=authorize_scopes,
-    )
+    async with _context_decision_audit(access):
+        result = await scoped.check(
+            checked_request,
+            binding_identity=_context_binding_identity(),
+            resolve_target=x_powercontext_resolve_target,
+            atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
+            authorize_scopes=authorize_scopes,
+        )
     return ContextCheckResult.model_validate_json(result.model_dump_json(by_alias=True, exclude_none=True))
 
 
@@ -6646,6 +6685,17 @@ async def _authorization_payload(request: Request, operation: Operation[Any, Any
         return value
     try:
         validated = request_type.model_validate(value)
+    except PydanticValidationError as error:
+        # Access dependencies run before FastAPI validates the endpoint argument.
+        # Preserve the public body-validation envelope and safe field locations
+        # that the same request receives when access control is disabled.
+        errors = []
+        for item in error.errors():
+            if isinstance(item, dict):
+                errors.append({**item, "loc": ("body", *item.get("loc", ()))})
+            else:
+                errors.append(item)
+        raise RequestValidationError(errors, body=value) from error
     except ValueError as error:
         raise AccessInvalidRequestError("resource") from error
     return {**path_values, **cast(Mapping[str, Any], validated.model_dump(mode="json"))}
@@ -7621,6 +7671,8 @@ def _map_service_error(error: Exception) -> tuple[int, str, str, dict[str, Any] 
         )
 
     if isinstance(error, PromptError):
+        if error.code == "system_prompt_assignment_conflict":
+            return 409, error.code, str(error), None
         code = 503 if error.during_inference else 500 if error.code == "invalid_prompt_demonstrations" else 422
         return code, error.code, str(error), None
     if isinstance(error, TagPreconditionError):
@@ -7722,7 +7774,12 @@ def _map_access_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
     if isinstance(error, AccessConflictError):
         return status.HTTP_409_CONFLICT, error.code, "The Access Binding conflicts with current state.", None
     if isinstance(error, AccessInvalidRequestError):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_access_request", "The Access request is invalid.", None
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_access_request",
+            "The Access request is invalid.",
+            None if error.code == "resource" else {"reason": error.code},
+        )
     if isinstance(error, AccessUnavailableError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, error.code, "Access Control is unavailable.", None
     return None

@@ -1523,7 +1523,7 @@ export interface paths {
         };
         /**
          * Inspect existing artifact processing evidence
-         * @description Read bounded existing progress, safe blocks and Dream outcomes for one Scope and family without invoking models, readiness probes, processing, retries or business-state writes. Requires Scope read access. Local observations are not remote worker coverage.
+         * @description Read bounded existing progress, safe blocks and Dream outcomes for one Scope and family without invoking models, readiness probes, processing, retries or business-state writes. Requires Scope read access. The executor state is read from the Scope's processing intent and is reported only by a process that runs background processing.
          */
         get: operations["get_artifact_processing_status"];
         put?: never;
@@ -2506,6 +2506,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/scopes/{scope_id}/prompt-assignment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the Scope deployment guidance assignment. */
+        get: operations["get_deployment_prompt_assignment"];
+        /** Set or clear the Scope deployment guidance assignment. */
+        put: operations["set_deployment_prompt_assignment"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/scopes/{scope_id}/prompts/{prompt_key}": {
         parameters: {
             query?: never;
@@ -2515,7 +2533,7 @@ export interface paths {
         };
         /**
          * Read scoped Prompt configuration and built-in defaults
-         * @description Read one saved Prompt head and the current Runtime's built-in instructions without creating a revision or calling inference. Auto selects the built-in instructions even when an Auto revision exists. Disabled built-in operations remain readable; effective and builtin are null for externally managed components. Status describes availability, not whether returning the configured text executes it. A saved head additionally requires its Artifact read permission. artifact_etag is the condition for replacing that Artifact; it is not an ETag for this combined view.
+         * @description Read one saved Prompt head and the current Runtime's built-in instructions without creating a revision or calling inference. Auto uses the assigned deployment guidance when available for this operation. Disabled built-in operations remain readable; effective and builtin are null for externally managed components. Status describes availability, not whether returning the configured text executes it. A saved head additionally requires its Artifact read permission. artifact_etag is the condition for replacing that Artifact; it is not an ETag for this combined view.
          */
         get: operations["get_prompt_configuration"];
         put?: never;
@@ -3416,7 +3434,7 @@ export interface components {
             input_manifest?: components["schemas"]["DreamInputManifest"];
             usage?: components["schemas"]["DreamUsage"];
             budget?: components["schemas"]["DreamBudget"];
-            /** @default powercontext.dream.v1.4 */
+            /** @default powercontext.dream.v1.5 */
             prompt_version: string;
             model_config_id: string | null;
             /** @description Original request and input manifest of a terminal run migrated from the legacy Memory format. Present only on such runs; never accepted as evidence. */
@@ -3993,13 +4011,13 @@ export interface components {
             running_seconds: number | null;
             next_check_seconds: number | null;
             retry_failures: number | null;
-            /** @description Known failure category from the last observed failed attempt for this Scope and binding. */
+            /** @description Known failure category of the failure report stored on this Scope and binding's processing intent. */
             last_error_code?: string | null;
             /** @description Safe observation boundary of that failure, when known. */
             last_error_stage?: string | null;
             /**
              * Format: date-time
-             * @description Time of that failed attempt in the current local retry cycle.
+             * @description Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds.
              */
             last_error_at?: string | null;
         };
@@ -4044,7 +4062,7 @@ export interface components {
             read_at: string;
             freshness: components["schemas"]["ArtifactProcessingFreshness"];
         };
-        /** @description Passive evidence for one Scope and family. Consumption, invocation acknowledgement, local execution, blocks and historical Dream outcomes are independent. Idle does not prove publication. Missing execution observations do not prove stopped work. */
+        /** @description Passive evidence for one Scope and family. Consumption, invocation acknowledgement, execution, blocks and historical Dream outcomes are independent. Idle does not prove publication. Missing execution observations do not prove stopped work. */
         ArtifactProcessingStatusResponse: {
             scope_id: string;
             family: string;
@@ -4086,7 +4104,7 @@ export interface components {
         ProcessingState: "idle" | "dirty" | "pending" | "acknowledged" | "queued" | "running" | "retry_wait" | "blocked";
         /** @enum {string} */
         ProcessingReason: "unobserved" | "waiting_schedule" | "waiting_dispatch" | "waiting_capacity" | "executing" | "retry_backoff" | "policy_block" | "idle";
-        /** @description Durable invocation counters plus an optional local scheduler sample. Acknowledgement is not artifact creation. Missing local coverage does not imply stopped work. */
+        /** @description Durable invocation counters plus the scheduling state read from the Scope's processing intent, which only a process that runs background processing reports. Acknowledgement is not artifact creation. A missing scheduling state does not imply stopped work. */
         ProcessingObservation: {
             binding: string;
             family?: string | null;
@@ -4107,7 +4125,7 @@ export interface components {
             clean_generation: number;
             /**
              * Format: date-time
-             * @description Local lower bound, not the durable age of all pending work.
+             * @description When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work.
              */
             pending_since?: string | null;
             running_seconds?: number | null;
@@ -4117,18 +4135,18 @@ export interface components {
             attempt_generation?: number | null;
             retry_failures?: number | null;
             block_code?: string | null;
-            /** @description Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message. */
+            /** @description Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message. */
             last_error_code?: string | null;
             /** @description Owning observation boundary such as authorization, inference, worker, work_admission, or completion. Does not locate an internal domain operation. */
             last_error_stage?: string | null;
             /**
              * Format: date-time
-             * @description UTC time the local supervisor observed this failure, not the child event time or a durable history.
+             * @description UTC database time at which the failure was reported, not the child event time or a durable history.
              */
             last_error_at?: string | null;
-            /** @description Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label. */
+            /** @description Existing execution identity of the invocation that reported the failure. Not a metric label. */
             last_error_worker_id?: string | null;
-            /** @description Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation. */
+            /** @description Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report. */
             last_error_trace_id?: string | null;
         };
         /** @description Retained receipt metadata grouped by integration and current state; package content and receipt identities are excluded. */
@@ -4181,7 +4199,7 @@ export interface components {
             /** @default 30d */
             period: components["schemas"]["StatsPeriod"];
             /**
-             * @description Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
+             * @description Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history.
              * @default false
              */
             include_processing: boolean;
@@ -6134,11 +6152,23 @@ export interface components {
             reason: "operation_disabled" | "provider_not_configured" | "injected_component" | null;
             /** @enum {string} */
             mode: "auto" | "custom";
+            /** @description Deployment entry actually selected for this operation. */
+            system_prompt_id?: string | null;
+            /** @description Version of the selected deployment entry. */
+            system_prompt_version?: number | null;
             artifact: components["schemas"]["ArtifactReference"] | null;
             /** @description ETag of the saved Artifact head for If-Match; null when no configuration has been saved. */
             artifact_etag: string | null;
             effective: components["schemas"]["PromptInstructions"] | null;
             builtin: components["schemas"]["BuiltinPromptInstructions"] | null;
+        };
+        DeploymentPromptAssignment: {
+            entry_id: string | null;
+            revision: number;
+        };
+        SetDeploymentPromptAssignment: {
+            entry_id: string | null;
+            expected_revision: number;
         };
         GeneratePromptDemonstrationsRequest: {
             instructions: string;
@@ -9415,7 +9445,7 @@ export interface operations {
         parameters: {
             query?: {
                 status?: "queued" | "running" | "succeeded" | "failed";
-                operation?: "refine_experience" | "derive_skill";
+                operation?: components["schemas"]["DreamOperation"];
                 cursor?: string;
                 limit?: number;
             };
@@ -9437,6 +9467,7 @@ export interface operations {
                     "application/json": components["schemas"]["DreamRunPage"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -11204,6 +11235,68 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             410: components["responses"]["CursorExpired"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    get_deployment_prompt_assignment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Scope assignment, with revision zero when no assignment has been stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentPromptAssignment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    set_deployment_prompt_assignment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDeploymentPromptAssignment"];
+            };
+        };
+        responses: {
+            /** @description Current Scope assignment, with revision zero when no assignment has been stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentPromptAssignment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["Unavailable"];

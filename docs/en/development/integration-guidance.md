@@ -41,6 +41,8 @@ Automatic hooks handle bounded recall and Source capture separately from these e
 
 Hosts provide guidance through their native system prompt or MCP initialization instructions. Their adapters expose the tool names and schemas that the Agent can actually call. A shared workflow may therefore use different names or result envelopes across hosts.
 
+Some hosts keep only the beginning of MCP initialization instructions: OpenClaw keeps 2,000 characters, and Claude Code keeps 2,048 or 4,096 depending on its version. The PowerContext Server therefore limits its instructions to 2,000 characters of cross-cutting rules, with trust, tool availability, and write authorization first. Operation-specific contracts belong in tool descriptions.
+
 The adapter owns Scope injection, response translation, and host approval. An Agent reuses the current binding and follows the active tool schema. A tool that omits a Scope argument already receives its binding from the adapter. The Agent must not bypass that binding by resolving an unrelated Server default.
 
 [The capability catalog](https://github.com/oceanbase/powercontext/blob/master/integrations/capabilities.toml) records supported host capabilities and profiles. The active catalog determines which operations are available in the current session; shared workflow text does not enable a missing tool.

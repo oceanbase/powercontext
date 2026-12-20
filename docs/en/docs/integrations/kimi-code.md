@@ -2,6 +2,7 @@
 title: Kimi Code
 description: Project memory, task handoffs and reviewed Experience/Skill workflows through Kimi Code native MCP.
 status: community
+icon: kimi
 ---
 
 # Kimi Code
@@ -72,11 +73,11 @@ Open a new Kimi session after changing the installation mode. An explicit `--sco
 
 The Hook, Scope script and doctor use the same Server resolution: explicit Scope, then the workspace binding, then the Server default. A missing or broken binding target fails resolution without client fallback or Scope creation. Explicit Scope resolution does not require a workspace key: `scope.mjs resolve` may omit `--cwd` in that mode. Workspace-mode resolution and all bind/unbind operations require an absolute working directory.
 
-The binding key uses integration `kimi-code`, kind `workspace`, and SHA-256 of the absolute working directory after native real-path resolution; it contains no raw path. Existing directories share a binding across symlink/junction aliases and case variants recognized by the filesystem. On POSIX, symlinks are followed before interpreting subsequent `..` components; Windows uses its native path semantics. Use the Kimi session's working directory; subdirectories retain separate identities, without Git-root discovery. In a linked Git worktree, resolution tries the key of the same directory in the main checkout after the worktree's own key, so a checkout's binding also covers its linked worktrees until a worktree is bound itself; bind and unbind still write only the worktree's own key. If real-path resolution fails, the key uses the lexically normalized absolute path. Bind existing, accessible directories and bind again if their resolved identity changes. Session bindings are outside this integration's scope.
+Workspace binding writes use the cross-host integration `shared`, kind `workspace`, and SHA-256 of the Git root's real path (or the working directory outside Git); resolution tries that `shared` key ahead of any legacy `kimi-code` directory key at both the current checkout and, in a linked Git worktree, its main checkout, while `unbind` removes both the `shared` key and Kimi's legacy key (unbinding the checkout for every other PowerContext host too, so hosts that still have older per-host bindings return to them; re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`). It contains no raw path. Existing checkouts share a binding across subdirectories, symlink/junction aliases, and every PowerContext host on the machine; outside Git, subdirectories retain separate identities. On POSIX, symlinks are followed before interpreting subsequent `..` components; Windows normalizes drive-letter casing and extended-length prefixes after real-path resolution. In a linked Git worktree, a checkout's binding covers its linked worktrees until a worktree is bound itself; bind and unbind there change only the worktree's own keys. If real-path resolution fails on a missing trailing segment, symlinks on the deepest existing ancestor are resolved first. Bind existing, accessible directories and bind again if their resolved identity changes. Session bindings are outside this integration's scope.
 
 Bind/unbind changes only that workspace's Server-owned binding. The JSON result keeps `binding` separate from subsequent resolution: a saved binding may be masked by an explicit Scope (`bound_scope_is_current: false`), or remain saved when resolution fails. An unconfirmed write stays `unknown` and is not retried automatically. Resolve again before claiming the active Scope changed.
 
-For native MCP operations, use this request's Hook binding metadata or a successful read-only Scope-script result for the actual workspace; never infer a Scope from historical content. Doctor reports the current Scope ID and selection strategy (`explicit` or `workspace_or_default`); the latter does not assert which fallback matched.
+For native MCP operations, use this request's Hook binding metadata or a successful read-only Scope-script result for the actual workspace; never infer a Scope from historical content. Doctor reports the current Scope ID, selection strategy (`explicit` or `workspace_or_default`), and `matched_key` (`explicit`, `shared:workspace:<id>`, `kimi-code:workspace:<id>`, or `default`).
 
 ## Select a workflow profile
 
@@ -108,9 +109,13 @@ Use the current Scope for all operations and the actual native tool names in Kim
 
 ## Leave prompt-time context to the gateway
 
+The example below uses a managed route with an API-key upstream. If you use a Kimi subscription on an
+[independent route](../operate/deploy-server.md#startup-discovery-and-independent-model-traffic), the gateway forwards
+SSE as it arrives for both Chat Completions and Responses.
+
 When Kimi sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
-turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards and rejects
-a prepared-context block that the gateway did not inject, in every mode. The plugin's hook result carries such a
+turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. On managed routes, Core checks every forwarded request
+and rejects any prepared-context block that the gateway did not inject. The plugin's hook result carries such a
 block, so Core rejects the request with HTTP 422, the gateway returns a non-retryable HTTP 400 `gate_rejected` with
 `reason_codes: ["context-binding-required"]`, and the turn fails before the model receives it. Keep the plugin
 defaults where Kimi calls its model directly.
@@ -160,7 +165,7 @@ max_output_size = 32000
 capabilities = ["tool_use"]
 ```
 
-Use the Responses API. Kimi always streams. On the Responses route, the gateway calls the model without streaming and
+Use the Responses API. Kimi always streams. In this managed setup, the gateway calls the model without streaming and
 replays the checked response to Kimi as a stream, so the turn completes and is captured. On the Chat Completions route
 (`type = "openai"`), an enforcing Core withholds the streamed response and the turn fails.
 

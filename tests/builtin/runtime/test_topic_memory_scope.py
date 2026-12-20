@@ -27,7 +27,6 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_PROCESSING_TARGETS_TABLE,
     TOPIC_MEMORY_WORK_BUDGETS_TABLE,
@@ -52,6 +51,7 @@ from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProc
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import NoteSource
 from tests.builtin.runtime.test_topic_memory_processing import _repositories
+from tests.processing_claims import hold_claim
 
 BINDING = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 
@@ -118,13 +118,12 @@ async def _capture(profile, sources, number, *, flush=True):
 
 async def _assignment(profile, generation=1):
     async with profile.database.transaction() as connection:
-        term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
+        await hold_claim(connection, "scope-a", BINDING, "worker-a")
     return ArtifactProcessingWorkAssignment(
         binding_name=BINDING,
         scope_id="scope-a",
         artifact_family="topic-memory",
         claimed_request_generation=generation,
-        fence=term.fence("single-process"),
         worker_id="worker-a",
     )
 
@@ -161,7 +160,7 @@ def test_snapshot_reads_current_input_but_acknowledges_only_claimed_generation()
             assert replay.noop is True
             assert len(probe.inputs) == 2
             assert (await _state(profile))[1] == 2
-            await processor.process(replace(assignment, claimed_request_generation=2))
+            await processor.process(await _assignment(profile, 2))
             intent, cursor, _, targets = await _state(profile)
             assert cursor == 3 and intent.handled_generation == 2 and intent.requested_generation == 3
             assert not targets
@@ -195,9 +194,7 @@ def test_crash_after_partial_commit_retains_old_target_before_new_invocation():
             async def observe(_count):
                 observed.append(await _state(profile))
 
-            result = await _processor(profile, sources, topics, _Probe(observe)).process(
-                replace(assignment, claimed_request_generation=2)
-            )
+            result = await _processor(profile, sources, topics, _Probe(observe)).process(await _assignment(profile, 2))
             assert result.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
             assert observed[0][3][0]["source_through"] == 2
             assert observed[1][0].handled_generation == 1
@@ -232,9 +229,7 @@ def test_late_source_and_flush_are_not_consumed_by_active_target():
             replay = _Probe()
             await _processor(profile, sources, topics, replay).process(assignment)
             assert not replay.inputs
-            await _processor(profile, sources, topics, replay).process(
-                replace(assignment, claimed_request_generation=2)
-            )
+            await _processor(profile, sources, topics, replay).process(await _assignment(profile, 2))
             assert (await _state(profile))[1] == 2
         finally:
             await manager.__aexit__(None, None, None)
@@ -281,9 +276,9 @@ def test_source_capture_waits_for_frozen_worker_snapshot(tmp_path):
         capture_started = asyncio.Event()
 
         class PausedIntents(ArtifactProcessingIntentRepository):
-            async def load(self, connection, scope_id, binding_name, /, *, for_update=False):
-                result = await super().load(connection, scope_id, binding_name, for_update=for_update)
-                if for_update and not freeze_started.is_set():
+            async def require_claim(self, connection, scope_id, binding_name, claim_token, /):
+                result = await super().require_claim(connection, scope_id, binding_name, claim_token)
+                if not freeze_started.is_set():
                     freeze_started.set()
                     await finish_freeze.wait()
                 return result

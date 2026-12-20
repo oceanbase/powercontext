@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sys
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
@@ -36,7 +37,7 @@ from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.inference.budget import (
     EffectiveRequestBudget,
     EmbeddingBudget,
-    validate_embedding_batches,
+    plan_embedding_batches,
 )
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
@@ -105,7 +106,7 @@ class PydanticAIConfigurationError(InferenceConfigurationError):
 
 try:
     from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter, ValidationError
-    from pydantic_ai import Agent, Embedder, ModelRetry, PromptedOutput, RunContext
+    from pydantic_ai import Agent, Embedder, ModelRetry, NativeOutput, PromptedOutput, RunContext
     from pydantic_ai.embeddings import EmbeddingModel as PydanticAIEmbeddingModelBase
     from pydantic_ai.embeddings import merge_embedding_settings
     from pydantic_ai.exceptions import (
@@ -176,6 +177,12 @@ def _anthropic_default_max_tokens(profile: Any, settings: dict[str, object]) -> 
     return max(default, (budget if isinstance(budget, int) else 0) + _ANTHROPIC_MIN_TOKENS_AFTER_THINKING_BUDGET)
 
 
+def _unwrap_model(model: Model) -> Model:
+    while isinstance(model, WrapperModel):
+        model = model.wrapped
+    return model
+
+
 def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dict[str, object]:
     """Return settings that the pinned provider will pass to its request builder."""
 
@@ -183,14 +190,11 @@ def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dic
     profile = getattr(model, "profile", None)
     if not hasattr(profile, "get"):
         return effective
-    # Imported here so that building other providers' models does not load the provider SDKs.
-    from pydantic_ai.models.anthropic import AnthropicModel
-    from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
-
-    adapter = model
-    while isinstance(adapter, WrapperModel):
-        adapter = adapter.wrapped
-    if isinstance(adapter, AnthropicModel) and "max_tokens" not in effective:
+    adapter = _unwrap_model(model)
+    # An adapter instance can only come from a loaded module. Inspect it
+    # without importing an unrelated provider SDK to classify this request.
+    anthropic_model = getattr(sys.modules.get("pydantic_ai.models.anthropic"), "AnthropicModel", ())
+    if isinstance(adapter, anthropic_model) and "max_tokens" not in effective:
         effective["max_tokens"] = _anthropic_default_max_tokens(profile, effective)
     if profile.get("anthropic_disallows_sampling_settings", False):
         for setting in _ANTHROPIC_SAMPLING_PARAMS:
@@ -198,7 +202,10 @@ def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dic
     elif _openai_reasoning_drops_sampling(profile, effective):
         for setting in SAMPLING_PARAMS:
             effective.pop(setting, None)
-    if isinstance(adapter, OpenAIChatModel | OpenAIResponsesModel):
+    openai_models = sys.modules.get("pydantic_ai.models.openai")
+    if isinstance(
+        adapter, (getattr(openai_models, "OpenAIChatModel", ()), getattr(openai_models, "OpenAIResponsesModel", ()))
+    ):
         # The OpenAI adapters drop these last, after deciding whether reasoning drops sampling.
         for setting in profile.get("openai_unsupported_model_settings", ()):
             effective.pop(setting, None)
@@ -250,6 +257,7 @@ _SAFE_FINISH_REASONS = _TRUNCATED_FINISH_REASONS | {
 @dataclass(slots=True)
 class _GenerationResponseEvidence:
     latest: ProcessingDiagnostics | None = None
+    cache_read_missing: bool = False
 
 
 _response_evidence: ContextVar[_GenerationResponseEvidence | None] = ContextVar(
@@ -296,6 +304,11 @@ class _ResponseDiagnosticsModel(WrapperModel):
     def __init__(self, wrapped: Model, *, allow_continuations: bool) -> None:
         super().__init__(wrapped)
         self._allow_continuations = allow_continuations
+        # Only this adapter distinguishes an explicit cache-read zero from the SDK's default zero.
+        chat_adapter = sys.modules.get("powercontext.builtin.inference.openai_chat")
+        self._tracks_missing_cache_reads = isinstance(
+            _unwrap_model(wrapped), getattr(chat_adapter, "OpenAIChatUsageModel", ())
+        )
 
     @override
     async def request(
@@ -311,6 +324,12 @@ class _ResponseDiagnosticsModel(WrapperModel):
         diagnostics = _response_diagnostics(response)
         if evidence is not None:
             evidence.latest = diagnostics
+            if (
+                self._tracks_missing_cache_reads
+                and not response.usage.cache_read_tokens
+                and response.usage.details.get("cache_read_tokens") != 0
+            ):
+                evidence.cache_read_missing = True
         truncated = diagnostics is not None and diagnostics.reason is ProcessingFailureReason.OUTPUT_TRUNCATED
         if not self._allow_continuations and (response.state != "complete" or truncated):
             raise attach_diagnostics(
@@ -434,6 +453,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
         budget: EffectiveRequestBudget | None = None,
         operation: str | None = None,
         stage: str | None = None,
+        prefer_native_output: bool = False,
     ) -> None:
         if isinstance(model, str) or not isinstance(model, Model):
             raise PydanticAIConfigurationError("model-instance")
@@ -447,6 +467,11 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
         self._limits = InferenceLimits() if limits is None else limits
         self._receipt_model = model
         self._input_type = input_type
+        self._output_fields = (
+            frozenset(output_type.model_fields)
+            if isinstance(output_type, type) and issubclass(output_type, BaseModel)
+            else frozenset()
+        )
         self._prompt_key = prompt_key
         self._input_renderer = input_renderer
         self._provider_observations = ProviderObservationSource(
@@ -479,10 +504,15 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                 )
             else:
                 model = _ResponseDiagnosticsModel(model, allow_continuations=self._limits.allow_continuations)
+            profile = getattr(model, "profile", None)
+            supports_native = bool(profile) and bool(profile.get("supports_json_schema_output", False))
+            output_spec: Any = (
+                NativeOutput(output_type) if prefer_native_output and supports_native else PromptedOutput(output_type)
+            )
             self._agent = Agent(
                 model if budget is None else BudgetedModel.wrap(model),
                 deps_type=input_type,
-                output_type=PromptedOutput(output_type),
+                output_type=output_spec,
                 instructions=instructions,
                 model_settings=bounded_settings,
                 retries=self._limits.max_requests - 1,
@@ -544,9 +574,11 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
             try:
                 selection = None if self._prompt_key is None else current_prompt(self._prompt_key)
                 # Agent.override uses task-local state; concurrent Scopes never mutate a shared Agent.
+                # A deployment system prompt replaces the built-in instructions even when Auto selects no Artifact.
                 override = (
                     self._agent.override(instructions=selection.compiled_instructions)
-                    if selection is not None and selection.selection == "artifact"
+                    if selection is not None
+                    and (selection.selection == "artifact" or selection.system_prompt_id is not None)
                     else nullcontext()
                 )
                 exchange = (
@@ -574,13 +606,16 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                 # An exhausted retry budget reports the rule the last response broke, not a generic failure.
                 rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
                 mapped = rejected or _map_error(
-                    error, operation="generate", timeout_seconds=self._limits.timeout_seconds
+                    error,
+                    operation="generate",
+                    timeout_seconds=self._limits.timeout_seconds,
+                    output_fields=self._output_fields,
                 )
                 if mapped is not None and raw_usage:
                     prior = approved_usage(raw_usage)
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
                 elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                    prior = _generation_usage(run_usage)
+                    prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
                     if isinstance(mapped, InferenceBudgetExceededError):
                         prior = prior.model_copy(update={"requests": mapped.requests_sent})
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
@@ -592,7 +627,11 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                     _enrich_output_failure(mapped, evidence.latest)
                 raise mapped from error
 
-            usage = approved_usage(raw_usage) if raw_usage else _generation_usage(result.usage)
+            usage = (
+                approved_usage(raw_usage)
+                if raw_usage
+                else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+            )
             return GenerationResult(output=cast(OutputT, result.output), usage=usage)
 
 
@@ -729,7 +768,7 @@ async def _run_bounded(
                 prior = approved_usage(raw_usage)
                 mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
             elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                prior = _generation_usage(run_usage)
+                prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
                 if isinstance(mapped, InferenceBudgetExceededError):
                     prior = prior.model_copy(update={"requests": mapped.requests_sent})
                 mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
@@ -740,7 +779,12 @@ async def _run_bounded(
             if rejected is None and evidence.latest is not None:
                 _enrich_output_failure(mapped, evidence.latest)
             raise mapped from error
-    return result, approved_usage(raw_usage) if raw_usage else _generation_usage(result.usage)
+    usage = (
+        approved_usage(raw_usage)
+        if raw_usage
+        else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+    )
+    return result, usage
 
 
 class PydanticAIEmbeddingModel:
@@ -800,9 +844,7 @@ class PydanticAIEmbeddingModel:
 
         with self._provider_observations.operation():
             try:
-                result = await asyncio.wait_for(
-                    self._embed_batches(texts, input_type=input_type), timeout=self._limits.timeout_seconds
-                )
+                result = await self._embed_batches(texts, input_type=input_type)
             except asyncio.CancelledError:
                 raise
             except InvalidInferenceOutputError:
@@ -834,15 +876,16 @@ class PydanticAIEmbeddingModel:
         extra_body = (settings or {}).get("extra_body")
         if isinstance(extra_body, Mapping) and "input" in extra_body:
             raise PydanticAIConfigurationError("embedding-input-override")
-        if self._budget is not None and self._budget.has_limits:
-            validate_embedding_batches(self._budget, texts, self._batch_size)
+        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
         vectors: list[tuple[float, ...]] = []
         usage = InferenceUsage(requests=0)
-        for start in range(0, len(texts), self._batch_size):
-            batch = texts[start : start + self._batch_size]
+        for batch in batches:
             try:
                 with collect_approved_usage() as raw_usage:
-                    result = await self._embedder.embed(batch, input_type=input_type)
+                    result = await asyncio.wait_for(
+                        self._embedder.embed(batch, input_type=input_type),
+                        timeout=self._limits.timeout_seconds,
+                    )
                 batch_usage = (
                     approved_usage(raw_usage)
                     if raw_usage
@@ -927,12 +970,16 @@ async def probe_pydantic_ai_model(
         raise mapped from error
 
 
-def _generation_usage(value: RunUsage) -> InferenceUsage:
+def _generation_usage(value: RunUsage, *, cache_read_missing: bool) -> InferenceUsage:
+    # The SDK adds known counts even when some responses omitted the field.
+    cache_read = None
+    if not cache_read_missing:
+        cache_read = value.cache_read_tokens or (0 if value.details.get("cache_read_tokens") == 0 else None)
     return InferenceUsage(
         requests=value.requests,
         input_tokens=value.input_tokens,
         output_tokens=value.output_tokens,
-        cache_read_tokens=value.cache_read_tokens or None,
+        cache_read_tokens=cache_read,
         cache_write_tokens=value.cache_write_tokens or None,
         reasoning_tokens=value.details.get("reasoning_tokens"),
         incomplete=value.input_tokens == 0 and value.output_tokens == 0,
@@ -943,7 +990,10 @@ def _enrich_output_failure(error: InferenceError, response: ProcessingDiagnostic
     """Use evidence from the final response only for mapped output failures."""
     with suppress(Exception):
         original = diagnostics_of(error)
-        if original is None or original.reason is not ProcessingFailureReason.SCHEMA_INVALID:
+        if original is None or original.reason not in {
+            ProcessingFailureReason.SCHEMA_INVALID,
+            ProcessingFailureReason.JSON_INVALID,
+        }:
             return
         if response.reason is ProcessingFailureReason.OUTPUT_TRUNCATED:
             attach_diagnostics(error, replace(response, cause_exception_type=original.cause_exception_type))
@@ -965,11 +1015,55 @@ def _checked_rule(error: BaseException) -> InvalidInferenceOutputError | None:
     return None
 
 
+_SAFE_RULE = re.compile(r"^[A-Za-z0-9_.:-]{1,96}$")
+
+
+def _validation_cause(error: BaseException) -> ValidationError | None:
+    """Find the provider-output validation failure behind Pydantic AI's retry wrapper."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, ValidationError):
+            return cause
+        cause = cause.__cause__
+    return None
+
+
+def _safe_rule(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned if _SAFE_RULE.fullmatch(cleaned) else "unknown"
+
+
+def _business_rule(error: ValidationError) -> str | None:
+    """Return the server rule code carried by a model-level business rejection."""
+    for item in error.errors(include_input=False):
+        context = item.get("ctx")
+        if not isinstance(context, dict):
+            continue
+        rule = getattr(context.get("error"), "code", None)
+        if rule is not None:
+            return _safe_rule(rule)
+    return None
+
+
+def _invalid_fields(error: ValidationError, output_fields: frozenset[str]) -> str | None:
+    """Report only declared top-level fields and redact all other locations."""
+    fields: dict[str, None] = {}
+    for item in error.errors(include_input=False)[:8]:
+        location = item["loc"]
+        if location:
+            field = location[0]
+            fields[field if isinstance(field, str) and field in output_fields else "<unknown>"] = None
+    return ",".join(fields)[:512] or None
+
+
 def _map_error(  # noqa: C901 - bounded mapping across status codes and provider exception classes
     error: Exception,
     *,
     operation: str,
     timeout_seconds: float,
+    output_fields: frozenset[str] = frozenset(),
 ) -> InferenceError | None:
     budget_error = find_admission_error(error)
     if budget_error is not None:
@@ -1059,13 +1153,51 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
         )
     if isinstance(error, (UnexpectedModelBehavior, ValidationError)):
         embedding = stage is ProcessingStage.EMBEDDING
+        if embedding:
+            return attach_diagnostics(
+                InvalidInferenceOutputError(operation, "provider did not return a valid result"),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.EMBEDDING,
+                    reason=ProcessingFailureReason.INVALID_OUTPUT,
+                    failure_location="provider-output",
+                    cause_exception_type=cause_type,
+                ),
+            )
+        validation = _validation_cause(error)
+        if validation is not None:
+            rule = _business_rule(validation)
+            if rule is not None:
+                return attach_diagnostics(
+                    InvalidInferenceOutputError(operation, "provider did not return a valid result"),
+                    ProcessingDiagnostics(
+                        stage=ProcessingStage.BUSINESS_VALIDATION,
+                        reason=ProcessingFailureReason.INVALID_OUTPUT,
+                        failure_location="operation-contract",
+                        validation_rule=rule,
+                        invalid_fields=_invalid_fields(validation, output_fields),
+                        cause_exception_type=cause_type,
+                    ),
+                )
+            errors = validation.errors(include_input=False)
+            json_invalid = any(item.get("type") == "json_invalid" for item in errors)
+            return attach_diagnostics(
+                InvalidInferenceOutputError(operation, "provider did not return a valid result"),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.OUTPUT_PARSING,
+                    reason=(
+                        ProcessingFailureReason.JSON_INVALID if json_invalid else ProcessingFailureReason.SCHEMA_INVALID
+                    ),
+                    failure_location="json" if json_invalid else "provider-output",
+                    validation_rule=_safe_rule(errors[0].get("type")) if errors else None,
+                    invalid_fields=_invalid_fields(validation, output_fields),
+                    cause_exception_type=cause_type,
+                ),
+            )
         return attach_diagnostics(
             InvalidInferenceOutputError(operation, "provider did not return a valid result"),
             ProcessingDiagnostics(
-                stage=ProcessingStage.EMBEDDING if embedding else ProcessingStage.OUTPUT_PARSING,
-                reason=(
-                    ProcessingFailureReason.INVALID_OUTPUT if embedding else ProcessingFailureReason.SCHEMA_INVALID
-                ),
+                stage=ProcessingStage.OUTPUT_PARSING,
+                reason=ProcessingFailureReason.SCHEMA_INVALID,
                 failure_location="provider-output",
                 cause_exception_type=cause_type,
             ),

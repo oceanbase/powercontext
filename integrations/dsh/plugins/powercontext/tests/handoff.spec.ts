@@ -403,6 +403,39 @@ describe('preflight and installation', () => {
     await services.close()
   })
 
+  it('revalidates the live source after capability lookup before dispatch', async () => {
+    const f = await fixture()
+    const request = vi.fn(async (operation: string) => {
+      if (operation === 'get_capabilities') f.state.latest = 'newer-reply'
+      return { kind: 'json' as const, value: operation === 'get_capabilities' ? { handoff_generation: true } : {} }
+    })
+    const assemblyRoot = await mkdir(join(f.root, 'assembly-source-revalidation'), { mode: 0o700 })
+      .then(() => join(f.root, 'assembly-source-revalidation'))
+    const services = createHandoffServices({
+      root: assemblyRoot,
+      catalog: f.catalog,
+      client: { request },
+      signal,
+      readBoundary: async () => ({ source: f.source, objective: null,
+        selectedReply: { messageId: f.source.messageId, seq: f.source.throughSeq - 1, text: 'finished' },
+        events: [], workspace: null }),
+      authority: f.authority,
+    })
+    const ready = await services.preflight.create(owner, {
+      requestId: 'preflight-source-revalidation', source: f.source, targetId: f.adapter.id,
+    })
+    await expect(services.delivery.prepare(owner, {
+      requestId: 'prepare-source-revalidation', preflightId: ready.preflightId, expectedRevision: ready.revision,
+      source: f.source,
+      workInput: { schema: 'powercontext.current-work-handoff.v1', trust: 'untrusted_input', objective: 'preserve',
+        state: [{ basis: 'declared', text: 'Preserve the selected response.', evidence: [] }], disposition: 'blocked',
+        next_action: null, omissions: [] },
+    })).resolves.toMatchObject({ preparationState: 'failed', error: { code: 'stale_preflight' } })
+    expect(request).toHaveBeenCalledWith('get_capabilities', {}, expect.any(AbortSignal))
+    expect(request).not.toHaveBeenCalledWith('handoff_current_work', expect.anything(), expect.anything(), expect.anything())
+    await services.close()
+  })
+
   it('cancels continuation without undoing a completed shared installation', async () => {
     const f = await fixture()
     f.state.integration = missing
@@ -743,7 +776,8 @@ describe('Host routing and authorization', () => {
       { type: 'step/end', time: Date.parse(time), seq: 9, data: { turn: 1 } },
       { type: 'turn/end', time: Date.parse(time), seq: 10, data: { turn: 1, reason: { kind: 'completed' } } },
     ]
-    const session = { header: { id: sessionId, cwd: '/different' }, seq: 11, snapshotEvents: () => events }
+    const sessionSeq = 11
+    const session = { header: { id: sessionId, cwd: '/different' }, get seq() { return sessionSeq }, snapshotEvents: () => events }
     const host = { get: ((key: string) => key === 'sessions' ? { get: (id: string) => id === sessionId ? session : undefined }
       : key === 'workingDirectory' ? { get: () => f.cwd } : undefined) } as Parameters<typeof verifyHostSource>[0]
     expect(() => verifyHostSource(host, owner, f.source, true)).not.toThrow()
@@ -756,5 +790,20 @@ describe('Host routing and authorization', () => {
     events[2]!.data.reason!.kind = 'aborted'
     expect(() => verifyHostSource(host, owner, f.source, true)).toThrow(HandoffError)
     expect(() => resolveHostBoundary(host, owner, sessionId, f.source.messageId)).toThrow(HandoffError)
+  })
+
+  it('rejects a source after a newer turn starts without a completed reply', async () => {
+    const f = await fixture()
+    const events = [
+      { type: 'assistant/message', time: Date.parse(time), seq: 8,
+        data: { turn: 1, message: { id: f.source.messageId, content: [{ type: 'text', text: 'finished' }] } } },
+      { type: 'step/end', time: Date.parse(time), seq: 9, data: { turn: 1 } },
+      { type: 'turn/end', time: Date.parse(time), seq: 10, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'turn/start', time: Date.parse(time) + 1, seq: 11, data: { turn: 2 } },
+    ]
+    const session = { header: { id: sessionId }, seq: 12, snapshotEvents: () => events }
+    const host = { get: ((key: string) => key === 'sessions' ? { get: () => session }
+      : key === 'workingDirectory' ? { get: () => f.cwd } : undefined) } as Parameters<typeof verifyHostSource>[0]
+    expect(() => verifyHostSource(host, owner, f.source, true)).toThrow(HandoffError)
   })
 })

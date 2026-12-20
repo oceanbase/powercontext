@@ -5,7 +5,9 @@ description: A proposal for shared Artifact scheduling in global or dedicated mo
 
 - Proposal Name: `artifact_processing_supervisor`
 - Start Date: 2026-09-08
-- Status: Proposed
+- Status: Deprecated. Superseded by [RFC 3175: Multi-node Consumption for Artifact Background
+  Processing](3175-distributed-artifact-processing.md); only the passages that RFC 3175 cites by section remain in
+  effect.
 - Amends: the Artifact Processing Supervisor scheduling and recovery contract in [Topic Memory](1417_topic_memory.md)
 - Implementation baseline: [Topic Memory PR #1490](https://github.com/oceanbase/powercontext/pull/1490)
 - Related RFCs: [Product Definition](0001_product_definition_and_vision.md), [Core SDK](0002_core_sdk_product_model.md),

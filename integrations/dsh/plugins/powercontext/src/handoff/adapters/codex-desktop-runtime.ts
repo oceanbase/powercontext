@@ -296,7 +296,7 @@ print(json.dumps({"scope":scope,"identity":identity,"endpoint":s.server_url,"gen
 async function scopeObservation(options: RuntimeConfig, cwd: string, root: string, key: string, signal: AbortSignal) {
   const python = join(root, '.venv/bin/python')
   const env = { ...envFor(options), PC_HANDOFF_OBSERVATION_KEY: key }
-  const result = object(JSON.parse(await command(python, ['-c', SCOPE_PROBE, root, cwd], cwd, env, signal)))
+  const result = object(JSON.parse(await command(python, ['-I', '-c', SCOPE_PROBE, root, cwd], cwd, env, signal)))
   const identity = object(result.identity)
   const serverIdentity = text(identity.server_id)
   const scopeId = text(result.scope)

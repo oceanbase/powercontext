@@ -137,7 +137,9 @@ export function verifyHostSource(host: Pick<Context, 'get'>, context: CallContex
     throw new HandoffError('stale_preflight')
   }
   const { selected, latest } = selectedReply(events, source.messageId, source.throughSeq)
-  if (requireLatest && (selected !== latest || end !== session.seq)) throw new HandoffError('stale_preflight')
+  const newerTurnStarted = events.some(event => event.seq > selected.seq && event.type === 'turn/start'
+    && event.data?.turn !== undefined && event.data.turn !== selected.data?.turn)
+  if (requireLatest && (selected !== latest || newerTurnStarted || end !== session.seq)) throw new HandoffError('stale_preflight')
 }
 
 function lockWriter(root: string): () => void {

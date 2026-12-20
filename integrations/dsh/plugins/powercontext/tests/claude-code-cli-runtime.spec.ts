@@ -130,6 +130,7 @@ function gitWorktree(main: string, linked: string) {
 
 test('resolves the installed plugin against the Server and rejects routing and access changes', async ({ fixture }) => {
   const { root, config, workspace, executable, endpoint, receiver, signal, launch, setHandoffToolsAvailable } = fixture
+  await writeFile(join(workspace, 'json.py'), 'raise RuntimeError("workspace module must not be imported")\n')
   const packages = join(root, 'packages')
   const overridePreferences = join(config, '.claude.json')
   const terminal = (deepLinkTerminal: string) => JSON.stringify({ deepLinkTerminal })

@@ -290,6 +290,17 @@ export class PreflightService implements PreflightGate {
     }
   }
 
+  /** Recheck the selected source after preparation's asynchronous connection lookups. */
+  async verifyForDispatch(context: CallContext, binding: VerifiedPreflight): Promise<void> {
+    this.options.authority.requireLocal()
+    const record = this.read(context, binding.preflightId, binding.source.sessionId)
+    if (record.state !== 'ready' || record.revision !== binding.revision || !record.binding
+      || !sameBinding(record.binding, binding)) throw new HandoffError('stale_preflight')
+    await this.options.authority.verifySource(context, binding.source, !record.confirmedOriginal)
+    const current = this.read(context, binding.preflightId, binding.source.sessionId)
+    if (current.state !== 'ready' || current.revision !== binding.revision) throw new HandoffError('stale_preflight')
+  }
+
   private installGuard(record: PreflightRecord): () => void {
     if (!record.detection) throw new HandoffError('binding_mismatch')
     const key = record.detection.configurationKey

@@ -1,6 +1,18 @@
 {
-  "contractSha256": "9b1035d52fcb4e1d9116128a48f8729edada7bd1e1527e675f4b52a8f42e75c3",
+  "contractSha256": "3fdb10b5c599a7b57abb9e2941fb5afa5f805a0166293cd9258b57dbba38483f",
   "operations": {
+    "list_atomic_memories": {
+      "method": "POST",
+      "path": "/v1/atomic-memory/list"
+    },
+    "change_atomic_memory_lifecycle": {
+      "method": "POST",
+      "path": "/v1/atomic-memory/lifecycle"
+    },
+    "get_atomic_memory_state": {
+      "method": "GET",
+      "path": "/v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/state"
+    },
     "get_liveness": {
       "method": "GET",
       "path": "/health/live"
@@ -41,6 +53,10 @@
       "method": "POST",
       "path": "/v1/stats"
     },
+    "replace_artifact": {
+      "method": "PUT",
+      "path": "/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}"
+    },
     "get_artifact_revision": {
       "method": "GET",
       "path": "/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions/{revision}"
@@ -75,6 +91,9 @@
       }
     },
     "operationFeatures": {
+      "list_atomic_memories": [],
+      "change_atomic_memory_lifecycle": [],
+      "get_atomic_memory_state": [],
       "get_liveness": [],
       "get_readiness": [],
       "get_server_info": [],
@@ -95,6 +114,7 @@
         "memory.explicit"
       ],
       "get_stats": [],
+      "replace_artifact": [],
       "get_artifact_revision": [],
       "get_connection_identity": [
         "connection.identity"
