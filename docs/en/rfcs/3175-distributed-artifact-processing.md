@@ -465,10 +465,14 @@ The backoff policy exists only on the master node, which computes it from `last_
   before starting (Section 4) or from what the processor finds while running. The master node keeps no block records
   of its own, and nothing needs rechecking after a leadership change.
 - A Scope whose recheck time has arrived enters the queue again. The worker node that claims it runs the block check
-  again; if the Scope is still blocked, the report is rewritten and no Worker process starts. Only a manual
-  disposition defined by the artifact type lifts a block before then (for example, the administrator retry of Topic
-  Memory). The disposition clears `last_report` in its own transaction and advances `report_generation`, so the next
-  scan puts the Scope.
+  again; if the Scope is still blocked, the report is rewritten and no Worker process starts. Only two operations
+  lift a block before then: a manual disposition defined by the artifact type (for example, the administrator retry
+  of Topic Memory), and the acceptance of a Dream request for the Scope. A Dream has its own evidence and budget, so a
+  block of the Source window must not hold it until the recheck time; the block check lets a Scope with a pending
+  Dream through, and a later block check finds the Source window block again. Either operation, in its own
+  transaction, replaces `last_report` with the unresolved failure the block carried, or clears it when the block
+  carried none, and advances `report_generation`, so the next scan puts the Scope once that failure's backoff has
+  passed. A failure report is not lifted and keeps its backoff, and so does the failure a block carried.
 
 ## 8. Topic Memory
 

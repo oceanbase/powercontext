@@ -104,6 +104,21 @@ def test_flow_dashboard_prioritizes_current_state_and_precise_failure_evidence()
     assert "failed_trace_id" not in traces["targets"][0]["query"]
 
 
+def test_processing_waiting_panel_counts_disjoint_queue_gauges():
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "src/powercontext/observability/resources/grafana/dashboards/main/pc-processing.json"
+    )
+    dashboard = json.loads(path.read_text())
+    waiting = next(panel for panel in dashboard["panels"] if panel["id"] == 22)
+    expression = waiting["targets"][0]["expr"]
+
+    # Ready, retry-waiting and blocked Scopes are counted apart, so blocked Scopes are not part of the waiting sum.
+    assert "powercontext_server_artifact_processing_ready" in expression
+    assert "powercontext_server_artifact_processing_retry_wait" in expression
+    assert "powercontext_server_artifact_processing_blocked" not in expression
+
+
 def test_dashboard_legends_use_grafana_label_syntax():
     grafana = Path(__file__).resolve().parents[1] / "src/powercontext/observability/resources/grafana/dashboards"
     offenders: list[tuple[str, int, str]] = []
