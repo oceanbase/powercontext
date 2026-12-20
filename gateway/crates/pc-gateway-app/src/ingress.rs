@@ -160,6 +160,27 @@ pub(crate) fn unauthorized(state: &AppState, headers: &HeaderMap) -> Option<Resp
     })
 }
 
+fn output_token_ceiling_error(
+    channel: &crate::channels::Channel,
+    upstream_model: &str,
+    requested: Option<u32>,
+    field: &str,
+) -> Option<Response> {
+    let maximum = channel.output_token_ceilings.get(upstream_model)?.get();
+    (requested? > maximum).then(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "output_token_limit_exceeded",
+                "detail": format!("{field} must be at most {maximum}"),
+                "field": field,
+                "maximum": maximum
+            })),
+        )
+            .into_response()
+    })
+}
+
 /// Core 复用会话前缀抽取记忆的请求（#2413）。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -296,6 +317,15 @@ pub async fn extract(
     let Some(canonical) = canonical else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "prefix_invalid");
     };
+    // The retained body already contains the provider model, not the client alias.
+    if let Some(rejected) = output_token_ceiling_error(
+        &channel,
+        &canonical.model,
+        request.max_output_tokens,
+        "max_output_tokens",
+    ) {
+        return rejected;
+    }
     let Ok(upstream) = upstream_channel(&channel, &format, prefix.session_id.as_deref()).await
     else {
         return subscription_auth_failed();
@@ -453,6 +483,13 @@ fn extraction_result(format: &Format, mut response: Value) -> Option<Value> {
     let text = match format {
         Format::Responses => responses_output_text(&response),
         Format::Chat => {
+            let cached_tokens = [
+                "/prompt_tokens_details/cached_tokens",
+                "/input_tokens_details/cached_tokens",
+                "/prompt_cache_hit_tokens",
+            ]
+            .into_iter()
+            .find_map(|path| usage.pointer(path).and_then(Value::as_u64));
             if let Some(fields) = usage.as_object_mut() {
                 for (chat, portable) in [
                     ("prompt_tokens", "input_tokens"),
@@ -463,6 +500,13 @@ fn extraction_result(format: &Format, mut response: Value) -> Option<Value> {
                     if let Some(value) = fields.remove(chat) {
                         fields.insert(portable.into(), value);
                     }
+                }
+                if let Some(cached_tokens) = cached_tokens {
+                    let details = fields.entry("input_tokens_details").or_insert(Value::Null);
+                    if !details.is_object() {
+                        *details = json!({});
+                    }
+                    details["cached_tokens"] = json!(cached_tokens);
                 }
             }
             response
@@ -779,6 +823,21 @@ async fn ingress_model(
             Json(serde_json::json!({"error":"subscription_requires_chat", "channel": channel.id})),
         )
             .into_response();
+    }
+    let token_limit_field = match format {
+        Format::Chat => canonical
+            .token_limit_field
+            .as_deref()
+            .unwrap_or("max_tokens"),
+        Format::Responses => "max_output_tokens",
+    };
+    if let Some(rejected) = output_token_ceiling_error(
+        &channel,
+        &upstream_model,
+        canonical.output_limits.max_output_tokens,
+        token_limit_field,
+    ) {
+        return rejected;
     }
     let Ok(UpstreamChannel {
         target_url,
@@ -2704,6 +2763,7 @@ pub(crate) mod tests {
             subscription: None,
             fixture_subscription: None,
             models: Default::default(),
+            output_token_ceilings: Default::default(),
             prefix_extraction: false,
             executor,
         });
@@ -3320,6 +3380,7 @@ pub(crate) mod tests {
             subscription,
             fixture_subscription: None,
             models: Default::default(),
+            output_token_ceilings: Default::default(),
             prefix_extraction: true,
             executor,
         });

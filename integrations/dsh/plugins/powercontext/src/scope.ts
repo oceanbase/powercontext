@@ -17,19 +17,55 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { PowerContextClient } from './client.ts'
-import { workspacePaths } from './git-worktree.ts'
+import {
+  SHARED_WORKSPACE_INTEGRATION,
+  workspaceIdentity,
+  workspaceLocations,
+  workspaceLocationsSync,
+} from './git-worktree.ts'
 
 export const UNSCOPED_MESSAGE = 'PowerContext could not resolve the current Scope.'
 const GIT_TIMEOUT_MS = 500
+const SHARED_KEY_CACHE_LIMIT = 256
+const sharedKeys = new Map<string, ScopeBindingKey | undefined>()
 
-type ScopeBindingKey = { integration: string; kind: string; external_id: string }
+export type ScopeBindingKey = { integration: string; kind: string; external_id: string }
 
 export function sessionCwd(cwd: string | undefined): string | undefined {
   const value = cwd?.trim()
   return value ? value : undefined
 }
 
-export function workspaceBindingKey(cwd: string): ScopeBindingKey {
+function cacheSharedWorkspaceKey(cwd: string, key: ScopeBindingKey | undefined): ScopeBindingKey | undefined {
+  if (sharedKeys.has(cwd)) {
+    sharedKeys.delete(cwd)
+  } else if (sharedKeys.size >= SHARED_KEY_CACHE_LIMIT) {
+    const oldest = sharedKeys.keys().next().value
+    if (oldest !== undefined) sharedKeys.delete(oldest)
+  }
+  sharedKeys.set(cwd, key)
+  return key
+}
+
+export function sharedWorkspaceBindingKey(cwd: string): ScopeBindingKey | undefined {
+  if (!sharedKeys.has(cwd)) {
+    const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd]
+    const externalId = workspaceIdentity(sharedRoot)
+    return cacheSharedWorkspaceKey(
+      cwd,
+      externalId === undefined
+        ? undefined
+        : {
+            integration: SHARED_WORKSPACE_INTEGRATION,
+            kind: 'workspace',
+            external_id: externalId,
+          },
+    )
+  }
+  return sharedKeys.get(cwd)
+}
+
+export function legacyWorkspaceBindingKey(cwd: string): ScopeBindingKey {
   return {
     integration: 'dsh',
     kind: 'workspace',
@@ -37,14 +73,31 @@ export function workspaceBindingKey(cwd: string): ScopeBindingKey {
   }
 }
 
-/** Return the workspace keys that resolution tries in order, with a linked worktree's main checkout after its own. */
+/** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
 export async function workspaceBindingKeys(cwd: string): Promise<ScopeBindingKey[]> {
-  return (await workspacePaths(cwd, false, GIT_TIMEOUT_MS)).map(workspaceBindingKey)
+  const keys: ScopeBindingKey[] = []
+  const locations = await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)
+  let ownSharedKey: ScopeBindingKey | undefined
+  for (const [index, [sharedRoot = cwd, hostPath]] of locations.entries()) {
+    const externalId = workspaceIdentity(sharedRoot)
+    if (externalId !== undefined) {
+      const sharedKey: ScopeBindingKey = {
+        integration: SHARED_WORKSPACE_INTEGRATION,
+        kind: 'workspace',
+        external_id: externalId,
+      }
+      if (index === 0) ownSharedKey = sharedKey
+      keys.push(sharedKey)
+    }
+    if (hostPath !== undefined) keys.push(legacyWorkspaceBindingKey(hostPath))
+  }
+  cacheSharedWorkspaceKey(cwd, ownSharedKey)
+  return keys
 }
 
 export function formatScopeRouting(scopeId: string, cwd?: string): string {
   const workspace = sessionCwd(cwd)
-  const bindingKey = workspace ? workspaceBindingKey(workspace) : undefined
+  const bindingKey = workspace ? sharedWorkspaceBindingKey(workspace) : undefined
   return [
     'PowerContext host Scope routing is authoritative for this DSH session.',
     `Use exactly this scope_id for every mcp__powercontext__ operation that accepts one: ${JSON.stringify(scopeId)}.`,
