@@ -33,6 +33,7 @@ describe('Pi configuration', () => {
       POWERCONTEXT_PI_HTTP_BUDGET_MS: '5000',
       POWERCONTEXT_PI_GENERATION_TIMEOUT_MS: '20000',
       POWERCONTEXT_PI_MAX_BYTES: '12000',
+      POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES: 'false',
     })).toEqual({
       baseUrl: 'https://memory.example.test',
       allowInsecureHttp: false,
@@ -47,8 +48,17 @@ describe('Pi configuration', () => {
       maxBytes: 12000,
       flushOnCapture: false,
       flushMaxCalls: 4,
+      confirmDurableWrites: false,
       diagnostics: 'off',
     })
+  })
+
+  it('keeps durable write confirmation enabled unless explicitly disabled', () => {
+    expect(resolveConfig({})).toMatchObject({ confirmDurableWrites: true })
+    expect(resolveConfig({ POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES: 'false' })).toMatchObject({ confirmDurableWrites: false })
+    expect(() => resolveConfig({ POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES: 'sometimes' })).toThrow(
+      'POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES must be a boolean',
+    )
   })
 
   it('prepares context for each prompt unless prompt recall is turned off', () => {
