@@ -481,15 +481,15 @@ def test_pre_tool_hook_reports_timeout_before_dispatch(
 ) -> None:
     now = 0.0
 
-    def slow_workspace_paths(cwd, **_kwargs):
+    def slow_workspace_locations(cwd, **_kwargs):
         nonlocal now
         now += 0.6
-        return [Path(cwd)]
+        return [(Path(cwd), Path(cwd))]
 
     monkeypatch.setenv("POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS", "0.25")
     monkeypatch.setattr(bind_tools_module, "monotonic", lambda: now)
     monkeypatch.setattr(scope_binding_client, "monotonic", lambda: now)
-    monkeypatch.setattr(scope_binding_client, "workspace_paths", slow_workspace_paths)
+    monkeypatch.setattr(scope_binding_client, "workspace_locations", slow_workspace_locations)
     monkeypatch.setattr(
         scope_binding_client, "open_bounded", lambda *_args, **_kwargs: pytest.fail("unexpected request")
     )
