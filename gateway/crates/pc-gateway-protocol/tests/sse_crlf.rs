@@ -14,7 +14,7 @@
 
 //! P2 review：CRLF 分隔的 SSE 事件不得被拆成多个碎片。
 
-use pc_gateway_protocol::SseFramer;
+use pc_gateway_protocol::{buffered_subscription_response, SseFramer};
 
 #[test]
 fn crlf_events_not_split_into_fragments() {
@@ -75,4 +75,44 @@ fn mixed_lf_then_crlf_events_not_merged() {
     assert_eq!(events[0].data.as_ref(), &bytes::Bytes::from_static(b"one"));
     assert_eq!(events[1].event.as_deref(), Some("b"));
     assert_eq!(events[1].data.as_ref(), &bytes::Bytes::from_static(b"two"));
+}
+
+#[test]
+fn split_delimiters_preserve_partial_events_and_skip_comments() {
+    let wire =
+        b": ping\n\nevent: a\r\ndata: one\r\ndata: two\r\n\r\ndata: three\n\ndata: unfinished";
+    for size in 1..=wire.len() {
+        let mut framer = SseFramer::default();
+        let mut events = Vec::new();
+        for chunk in wire.chunks(size) {
+            framer.push(chunk);
+            events.extend(framer.take_events());
+            assert!(framer.take_events().is_empty());
+        }
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event.as_deref(), Some("a"));
+        assert_eq!(events[0].data, "one\ntwo");
+        assert_eq!(events[1].data, "three");
+        let tail = framer.finish();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].data, "unfinished");
+        framer.push(b"data: x\n\n");
+        assert_eq!(framer.take_events()[0].data, "x");
+    }
+}
+
+#[test]
+fn buffered_responses_reconstruct_text_in_wire_order_across_mixed_delimiters() {
+    let wire = concat!(
+        "\u{feff}: keep-alive\r\n\r\n",
+        "data: {\"type\":\"response.output_text.delta\",\r\n",
+        "data: \"delta\":\"one \"}\r\n\r\n",
+        ": ping\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"two\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\r\n\r\n",
+        "data: [DONE]\n\n",
+    );
+    let body = buffered_subscription_response(wire.as_bytes()).unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(response["output"][0]["content"][0]["text"], "one two");
 }
