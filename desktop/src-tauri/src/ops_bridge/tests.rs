@@ -618,9 +618,6 @@ fn an_intact_ops_installation_is_usable_while_repairs_wait_for_provisioning() {
         .open(f.support.join("bundles/provision.lock"))
         .unwrap();
     lock.lock().unwrap();
-    assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
-    // A forked child may still hold a duplicate of the open file description.
-    lock.unlock().unwrap();
     assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
     let provision: Value =
         serde_json::from_slice(&fs::read(f.resources.join("ops-provision.json")).unwrap()).unwrap();

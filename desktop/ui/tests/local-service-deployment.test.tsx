@@ -217,6 +217,61 @@ test("reopening with an interrupted installation reviews and resumes the retaine
   expect(connect).toHaveBeenCalledExactlyOnceWith(7);
 });
 
+test("skips an unaccepted latest reference when selecting recovery", async () => {
+  const user = userEvent.setup();
+  const unaccepted = {
+    ...reference,
+    operationId: "unaccepted-operation",
+    operation: "restart" as const,
+  };
+  const recoverable = {
+    ...reference,
+    operationId: "recoverable-operation",
+    operation: "restart" as const,
+  };
+  mocks.references.mockResolvedValue({
+    bindingAvailable: true,
+    operations: [recoverable, unaccepted],
+  });
+  mocks.operationStatus.mockImplementation(async ({ operationId }) => {
+    if (operationId === unaccepted.operationId) {
+      return {
+        operationId,
+        outcome: "rejected",
+        error: "operation_missing",
+      };
+    }
+    return {
+      operationId,
+      outcome: "pending",
+      status: {
+        attempt: 1,
+        executionState: "interrupted",
+        recoveryActions: ["preflight"],
+      },
+    };
+  });
+  mocks.preflight.mockResolvedValue({ outcome: "succeeded", approval: plan });
+  openDialog({ kind: "operation", operation: "restart" });
+
+  await user.click(screen.getByRole("button", { name: "Review plan" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Review recovery plan" }),
+  );
+
+  expect(mocks.operationStatus).toHaveBeenCalledWith({
+    operationId: unaccepted.operationId,
+  });
+  expect(mocks.operationStatus).toHaveBeenCalledWith({
+    operationId: recoverable.operationId,
+  });
+  expect(mocks.preflight).toHaveBeenLastCalledWith({
+    operation: "restart",
+    options: { httpPort: 8000 },
+    resume: { operationId: recoverable.operationId, expectedAttempt: 1 },
+  });
+});
+
 test.each([
   ["stop", "start", "Stop service", "Start service"],
   [

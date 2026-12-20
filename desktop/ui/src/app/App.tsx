@@ -341,6 +341,7 @@ export function App() {
   } | null>(null);
   const [pendingConnections, setPendingConnections] = useState(0);
   const pendingConnectionsRef = useRef(0);
+  const pendingUserContextIntentRef = useRef(0);
   const contextPending = pendingConnections > 0;
   const contextSwitchPending = contextPending || quickConnectPending;
   function connectionPending(pending: boolean) {
@@ -541,6 +542,7 @@ export function App() {
         const selected = currentState.current?.active;
         return (
           pendingConnectionsRef.current > 0 ||
+          pendingUserContextIntentRef.current > 0 ||
           (selected != null && selected.generation !== generation)
         );
       };
@@ -1125,25 +1127,30 @@ export function App() {
     }
   }
   async function selectScope(generation: number, scopeId: string) {
-    if (!(await confirmSwitch())) return;
     if (previewMode && scopeId.startsWith("preview-")) {
       setPreviewScopeId(scopeId);
       return;
     }
-    if (currentState.current?.active?.generation !== generation)
-      throw { code: "stale_context" };
-    if (contextPending || quickConnectPending) throw { code: "busy" };
-    supersedeStartupLoad();
-    connectionPending(true);
-    setNativeError(null);
+    pendingUserContextIntentRef.current += 1;
     try {
-      const selected = await desktopApi.selectScope(generation, scopeId);
-      if (!receiveState(selected)) throw { code: "stale_context" };
-    } catch (error) {
-      await refreshConnectionState(receiveState);
-      throw error;
+      if (!(await confirmSwitch())) return;
+      if (currentState.current?.active?.generation !== generation)
+        throw { code: "stale_context" };
+      if (contextPending || quickConnectPending) throw { code: "busy" };
+      supersedeStartupLoad();
+      connectionPending(true);
+      setNativeError(null);
+      try {
+        const selected = await desktopApi.selectScope(generation, scopeId);
+        if (!receiveState(selected)) throw { code: "stale_context" };
+      } catch (error) {
+        await refreshConnectionState(receiveState);
+        throw error;
+      } finally {
+        connectionPending(false);
+      }
     } finally {
-      connectionPending(false);
+      pendingUserContextIntentRef.current -= 1;
     }
   }
   const ready = activeReport?.readiness.value?.status === "ready";

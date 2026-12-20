@@ -63,6 +63,17 @@ type Recovery = {
   restoreScope?: RestoreScope;
 };
 
+function recoveryReference(
+  entry: OpsOperationReference,
+): Recovery["reference"] | undefined {
+  if (!entry.operationId || !entry.operation || !entry.options) return;
+  return {
+    operationId: entry.operationId,
+    operation: entry.operation,
+    options: entry.options,
+  };
+}
+
 type Continuation = { restoreScope?: RestoreScope; afterRepair?: boolean };
 type CancellationStatus = "requesting" | "requested" | "unconfirmed";
 
@@ -492,10 +503,11 @@ export function LocalServiceDeploymentDialog({
   async function checkPrevious(
     reference: Recovery["reference"],
     restoreScope = findRestartRecovery(reference.operationId),
+    knownReply?: OpsOperationReply,
   ) {
-    const reply = await opsApi.operationStatus({
-      operationId: reference.operationId,
-    });
+    const reply =
+      knownReply ??
+      (await opsApi.operationStatus({ operationId: reference.operationId }));
     if (!mounted.current) return "closed";
     if (reply.outcome === "succeeded" || reply.error === "operation_missing") {
       clearRestartRecovery(reference.operationId);
@@ -541,24 +553,43 @@ export function LocalServiceDeploymentDialog({
         fail("unavailable");
         return;
       }
-      const latest = refs.operations
-        .filter((entry) => entry.bindingStatus === "current")
-        .at(-1);
-      const reference =
-        latest?.operation &&
-        latest.options &&
-        (setup
-          ? ["install", "register", "start", "repair"].includes(
-              latest.operation,
-            )
-          : latest.operation === action.operation ||
+      const currentReferences = refs.operations.filter(
+        (entry) =>
+          entry.bindingStatus === "current" &&
+          entry.operation &&
+          entry.options &&
+          (setup ||
+            ["install", "register", "start", "repair"].includes(
+              entry.operation,
+            )),
+      );
+      const latest = currentReferences.at(-1);
+      let reference = latest ? recoveryReference(latest) : undefined;
+      let knownReply: OpsOperationReply | undefined;
+      if (!setup) {
+        reference = undefined;
+        for (const candidate of [...currentReferences].reverse()) {
+          const candidateReference = recoveryReference(candidate);
+          if (!candidateReference) continue;
+          if (
+            candidateReference.operation !== action.operation &&
             // Ops keeps these two safety actions available during recovery.
-            !["stop", "remove_registration"].includes(action.operation))
-          ? { ...latest, operation: latest.operation, options: latest.options }
-          : undefined;
+            ["stop", "remove_registration"].includes(action.operation)
+          )
+            continue;
+          const candidateReply = await opsApi.operationStatus({
+            operationId: candidateReference.operationId,
+          });
+          if (!mounted.current) return;
+          if (candidateReply.error === "operation_missing") continue;
+          reference = candidateReference;
+          knownReply = candidateReply;
+          break;
+        }
+      }
       if (reference && !setup) {
         const restoreScope = findRestartRecovery(reference.operationId);
-        const result = await checkPrevious(reference, restoreScope);
+        const result = await checkPrevious(reference, restoreScope, knownReply);
         if (!mounted.current || result === "unresolved") return;
         if (result === "succeeded" && restoreScope) {
           onServiceChanged();

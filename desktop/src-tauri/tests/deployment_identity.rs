@@ -700,6 +700,61 @@ async fn managed_restart_does_not_restore_pre_restart_readiness() {
 }
 
 #[tokio::test]
+async fn managed_restart_clears_readiness_on_a_retained_retry_handle() {
+    use powercontext_desktop::transport::wire::ReadinessStatus;
+
+    let fixture = Fixture::new(false).await;
+    fixture.state.lock().unwrap().capabilities = (200, runtime_capabilities());
+    let before = fixture.manager.state().unwrap();
+    let connected = fixture
+        .manager
+        .connect_local(
+            before.generation,
+            before.profiles[0].endpoint.clone(),
+            "synthetic".into(),
+        )
+        .await
+        .unwrap();
+    let active = connected.active.unwrap();
+    assert_eq!(
+        active.report.readiness.value.unwrap().status,
+        ReadinessStatus::Ready
+    );
+
+    fixture.state.lock().unwrap().identity_response = Some((502, json!({})));
+    let error = match fixture
+        .manager
+        .retry_connection(active.generation, true)
+        .await
+    {
+        Ok(_) => panic!("managed restart unexpectedly succeeded"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, SafeError::Server);
+    assert_eq!(
+        fixture.manager.state().unwrap().retry_generation,
+        Some(active.generation)
+    );
+
+    let mut state = fixture.state.lock().unwrap();
+    state.identity_response = None;
+    state.readiness_status = 503;
+    drop(state);
+    let restored = fixture
+        .manager
+        .retry_connection(active.generation, true)
+        .await
+        .unwrap();
+    for report in [
+        &restored.active.as_ref().unwrap().report,
+        &restored.reports[0],
+    ] {
+        assert!(report.readiness.value.is_none());
+        assert!(report.readiness_checked_at.is_none());
+    }
+}
+
+#[tokio::test]
 async fn a_managed_restart_rechecks_access_to_a_still_active_scope() {
     let fixture = Fixture::new(true).await;
     let generation = fixture.select().await;
