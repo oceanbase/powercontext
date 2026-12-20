@@ -558,7 +558,7 @@ export function LocalServiceDeploymentDialog({
           entry.bindingStatus === "current" &&
           entry.operation &&
           entry.options &&
-          (setup ||
+          (!setup ||
             ["install", "register", "start", "repair"].includes(
               entry.operation,
             )),

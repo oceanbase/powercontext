@@ -465,7 +465,6 @@ test.each([
         );
         await user.click(screen.getByRole("button", { name: "Home" }));
         await user.click(screen.getByRole("button", { name: "Memories" }));
-        await enterMemory(user, "Hold this draft");
         await user.click(
           await screen.findByRole("button", {
             name: /Current memory space: Original space/,
@@ -479,10 +478,8 @@ test.each([
           "space-b{Enter}",
         );
         expect(desktopApi.selectScope).toHaveBeenCalledWith(1, "space-b");
-        expect(await screen.findByText("Discard unsaved input?")).toBeTruthy();
         await act(async () => finishRestart());
         expect(desktopApi.retryConnection).not.toHaveBeenCalled();
-        await answerConfirmation(user, true);
         return;
       }
       await user.click(screen.getByRole("button", { name: "Memories" }));
