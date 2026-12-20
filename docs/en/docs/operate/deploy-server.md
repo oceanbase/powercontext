@@ -216,6 +216,8 @@ When the gateway connects to the Core over UDS (`PC_GATEWAY_CORE_UDS`, the combi
 
 On independent Chat and Responses routes, clients can resend their original history without saving injected memory. The gateway appends two newlines and the prepared block to the last text part of the latest user prompt. String content stays a string, including in Responses. If the preceding input stays the same, the next user turn shares the prefix through the original text.
 
+If the latest user message contains only images, the gateway skips recall and leaves earlier messages untouched. An empty final text part can still receive the block when another part of the same message supplies the query.
+
 When a tool returns a result in the same turn, the gateway can send just the new items over Codex WebSocket if the rendered history matches. On the next user turn, the gateway does not restore the previous block. Resending the original history without that block changes the rendered history, so the gateway uploads the full input. The provider may still reuse the matching prefix. Check the provider's cached input token count to measure actual reuse.
 
 Managed routes still prepend the block to the first text part and convert injected Responses strings to `input_text` so Core can verify the binding.

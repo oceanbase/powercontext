@@ -640,6 +640,44 @@ async fn chat_json_requires_all_requested_finishes_and_captures_index_zero() {
 }
 
 #[tokio::test]
+async fn image_only_turns_do_not_recall_from_earlier_user_messages() {
+    for (route, key, image) in [
+        (
+            "chat/completions",
+            "messages",
+            json!({"type":"image_url","image_url":{"url":"https://example.org/image.png"}}),
+        ),
+        (
+            "responses",
+            "input",
+            json!({"type":"input_image","image_url":"https://example.org/image.png"}),
+        ),
+    ] {
+        let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+        let question = json!({"role":"user","content":"question"});
+        let history = json!([
+            question,
+            {"role":"assistant","content":"done"},
+            {"role":"user","content":[image]}
+        ]);
+        for turn in [json!([question]), history.clone()] {
+            let response = gw
+                .request(route)
+                .header("x-powercontext-conversation-id", "image-only")
+                .json(&json!({"model":"test-model",(key):turn}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{route}");
+        }
+        let sent = gw.peer.requests.lock().unwrap();
+        assert_eq!(sent[0][key][0]["content"], "question\n\nmemo-1", "{route}");
+        assert_eq!(sent[1][key], history, "{route}");
+        assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 1, "{route}");
+    }
+}
+
+#[tokio::test]
 async fn chat_guidance_yields_to_the_rendered_size_of_a_tool_history() {
     let gw = Gateway::configured(Some(65_536), "direct", "on", "off", false).await;
     let mut messages = vec![json!({"role":"user","content":"q".repeat(2386)})];
