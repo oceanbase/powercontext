@@ -57,6 +57,7 @@ from powercontext.builtin.persistence.records import RelationalRecordService
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.statistics import StatisticsRepository
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE, RECALL_EFFORT_DAILY_TABLE
+from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import (
     BuiltinConfig,
     PrepareContextRequest,
@@ -942,20 +943,26 @@ def test_a_spent_budget_keeps_the_cached_memory_vector_for_expansion(tmp_path) -
     assert embedding.query_calls == 2
 
 
+class _ParallelEmbedding:
+    profile = EmbeddingProfile(profile_id="parallel", model="deterministic", dimension=3)
+
+    def __init__(self, barrier: asyncio.Barrier | None = None) -> None:
+        self.barrier = barrier
+        self.queries = 0
+
+    async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+        if texts == (_QUERY,):
+            self.queries += 1
+            if self.barrier is not None:
+                await self.barrier.wait()
+        return EmbeddingResult(vectors=((1.0, 0.0, 0.0),) * len(texts))
+
+
 def test_prepare_shares_one_query_embedding_across_overlapping_family_reads(migration_backend, monkeypatch):
     """Exercise the two independent snapshots without a machine-dependent timing threshold."""
 
-    class Embedding:
-        profile = EmbeddingProfile(profile_id="parallel", model="deterministic", dimension=3)
-        queries = 0
-
-        async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
-            if texts == (_QUERY,):
-                self.queries += 1
-            return EmbeddingResult(vectors=((1.0, 0.0, 0.0),) * len(texts))
-
     async def scenario():
-        model = Embedding()
+        model = _ParallelEmbedding()
         config = BuiltinConfig(
             database=migration_backend.config, runtime=RuntimeConfig(artifact_processing_families=())
         )
@@ -1017,6 +1024,171 @@ def test_prepare_shares_one_query_embedding_across_overlapping_family_reads(migr
                     assert stopped.is_set()
 
     asyncio.run(scenario())
+
+
+async def _seed_recall_scope(runtime: BuiltinRuntime, label: str, *, references: tuple[str, ...] = ()) -> str:
+    scope = await _create_scope(runtime, label, references=references)
+    await _seed(runtime, scope, [f"alpha beta gamma {label} memory"])
+    await runtime.records.for_scope(scope).create_artifact(
+        "experience",
+        ArtifactWrite(
+            content={
+                "situation": _QUERY,
+                "action": "Check the evidence",
+                "outcome": "Verified",
+                "lesson": f"Keep the {label} evidence",
+            }
+        ),
+    )
+    return scope
+
+
+def test_prepare_overlaps_experience_and_scope_reads_in_authorized_order(migration_backend, monkeypatch):
+    """A faster referenced Scope must not displace the caller's evidence or require another embedding."""
+
+    async def scenario():
+        pooled = not isinstance(migration_backend.config, SQLiteConfig)
+        inference_and_experience = asyncio.Barrier(2)
+        model = _ParallelEmbedding(inference_and_experience if pooled else None)
+        config = BuiltinConfig(
+            database=migration_backend.config,
+            runtime=RuntimeConfig(artifact_processing_families=(), recall_embedding_timeout_seconds=20),
+        )
+        async with open_builtin_runtime(config, embedding_model=model) as runtime:
+            reference = await _seed_recall_scope(runtime, "shared")
+            primary = await _seed_recall_scope(runtime, "local", references=(reference,))
+            provider = cast(Any, runtime._provider)
+            search_experience = provider.experience_index.search
+            search_atomic = provider.atomic_memory.index.search
+            scope_reads = asyncio.Barrier(2)
+            reference_done = asyncio.Event()
+            authorized: set[str] = set()
+
+            async def authorize(scopes):
+                assert scopes == (primary, reference)
+                authorized.update(scopes)
+
+            async def experience_read(connection, scope, *args, **kwargs):
+                assert scope in authorized
+                if pooled and scope == primary:
+                    await inference_and_experience.wait()
+                return await search_experience(connection, scope, *args, **kwargs)
+
+            async def atomic_read(connection, scope, request):
+                assert scope in authorized
+                if pooled:
+                    await scope_reads.wait()
+                    if scope == primary:
+                        await reference_done.wait()
+                result = await search_atomic(connection, scope, request)
+                reference_done.set()
+                return result
+
+            prepare = runtime.context.for_scope(primary).prepare
+            request = PrepareContextRequest(query=_QUERY, include_receipt=True)
+            with monkeypatch.context() as patch:
+                patch.setattr(provider.experience_index, "search", experience_read)
+                patch.setattr(provider.atomic_memory.index, "search", atomic_read)
+                async with asyncio.timeout(20):
+                    prepared = await prepare(request, authorize_scopes=authorize)
+            assert model.queries == 1
+            assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+            assert prepared.content.index("local memory") < prepared.content.index("shared memory")
+            assert prepared.content.index("local evidence") < prepared.content.index("shared evidence")
+            assert [(s.kind, s.artifact_address.scope_id) for s in prepared.receipt.selected if s.artifact_address] == [
+                ("atomic-memory", primary),
+                ("experience", primary),
+                ("atomic-memory", reference),
+                ("experience", reference),
+            ]
+            if pooled:
+                model.barrier = None
+                await _check_reference_cleanup(runtime, primary, reference, request, monkeypatch)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("experience_only", [False, True], ids=["default", "experience-only"])
+def test_cancelled_experience_read_reports_the_interrupted_stage(tmp_path, monkeypatch, experience_only):
+    async def scenario():
+        entered = asyncio.Event()
+        records = []
+
+        async def capture(record):
+            records.append(record)
+
+        async def pending_experience(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        async with _runtime(tmp_path / "cancel-experience.db", in_memory=True) as runtime:
+            scope_id = await _create_scope(runtime, "cancel-experience")
+            monkeypatch.setattr(runtime, "_experience_recall", pending_experience)
+            request = PrepareContextRequest(query=_QUERY)
+            if experience_only:
+                request = _memory_request(assembly={"sections": [{"family": "experience", "limit": 2}]})
+            prepare = runtime.context.for_scope(scope_id).prepare
+            pending = asyncio.create_task(prepare(request, diagnostic_sink=capture))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=10)
+            finally:
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+            (record,) = records
+            assert record["status"] == "cancelled"
+            assert record["diagnostics_payload"]["failed_stage"] == "experience.search"
+
+    asyncio.run(scenario())
+
+
+async def _check_reference_cleanup(runtime, primary, reference, request, monkeypatch):
+    """Cancellation and a failed primary read must both drain a pending reference."""
+    prepare = runtime.context.for_scope(primary).prepare
+    provider = runtime._provider
+    search_atomic = provider.atomic_memory.index.search
+    search_experience = provider.experience_index.search
+    blocked = asyncio.Event()
+    stopped = asyncio.Event()
+    records = []
+
+    async def capture(record):
+        records.append(record)
+
+    async def experience_read(connection, scope, *args, **kwargs):
+        if scope == reference:
+            try:
+                blocked.set()
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        return await search_experience(connection, scope, *args, **kwargs)
+
+    async def atomic_read(connection, scope, query):
+        if scope == primary:
+            await blocked.wait()
+            raise RuntimeError("primary")
+        return await search_atomic(connection, scope, query)
+
+    monkeypatch.setattr(provider.experience_index, "search", experience_read)
+    pending = asyncio.create_task(prepare(request))
+    try:
+        await asyncio.wait_for(blocked.wait(), timeout=20)
+    finally:
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert stopped.is_set()
+
+    # Cancelling a sibling cannot overwrite the actual failure in diagnostics.
+    stopped.clear()
+    blocked.clear()
+    monkeypatch.setattr(provider.atomic_memory.index, "search", atomic_read)
+    async with asyncio.timeout(20):
+        with pytest.raises(RuntimeError, match="primary"):
+            await prepare(request, diagnostic_sink=capture)
+    assert stopped.is_set()
+    assert records[0]["diagnostics_payload"]["failed_stage"] == "atomic-memory.search"
 
 
 def test_a_spent_budget_keeps_the_cached_vector_for_topic_memory(tmp_path) -> None:

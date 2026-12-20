@@ -19,9 +19,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, nullcontext
-from contextvars import ContextVar, copy_context
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -200,6 +206,7 @@ from powercontext.builtin.runtime.atomic_memory import (
     AtomicMemoryDependencySelection,
     AtomicMemoryDependencySnapshot,
     AtomicMemorySearchHit,
+    AtomicMemorySearchPage,
 )
 from powercontext.builtin.runtime.bootstrap_context import (
     BootstrapBuild,
@@ -320,7 +327,7 @@ from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher, sea
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics, overview_selection
 from powercontext.builtin.runtime.topic_memory_recovery import TopicMemoryRecoveryService
 from powercontext.builtin.runtime.topic_memory_search import TopicMemorySearcher
-from powercontext.builtin.scope import ScopeApplication, ScopeDescriptor, ScopeSelection
+from powercontext.builtin.scope import ScopeApplication, ScopeDescriptor, ScopeNotFoundError, ScopeSelection
 from powercontext.builtin.scope.subject_sources import SubjectSourceService
 from powercontext.builtin.sources import (
     CONTENT_SOURCE_ADAPTER,
@@ -1154,6 +1161,33 @@ _PREPARE_ATOMIC_CONTEXT: ContextVar[ArtifactSearchExecutionContext | None] = Con
 )
 
 
+# Atomic and topic recall can already use two connections per request. Bound
+# additional reads across the Runtime as well as tasks per reference batch.
+_EXTRA_READ_LIMIT = 3
+_ReadT = TypeVar("_ReadT")
+
+
+class _RecallTasks:
+    """Keep child reads inside the parent Scope lease, preserving the original exception type."""
+
+    def __init__(self) -> None:
+        self._tasks: list[asyncio.Task[Any]] = []
+
+    def start(self, read: Coroutine[Any, Any, _ReadT], *, context: Context | None = None) -> asyncio.Task[_ReadT]:
+        task = asyncio.create_task(read, context=context)
+        self._tasks.append(task)
+        return task
+
+    async def __aenter__(self) -> _RecallTasks:
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        if exc_type is not None and self._tasks:
+            for task in self._tasks:
+                task.cancel()
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
 class ScopedContextApplication:
     """Prepare final context for one scope using Runtime-owned source policy."""
 
@@ -1776,19 +1810,57 @@ class ScopedContextApplication:
             if not retrieved[family]:
                 evidence.omitted[("atomic-memory" if family == MEMORY_FAMILY else family, "not_retrieved")] = 1
 
+    def _pooled_recall(self) -> bool:
+        # A nested SQLite read may need the very connection held by the preparing task.
+        database = self._runtime._primary_database
+        return database is not None and database.engine.dialect.name == "mysql"
+
+    async def _read_references(
+        self, scope_ids: Sequence[str], read: Callable[[str], Awaitable[_ReadT]]
+    ) -> list[_ReadT]:
+        # Load registration in one short transaction per batch. Each child then
+        # owns its lease and opens its own authorized read snapshots.
+        scopes = self._runtime.scopes
+        if scopes is None:
+            raise _RuntimeStateError("scope")
+
+        async def read_registered(scope: ScopeDescriptor) -> _ReadT:
+            async with self._runtime._extra_read_slots:
+                with self._runtime._lease_scope(scope):
+                    return await read(scope.scope_id)
+
+        results: list[_ReadT] = []
+        for offset in range(0, len(scope_ids), _EXTRA_READ_LIMIT):
+            batch = scope_ids[offset : offset + _EXTRA_READ_LIMIT]
+            async with self._runtime._extra_read_slots:
+                registered = {scope.scope_id: scope for scope in await scopes.list(scope_ids=batch)}
+            for scope_id in batch:
+                if scope_id not in registered:
+                    raise ScopeNotFoundError(scope_id)
+            async with _RecallTasks() as tasks:
+                reads = [tasks.start(read_registered(registered[scope_id])) for scope_id in batch]
+                results.extend(await asyncio.gather(*reads))
+        return results
+
     async def _available_atomic_candidates(
         self, candidates: list[PreparedMemoryCandidates]
     ) -> list[PreparedMemoryCandidates]:
         atomic = self._runtime.atomic_memory
-        if atomic is None:
+        if atomic is None or (self._pooled_recall() and not any(group.hits for group in candidates)):
             return candidates
-        available = []
-        for group in candidates:
+
+        async def check(group: PreparedMemoryCandidates) -> PreparedMemoryCandidates:
             hits = await atomic.for_scope(group.scope_id)._filter_current_candidates(
                 group.hits, context=_PREPARE_ATOMIC_CONTEXT.get()
             )
-            available.append(replace(group, hits=hits))
-        return available
+            return replace(group, hits=hits)
+
+        if len(candidates) < 2 or not self._pooled_recall():
+            return [await check(group) for group in candidates]
+        references = {group.scope_id: group for group in candidates[1:]}
+        async with _RecallTasks() as tasks:
+            others = tasks.start(self._read_references(tuple(references), lambda key: check(references[key])))
+            return [await check(candidates[0]), *await others]
 
     async def _code_candidates(self, request: PrepareContextRequest) -> tuple[PreparedCodeCandidate, ...]:
         evidence = current_receipt_evidence()
@@ -2138,7 +2210,6 @@ class ScopedContextApplication:
     ) -> _RecallRoundOutcome:
         query = request.query.strip()
         atomic = self._runtime.atomic_memory
-        database = self._runtime._primary_database
         can_share = (
             TOPIC_MEMORY_FAMILY in families
             and MEMORY_FAMILY in families
@@ -2148,9 +2219,7 @@ class ScopedContextApplication:
             and self._runtime._topic_memory_embedding_model is atomic._application.embedding_model
             and bounded_topic_memory_query(query) == query
         )
-        # Only the pooled backends can run two independent family snapshots. A nested
-        # SQLite read may need the very connection held by the preparing task.
-        parallel = can_share and database is not None and database.engine.dialect.name == "mysql"
+        parallel = can_share and self._pooled_recall()
         topic_task: asyncio.Task[TopicMemoryRecallOutcome] | None = None
         parent_context = copy_context() if parallel else None
 
@@ -2158,7 +2227,7 @@ class ScopedContextApplication:
             nonlocal topic_task
             # Keep the topic span a sibling of atomic recall. No new inference or
             # shared budget debit is allowed in the concurrent branch.
-            topic_task = asyncio.create_task(
+            topic_task = tasks.start(
                 self._topic_memory_hits(
                     query,
                     builder.topic_memory_candidate_limit,
@@ -2171,10 +2240,10 @@ class ScopedContextApplication:
                 context=parent_context,
             )
 
-        if parallel and (cached := topic_reuse.get(self.scope_id)) is not None:
-            start_topic(cached)
-        try:
-            recalled = await self._recall_scopes(
+        async with _RecallTasks() as tasks:
+            if parallel and (cached := topic_reuse.get(self.scope_id)) is not None:
+                start_topic(cached)
+            outcomes = await self._read_scope_candidates(
                 request,
                 scope_ids,
                 families,
@@ -2185,30 +2254,26 @@ class ScopedContextApplication:
                 excluded_memory=excluded_memory,
                 on_embedding=start_topic if parallel and self.scope_id not in topic_reuse else None,
             )
-        except BaseException:
+            recalled = self._merge_scope_candidates(outcomes, builder, reuse, excluded_memory)
+            if TOPIC_MEMORY_FAMILY not in families:
+                return recalled
             if topic_task is not None:
-                topic_task.cancel()
-                await asyncio.gather(topic_task, return_exceptions=True)
-            raise
-        if TOPIC_MEMORY_FAMILY not in families:
-            return recalled
-        if topic_task is not None:
-            evidence = current_receipt_evidence()
-            if evidence is not None:
-                evidence.active_stage = "topic-memory.search"
-            topic = await topic_task
-        else:
-            topic_embedding = topic_reuse.get(self.scope_id)
-            if can_share and self.scope_id not in topic_reuse:
-                topic_embedding = next((item for item in reuse.values() if item is not None), None)
-            topic = await self._topic_memory_hits(
-                query,
-                builder.topic_memory_candidate_limit,
-                admission=admission,
-                reuse=topic_embedding,
-                allow_embedding=self.scope_id not in topic_reuse or topic_reuse[self.scope_id] is not None,
-                embedding_budget=embedding_budget,
-            )
+                evidence = current_receipt_evidence()
+                if evidence is not None:
+                    evidence.active_stage = "topic-memory.search"
+                topic = await topic_task
+            else:
+                topic_embedding = topic_reuse.get(self.scope_id)
+                if can_share and self.scope_id not in topic_reuse:
+                    topic_embedding = next((item for item in reuse.values() if item is not None), None)
+                topic = await self._topic_memory_hits(
+                    query,
+                    builder.topic_memory_candidate_limit,
+                    admission=admission,
+                    reuse=topic_embedding,
+                    allow_embedding=self.scope_id not in topic_reuse or topic_reuse[self.scope_id] is not None,
+                    embedding_budget=embedding_budget,
+                )
         topic_reuse[self.scope_id] = topic.query_embedding
         return replace(
             recalled,
@@ -2218,18 +2283,12 @@ class ScopedContextApplication:
             degradation=_degradation(recalled.degradation, topic.embedding_fallback),
         )
 
-    async def _recall_scopes(
-        self,
-        request: PrepareContextRequest,
-        scope_ids: Sequence[str],
-        families: set[str],
+    @staticmethod
+    def _merge_scope_candidates(
+        outcomes: Sequence[_ScopeRecallOutcome],
         builder: PreparedContextBuilder,
-        *,
-        admission: AdmissionFloor | None,
         reuse: dict[str, MemoryQueryEmbedding | None],
-        embedding_budget: _EmbeddingBudget,
         excluded_memory: frozenset[tuple[object, ...]],
-        on_embedding: Callable[[MemoryQueryEmbedding], None] | None,
     ) -> _RecallRoundOutcome:
         memory_candidates: list[PreparedMemoryCandidates] = []
         experience_candidates: list[PreparedExperienceCandidates] = []
@@ -2238,26 +2297,8 @@ class ScopedContextApplication:
         generation_calls = 0
         memory_recoverable = False
         degradation: str | None = None
-        shared_embedding = next((embedding for embedding in reuse.values() if embedding is not None), None)
-        for scope_id in scope_ids:
-            memory_limit = (
-                builder.memory_candidate_limit + sum(identity[0] == scope_id for identity in excluded_memory)
-                if MEMORY_FAMILY in families
-                else 0
-            )
-            outcome = await self._recall_scope(
-                scope_id,
-                request,
-                memory_limit=memory_limit,
-                experience_limit=builder.experience_candidate_limit if EXPERIENCE_FAMILY in families else 0,
-                memory_requested=MEMORY_FAMILY in families,
-                experience_requested=EXPERIENCE_FAMILY in families,
-                admission=admission,
-                reuse=reuse.get(scope_id, shared_embedding),
-                allow_embedding=scope_id not in reuse or reuse[scope_id] is not None,
-                embedding_budget=embedding_budget,
-                on_embedding=on_embedding if shared_embedding is None else None,
-            )
+        for outcome in outcomes:
+            scope_id = outcome.memory.scope_id
             memory_recoverable |= outcome.memory_recoverable
             degradation = _degradation(degradation, outcome.memory_embedding_fallback)
             memory_candidates.append(
@@ -2274,8 +2315,6 @@ class ScopedContextApplication:
             )
             experience_candidates.append(outcome.experience)
             reuse[scope_id] = outcome.memory_query_embedding
-            if outcome.memory_query_embedding is not None:
-                shared_embedding = outcome.memory_query_embedding
             admissions.extend(
                 count for count in (outcome.memory_admission, outcome.experience_admission) if count is not None
             )
@@ -2306,6 +2345,85 @@ class ScopedContextApplication:
             degradation=degradation,
         )
 
+    async def _read_scope_candidates(
+        self,
+        request: PrepareContextRequest,
+        scope_ids: Sequence[str],
+        families: set[str],
+        builder: PreparedContextBuilder,
+        *,
+        admission: AdmissionFloor | None,
+        reuse: dict[str, MemoryQueryEmbedding | None],
+        embedding_budget: _EmbeddingBudget,
+        excluded_memory: frozenset[tuple[object, ...]],
+        on_embedding: Callable[[MemoryQueryEmbedding], None] | None,
+    ) -> list[_ScopeRecallOutcome]:
+        memory = MEMORY_FAMILY in families
+        experience = EXPERIENCE_FAMILY in families
+        atomic = self._runtime.atomic_memory
+        shared = next((item for item in reuse.values() if item is not None), None)
+
+        async def read(scope_id: str, *, position: int | None = None) -> _ScopeRecallOutcome:
+            return await self._recall_scope(
+                scope_id,
+                request,
+                memory_limit=(
+                    builder.memory_candidate_limit + sum(identity[0] == scope_id for identity in excluded_memory)
+                    if memory
+                    else 0
+                ),
+                experience_limit=builder.experience_candidate_limit if experience else 0,
+                memory_requested=memory,
+                experience_requested=experience,
+                admission=admission,
+                reuse=reuse.get(scope_id, shared),
+                allow_embedding=position is not None and (scope_id not in reuse or reuse[scope_id] is not None),
+                embedding_budget=embedding_budget,
+                on_embedding=partial(resolved, position) if position is not None and shared is None else None,
+            )
+
+        # Reranking can issue external calls. Preserve their order and stop on
+        # failure before processing the next Scope.
+        parallel = (
+            len(scope_ids) > 1
+            and self._pooled_recall()
+            and (not memory or atomic is None or atomic._application.reranker is None)
+        )
+        parent = copy_context() if parallel else None
+        others: asyncio.Task[list[_ScopeRecallOutcome]] | None = None
+
+        def resolved(index: int, embedding: MemoryQueryEmbedding) -> None:
+            nonlocal shared, others
+            shared = embedding
+            if on_embedding is not None:
+                on_embedding(embedding)
+            if parent is not None and index + 1 < len(scope_ids):
+                # Avoid inheriting the current Scope's usage reporter and memory span.
+                others = tasks.start(self._read_references(scope_ids[index + 1 :], read), context=parent)
+
+        outcomes: list[_ScopeRecallOutcome] = []
+        async with _RecallTasks() as tasks:
+            if parallel and (
+                shared is not None
+                or not memory
+                or atomic is None
+                or atomic._application.embedding_model is None
+                or embedding_budget.remaining <= 0
+                or all(scope_id in reuse for scope_id in scope_ids)
+            ):
+                others = tasks.start(self._read_references(scope_ids[1:], read))
+            # Only the parent retries transient failures. Once the budget runs
+            # out, remaining Scopes can do their lexical fallback concurrently.
+            for index, scope_id in enumerate(scope_ids):
+                outcomes.append(await read(scope_id, position=index))
+                if others is not None:
+                    outcomes.extend(await others)
+                    break
+                if parallel and embedding_budget.remaining <= 0:
+                    outcomes.extend(await self._read_references(scope_ids[index + 1 :], read))
+                    break
+        return outcomes
+
     async def _recall_scope(
         self,
         scope_id: str,
@@ -2322,102 +2440,162 @@ class ScopedContextApplication:
         on_embedding: Callable[[MemoryQueryEmbedding], None] | None,
     ) -> _ScopeRecallOutcome:
         evidence = current_receipt_evidence()
-        async with self._runtime._scoped_operation(scope_id, embedding_purpose=ModelUsagePurpose.MEMORY_RECALL):
-            started_memory = perf_counter() if evidence is not None else None
-            if evidence is not None and memory_requested:
-                evidence.active_stage = "atomic-memory.search"
-            with self._runtime._stage(
-                _MEMORY_SEARCH_STAGE,
-                attributes={_MEMORY_SEARCH_REQUESTED_MODE: "auto", _MEMORY_SEARCH_LIMIT: memory_limit},
-            ) as span:
-                memory_hits = ()
-                memory_admission = None
-                memory_recoverable = False
-                memory_embedding_calls = 0
-                memory_generation_calls = 0
-                search_mode: str | None = None
-                memory_embedding_fallback: str | None = None
-                atomic = self._runtime.atomic_memory
-                if memory_limit > 0 and atomic is not None:
-                    policy = self._runtime.recall_sufficiency_policy
-                    try:
-                        result = await atomic.for_scope(scope_id).search(
-                            request.query.strip(),
-                            limit=memory_limit,
-                            mode="auto",
-                            admission=admission,
-                            query_embedding=reuse,
-                            embedding_timeout_seconds=embedding_budget.remaining,
-                            allow_embedding=allow_embedding and embedding_budget.remaining > 0,
-                            recovery_admission=None if policy is None else policy.round2_admission,
-                            context=_PREPARE_ATOMIC_CONTEXT.get(),
-                            _trace=False,
-                            _on_query_embedding=on_embedding,
-                        )
-                    except Exception:
-                        if evidence is not None and started_memory is not None and memory_requested:
-                            evidence.stage(_MEMORY_SEARCH_STAGE, (perf_counter() - started_memory) * 1000)
-                            evidence.search(
-                                "atomic-memory",
-                                None,
-                                "failed",
-                                scope_id=scope_id,
-                                configured=True,
-                                duration_ms=(perf_counter() - started_memory) * 1000,
-                            )
-                        raise
-                    embedding_budget.spend(result.embedding_wait_seconds)
-                    memory_hits = result.hits
-                    memory_admission = result.admission
-                    memory_recoverable = result.recoverable
-                    search_mode = result.mode
-                    memory_embedding_fallback = result.embedding_fallback
-                    reuse = result.query_embedding
-                    memory_embedding_calls = result.embedding_calls
-                    memory_generation_calls = result.generation_calls
-                if span is not None:
-                    attributes: dict[str, TraceAttribute] = {
-                        _MEMORY_SEARCH_RESULT_COUNT: len(memory_hits),
-                        "powercontext.memory.search.embedding_calls": memory_embedding_calls,
-                        "powercontext.memory.search.generation_calls": memory_generation_calls,
-                    }
-                    if search_mode is not None:
-                        attributes[_MEMORY_SEARCH_MODE] = search_mode
-                    span.set_attributes(attributes)
-            if evidence is not None and started_memory is not None and memory_requested:
-                evidence.stage(_MEMORY_SEARCH_STAGE, (perf_counter() - started_memory) * 1000)
-                evidence.search(
-                    "atomic-memory",
-                    search_mode if memory_limit > 0 and atomic is not None else None,
-                    "completed" if memory_limit > 0 and atomic is not None else "not_run",
-                    memory_embedding_fallback or "none",
-                    scope_id=scope_id,
-                    result_count=len(memory_hits),
-                    configured=atomic is not None,
-                    duration_ms=(perf_counter() - started_memory) * 1000,
-                )
-
-            experience_outcome = await self._recall_experience(
-                scope_id, request.query, experience_limit, admission, evidence, experience_requested
+        async with (
+            self._runtime._scoped_operation(scope_id, embedding_purpose=ModelUsagePurpose.MEMORY_RECALL),
+            _RecallTasks() as tasks,
+        ):
+            recall_experience = partial(
+                self._recall_experience,
+                scope_id,
+                request.query,
+                experience_limit,
+                admission,
+                evidence,
+                experience_requested,
             )
+
+            async def early_experience() -> ExperienceSearchOutcome:
+                async with self._runtime._extra_read_slots:
+                    return await recall_experience()
+
+            # Hide lexical retrieval behind embedding when running alone. With
+            # competing requests, a third primary read causes connection churn.
+            experience_task = None
+            if (
+                scope_id == self.scope_id
+                and self._runtime._active_operations == 1
+                and memory_limit
+                and experience_limit
+                and self._runtime._experience_recall is not None
+                and self._pooled_recall()
+            ):
+                experience_task = tasks.start(early_experience())
+            memory = await self._recall_atomic(
+                scope_id,
+                request.query,
+                memory_limit,
+                requested=memory_requested,
+                admission=admission,
+                reuse=reuse,
+                allow_embedding=allow_embedding,
+                embedding_budget=embedding_budget,
+                on_embedding=on_embedding,
+                evidence=evidence,
+            )
+            # Track the wait in the caller. An early experience task can start
+            # while atomic recall is still the operation being awaited.
+            if evidence is not None and experience_requested:
+                evidence.active_stage = "experience.search"
+            try:
+                experience_outcome = await experience_task if experience_task is not None else await recall_experience()
+            except Exception:
+                # Another Scope may have updated the shared stage during the wait.
+                if evidence is not None:
+                    evidence.active_stage = "experience.search"
+                raise
+            if (
+                evidence is not None
+                and experience_requested
+                and experience_limit
+                and self._runtime._experience_recall is not None
+            ):
+                evidence.text_snapshot(
+                    "search", "experience", scope_id, lambda: (experience_text(hit) for hit in experience_outcome.hits)
+                )
         return _ScopeRecallOutcome(
-            memory=PreparedMemoryCandidates(
-                scope_id=scope_id,
-                hits=memory_hits,
-            ),
+            memory=PreparedMemoryCandidates(scope_id=scope_id, hits=memory.hits if memory else ()),
             experience=PreparedExperienceCandidates(scope_id=scope_id, hits=experience_outcome.hits),
-            memory_admission=memory_admission,
+            memory_admission=memory.admission if memory else None,
             experience_admission=(
                 None
                 if experience_outcome.admission is None
                 else replace(experience_outcome.admission, scope_id=scope_id)
             ),
-            memory_query_embedding=reuse,
-            memory_recoverable=memory_recoverable,
-            memory_embedding_fallback=memory_embedding_fallback,
-            embedding_calls=memory_embedding_calls,
-            generation_calls=memory_generation_calls,
+            memory_query_embedding=memory.query_embedding if memory else reuse,
+            memory_recoverable=memory.recoverable if memory else False,
+            memory_embedding_fallback=memory.embedding_fallback if memory else None,
+            embedding_calls=memory.embedding_calls if memory else 0,
+            generation_calls=memory.generation_calls if memory else 0,
         )
+
+    async def _recall_atomic(
+        self,
+        scope_id: str,
+        query: str,
+        limit: int,
+        *,
+        requested: bool,
+        admission: AdmissionFloor | None,
+        reuse: MemoryQueryEmbedding | None,
+        allow_embedding: bool,
+        embedding_budget: _EmbeddingBudget,
+        on_embedding: Callable[[MemoryQueryEmbedding], None] | None,
+        evidence: ReceiptEvidence | None,
+    ) -> AtomicMemorySearchPage | None:
+        started_memory = perf_counter() if evidence is not None else None
+        if evidence is not None and requested:
+            evidence.active_stage = "atomic-memory.search"
+        with self._runtime._stage(
+            _MEMORY_SEARCH_STAGE,
+            attributes={_MEMORY_SEARCH_REQUESTED_MODE: "auto", _MEMORY_SEARCH_LIMIT: limit},
+        ) as span:
+            result: AtomicMemorySearchPage | None = None
+            atomic = self._runtime.atomic_memory
+            if limit > 0 and atomic is not None:
+                policy = self._runtime.recall_sufficiency_policy
+                try:
+                    result = await atomic.for_scope(scope_id).search(
+                        query.strip(),
+                        limit=limit,
+                        mode="auto",
+                        admission=admission,
+                        query_embedding=reuse,
+                        embedding_timeout_seconds=embedding_budget.remaining,
+                        allow_embedding=allow_embedding and embedding_budget.remaining > 0,
+                        recovery_admission=None if policy is None else policy.round2_admission,
+                        context=_PREPARE_ATOMIC_CONTEXT.get(),
+                        _trace=False,
+                        _on_query_embedding=on_embedding,
+                    )
+                except Exception:
+                    if evidence is not None and started_memory is not None and requested:
+                        if evidence.active_stage != "atomic-memory.rerank":
+                            evidence.active_stage = "atomic-memory.search"
+                        evidence.stage(_MEMORY_SEARCH_STAGE, (perf_counter() - started_memory) * 1000)
+                        evidence.search(
+                            "atomic-memory",
+                            None,
+                            "failed",
+                            scope_id=scope_id,
+                            configured=True,
+                            duration_ms=(perf_counter() - started_memory) * 1000,
+                        )
+                    raise
+                if allow_embedding:
+                    embedding_budget.spend(result.embedding_wait_seconds)
+            if span is not None:
+                attributes: dict[str, TraceAttribute] = {
+                    _MEMORY_SEARCH_RESULT_COUNT: len(result.hits) if result else 0,
+                    "powercontext.memory.search.embedding_calls": result.embedding_calls if result else 0,
+                    "powercontext.memory.search.generation_calls": result.generation_calls if result else 0,
+                }
+                if result is not None:
+                    attributes[_MEMORY_SEARCH_MODE] = result.mode
+                span.set_attributes(attributes)
+        if evidence is not None and started_memory is not None and requested:
+            evidence.stage(_MEMORY_SEARCH_STAGE, (perf_counter() - started_memory) * 1000)
+            evidence.search(
+                "atomic-memory",
+                result.mode if result else None,
+                "completed" if result else "not_run",
+                (result.embedding_fallback if result else None) or "none",
+                scope_id=scope_id,
+                result_count=len(result.hits) if result else 0,
+                configured=atomic is not None,
+                duration_ms=(perf_counter() - started_memory) * 1000,
+            )
+
+        return result
 
     async def _recall_experience(
         self,
@@ -2428,8 +2606,6 @@ class ScopedContextApplication:
         evidence: ReceiptEvidence | None,
         requested: bool,
     ) -> ExperienceSearchOutcome:
-        if evidence is not None and requested:
-            evidence.active_stage = "experience.search"
         reader = self._runtime._experience_recall
         started = perf_counter() if evidence is not None else None
         with self._runtime._stage(
@@ -2471,10 +2647,6 @@ class ScopedContextApplication:
                 result_count=len(outcome.hits),
                 configured=reader is not None,
                 duration_ms=(perf_counter() - started) * 1000,
-            )
-        if evidence is not None and reader is not None and limit > 0 and requested:
-            evidence.text_snapshot(
-                "search", "experience", scope_id, lambda: (experience_text(hit) for hit in outcome.hits)
             )
         return outcome
 
@@ -4636,6 +4808,7 @@ class BuiltinRuntime:
         self._review_evidence_authorizer: ScopedEvidenceAuthorizer | None = None
         self._review_evidence_batch_authorizer: ScopedEvidenceBatchAuthorizer | None = None
         self._review_authorization_context: AuthorizationContext = nullcontext
+        self._extra_read_slots = asyncio.Semaphore(_EXTRA_READ_LIMIT)
         self._generation_slots = asyncio.Semaphore(generation_concurrency)
         self._generation_owners: set[asyncio.Task[Any]] = set()
         self._experience_recall = experience_recall
@@ -4925,20 +5098,28 @@ class BuiltinRuntime:
     @asynccontextmanager
     async def _scope_operation(self, scope_id: str) -> AsyncIterator[ScopeDescriptor]:
         scope = validate_scope_id(scope_id)
+        key = (asyncio.current_task(), scope)
+        if key in self._scope_operations:
+            yield self._scope_operations[key]
+            return
         async with self._operation():
-            key = (asyncio.current_task(), scope)
-            if key in self._scope_operations:
-                yield self._scope_operations[key]
-                return
             if self.scopes is None:
                 raise _RuntimeStateError("scope")
             registered = await self.scopes.get(scope)
-            with self._scope_cache.lease(scope):
-                self._scope_operations[key] = registered
-                try:
-                    yield registered
-                finally:
-                    del self._scope_operations[key]
+            with self._lease_scope(registered):
+                yield registered
+
+    @contextmanager
+    def _lease_scope(self, registered: ScopeDescriptor) -> Iterator[None]:
+        # The enclosing operation owns the lifetime of all joined recall tasks,
+        # including those it starts while close() is waiting for it to drain.
+        key = (asyncio.current_task(), registered.scope_id)
+        with self._scope_cache.lease(registered.scope_id):
+            self._scope_operations[key] = registered
+            try:
+                yield
+            finally:
+                del self._scope_operations[key]
 
     @asynccontextmanager
     async def _scoped_operation(
