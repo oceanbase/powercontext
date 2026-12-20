@@ -856,7 +856,8 @@ async fn dispatched_identity_failure_publishes_retryable_state_and_recovers_scop
             None,
         )
         .await
-        .unwrap_err();
+        .err()
+        .expect("identity verification should fail after the dispatched write");
     assert!(error.dispatched);
     let interrupted = manager.state().unwrap();
     assert!(interrupted.active.is_none());
