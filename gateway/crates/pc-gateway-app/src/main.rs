@@ -268,6 +268,14 @@ async fn main() {
         })
     };
     let legacy_subscription_kind = legacy_subscription.as_ref().map(|auth| auth.kind());
+    let subscription_models = if legacy_subscription.is_some() {
+        channels::subscription_models_from_env().unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        })
+    } else {
+        None
+    };
     // Claude cannot satisfy required binding regardless of Core discovery.
     if target_binding_required
         && (legacy_subscription_kind == Some(pc_gateway_auth::Subscription::Claude)
@@ -521,7 +529,7 @@ async fn main() {
                 upstream_api_key_chat: upstream_chat_api_key,
                 upstream_api_key_responses: upstream_responses_api_key,
                 subscription_credentials: None,
-                models: None,
+                models: subscription_models,
                 output_token_ceilings: Default::default(),
             };
             channel_configs.push((config, legacy_subscription));
@@ -654,10 +662,6 @@ async fn main() {
                     Some(pc_gateway_auth::Subscription::Codex) => degradation_allowed,
                     Some(_) => false,
                 };
-            let models = config.model_map().unwrap_or_else(|reason| {
-                eprintln!("{reason}");
-                std::process::exit(2);
-            });
             let mut transport = channel_transport(kind, upstream_proxy.clone(), codex_websocket)
                 .with_independent(independent);
             if let Some(budget) = &budget {
@@ -711,7 +715,7 @@ async fn main() {
                 subscription,
                 #[cfg(test)]
                 fixture_subscription: None,
-                models,
+                models: config.models.unwrap_or_default().0,
                 output_token_ceilings: config.output_token_ceilings,
                 prefix_extraction,
                 executor: Arc::new(executor),

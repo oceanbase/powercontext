@@ -238,7 +238,8 @@ impl Gateway {
                 json!([{
                     "id": "default",
                     "upstream_url_chat": format!("{peer_base}/alpha/v1/chat/completions"),
-                    "upstream_api_key": "alpha-key"
+                    "upstream_api_key": "alpha-key",
+                    "models": {"": "provider-default"}
                 }])
                 .to_string(),
                 "default",
@@ -619,6 +620,29 @@ async fn named_channels_report_upstream_observations_in_one_gateway_scrape() {
             "missing {sample}"
         );
     }
+}
+
+#[tokio::test]
+async fn named_api_key_channel_routes_an_empty_model_without_advertising_it() {
+    let gateway = Gateway::start_with_channels(false, TestChannels::NamedDefault).await;
+    let list = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list.status(), 200);
+    assert_eq!(
+        list.json::<Value>().await.unwrap(),
+        json!({"object":"list","data":[]})
+    );
+
+    assert_eq!(gateway.chat(&[], "").await.status(), 200);
+    let (path, headers, body) = gateway.last_send();
+    assert_eq!(path, "/alpha/v1/chat/completions");
+    assert_eq!(headers["authorization"], "Bearer alpha-key");
+    assert_eq!(body["model"], "provider-default");
 }
 
 #[tokio::test]
@@ -1082,6 +1106,21 @@ async fn a_subscription_channel_coexists_without_affecting_api_key_channels() {
 #[tokio::test]
 async fn discovery_recovery_publishes_all_channels_without_unconfirmed_sends() {
     let gateway = Gateway::start_config(false, TestChannels::Multi, true).await;
+    let models = || async {
+        gateway
+            .client
+            .get(format!("{}/models", gateway.base))
+            .bearer_auth("gateway-test-key")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(models().await, json!({"object":"list", "data":[]}));
     let alpha = [("X-PowerContext-Channel", "alpha")];
     let beta = [("X-PowerContext-Channel", "beta")];
     for channel in [&alpha[..], &beta[..]] {
@@ -1092,6 +1131,9 @@ async fn discovery_recovery_publishes_all_channels_without_unconfirmed_sends() {
     gateway.peers.discovery_ready.store(true, Ordering::Release);
     let health = gateway.base.replace("/gateway/v1", "/healthz");
     wait_for_model_ready(&gateway, &health).await;
+    let list = models().await;
+    assert_eq!(list["data"][0]["id"], "codex-model");
+    assert_eq!(list["data"][1]["id"], "gemini-model");
     let (first, second) = tokio::join!(
         gateway.response(&alpha, "shared"),
         gateway.response(&beta, "shared")
