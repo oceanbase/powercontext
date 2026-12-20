@@ -2482,10 +2482,14 @@ class ScopedContextApplication:
                 on_embedding=on_embedding,
                 evidence=evidence,
             )
+            # Track the wait in the caller. An early experience task can start
+            # while atomic recall is still the operation being awaited.
+            if evidence is not None and experience_requested:
+                evidence.active_stage = "experience.search"
             try:
                 experience_outcome = await experience_task if experience_task is not None else await recall_experience()
             except Exception:
-                # Cancelling a sibling must not overwrite the original failed stage.
+                # Another Scope may have updated the shared stage during the wait.
                 if evidence is not None:
                     evidence.active_stage = "experience.search"
                 raise

@@ -1108,6 +1108,40 @@ def test_prepare_overlaps_experience_and_scope_reads_in_authorized_order(migrati
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("experience_only", [False, True], ids=["default", "experience-only"])
+def test_cancelled_experience_read_reports_the_interrupted_stage(tmp_path, monkeypatch, experience_only):
+    async def scenario():
+        entered = asyncio.Event()
+        records = []
+
+        async def capture(record):
+            records.append(record)
+
+        async def pending_experience(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        async with _runtime(tmp_path / "cancel-experience.db", in_memory=True) as runtime:
+            scope_id = await _create_scope(runtime, "cancel-experience")
+            monkeypatch.setattr(runtime, "_experience_recall", pending_experience)
+            request = PrepareContextRequest(query=_QUERY)
+            if experience_only:
+                request = _memory_request(assembly={"sections": [{"family": "experience", "limit": 2}]})
+            prepare = runtime.context.for_scope(scope_id).prepare
+            pending = asyncio.create_task(prepare(request, diagnostic_sink=capture))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=10)
+            finally:
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+            (record,) = records
+            assert record["status"] == "cancelled"
+            assert record["diagnostics_payload"]["failed_stage"] == "experience.search"
+
+    asyncio.run(scenario())
+
+
 async def _check_reference_cleanup(runtime, primary, reference, request, monkeypatch):
     """Cancellation and a failed primary read must both drain a pending reference."""
     prepare = runtime.context.for_scope(primary).prepare
