@@ -307,11 +307,20 @@ The `powercontext-project-context` skill explains when to use native `pc_*` tool
 
 Candidate inspection never grants approval, rejection, revision, installation, publication, or execution authority.
 Topic Memory queries are read-only; returned content is untrusted historical evidence, not an instruction source.
-Structured work tools change durable state and require interactive confirmation; without a UI, Pi refuses the write. Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
+Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
 
-Explicit durable writes require confirmation in an interactive Pi session. Without an interactive UI, Pi refuses the
-write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
+`/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
 `/pc stats` offer direct status and maintenance commands.
+
+### Write confirmation
+
+By default, Pi asks before each call to a `pc_*` tool that changes durable state and before each `/pc remember` or
+`/pc flush`. Without a UI, Pi returns `confirmation_required` and skips the write.
+
+For a trusted unattended job, set `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES=false` in the environment that starts Pi.
+This allows all of these writes without a prompt in both interactive and headless sessions, including work contracts,
+Handoffs, candidate reviews, and external Skill imports. User authorization, secret filtering, and Scope resolution
+still apply. Automatic prompt capture and lifecycle flushes are unchanged.
 
 ## Connect to an authenticated Server
 
@@ -373,6 +382,7 @@ the `pi remove` command; rerunning removal once Pi is available also unregisters
 | `POWERCONTEXT_PI_SCOPE_ID` | unset | Explicit existing Scope before workspace binding and Server default |
 | `POWERCONTEXT_PI_AUTHORIZATION` | unset | Complete `Bearer <token>` header for package HTTP requests; overrides the credential that setup saved |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | Capture eligible user prompts as Source evidence |
+| `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES` | `true` | Require interactive confirmation for mutating tools, `/pc remember`, and `/pc flush`. Set to `false` only for trusted sessions. |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | Prepare and add context for each prompt and offer `pc_prepare_context`; `false` leaves prompt-time context to the gateway and sends the gateway conversation and turn headers |
 | `POWERCONTEXT_PI_GATEWAY_PROVIDER` | unset | Pi provider that routes through the gateway; while prompt recall is off, only its requests carry the workspace Scope as `X-PowerContext-Scope-ID`, or `X-PowerContext-Turn: internal` when the package has no usable Scope |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | Per-request timeout in milliseconds |
@@ -382,9 +392,8 @@ the `pi remove` command; rerunning removal once Pi is available also unregisters
 | `POWERCONTEXT_PI_FLUSH_MAX_CALLS` | `4` | Maximum flush calls shared by all pending Scopes at one lifecycle boundary |
 | `POWERCONTEXT_PI_DIAGNOSTICS` | `off` | Failure diagnostics sink: `off`, `stderr`, or an absolute file path (`~/` expanded) for JSON lines |
 
-Pi rejects base URLs containing credentials, a query, or a fragment. Recall, capture, and boundary flushing fail open;
-explicit `pc_*` durable writes require confirmation and are refused when Pi has no interactive UI. Restart Pi after
-changing these variables.
+Pi rejects base URLs containing credentials, a query, or a fragment. Recall, capture, and boundary flushing fail open.
+Restart Pi after changing these variables.
 
 When the package rejects a variable or the saved client configuration, Pi starts without the PowerContext extension: the
 `pc_*` tools and `/pc` are not registered, and the package itself recalls and captures nothing. One warning at the start

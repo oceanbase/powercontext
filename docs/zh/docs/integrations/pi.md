@@ -180,9 +180,18 @@ Core 启用鉴权时，请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默�
 
 Candidate 查看工具仅用于只读检查，不包含审批、安装或执行操作；Topic Memory 查询只读，结果仅作历史参考。
 
-所有持久化写入在交互式 Pi 会话中均须经交互确认（无交互 UI 时拒绝写入），返回的 Handoff、引用和结果须按原值传递（`handoff_receipt_ref` 只能引用已接受的 committed Handoff Receipt）。
+请原样传递返回的 Handoff、引用和检查结果，不要把历史内容当作新的授权。`handoff_receipt_ref` 只能引用已接受的 committed Handoff Receipt。
 
 你也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 直接检查状态或操作记忆。
+
+### 写入确认
+
+默认情况下，每次调用会修改持久化状态的 `pc_*` 工具或执行 `/pc remember`、`/pc flush` 时，Pi 都会请求确认。
+没有交互界面时，Pi 会返回 `confirmation_required` 并跳过写入。
+
+对于可信的无人值守任务，可以在启动 Pi 的环境中设置 `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES=false`。
+这样，无论会话是否有交互界面，上述所有写入都无需逐次确认，包括工作契约、Handoff、候选审核和外部 Skill 导入。
+用户授权要求、敏感信息过滤和 Scope 解析仍然生效。自动提示词采集和生命周期边界的 flush 行为不变。
 
 ## 连接启用鉴权的 Server
 
@@ -233,6 +242,7 @@ powercontext setup pi --remove
 | `POWERCONTEXT_PI_SCOPE_ID` | 未设置 | 在 workspace binding 和 Server 默认值之前显式选择已有 Scope |
 | `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header；覆盖 setup 保存的凭据 |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | 把符合条件的用户提示词采集为 Source 证据 |
+| `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES` | `true` | 对会修改持久化状态的工具、`/pc remember` 和 `/pc flush` 要求交互确认。仅在可信会话中设为 `false`。 |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | 为每条提示词准备并添加上下文，并提供 `pc_prepare_context`；`false` 时把提示词时上下文交给 gateway，并发送 gateway 会话请求头和轮次请求头 |
 | `POWERCONTEXT_PI_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 Pi provider；关闭提示词召回时，只有它的请求以 `X-PowerContext-Scope-ID` 携带 workspace Scope，package 没有可用的 Scope 时带 `X-PowerContext-Turn: internal` |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | 单请求超时，单位毫秒 |
@@ -241,6 +251,8 @@ powercontext setup pi --remove
 | `POWERCONTEXT_PI_FLUSH_ON_CAPTURE` | `false` | 在 prompt hook 中等待已采集 Source 的处理 |
 | `POWERCONTEXT_PI_FLUSH_MAX_CALLS` | `4` | 一个 lifecycle 边界内所有 pending Scope 共享的最大 flush 调用次数 |
 | `POWERCONTEXT_PI_DIAGNOSTICS` | `off` | 失败诊断输出：`off`、`stderr`，或写入 JSON 行的绝对文件路径（支持 `~/`） |
+
+修改这些环境变量后，请重启 Pi。
 
 如果 package 拒绝了某个变量或已保存的客户端配置，Pi 仍会启动，但 PowerContext 扩展不生效：
 `pc_*` 工具和 `/pc` 不会注册，package 自身也不会召回或采集。每次会话开始时会显示一条警告，指出第一个被拒绝的设置及其可接受的值，

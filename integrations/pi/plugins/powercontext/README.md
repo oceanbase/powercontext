@@ -15,6 +15,11 @@ Start `powercontext server run`, then open a new Pi session in the project. The 
 `powercontext-project-context` skill, `pc_*` Memory, Handoff, structured work-continuity, Experience, Skill, Topic Memory, and candidate-inspection tools, and `/pc`
 diagnostics. Candidate inspection is read-only; candidate approve, reject, and revise require explicit user confirmation and never install, publish, activate, or execute artifacts. External Skill discovery is read-only; importing or forking an exact resolved Skill requires explicit confirmation and does not execute or publish it.
 
+By default, Pi asks before each write from a `pc_*` tool, `/pc remember`, or `/pc flush`. Without a UI, it returns
+`confirmation_required` and skips the write. For a trusted unattended job, start Pi with
+`POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES=false` to allow these writes without a prompt, with or without a UI.
+This applies to every write tool in that session. User authorization, secret filtering, and Scope resolution still apply.
+
 The package resolves an explicit Scope, a durable workspace binding, or the Server default. Use
 `POWERCONTEXT_PI_BASE_URL`, `POWERCONTEXT_PI_SCOPE_ID`, and `POWERCONTEXT_PI_CAPTURE_PROMPTS` to adjust the connection,
 explicit override, and automatic prompt capture. Set `POWERCONTEXT_PI_PROMPT_RECALL=false` when Pi's model requests go
