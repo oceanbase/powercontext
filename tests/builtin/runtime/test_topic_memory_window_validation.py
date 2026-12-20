@@ -20,7 +20,7 @@ from dataclasses import replace
 
 import pytest
 
-from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING, TopicMemoryContent
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryEvolveOutput,
     TopicMemoryGenerationError,
@@ -166,6 +166,100 @@ def test_window_validation_preserves_lineage_and_cursor(case: str) -> None:
             async with profile.database.transaction() as conn:
                 cursor = await cursors.load(conn, "scope-a", binding)
                 assert cursor is not None and cursor.cursor.sequence == notes[-1].journal_position
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["paraphrases", "independent", "limited-budget"])
+def test_shared_search_hits_compare_creates_without_replacing_history(case: str) -> None:
+    async def scenario() -> None:
+        manager, profile, sources, topics = await _repositories()
+        binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+
+        def processor(stages):
+            return TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+            )
+
+        try:
+            # Only the probes match the existing membership record. No draft shares search terms.
+            texts = ("Full rail fare reimbursement", "Train tickets covered entirely")
+            if case != "paraphrases":
+                texts = (texts[0], "Bicycle storage available")
+            async with profile.database.transaction() as conn:
+                notes = [
+                    await sources.add(
+                        conn,
+                        "scope-a",
+                        NoteSource(name=f"note-{i}", materialization=SourceMaterialization.CAPTURED, body=text),
+                    )
+                    for i, text in enumerate(("Beacon membership", *texts))
+                ]
+                await hold_claim(conn, "scope-a", binding, "worker-a")
+            seed = TopicMemoryProposal(content=_content("Beacon", "membership"), evidence_ids=("evidence-0001",))
+            initial = _stages(
+                probe=TopicMemoryProbeOutput(
+                    probes=(TopicMemoryProbe(query="Beacon", evidence_ids=seed.evidence_ids),)
+                ),
+                global_output=TopicMemoryGlobalOutput(proposals=(seed,)),
+            )
+            await processor(initial).process(_assignment())
+            async with profile.database.transaction() as conn:
+                (history,) = await topics.browse_current(conn, "scope-a", limit=10)
+                before = await SourceCursorRepository().load(conn, "scope-a", binding)
+            assert before is not None
+            drafts = tuple(
+                TopicMemoryProposal(
+                    content=TopicMemoryContent(title=text, summary=text, detail=text),
+                    evidence_ids=(f"evidence-{i:04d}",),
+                )
+                for i, text in enumerate(texts, 1)
+            )
+            result = drafts
+            if case == "paraphrases":
+                result = (drafts[0].model_copy(update={"evidence_ids": ("evidence-0001", "evidence-0002")}),)
+            stages = _stages(
+                probe=TopicMemoryProbeOutput(
+                    probes=tuple(TopicMemoryProbe(query="Beacon", evidence_ids=draft.evidence_ids) for draft in drafts)
+                ),
+                global_output=TopicMemoryGlobalOutput(ambiguous=True),
+                planner=TopicMemoryPlannerOutput(
+                    items=tuple(TopicMemoryPlanItem(probe_ids=(pid,)) for pid in ("probe-0001", "probe-0002"))
+                ),
+                evolve=tuple(TopicMemoryEvolveOutput(proposal=draft) for draft in drafts),
+                reconcile=None if case == "limited-budget" else (TopicMemoryReconcileOutput(proposals=result),),
+            )
+            if case == "limited-budget":
+                stages = replace(stages, stage_input_tokens_limits={"reconcile": 1})
+            window = replace(_assignment(through=3, generation=before.generation), source_after=1)
+            assert (await processor(stages).process(window)).outcome.value == "succeeded"
+            if case != "limited-budget":
+                (request,) = stages.reconciler.inputs
+                assert request.historical == ()
+                assert tuple(draft.content for draft in request.proposals) == tuple(draft.content for draft in drafts)
+            async with profile.database.transaction() as conn:
+                after = await SourceCursorRepository().load(conn, "scope-a", binding)
+                heads = await topics.browse_current(conn, "scope-a", limit=10)
+                assert history.artifact_ref in [head.artifact_ref for head in heads]
+                created = [
+                    (await topics.get_exact(conn, "scope-a", head.artifact_ref)).topic
+                    for head in heads
+                    if head.artifact_ref != history.artifact_ref
+                ]
+            assert after is not None and after.cursor.sequence == 3
+            if case == "paraphrases":
+                (combined,) = created
+                assert combined.lineage.sources == (notes[1].ref, notes[2].ref)
+            else:
+                assert {topic.content.title: topic.lineage.sources for topic in created} == {
+                    text: (note.ref,) for text, note in zip(texts, notes[1:], strict=True)
+                }
         finally:
             await manager.__aexit__(None, None, None)
 

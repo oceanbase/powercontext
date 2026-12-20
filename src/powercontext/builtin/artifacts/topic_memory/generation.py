@@ -22,7 +22,17 @@ from functools import cache
 from math import floor
 from typing import Generic, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    StrictInt,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
 from powercontext.builtin.inference import (
@@ -459,6 +469,15 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
     proposals: tuple[TopicMemoryProposal, ...] = Field(min_length=1, max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
     historical: tuple[TopicMemoryHistoricalSlot, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
 
+    @field_serializer("proposals", mode="wrap", when_used="json")
+    def serialize_drafts(self, proposals: tuple[TopicMemoryProposal, ...], serialize: SerializerFunctionWrapHandler):
+        """Only bound updates need a routing ID in the model request. Keep all IDs for validation."""
+        drafts = serialize(proposals)
+        for draft in drafts:
+            if draft.get("candidate_id") is None:
+                draft.pop("proposal_id", None)
+        return drafts
+
     def unchanged_draft(self, result: TopicMemoryProposal) -> TopicMemoryProposal | None:
         matches = [draft for draft in self.proposals if draft.content == result.content]
         if len(matches) != 1:
@@ -590,22 +609,29 @@ A vague request to check something does not establish a finding, decision, compl
 Probes are retrieval queries, not Topic bodies or CREATE/UPDATE decisions.
 """
 )
+TOPIC_MEMORY_MATCH_INSTRUCTIONS = (
+    "Search hits are optional. Compare the incoming facts with historical content. The search query cannot identify the target. "
+    "Use a candidate_id only when the entity, specific matter and scope all match. "
+    "Even for a correction or a single hit, leave unrelated history untouched and create a separate Topic "
+    "without a candidate_id. Shared terms alone do not establish a match."
+)
 TOPIC_MEMORY_GLOBAL_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Evolve the whole Window into zero to 20 Topics.
+    + f"""Evolve the whole Window into zero to 20 Topics.
+{TOPIC_MEMORY_MATCH_INSTRUCTIONS}
 If the input evidence array has multiple sources, EVERY Topic must include its supporting evidence_ids, even
 when only one source supports it. Omit evidence_ids only for a single-source input. Omit proposal_id.
-Revise at most once per supplied historical candidate_id,
-otherwise leave candidate_id null. Preserve historical facts unless new evidence corrects or qualifies them.
-An update replaces the complete body, so carry forward still-valid information. Do not revise unrelated history.
+Revise each supplied historical candidate_id at most once. An update replaces the complete body.
+Carry forward historical facts unless new evidence corrects or qualifies them.
 Return proposals=[] if there is no durable addition or correction. Return ambiguous=true when bounded work planning
 is needed. Never manufacture an investigation or conclusion from a request to inspect something.
 """
 )
 TOPIC_MEMORY_PLANNER_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Partition every probe exactly once into at most
-20 bounded work items. Choose only a candidate_id listed by every probe in its item. Group updates to each target.
+    + f"""Partition every probe exactly once into at most 20 work items.
+{TOPIC_MEMORY_MATCH_INSTRUCTIONS}
+An update's candidate_id must be listed by every probe in its item. Group updates to each target.
 Different subjects may share search hits or evidence. To create an independent Topic that also matched a chosen
 update, omit candidate_id and set create_separately=true. Plan only, no Topic bodies.
 """
@@ -647,16 +673,20 @@ The complete result must fit max_result_tokens; compress wording,
 not evidence. Describe the subject matter, not the reduction procedure.
 """
 )
+TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS = (
+    "When new drafts agree on subject, action, conditions and outcome, return one Topic with the union of their "
+    "evidence_ids. Keep distinct matters separate."
+)
 TOPIC_MEMORY_RECONCILE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + """Coordinate related proposals without merging
-two historical identities. Output final business Topic content, not a description of coordination or identity handling.
-For each bound update, return its proposal_id once and omit candidate_id. For new proposals omit proposal_id.
-New proposals may consolidate, be omitted or choose a supplied historical candidate_id not already bound.
+    + f"""Never merge two historical identities. Return each bound proposal_id once without candidate_id.
+{TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS}
+Omit proposal_id for new drafts. They may be dropped or use a supplied unbound candidate_id.
+{TOPIC_MEMORY_MATCH_INSTRUCTIONS}
 If input proposals contain multiple distinct evidence IDs, EVERY result must include its supporting evidence_ids.
 Only omit evidence_ids if the entire group has a single ID.
-Preserve still-valid history, additions and corrections. Never introduce facts
-absent from the supplied material. Do not replace content with internal labels.
+Output final Topic content. Preserve still-valid history, additions and corrections. Never introduce facts
+absent from supplied material. Exclude coordination details and internal labels.
 """
 )
 
@@ -748,10 +778,12 @@ def validate_topic_memory_stage_capacity(
 
 __all__ = [
     "MAX_TOPIC_MEMORY_STAGE_ITEMS",
+    "TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS",
     "TOPIC_MEMORY_CONTENT_INSTRUCTIONS",
     "TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS",
     "TOPIC_MEMORY_EVOLVE_INSTRUCTIONS",
     "TOPIC_MEMORY_GLOBAL_INSTRUCTIONS",
+    "TOPIC_MEMORY_MATCH_INSTRUCTIONS",
     "TOPIC_MEMORY_PLANNER_INSTRUCTIONS",
     "TOPIC_MEMORY_PROBE_INSTRUCTIONS",
     "TOPIC_MEMORY_RECONCILE_INSTRUCTIONS",

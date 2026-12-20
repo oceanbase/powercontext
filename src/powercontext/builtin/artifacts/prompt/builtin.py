@@ -65,10 +65,12 @@ from powercontext.builtin.artifacts.skill import (
     SkillGenerationOutput,
 )
 from powercontext.builtin.artifacts.topic_memory.generation import (
+    TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS,
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS,
     TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS,
     TOPIC_MEMORY_EVOLVE_INSTRUCTIONS,
     TOPIC_MEMORY_GLOBAL_INSTRUCTIONS,
+    TOPIC_MEMORY_MATCH_INSTRUCTIONS,
     TOPIC_MEMORY_PLANNER_INSTRUCTIONS,
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
     TOPIC_MEMORY_RECONCILE_INSTRUCTIONS,
@@ -293,11 +295,15 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
     )
     stage_contracts = {
         "probe": f"Each probe is grounded in supplied evidence. {citations}",
-        "global": f"Omit proposal_id. Revise each supplied historical candidate_id at most once. {citations}",
+        "global": (
+            f"{TOPIC_MEMORY_MATCH_INSTRUCTIONS} "
+            f"Omit proposal_id. Revise each supplied historical candidate_id at most once. {citations}"
+        ),
         "planner": (
             "Partition every supplied probe exactly once into work items. "
-            "Choose only a candidate_id listed by every probe in its item. Overlapping matches may update "
-            "different candidates. For a separate create matching a selected update, omit candidate_id "
+            f"{TOPIC_MEMORY_MATCH_INSTRUCTIONS} "
+            "Choose only a candidate_id listed by every probe in its item. Overlapping hits may lead to "
+            "different targets. For a separate create matching a chosen target, omit candidate_id "
             "and set create_separately=true."
         ),
         "evolve": (
@@ -312,7 +318,9 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
         ),
         "reconcile": (
             "Return each bound proposal_id once without its candidate_id. Omit proposal_id for new proposals. "
+            f"{TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS} "
             "New proposals may select a supplied unbound candidate_id. "
+            f"{TOPIC_MEMORY_MATCH_INSTRUCTIONS} "
             f"Preserve historical updates and never merge two distinct historical identities. {citations}"
         ),
     }

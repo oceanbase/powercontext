@@ -1089,6 +1089,10 @@ def test_candidate_only_reconciliation_rejects_swapped_updates_but_allows_reorde
         proposals=(first, second, new),
         historical=(TopicMemoryHistoricalSlot(candidate_id="c3", **new.content.model_dump()),),
     )
+    serialized = json.loads(group.model_dump_json())["proposals"]
+    assert [draft["proposal_id"] for draft in serialized[:2]] == ["p1", "p2"]
+    assert "proposal_id" not in serialized[2]
+    assert group.proposals[2].proposal_id == "p3"
     one = first.model_copy(update={"proposal_id": None, "evidence_ids": ("e2", "e1")})
     two = second.model_copy(update={"proposal_id": None})
     additional = new.model_copy(update={"proposal_id": None, "candidate_id": "c3"})
@@ -1547,7 +1551,8 @@ def test_planner_combines_only_updates_to_the_same_selected_target(hits, targets
             for index in range(1, len(hits) + 1)
         )
 
-        assert await processor._plan(probes, (), evidence, history) == ()
+        proposals, _ = await processor._plan(probes, (), evidence, history)
+        assert proposals == ()
         assert (
             tuple(
                 (
@@ -1592,7 +1597,7 @@ def test_planner_keeps_separate_assignments_for_an_update_and_create_from_one_so
         publisher=cast(Any, None),
     )
     evidence = TopicMemoryEvidence(evidence_id="e1", source_type="note", content="Open after noon. Tickets cost 10.")
-    proposals = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
+    proposals, _ = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
     assert [(item.candidate_id, item.evidence_ids) for item in proposals] == [("c1", ("e1",)), (None, ("e1",))]
     assert [item.focus for item in stages.evolver.inputs] == [("Opening hours",), ("Ticket price",)]
 
@@ -1681,15 +1686,13 @@ def test_planner_uses_unbound_components_when_preview_cannot_fit(shared) -> None
             for index in range(1, 4)
         )
 
-        assert (
-            await processor._plan(
-                probes,
-                (),
-                evidence,
-                cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
-            )
-            == ()
+        proposals, _ = await processor._plan(
+            probes,
+            (),
+            evidence,
+            cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
         )
+        assert proposals == ()
         assert stages.planner.inputs == []
         evolve_input = cast(TopicMemoryEvolveInput, stages.evolver.inputs[0])
         assert evolve_input.historical is None
@@ -1747,7 +1750,8 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
             for index in range(1, 21)
         )
 
-        assert await processor._plan(probes, history, evidence, {}) == ()
+        proposals, _ = await processor._plan(probes, history, evidence, {})
+        assert proposals == ()
 
         planner_input = cast(TopicMemoryPlannerInput, stages.planner.inputs[0])
         assert stages.fits(planner_input, "planner")
@@ -1760,7 +1764,8 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
     asyncio.run(scenario())
 
 
-def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
+@pytest.mark.parametrize("shared_initial_only", [False, True])
+def test_related_coordination_caps_candidate_union_by_retrieval_score(shared_initial_only: bool) -> None:
     async def scenario() -> None:
         manager, profile, sources, _ = await _repositories()
         published = {
@@ -1793,6 +1798,8 @@ def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
                 # per-candidate score drops history-0013, while first-score or
                 # candidate-id ranking would both drop history-0021 instead.
                 selected = range(1, 21) if self.calls == 1 else range(5, 22)
+                if shared_initial_only:
+                    selected = range(1, 12) if self.calls == 1 else range(12, 22)
                 return TopicMemorySearchResult(
                     mode="fts",
                     hits=tuple(
@@ -1819,8 +1826,14 @@ def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
                 TopicMemoryEvidence(evidence_id="evidence-0002", source_type="note", content="second"),
             )
             proposals = (
-                TopicMemoryProposal(content=_content("shared-a"), evidence_ids=("evidence-0001",)),
-                TopicMemoryProposal(content=_content("shared-b"), evidence_ids=("evidence-0002",)),
+                TopicMemoryProposal(
+                    content=TopicMemoryContent(title="Trains", summary="Rail", detail="Commute"),
+                    evidence_ids=("evidence-0001",),
+                ),
+                TopicMemoryProposal(
+                    content=TopicMemoryContent(title="Cycling", summary="Bikes", detail="Storage"),
+                    evidence_ids=("evidence-0002",),
+                ),
             )
             stages = _stages(
                 probe=TopicMemoryProbeOutput(),
@@ -1836,7 +1849,15 @@ def test_related_coordination_caps_candidate_union_by_retrieval_score() -> None:
             )
 
             candidates: dict[str, PublishedTopicMemory] = {}
-            await processor._coordinate("scope-a", proposals, candidates, evidence)
+            initial_hits = (frozenset({"shared"}),) * 2 if shared_initial_only else ()
+            await processor._coordinate("scope-a", proposals, candidates, evidence, initial_hits=initial_hits)
+
+            if shared_initial_only:
+                # A combined group would drop one of the two searches' 21 distinct hits.
+                assert [{item.title for item in request.historical} for request in stages.reconciler.inputs] == [
+                    {f"history-{index:04d} topic" for index in indices} for indices in (range(1, 12), range(12, 22))
+                ]
+                return
 
             # Every discovered related Topic stays reachable; the per-component
             # ranking keeps each reconcile input at the stage limit of 20. The two

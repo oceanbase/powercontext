@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import ContextVar
@@ -779,8 +779,12 @@ class TopicMemoryProcessor:
                 drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
                 proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
                 return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
-        proposals = await self._plan(probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids)
-        return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
+        proposals, initial_hits = await self._plan(
+            probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
+        )
+        return await self._coordinate(
+            scope_id, proposals, candidates, evidence, initial_hits=initial_hits, internal_ids=internal_ids
+        )
 
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
         batches = self._evidence_batches(evidence, "probe")
@@ -1073,7 +1077,7 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         *,
         internal_ids: set[str] | None = None,
-    ) -> tuple[TopicMemoryProposal, ...]:
+    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...]]:
         known_ids = set() if internal_ids is None else internal_ids
         known_ids.update(item.probe_id for item in probes)
         planner_input = _bounded_planner_input(probes, planner_history)
@@ -1093,6 +1097,7 @@ class TopicMemoryProcessor:
         query_usage = Counter(query for item in items for query in {probe_map[pid].query for pid in item.probe_ids})
         evidence_map = {item.evidence_id: item for item in evidence}
         proposals: list[TopicMemoryProposal] = []
+        initial_hits: list[frozenset[str]] = []
         for index, item in enumerate(items, start=1):
             ids = work_evidence_ids[index - 1]
             work_evidence = tuple(evidence_map[eid] for eid in ids)
@@ -1177,7 +1182,10 @@ class TopicMemoryProcessor:
             proposal = output.normalized_proposal(evolve_input)
             if proposal is not None:
                 proposals.append(proposal)
-        return self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
+                # A source can support different work items. Only the item's probes identify its search hits.
+                initial_hits.append(frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids))
+        drafts = self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
+        return drafts, tuple(initial_hits)
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1186,6 +1194,7 @@ class TopicMemoryProcessor:
         candidates: dict[str, PublishedTopicMemory],
         evidence: tuple[TopicMemoryEvidence, ...],
         *,
+        initial_hits: tuple[frozenset[str], ...] = (),
         internal_ids: Iterable[str] = (),
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
         known_ids = set(internal_ids)
@@ -1271,8 +1280,18 @@ class TopicMemoryProcessor:
             vectors=tuple(vectors),
             signatures=signatures,
         )
+        # Only group for comparison. Initial hits must never add eligible historical targets.
+        if initial_hits:
+            hits_by_component = [
+                frozenset(cid for index in component for cid in initial_hits[index]) for component in components
+            ]
+            pending = deque(_overlapping_groups(hits_by_component))
+        else:
+            pending = deque((index,) for index in range(len(components)))
         coordinated: list[TopicMemoryProposal] = []
-        for component_index, component in enumerate(components, start=1):
+        while pending:
+            group = pending.popleft()
+            component = sorted(index for part in group for index in components[part])
             members = tuple(proposals[index] for index in component)
             creates = tuple(member for member in members if member.candidate_id is None)
             bound_candidates = {member.candidate_id for member in members if member.candidate_id is not None}
@@ -1286,13 +1305,18 @@ class TopicMemoryProcessor:
                 coordinated.extend(members)
                 continue
             reconcile_input = TopicMemoryReconcileInput(
-                component_id=f"component-{component_index:04d}",
+                component_id=f"component-{group[0] + 1:04d}",
                 proposals=members,
                 historical=tuple(
                     _historical_slot(candidate_id, candidates[candidate_id]) for candidate_id in history_ids
                 ),
             )
-            if not self._stages.fits(reconcile_input, "reconcile"):
+            # Comparing extra drafts must not displace second-pass matches or exceed the token budget.
+            fits = self._stages.fits(reconcile_input, "reconcile")
+            if len(group) > 1 and (len(ranked_candidates) < len(related_candidates) or not fits):
+                pending.extendleft((part,) for part in reversed(group))
+                continue
+            if not fits:
                 raise self._input_budget_error(reconcile_input, "reconcile", input_item_count=len(members))
             known_ids.add(reconcile_input.component_id)
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
@@ -1653,25 +1677,29 @@ def _bounded_planner_keywords(values: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(selected)
 
 
-def _deterministic_plan(probes: tuple[TopicMemoryProbeCandidates, ...]) -> TopicMemoryPlannerOutput:
-    pending = set(range(len(probes)))
-    items: list[TopicMemoryPlanItem] = []
+def _overlapping_groups(hits: Sequence[frozenset[str]]) -> list[tuple[int, ...]]:
+    """Group transitive overlaps in input order, keeping empty searches independent."""
+    pending = set(range(len(hits)))
+    groups: list[tuple[int, ...]] = []
     while pending:
-        component = {min(pending)}
-        candidates = set(probes[next(iter(component))].candidate_ids)
-        changed = True
-        while changed:
-            changed = False
-            for index in sorted(pending - component):
-                if candidates.intersection(probes[index].candidate_ids):
-                    component.add(index)
-                    candidates.update(probes[index].candidate_ids)
-                    changed = True
+        first = min(pending)
+        component = {first}
+        candidates = set(hits[first])
+        while connected := {index for index in pending - component if candidates.intersection(hits[index])}:
+            component.update(connected)
+            for index in connected:
+                candidates.update(hits[index])
         pending.difference_update(component)
-        # A search hit alone cannot bind an update. Leave the decision to
-        # normal secondary retrieval and reconciliation of unbound drafts.
-        items.append(TopicMemoryPlanItem(probe_ids=tuple(probes[index].probe_id for index in sorted(component))))
-    return TopicMemoryPlannerOutput(items=tuple(items))
+        groups.append(tuple(sorted(component)))
+    return groups
+
+
+def _deterministic_plan(probes: tuple[TopicMemoryProbeCandidates, ...]) -> TopicMemoryPlannerOutput:
+    # A search hit alone cannot bind an update. Leave each group unbound for secondary retrieval.
+    groups = _overlapping_groups([frozenset(probe.candidate_ids) for probe in probes])
+    return TopicMemoryPlannerOutput(
+        items=tuple(TopicMemoryPlanItem(probe_ids=tuple(probes[index].probe_id for index in group)) for group in groups)
+    )
 
 
 def _distinct_hits(values: Iterable[TopicMemorySearchHit]) -> tuple[TopicMemorySearchHit, ...]:

@@ -36,7 +36,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
 from powercontext.builtin.artifacts.atomic_memory.one_pass import one_pass_instructions
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
+from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent, PromptKey
 from powercontext.builtin.artifacts.prompt.service import PromptService
 from powercontext.builtin.inference.pydantic_ai import PydanticAIStructuredGenerator
 from powercontext.builtin.processing_diagnostics import ProcessingFailureReason, classify_processing_error
@@ -101,13 +101,38 @@ def test_evolve_focus_limits_the_rewrite_without_supplying_evidence(
     assert "Queries are not evidence." in resolved.compiled_instructions
 
 
+@pytest.mark.parametrize("key", ["topic_memory.global", "topic_memory.planner", "topic_memory.reconcile"])
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+@pytest.mark.parametrize("assignment", [None, ENTRY])
+def test_topic_matching_rules_survive_guidance_overrides(
+    key: PromptKey, mode: Literal["auto", "custom"], assignment: str | None
+) -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    resolved = definition.resolve(
+        "scope-a",
+        _prompt(mode, key),
+        assignment=assignment,
+        system_prompts={ENTRY: SystemPromptEntry(version=2, keys={key: GUIDANCE})},
+    )
+    instructions = resolved.compiled_instructions
+    assert "Search hits are optional." in instructions
+    assert "only when the entity, specific matter and scope all match" in instructions
+    assert "Even for a correction or a single hit" in instructions
+    assert "create a separate Topic without a candidate_id" in instructions
+    if key == "topic_memory.reconcile":
+        assert "bound proposal_id once" in instructions
+        assert "When new drafts agree on subject, action, conditions and outcome" in instructions
+        assert "return one Topic with the union of their evidence_ids" in instructions
+        assert "Keep distinct matters separate." in instructions
+
+
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "5f296a08a5b8611824a9e3b21b704f4a4af33c293faca17a9094ddf28d71170b"),
-        ("coding", "custom", "b2d3dad980e55d34b984965ec5b750479dcff291c69ec293a3e3f60f4e13089b"),
-        ("conversation", "auto", "a13a02a2078249b2c28d52404b953520af984e2679f4e07f1383abac6598af26"),
-        ("conversation", "custom", "90ea459f36f16150d4c2f9ed7c2297c0f687dec21cbc0277b946a6b4b1c5b360"),
+        ("coding", "auto", "21cf84497068e9296f030bd00bae41dc906f9a623be9a05b4bbd1a584bd1cd60"),
+        ("coding", "custom", "4bb632cbba2cc841c07f099addd5b9e757d23be2747fa35be577abbb75d78301"),
+        ("conversation", "auto", "5eecebb52206e7de9a94dc8e085b76999c6d78cecac5ae150b0b4fcc342bd76a"),
+        ("conversation", "custom", "d5c046c18643a04c2c7e3888889c268b5184593aa71334d8eae06cb8934e20ab"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:

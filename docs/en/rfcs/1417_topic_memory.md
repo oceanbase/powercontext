@@ -307,6 +307,10 @@ all original Source Window content
 If the total fits within the context budget and the server can bind outputs to operation targets deterministically, it
 skips the Work Planner and lets the Global Topic Evolver produce the final content directly.
 
+Global, Planner and Reconcile treat search results as optional. They should select a historical target
+only when the entity, specific matter and scope match. A correction or a single hit can still require
+a separate Topic. The model need not quote an old sentence to establish a match.
+
 The Global Evolver is an optimization path, not a correctness mechanism. If one output could correspond to multiple
 UPDATEs, cannot be bound to one historical Topic, or remains target-ambiguous after structural validation, the server
 discards the unpublished in-memory result and falls back to the Work Planner. Model timeouts, network errors, and
@@ -380,7 +384,10 @@ arbitrarily large input within the Worker timeout.
 Before publication, CREATE content produced by any path searches historical Topics a second time using the complete
 `title + summary + detail`. This second retrieval compensates for historical Topics that a Probe failed to recall.
 
-The server forms bounded related groups from the second retrieval. For example:
+The server forms bounded groups using the second retrieval and draft similarity. For planned Work Items,
+drafts that shared an initial search hit are also compared. This does not add the hit to the eligible update
+targets. If a combined request would drop historical candidates or exceed the token budget, the server keeps
+the original groups. The following example shows one reconciliation.
 
 ~~~text
 CREATE B from this wave + CREATE C from this wave + historical Topic D
@@ -392,8 +399,10 @@ combine multiple CREATEs from the current wave into one CREATE, or fold multiple
 UPDATE of the same historical Topic. It must not merge two existing historical Artifact identities. If there is no
 CREATE, the second retrieval and reconciliation are skipped.
 
-The server assigns temporary IDs to new drafts. A group cannot return more results than it received. The model
-may omit new draft IDs. Each bound update must survive exactly once, identified by its proposal ID or historical
+Reconcile is instructed to consolidate new drafts that agree on subject, action, conditions and outcome,
+citing the union of their evidence IDs, and to keep distinct matters separate. The server keeps temporary
+IDs of unbound creates for validation and omits them from the model input. A group cannot return more
+results than it received. Each bound update must survive exactly once, identified by its proposal ID or historical
 target ID. When supplied together, both must match the original binding. Reconciliation can direct new drafts to
 unbound historical Topics in the group. When either ID of a bound update is omitted, the server rejects
 the update if its content and evidence set uniquely match a different draft, including a new draft.
