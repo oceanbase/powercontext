@@ -103,10 +103,38 @@ def test_dashboard_batch_reprocess_requires_explicit_edit_replacement_and_curren
             await page.goto(origin + "/dashboard/plugins/knowledge-base?scope=" + kb["scope_id"])
             for name in ("edited.md", "plain.md"):
                 await frame.get_by_role("checkbox", name="选择文档 " + name, exact=True).check()
-            await frame.get_by_role("button", name="批量重新解析", exact=True).click()
-            dialog = frame.get_by_role("dialog")
-            await expect(dialog.get_by_role("checkbox", name="允许覆盖所选文档的人工修改")).not_to_be_checked()
-            await dialog.get_by_role("button", name="确认执行", exact=True).click()
+            dialog = frame.get_by_role("dialog", name="批量重新解析文档", exact=True)
+            replace = dialog.get_by_role("checkbox", name="允许覆盖所选文档的人工修改")
+            confirm = dialog.get_by_role("button", name="确认执行", exact=True)
+
+            async def open_reprocess() -> None:
+                await frame.get_by_role("button", name="批量重新解析", exact=True).click()
+                # The dialog moves focus inside once its entrance animation finishes.
+                await expect(dialog.locator(":focus")).to_have_count(1)
+                await expect(replace).not_to_be_checked()
+
+            async def submit_reprocess(document_id: str) -> str:
+                async with page.expect_response(
+                    lambda response: (
+                        response.request.method == "POST"
+                        and response.url.endswith(f"/documents/{document_id}/reprocess")
+                    )
+                ) as submitted:
+                    await confirm.click()
+                response = await submitted.value
+                assert response.ok, await response.text()
+                return (await response.json())["request_id"]
+
+            async def wait_for_revision(request_id: str, revision: int) -> None:
+                completed = await wait_for(
+                    lambda: call("GET", f"/scopes/{kb['scope_id']}/imports/{request_id}"),
+                    lambda receipt: receipt["state"] == "completed",
+                    log=tmp_path / "server.log",
+                )
+                assert completed["published_revision"] == revision
+
+            await open_reprocess()
+            request_id = await submit_reprocess(b["document_id"])
             await expect(dialog).to_contain_text("成功 1 篇")
             await expect(dialog).to_contain_text("失败 1 篇")
             await expect(dialog.get_by_role("row").filter(has_text="plain.md")).to_contain_text("已提交解析")
@@ -114,22 +142,15 @@ def test_dashboard_batch_reprocess_requires_explicit_edit_replacement_and_curren
             await dialog.get_by_role("button", name="关闭", exact=True).click()
             await expect(dialog).not_to_be_visible()
 
-            async def documents():
-                return (await call("GET", f"/scopes/{kb['scope_id']}/documents"))["items"]
-
-            docs = await wait_for(
-                documents,
-                lambda items: any(
-                    d["ref"]["artifact_id"] == b["document_id"] and d["ref"]["revision"] == 2 for d in items
-                ),
-                log=tmp_path / "server.log",
-            )
+            await wait_for_revision(request_id, 2)
+            docs = (await call("GET", f"/scopes/{kb['scope_id']}/documents"))["items"]
             assert next(d for d in docs if d["ref"]["artifact_id"] == a["document_id"])["ref"]["revision"] == 2
             await frame.get_by_role("checkbox", name="选择文档 edited.md", exact=True).check()
-            await frame.get_by_role("button", name="批量重新解析", exact=True).click()
-            await dialog.get_by_role("checkbox", name="允许覆盖所选文档的人工修改").check()
+            await open_reprocess()
+            await replace.check()
+            await expect(replace).to_be_checked()
             await edit_first_chunk(call, page, origin, kb, a, 2, "Newer manual content")
-            await dialog.get_by_role("button", name="确认执行", exact=True).click()
+            await confirm.click()
             await expect(dialog).to_contain_text("成功 0 篇")
             await expect(dialog).to_contain_text("失败 1 篇")
             await expect(dialog).to_contain_text("revision changed")
@@ -137,14 +158,15 @@ def test_dashboard_batch_reprocess_requires_explicit_edit_replacement_and_curren
             await expect(dialog).not_to_be_visible()
             await expect(frame.get_by_role("row").filter(has_text="edited.md")).to_contain_text("v3")
             await frame.get_by_role("checkbox", name="选择文档 edited.md", exact=True).check()
-            await frame.get_by_role("button", name="批量重新解析", exact=True).click()
-            await expect(dialog.get_by_role("checkbox", name="允许覆盖所选文档的人工修改")).not_to_be_checked()
-            await dialog.get_by_role("checkbox", name="允许覆盖所选文档的人工修改").check()
-            await dialog.get_by_role("button", name="确认执行", exact=True).click()
+            await open_reprocess()
+            await replace.check()
+            await expect(replace).to_be_checked()
+            request_id = await submit_reprocess(a["document_id"])
             await expect(dialog).to_contain_text("成功 1 篇")
             await expect(dialog).to_contain_text("失败 0 篇")
             await dialog.get_by_role("button", name="关闭", exact=True).click()
             await expect(dialog).not_to_be_visible()
+            await wait_for_revision(request_id, 4)
             await expect(frame.get_by_role("row").filter(has_text="edited.md")).to_contain_text("v4", timeout=20000)
             chunks = await call("GET", f"/scopes/{kb['scope_id']}/documents/{a['document_id']}/revisions/4/chunks")
             chunk = await call(
