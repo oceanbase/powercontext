@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sqlite3
 from contextlib import AsyncExitStack
 
 import pytest
@@ -25,6 +26,8 @@ from sqlalchemy.exc import IntegrityError
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES, SCOPES_TABLE
+from powercontext.builtin.records import ArtifactWrite
+from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
 from powercontext.builtin.scope import (
     ScopeApplication,
     ScopeBindingKey,
@@ -542,5 +545,65 @@ def test_scopes_listed_by_external_reference_match_kind_and_value_exactly(scope_
             reference = ScopeExternalReference(kind="plugin", value="rooms")
             assert await scopes.list(external_reference=reference) == (owned,)
             assert await scopes.list(external_reference=ScopeExternalReference(kind="plugin", value="none")) == ()
+
+    asyncio.run(scenario())
+
+
+def test_context_scope_reads_batch_within_sqlite_variable_limit(monkeypatch) -> None:
+    connect = sqlite3.connect
+    reads = 0
+
+    def count_reads(sql):
+        nonlocal reads
+        if sql.startswith(("SELECT", "WITH")):
+            reads += 1
+
+    def limited_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        connection.set_trace_callback(count_reads)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", limited_connect)
+
+    async def scenario() -> None:
+        nonlocal reads
+        scope_ids = tuple(f"scp_{index:026d}" for index in range(1001))
+        async with open_builtin_contexts(BuiltinConfig(database=SQLiteConfig())) as contexts:
+            async with contexts.database.transaction() as connection:
+                await connection.execute(
+                    insert(SCOPES_TABLE),
+                    [
+                        {
+                            "scope_id": scope_id,
+                            "title": scope_id,
+                            "summary": "",
+                            "scope_id_search": scope_id,
+                            "title_search": scope_id,
+                            "summary_search": "",
+                            "version": 1,
+                        }
+                        for scope_id in scope_ids
+                    ],
+                )
+            for scope_id in scope_ids[::500]:
+                await contexts.records.create_artifact(
+                    scope_id, "profile", ArtifactWrite(content={"content": scope_id})
+                )
+
+            for size, budget in ((500, 1), (1000, 2), (1001, 3)):
+                selected = scope_ids[:size]
+                requested = selected[::-1]
+                reads = 0
+                descriptors = await contexts.scopes.list(scope_ids=requested)
+                assert tuple(item.scope_id for item in descriptors) == selected
+                assert reads == budget
+
+                reads = 0
+                profiles = await contexts.profiles.context_profiles(requested)
+                assert {key: profile.content.content for key, profile in profiles.items()} == {
+                    key: key + "\n" for key in selected[::500]
+                }
+                assert reads == budget
 
     asyncio.run(scenario())
