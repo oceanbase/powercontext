@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：按用户回合复用召回上下文，明确 Gateway 与 Core 的职责边界"
+title: "RFC 3392：按用户回合复用召回上下文，明确 Gateway 与 Core 的职责边界"
 description: "将已注入的上下文视为回合历史，由 Gateway 统一管理模型路由，Core 负责新召回授权与隐私内容扫描，取消五分钟凭据和两阶段执行审批。"
 ---
 
 - Proposal Name: `gateway_turn_context_lifecycle`
 - Start Date: 2026-12-21
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3392](https://github.com/oceanbase/powercontext/pull/3392)
 - Tracking Issue: [oceanbase/powercontext#3047](https://github.com/oceanbase/powercontext/issues/3047)
 
 # Summary

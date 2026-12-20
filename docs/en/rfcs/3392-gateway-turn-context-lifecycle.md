@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Recall reuse within a user turn and the responsibilities of Gateway and Core"
+title: "RFC 3392: Recall reuse within a user turn and the responsibilities of Gateway and Core"
 description: "Treat injected context as turn history. Gateway owns model routes and Core checks access on new recalls and scans content. Retire five-minute proofs and two-phase execution approval."
 ---
 
 - Proposal Name: `gateway_turn_context_lifecycle`
 - Start Date: 2026-12-21
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3392](https://github.com/oceanbase/powercontext/pull/3392)
 - Tracking Issue: [oceanbase/powercontext#3047](https://github.com/oceanbase/powercontext/issues/3047)
 
 # Summary
