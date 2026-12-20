@@ -29,6 +29,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
+from xml.parsers.expat import ExpatError
 
 from powercontext.cli.authorization import inspect_authorization
 from powercontext.cli.installation import codex_cache
@@ -361,7 +362,7 @@ def _codex_app(home: Directory, status: dict[str, Any]) -> Path | None:
         if not contents.is_dir() or contents.resolve() != contents:
             continue
         status["install_state"] = "installed"
-        with suppress(ValueError, OSError, plistlib.InvalidFileException):
+        with suppress(ValueError, OSError, ExpatError, plistlib.InvalidFileException):
             status["host_version"] = version(_metadata(contents / "Info.plist").get("CFBundleShortVersionString"))
         candidate = contents / "Resources/codex"
         if (

@@ -151,6 +151,25 @@ def test_default_directory_uses_path_home_instead_of_environment_home(native, mo
     assert not (root / "different-profile").exists()
 
 
+def test_default_installation_record_is_canonical_under_symlinked_home(native, monkeypatch):
+    root, *_ = native
+    actual = root / "real/user"
+    actual.mkdir(parents=True)
+    (root / "alias").symlink_to(actual.parent, target_is_directory=True)
+    alias = root / "alias/user"
+    monkeypatch.setattr(minimax.Path, "home", classmethod(lambda cls: alias))
+
+    for _ in range(2):
+        result = invoke("setup", "minimax", "--source", str(ROOT), "--json")
+        payload = json.loads(result.stdout)
+        assert result.exit_code == (0 if payload["ok"] else 1)
+        assert payload["hosts"]["minimax"]["setup"] == "complete"
+
+    records = list((root / "pc/installations/minimax").glob("*.json"))
+    assert len(records) == 1
+    assert json.loads(records[0].read_text(encoding="utf-8"))["data_dir"] == str((alias / ".minimax").resolve())
+
+
 def test_explicit_directory_overrides_environment(native, monkeypatch):
     root, *_ = native
     monkeypatch.setenv("MINIMAX_DATA_DIR", str(root / "other"))

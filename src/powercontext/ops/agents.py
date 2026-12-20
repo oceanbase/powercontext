@@ -94,6 +94,19 @@ def _connection(home: Directory, host: str, root: Path, notices: list[dict[str, 
     return saved
 
 
+def _installation_records(
+    home: Directory, directory: Path, defaults: dict[str, str], names: list[str]
+) -> list[tuple[str, dict[str, Any]]]:
+    records = []
+    for name in names:
+        record = home.json(directory / name)
+        _check_version(record)
+        if record.get("data_dir") != defaults[name]:
+            raise ValueError
+        records.append((name, record))
+    return records
+
+
 def _installation(
     home: Directory, root: Path, notices: list[dict[str, Any]], *, notices_only: bool = False
 ) -> dict[str, Any]:
@@ -115,14 +128,14 @@ def _installation(
             notices.append({"host_id": "minimax", "source": "installation_record", "location_hint": None})
     if notices_only or not matches:
         return {}
-    if len(matches) != 1:
+    records = _installation_records(home, directory, defaults, matches)
+    if len(records) == 1:
+        return records[0][1]
+    inventories = [mapping(record.get("files", {})) for _, record in records]
+    if any(inventory != inventories[0] for inventory in inventories[1:]):
         raise ValueError
-    name = matches[0]
-    record = home.json(directory / name)
-    _check_version(record)
-    if record.get("data_dir") != defaults[name]:
-        raise ValueError
-    return record
+    preferred = installation_filename(root)
+    return next(record for name, record in records if name == preferred)
 
 
 def _alternate_notices(home: Directory, host: str, path: Path, notices: list[dict[str, Any]]) -> None:

@@ -223,7 +223,7 @@ class MiniMaxInstaller:
             else None
         )
         self.command = _command(minimax_command, saved, selected)
-        self.data_dir = _data_dir(minimax_data_dir, saved, self.command, read_only=read_only)
+        self.data_dir = _data_dir(minimax_data_dir, saved, self.command, read_only=read_only).resolve()
         self.plugin = self.data_dir / "plugins/powercontext"
         self.record = powercontext_data_dir() / "installations/minimax" / installation_filename(self.data_dir)
 

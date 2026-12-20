@@ -158,6 +158,18 @@ sys.addaudithook(audit)
     assert before == {file: file.stat().st_mtime_ns for file in home.rglob("*")}
 
 
+def test_broken_codex_app_plist_does_not_abort_other_host(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (home / ".local/bin/codex").unlink()
+    _write(home / "Applications/Codex.app/Contents/Info.plist", '<?xml version="1.0"><plist>')
+    _minimax(home)
+    monkeypatch.setattr(agents.agent_hosts.sys, "platform", "darwin")
+
+    codex, minimax = agents.discover()["hosts"]
+
+    assert codex["install_state"] == "installed"
+    assert minimax["integration_status"] == "configured"
+
+
 def test_missing_default_and_standard_mcp_do_not_establish_plugin_ownership(home: Path) -> None:
     before = _launch(home, protocol.canonical(_REQUEST), "--catalog-file", "missing.json")
     assert all(
@@ -502,6 +514,26 @@ def test_setup_paths_under_symlinked_home_ancestor(home: Path, monkeypatch: pyte
     _write(root / "plugins/cache/powercontext/powercontext/1.0.9/.mcp.json", {"mcpServers": {"powercontext": entry}})
     for status in agents.discover()["hosts"]:
         assert status["instance_ref"] and status["integration_status"] == "configured"
+
+
+def test_equivalent_minimax_installation_records_are_not_ambiguous(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = home / "real/user"
+    actual.mkdir(parents=True)
+    (home / "alias").symlink_to(actual.parent, target_is_directory=True)
+    alias = home / "alias/user"
+    monkeypatch.setenv("HOME", str(alias))
+    root = _minimax(alias)
+    directory = powercontext_data_dir() / "installations/minimax"
+    record = next(directory.glob("*.json"))
+    duplicate = json.loads(record.read_text(encoding="utf-8"))
+    duplicate["data_dir"] = str(root.resolve())
+    duplicate_name = hashlib.sha256(os.fsencode(root.resolve())).hexdigest() + ".json"
+    _write(directory / duplicate_name, duplicate)
+
+    status = agents.discover(["minimax"])["hosts"][0]
+
+    assert status["integration_status"] == "configured"
+    assert status["instance_ref"]
 
 
 @pytest.mark.parametrize(
