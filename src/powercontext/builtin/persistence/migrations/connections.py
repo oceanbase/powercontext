@@ -84,6 +84,7 @@ class MaintenanceConnections:
         self.evidence_directory = evidence_directory.expanduser().resolve() if evidence_directory is not None else None
         self.lock_coordination = lock_coordination
         self.acknowledge_previous_run = acknowledge_previous_run
+        self.seekdb_inode: tuple[int, int] | None = None
 
     def coordination(self, identity: BackendIdentity) -> dict[str, str]:
         if isinstance(self.config, SQLiteConfig):
@@ -111,6 +112,7 @@ class MaintenanceConnections:
         if isinstance(self.config, SQLiteConfig):
             return self._sqlite(operation, self.config, writable=writable)
         if isinstance(self.config, SeekDBConfig):
+            self.seekdb_inode = None
             path = self.config.path.expanduser().resolve()
             identity = BackendIdentity(
                 "seekdb",
@@ -255,6 +257,7 @@ class MaintenanceConnections:
                             sync.exec_driver_sql("START TRANSACTION")
                         result = operation(sync, identity, verify)
                         verify()
+                        self.seekdb_inode = inode
                         return result
 
                     return await connection.run_sync(execute)

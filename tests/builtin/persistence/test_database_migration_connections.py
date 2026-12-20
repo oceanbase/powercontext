@@ -126,6 +126,35 @@ def test_read_only_empty_seekdb_inspection_respects_an_existing_lock(tmp_path: P
     assert list(path.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX nonblocking open and pipe descriptors")
+@pytest.mark.parametrize("precreated", [False, True], ids=["absent", "empty"])
+def test_read_only_seekdb_inspection_rejects_a_nonregular_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, precreated: bool
+) -> None:
+    path = tmp_path / "database"
+    if precreated:
+        path.mkdir()
+    lock_path = path.resolve().with_name(path.name + ".pc-migration.lock")
+    inspect = Mock()
+    original_open = os.open
+
+    def open_pipe(name, flags, *args, **kwargs):
+        if name != lock_path:
+            return original_open(name, flags, *args, **kwargs)
+        assert flags & os.O_NONBLOCK
+        reader, writer = os.pipe()
+        os.close(writer)
+        return reader
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", open_pipe)
+        with pytest.raises(MigrationError) as error:
+            MaintenanceConnections(SeekDBConfig(path=path)).run(inspect)
+
+    assert error.value.code == "migration_lock_unsupported"
+    inspect.assert_not_called()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX advisory locks")
 def test_empty_seekdb_inspection_holds_existing_lock_through_callback(tmp_path: Path) -> None:
     path = tmp_path / "empty-database"

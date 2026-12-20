@@ -76,8 +76,10 @@ def read_existing_migration_lock(target: Path) -> Iterator[None]:
     """Hold an existing lock for a read, or observe an absent lock without creating it."""
     target = target.resolve()
     path = target.with_name(target.name + ".pc-migration.lock")
+    # A named pipe can block during open, before fstat can reject its file type.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        descriptor = os.open(path, flags)
     except FileNotFoundError:
         descriptor = None
     except OSError as error:
