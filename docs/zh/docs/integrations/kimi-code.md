@@ -80,10 +80,20 @@ Hook、Scope 脚本与 `doctor` 共用 Server 解析顺序：`显式 Scope -> �
 
 ### 工作区标识与 Git Worktree 规则
 
-- 绑定键使用 `integration: "kimi-code"`、`kind: "workspace"`，`external_id` 为绝对工作目录经原生真实路径解析后的 SHA-256（不含明文路径）。显式 Scope 模式下 `scope.mjs resolve` 可省略 `--cwd`；工作区模式的 `resolve` 与所有 `bind`/`unbind` 操作均须传入存在的绝对目录。
-- 请使用 Kimi 会话实际提交的工作目录（子目录保留各自独立绑定，不自动上溯 Git 根目录）。在 linked Git worktree 中，解析优先查找 worktree 自身绑定，未绑定时共享主仓库同一目录的绑定；`bind` 与 `unbind` 仅修改该 worktree 自身的绑定。
+- 绑定写入跨宿主的 `integration: "shared"`、`kind: "workspace"`，`external_id` 为 Git 根目录真实路径的 SHA-256（不在 Git 中时取工作目录的真实路径，不含明文路径）。显式 Scope 模式下 `scope.mjs resolve` 可省略 `--cwd`；工作区模式的 `resolve` 与所有 `bind`/`unbind` 操作均须传入存在的绝对目录。
+- 同一 Git 仓库的子目录、symlink/junction 别名与本机所有 PowerContext 宿主共用同一绑定；不在 Git 中的目录，子目录保留各自独立绑定。解析在当前 checkout 和 linked Git worktree 的主仓库两级都先查 `shared` 键，再查旧的 `kimi-code` 目录键；worktree 未单独绑定时使用主仓库的绑定，`bind` 与 `unbind` 仅修改该 worktree 自身的键。
+- `unbind` 同时删除 `shared` 键与 Kimi 的旧键，其他宿主在该 checkout 上也随之解绑；仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+- 路径解析时，POSIX 先跟随符号链接再解释后续 `..` 分量；Windows 在真实路径解析后统一盘符大小写与扩展路径前缀；末尾子目录尚不存在时，先解析最深已存在祖先目录中的符号链接。请绑定已存在且可访问的目录，解析身份变化后需重新绑定。
 - `bind`/`unbind` 的 JSON 输出会将写入状态与当前解析结果分开呈现（若同时配置了显式 Scope，`bound_scope_is_current` 会显示 `false`）；写入状态为 `unknown` 时请先重新执行 `resolve` 确认当前生效 Scope。
-- `doctor` 会输出当前 `scope_id` 与解析策略（`explicit` 或 `workspace_or_default`）；使用 `workspace_or_default` 时，具体命中的 Scope 以返回的 `scope_id` 为准。
+- `doctor` 会输出当前 `scope_id`、解析策略（`explicit` 或 `workspace_or_default`）与 `matched_key`（`explicit`、`shared:workspace:<id>`、`kimi-code:workspace:<id>` 或 `default`），据此可确认具体命中的绑定。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ## 选择工作流 profile
 

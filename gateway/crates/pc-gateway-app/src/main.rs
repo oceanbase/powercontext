@@ -123,12 +123,20 @@ async fn main() {
     }
     if arguments.len() == 1 && (arguments[0] == "--help" || arguments[0] == "-h") {
         println!(
-            "Usage: pc-gateway [--version | --help | cache [--json] | login <copilot|qwen|kimi> <new-credential-file>]\n\
+            "Usage: pc-gateway [--version | --help | cache [--json] | subscription-status | login <copilot|qwen|kimi> <new-credential-file>]\n\
              With no arguments, run the Gateway using PC_GATEWAY_* environment variables.\n\
              cache reads local replay and upstream cache usage from PC_GATEWAY_LISTEN.\n\
+             subscription-status checks local credential files per channel without contacting providers.\n\
              Configuration: https://powercontext.oceanbase.io/en/docs/operate/deploy-server/"
         );
         return;
+    }
+    if arguments.len() == 1 && arguments[0] == "subscription-status" {
+        std::process::exit(print_subscription_status().unwrap_or_else(|_| {
+            // Channel parser errors can contain arbitrary configuration values.
+            eprintln!("Cannot check credentials. Check the Gateway subscription and channel configuration.");
+            2
+        }));
     }
     if let [command, rest @ ..] = arguments.as_slice() {
         if command == "cache" {
@@ -505,36 +513,10 @@ async fn main() {
     match configured_channels {
         Some(configs) => {
             for config in configs {
-                let kind = config.subscription().unwrap_or_else(|reason| {
+                let subscription = config.subscription_auth().unwrap_or_else(|reason| {
                     eprintln!("{reason}");
                     std::process::exit(2);
                 });
-                let subscription = match kind {
-                    None => None,
-                    Some(kind) => {
-                        let path = if kind == pc_gateway_auth::Subscription::Claude {
-                            std::path::PathBuf::from("cli-managed")
-                        } else {
-                            match config.subscription_credentials.clone() {
-                                Some(path) => path,
-                                None => {
-                                    eprintln!(
-                                        "channel {:?} requires subscription_credentials",
-                                        config.id
-                                    );
-                                    std::process::exit(2);
-                                }
-                            }
-                        };
-                        match pc_gateway_auth::SubscriptionAuth::new(kind, path) {
-                            Ok(auth) => Some(auth),
-                            Err(error) => {
-                                eprintln!("channel {:?}: {error}", config.id);
-                                std::process::exit(2);
-                            }
-                        }
-                    }
-                };
                 channel_configs.push((config, subscription));
             }
         }
@@ -557,6 +539,7 @@ async fn main() {
                 upstream_api_key_responses: upstream_responses_api_key,
                 subscription_credentials: None,
                 models: None,
+                output_token_ceilings: Default::default(),
             };
             channel_configs.push((config, legacy_subscription));
         }
@@ -749,6 +732,7 @@ async fn main() {
                 #[cfg(test)]
                 fixture_subscription: None,
                 models,
+                output_token_ceilings: config.output_token_ceilings,
                 prefix_extraction,
                 executor: Arc::new(executor),
             }));
@@ -1041,6 +1025,51 @@ fn subscription_from_env(
     let path = std::env::var_os("PC_GATEWAY_SUBSCRIPTION_CREDENTIALS")
         .ok_or(pc_gateway_auth::AuthError::Configuration)?;
     pc_gateway_auth::SubscriptionAuth::new(kind, path.into()).map(Some)
+}
+
+fn print_subscription_status() -> Result<i32, String> {
+    use pc_gateway_auth::{CredentialStatus, SubscriptionAuth};
+    use serde_json::json;
+
+    let mut channels = Vec::new();
+    let mut exit = 0;
+    let mut check = |id: &str, auth: SubscriptionAuth| {
+        let status = auth.credential_status();
+        let action = match status {
+            CredentialStatus::Missing => {
+                Some("Complete login or check the configured credential file.")
+            }
+            CredentialStatus::Unreadable => {
+                Some("Check the credential file, permissions and login.")
+            }
+            CredentialStatus::Available | CredentialStatus::CliManaged => None,
+        };
+        if action.is_some() {
+            exit = 1;
+        }
+        channels.push(json!({
+            "id": id, "subscription": auth.kind(), "credential_status": status, "action": action,
+        }));
+    };
+    match channels::configs_from_env()? {
+        Some(configs) => {
+            for config in configs {
+                if let Some(auth) = config.subscription_auth()? {
+                    check(&config.id, auth);
+                }
+            }
+        }
+        None => {
+            if let Some(auth) = subscription_from_env().map_err(|error| error.to_string())? {
+                check("default", auth);
+            }
+        }
+    }
+    println!(
+        "{}",
+        json!({"provider_access": "unchecked", "channels": channels})
+    );
+    Ok(exit)
 }
 
 fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {

@@ -56,7 +56,16 @@ hermes powercontext search "Python package manager"
 ```
 
 - **交互式命令**：在交互式会话中，`/pc status` 连接同一个激活中的 provider；输入 `/pc ` 后按 `Tab`/`Down` 可浏览 Memory、Handoff、Experience、Skill、审核、统计、trace 与 Scope 等命令。因 Hermes 0.20.4 未向 slash command 传入完整模型调用上下文，gateway 场景下请改用 provider 注册的 Hermes 工具。
-- **Scope 与 Worktree**：provider 默认连接 `http://127.0.0.1:8000`，Server 按 `显式 Scope -> 持久化 session binding -> 持久化 workspace binding -> 默认 Scope` 解析。工作区路径仅哈希为外部 binding key；未单独绑定的 linked Git worktree 共享主仓库同一目录的绑定（在 worktree 内单独绑定或清除只修改该 worktree 自身）。
+- **Scope 与 Worktree**：provider 默认连接 `http://127.0.0.1:8000`，Server 依次解析显式 Scope、持久化 session binding、当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 Hermes 旧的目录 binding）和默认 Scope。工作区路径仅哈希为外部 binding key；未单独绑定的 linked Git worktree 使用主仓库的绑定（在 worktree 内单独绑定或清除只修改该 worktree 自身）。
+- **共享绑定**：绑定会写入 `shared` workspace 键，本机所有 PowerContext 宿主共用该 Scope；清除会同时删除 `shared` 绑定与 Hermes 的旧绑定，其他宿主在该 checkout 上也随之解绑，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ## 配置连接
 

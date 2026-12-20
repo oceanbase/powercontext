@@ -38,9 +38,18 @@ pi
 
 - **自动召回**：每轮 agent turn 前，扩展以 8000-byte 默认预算调用一次 `POST /v1/context/prepare`（在[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway)模式关闭召回时除外），校验 `powercontext.prepared-context.v1` 后追加到 system prompt 的 `PowerContext host-supplied context.` 标签之后。内容顶部的信任策略将其标为历史证据，当前指令与仓库规范优先。
 - **独立采集与降级**：符合条件的用户提示词独立采集为 Content Source（不同步完整 Pi transcript）。Server 不可用、超时、发生重定向或响应不合契约时，召回、采集与边界 flush 均自动降级放行。
-- **Scope 解析**：按 `POWERCONTEXT_PI_SCOPE_ID` -> 持久化 workspace binding -> Server 默认 Scope 顺序解析。工作区路径仅哈希为外部 binding key；未单独绑定的 linked Git worktree 共享主仓库同一目录的绑定（基于 Git 真实路径，主仓库绑定路径不应含符号链接）。
+- **Scope 解析**：按 `POWERCONTEXT_PI_SCOPE_ID` -> 当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 Pi 旧的目录 binding）-> Server 默认 Scope 顺序解析。工作区路径仅哈希为外部 binding key。
+- **共享绑定与 Worktree**：通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主的绑定脚本绑定一次 checkout，Pi 在它的子目录与符号链接路径下都会使用该绑定；未单独绑定的 linked Git worktree 使用主仓库的绑定。通过 CLI 或任一宿主清除 checkout 绑定，会删除所有宿主共用的 `shared` 绑定，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
 
 启用上述能力后，Pi 满足仓库定义的 Full 接入 profile。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ### 压缩前 checkpoint
 

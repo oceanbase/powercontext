@@ -1984,6 +1984,7 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
     output["usage"]["prompt_tokens_details"]["cached_tokens"] = json!(15);
+    output["usage"]["prompt_cache_hit_tokens"] = json!(18);
     let extracted = serde_json::to_vec(&output).unwrap();
     let gateway = Gateway::start_with_env(
         vec![
@@ -2080,6 +2081,12 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
     let terminal = Reply::fixture("fantasy_chat_simple", 0);
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
+    output["usage"] = json!({
+        "prompt_tokens": 3219,
+        "completion_tokens": 126,
+        "prompt_cache_hit_tokens": 2688,
+        "prompt_cache_miss_tokens": 531,
+    });
     let extracted = serde_json::to_vec(&output).unwrap();
     let gateway = Gateway::start_with_env(
         vec![
@@ -2127,9 +2134,13 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
         )
         .await;
     assert_eq!(response.status(), 200);
+    let callback: Value = response.json().await.unwrap();
+    assert_eq!(callback["text"], "Extracted memory.");
+    assert_eq!(callback["usage"]["input_tokens"], 3219);
+    assert_eq!(callback["usage"]["output_tokens"], 126);
     assert_eq!(
-        response.json::<Value>().await.unwrap()["text"],
-        "Extracted memory."
+        callback["usage"]["input_tokens_details"]["cached_tokens"],
+        2688
     );
 
     let checks = gateway.peers.checks.lock().unwrap();
@@ -3258,6 +3269,124 @@ async fn responses_history_references_keep_the_original_recall_path() {
             "{name}"
         );
         assert_eq!(main["conversation"], request["conversation"], "{name}");
+    }
+}
+
+fn subscription_status(settings: &[(&str, &str)], exit: i32) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+        .arg("subscription-status")
+        .env_clear()
+        .envs(settings.iter().copied())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
+    assert!(output.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["provider_access"], "unchecked");
+    report["channels"].clone()
+}
+
+#[tokio::test]
+async fn subscription_status_tracks_kimi_login_separately_from_running_route() {
+    let files = GatewayFiles::new();
+    let path = files.path().join("private-grant.json");
+    let settings = [
+        ("PC_GATEWAY_SUBSCRIPTION", "kimi"),
+        (
+            "PC_GATEWAY_SUBSCRIPTION_CREDENTIALS",
+            path.to_str().unwrap(),
+        ),
+    ];
+    // Withhold at Core once credentials load, before contacting any real provider.
+    let gateway =
+        Gateway::start_with_env(vec![], Some(("before_send", "withhold")), &settings, true).await;
+    let health = || {
+        gateway
+            .client
+            .get(format!(
+                "{}/healthz",
+                gateway.base.trim_end_matches("/gateway/v1")
+            ))
+            .send()
+    };
+    let before: Value = health().await.unwrap().json().await.unwrap();
+    assert_eq!(before["model_ready"], true);
+    let missing = subscription_status(&settings, 1);
+    assert_eq!(missing[0]["credential_status"], "missing");
+    assert!(missing[0]["action"].as_str().unwrap().contains("login"));
+    assert!(!path.exists());
+    let request = json!({"model":"kimi-for-coding","messages":[{"role":"user","content":"test"}]});
+    let response = gateway.post("chat/completions", &request).await;
+    assert_eq!(response.status(), 502);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"],
+        "subscription_auth_failed"
+    );
+
+    std::fs::write(&path, json!({
+        "schema":"powercontext.gateway.oauth.v1","subscription":"kimi","device_id":"private-device",
+        "access_token":"private-access","refresh_token":"private-refresh","token_type":"Bearer","expires_at":32_503_680_000_i64
+    }).to_string()).unwrap();
+    assert_eq!(
+        subscription_status(&settings, 0),
+        json!([{
+            "id":"default","subscription":"kimi","credential_status":"available","action":null
+        }])
+    );
+    assert_eq!(
+        health().await.unwrap().json::<Value>().await.unwrap(),
+        before
+    );
+    assert_eq!(
+        gateway.post("chat/completions", &request).await.status(),
+        400
+    );
+    assert_eq!(
+        gateway.peers.checks.lock().unwrap()[0]["phase"],
+        "before_send"
+    );
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(subscription_status(&settings, 1), missing);
+}
+
+#[test]
+fn subscription_status_isolates_channels_and_redacts_credentials() {
+    let files = GatewayFiles::new();
+    let valid = files.path().join("private-codex.json");
+    std::fs::write(
+        &valid,
+        r#"{"tokens":{"access_token":"private-access","account_id":"private-account"}}"#,
+    )
+    .unwrap();
+    let invalid = files.path().join("private-invalid.json");
+    std::fs::write(&invalid, r#"{"device_code":"private-code"}"#).unwrap();
+    let config = json!([
+        {"id":"key","upstream_api_key":"private-key"},
+        {"id":"work","adapter":"kimi","subscription_credentials":files.path().join("private-missing.json")},
+        {"id":"home","adapter":"kimi","subscription_credentials":invalid},
+        {"id":"other","adapter":"codex","subscription_credentials":valid},
+        {"id":"cli","adapter":"claude"}
+    ]).to_string();
+    let config_path = files.path().join("channels.json");
+    std::fs::write(&config_path, &config).unwrap();
+    for setting in [
+        ("PC_GATEWAY_CHANNELS", config.as_str()),
+        ("PC_GATEWAY_CHANNELS_FILE", config_path.to_str().unwrap()),
+    ] {
+        let channels = subscription_status(&[setting, ("PC_GATEWAY_SUBSCRIPTION", "ignored")], 1);
+        assert!(!channels.to_string().contains("private-"));
+        let by_id: BTreeMap<_, _> = channels
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["id"].as_str().unwrap(), &row["credential_status"]))
+            .collect();
+        assert_eq!(by_id.len(), 4);
+        assert_eq!(by_id["work"], "missing");
+        assert_eq!(by_id["home"], "unreadable");
+        assert_eq!(by_id["other"], "available");
+        assert_eq!(by_id["cli"], "cli_managed");
     }
 }
 
