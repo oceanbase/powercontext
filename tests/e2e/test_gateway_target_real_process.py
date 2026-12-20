@@ -32,19 +32,23 @@ import httpx
 import pytest
 import uvicorn
 from fastapi import FastAPI, Request
-from pydantic import AnyHttpUrl, SecretStr
+from pydantic import SecretStr
 from starlette.responses import JSONResponse, StreamingResponse
 
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import InferenceConfig, RuntimeConfig
+from powercontext.env_file import read_environment_file
+from powercontext.server.configuration import server_settings_context
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext.service.controller import ServiceController
 from tests.builtin.artifacts.atomic_memory.test_prefixed_extraction import CANDIDATE, ENTRIES, OPERATIONS
 from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
+from tests.test_service import FakeAdapter, _manager_probe
 
 _ROOT = Path(__file__).resolve().parents[2]
 GATEWAY_BINARY = Path(os.environ.get("CARGO_TARGET_DIR", _ROOT / "gateway/target")) / "debug/pc-gateway"
@@ -684,7 +688,7 @@ async def _verify_extraction(core, gw, core_calls, provider, scenario, prefixed,
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("callback_matches_gateway", [False, True], ids=["missing-callback-key", "shared-key"])
+@pytest.mark.parametrize("callback_matches_gateway", [False, True], ids=["missing-callback-key", "installed-key"])
 async def test_gateway_key_upgrade_preserves_prefix_reuse_and_memory_readback(
     tmp_path, monkeypatch, gateway_binary, caplog, callback_matches_gateway
 ):
@@ -696,21 +700,30 @@ async def test_gateway_key_upgrade_preserves_prefix_reuse_and_memory_readback(
     core_calls = []
     port = _free_port()
     gateway_url = f"http://127.0.0.1:{port}"
-    gateway_key = "upgrade-gateway-key"
     async with _http_listener(provider.app) as endpoint:
+        server_file = tmp_path / ".env"
+        server_file.write_text(
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini\n"
+            f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL={endpoint}/v1\n"
+            f"POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL={gateway_url}\n"
+        )
+        server_file.chmod(0o600)
+        gateway_file = tmp_path / "gateway.env"
+        gateway_file.write_text(f"PC_GATEWAY_LISTEN=127.0.0.1:{port}\n")
+        if callback_matches_gateway:
+            adapter = FakeAdapter(tmp_path)
+            ServiceController(adapter, probe=_manager_probe(adapter)).install(env_file=server_file)
+            gateway_key = read_environment_file(gateway_file)["PC_GATEWAY_API_KEY"]
+        else:
+            gateway_key = "upgrade-gateway-key"
+        with server_settings_context(env_file=server_file) as installed:
+            inference = installed.inference
         settings = ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'capture.db'}"),
             mcp=McpConfig(enabled=False),
             # Flush each isolated window explicitly so the assertions can read its captured parts first.
-            runtime=RuntimeConfig(artifact_processing_families=(), atomic_memory_processing_mode="one_pass"),
-            inference=InferenceConfig(
-                generation_model="openai-chat:gpt-4o-mini",
-                generation_base_url=AnyHttpUrl(f"{endpoint}/v1"),
-                prefix_extraction_gateway_url=AnyHttpUrl(gateway_url),
-                prefix_extraction_gateway_headers=(
-                    {"Authorization": SecretStr(f"Bearer {gateway_key}")} if callback_matches_gateway else {}
-                ),
-            ),
+            runtime=RuntimeConfig(artifact_processing_families=()),
+            inference=inference,
         )
         app = create_server_app(settings=settings)
 

@@ -10,7 +10,7 @@ description: 供 Coding Agent 执行的环境检测、安装路径选择、Power
 ## 执行规则
 
 1. **先检测，再提问**：能从系统中检测到的事实不要问用户；只询问无法安全确定的信息和需要用户决定的事项，[第 2 步](#2-询问用户)列出的问题可以一次问完。
-2. **密钥保存在本机配置**：使用 Gateway 密钥配置步骤写入本地凭据，避免显示其值。外部服务商的 API key 由用户私下填写。已有服务商凭据只检查文件是否存在。
+2. **密钥保存在本机配置**：安装程序自动同步本机 Gateway 密钥。避免显示密钥。外部服务商的 API key 由用户私下填写。已有服务商凭据只检查文件是否存在。
 3. **改动前先确认**：修改用户已有的配置文件前先备份，并说明要改什么；注册后台服务前征得同意。
 4. **验证安装后的工作流**：按所选路径做验收。命令失败时，报告错误和相关输出。
 5. **以验收为准**：服务启动与 `doctor` 检查仅验证安装和连通性；完成[第 4 步](#4-验收)的端到端记忆测试前，不要告知用户安装完成。
@@ -154,7 +154,17 @@ POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS=60
 - 平台不支持 seekdb 时，将 `POWERCONTEXT_SERVER_DATABASE_KIND` 改为 `sqlite`。seekdb 使用用户数据目录下的 `seekdb` 子目录，SQLite 使用默认持久化数据库路径；已有部署保留原配置。seekdb 不接受 `POWERCONTEXT_SERVER_DATABASE_URL`，新建 seekdb 部署的环境文件和 Server 进程环境中均不能保留该变量。
 - 保留已有的嵌入模型配置。如需添加嵌入 API，参见[模型配置](configure-models.md)。
 
-先运行[配置 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)，同时配置网关与 Server 回调。然后注册个人 Server 服务，使其在登录后自动启动。
+首次安装时，先在同目录创建 `gateway.env`，按下面的配置填入已检测到的 Codex 凭据路径。升级时沿用现有文件。
+
+```dotenv
+PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
+PC_GATEWAY_INJECTION=on
+PC_GATEWAY_SEDIMENT=on
+PC_GATEWAY_SUBSCRIPTION=codex
+PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
+```
+
+注册个人 Server 服务，使其在登录后自动启动。安装程序会[同步 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)和本机前缀抽取回调。Server 启动后，解析所选工作区的 Scope。
 
 ```bash
 cd "$HOME/powercontext"
@@ -163,20 +173,9 @@ export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
 powercontext scope resolve --cwd '<workspace>' --integration '<codex-or-opencode>'
 ```
 
-将返回的 Scope ID 用作下文的 `<scope_id>`。该命令使用所选工作区的绑定，未绑定时使用 Server 的默认 Scope。升级时沿用 `gateway.env` 已设置的 Scope ID。
-
 ### 配置网关
 
-在 `<HOME>/powercontext/gateway.env` 中设置以下值，并保留已写入的密钥：
-
-```dotenv
-PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
-PC_GATEWAY_DEFAULT_SCOPE=<scope_id>
-PC_GATEWAY_INJECTION=on
-PC_GATEWAY_SEDIMENT=on
-PC_GATEWAY_SUBSCRIPTION=codex
-PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
-```
+首次安装时，将返回的 Scope ID 作为 `PC_GATEWAY_DEFAULT_SCOPE=<scope_id>` 写入 `gateway.env`，保留已生成的密钥。该命令使用所选工作区的绑定，未绑定时使用 Server 的默认 Scope。升级时沿用已有的 Scope ID。
 
 网关通过 HTTP 连接 Server，并用 `PC_GATEWAY_INJECTION=on` 开启召回。这里的本机 Core 显式允许独立执行，无需 `PC_GATEWAY_CORE_TOKEN`。
 
@@ -442,7 +441,16 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 
 关闭 one-pass 时追加 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate`。
 
-部署网关时，在 Server 启动前运行[配置 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)。
+部署网关时，在启动 Server 前将下面的配置写入同目录的 `gateway.env`，保留已有配置。直接监听网络地址时追加 `PC_GATEWAY_LISTEN=0.0.0.0:8787`。下文的个人服务安装命令和显式指定 `--env-file` 的前台启动命令都会[同步 Gateway 密钥](../operate/install-gateway.md#配置-gateway-密钥)。
+
+```dotenv
+PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
+PC_GATEWAY_INJECTION=on
+PC_GATEWAY_SEDIMENT=on
+PC_GATEWAY_UPSTREAM_PROFILE=team-upstream
+PC_GATEWAY_UPSTREAM_URL_RESPONSES=<upstream-endpoint>
+PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
+```
 
 ### 启动 Server 前初始化 OceanBase
 
@@ -517,17 +525,7 @@ powercontext scope create --title team --summary "Team context"
 
 ### 配置网关
 
-不部署网关时跳过本小节。在 `<HOME>/powercontext/gateway.env` 中设置以下值，并保留已写入的密钥：
-
-```dotenv
-PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
-PC_GATEWAY_DEFAULT_SCOPE=<scope_id>
-PC_GATEWAY_INJECTION=on
-PC_GATEWAY_SEDIMENT=on
-PC_GATEWAY_UPSTREAM_PROFILE=team-upstream
-PC_GATEWAY_UPSTREAM_URL_RESPONSES=<upstream-endpoint>
-PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
-```
+不部署网关时跳过本小节。将 `PC_GATEWAY_DEFAULT_SCOPE=<scope_id>` 写入 `gateway.env`，保留已保存的密钥。
 
 - `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=` 留空，请管理员填写上游的 API key，确认填好后再启动网关。
 - 关闭注入时改为 `PC_GATEWAY_INJECTION=off`，关闭采集时删除 `PC_GATEWAY_SEDIMENT=on`。关闭 Steering 时追加 `PC_GATEWAY_STEERING=off`，使用团队指令时追加 `PC_GATEWAY_STEERING_FILE=<文件路径>`。关闭前缀抽取时追加 `PC_GATEWAY_PREFIX_EXTRACTION=off`。
@@ -535,13 +533,12 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
 
   ```bash
   printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$POWERCONTEXT_CLIENT_API_TOKEN" >> "$HOME/powercontext/gateway.env"
-  curl --fail-with-body http://127.0.0.1:17429/v1/access/bindings/create \
+  curl --fail http://127.0.0.1:17429/v1/access/bindings/create \
     -H "Authorization: Bearer $POWERCONTEXT_CLIENT_API_TOKEN" -H 'Content-Type: application/json' \
     -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'
   ```
 
 - 独立执行时无需设置 `PC_GATEWAY_CORE_TOKEN`。
-- 直接监听网络地址时，再追加 `PC_GATEWAY_LISTEN=0.0.0.0:8787`。
 
 按[第 3a 步](#让网关自动启动)创建 `run-gateway.sh` 并让网关自动启动。
 

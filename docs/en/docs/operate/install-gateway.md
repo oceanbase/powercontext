@@ -88,53 +88,21 @@ Add `$HOME/.local/bin` to your shell's PATH if it is not already present.
 
 ## Set up the Gateway key
 
-Run this once before starting the services, or during an upgrade. It uses the two environment files from the
-[Agent installation guide](../get-started/agent-install.md). Pass your existing file paths if they differ. It reuses
-`PC_GATEWAY_API_KEY` from `gateway.env` or generates one, and sets the Server's callback Authorization header to that
-key when a callback URL is configured. Point host launchers to `gateway.env` as shown in the Agent installation guide.
+Place `gateway.env` beside the Server's `.env` as in the [Agent installation guide](../get-started/agent-install.md).
+Use the existing personal service command for both installation and upgrades.
 
 ```bash
-python3 - "$HOME/powercontext/gateway.env" "$HOME/powercontext/.env" <<'PY'
-import json
-import os
-import secrets
-import shlex
-import sys
-from pathlib import Path
-
-gateway, server = map(Path, sys.argv[1:])
-gateway_lines = gateway.read_text(encoding="utf-8").splitlines() if gateway.exists() else []
-server_lines = server.read_text(encoding="utf-8").splitlines()
-
-def name_of(line):
-    return line.partition("=")[0].strip().removeprefix("export ").strip()
-
-def setting(lines, name):
-    for line in reversed(lines):
-        if name_of(line) == name and "=" in line:
-            words = shlex.split(line.partition("=")[2], comments=True)
-            return words[0] if words else ""
-    return ""
-
-def update(path, lines, **values):
-    updated = [line for line in lines if name_of(line) not in values]
-    updated.extend(f"{name}={shlex.quote(value)}" for name, value in values.items())
-    if path.exists():
-        path.chmod(0o600)
-    if updated != lines:
-        path.write_text("\n".join(updated) + "\n", encoding="utf-8")
-
-os.umask(0o077)
-key = setting(gateway_lines, "PC_GATEWAY_API_KEY") or secrets.token_urlsafe(32)
-update(gateway, gateway_lines, PC_GATEWAY_API_KEY=key)
-if setting(server_lines, "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL"):
-    name = "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS"
-    headers = json.loads(setting(server_lines, name) or "{}")
-    headers = {name: value for name, value in headers.items() if name.lower() != "authorization"}
-    headers["Authorization"] = f"Bearer {key}"
-    update(server, server_lines, **{name: json.dumps(headers, ensure_ascii=False)})
-PY
+cd "$HOME/powercontext"
+powercontext service install --env-file .env
 ```
+
+Installation reuses `PC_GATEWAY_API_KEY` from `gateway.env`. If the key is missing or shared with Core, it generates
+an independent Gateway key and keeps the Core token. When the prefix extraction URL points to this Gateway's loopback
+address and port, installation synchronizes the Server's Authorization header and preserves other headers. Keep both
+files private (`0600`) and use literal values without shell expansion.
+
+With `powercontext server run --env-file .env`, the Server also prepares the adjacent Gateway key and configures the
+local callback for that process.
 
 ## Connect to Core
 
@@ -144,8 +112,9 @@ Start Core first using [Server deployment](deploy-server.md). For a standalone G
 configure an accessible Scope and an upstream provider, then run:
 
 ```bash
+. "$HOME/powercontext/gateway.env"
+export PC_GATEWAY_API_KEY
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:8000 \
-PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
 PC_GATEWAY_UPSTREAM_URL_CHAT=https://provider.example/v1/chat/completions \
@@ -180,10 +149,12 @@ In a combined UDS deployment, Core's `/health/live` and `/health/ready` are forw
 does not forward Core routes. See [Gateway health probes](deploy-server.md#gateway-health-probes) for failure reasons
 and recovery. Provider/model acceptance remains separate from readiness.
 
-For an upgrade, stop the Gateway, replace the executable with the matching release, and run [Gateway key setup](#set-up-the-gateway-key).
-Update local host launchers that used a placeholder key to read the saved key. If the callback is enabled, reload the
-Server's environment before restarting the Gateway. For a registered personal Server use `powercontext service install`
-with the same `--env-file`. Follow the Server's [database maintenance requirements](database-migrations.md).
+For an upgrade, replace the Gateway executable with the release matching Core and rerun `powercontext service install`
+with the same `--env-file`. Installation migrates the guide's Codex and OpenCode launchers and OpenCode configuration
+that use the `local` placeholder. Relaunch the host to load the key. The Gateway runs as a separate service. When
+installation changes the key, it reloads only this deployment's running systemd user service or launchd job. For a
+binary-only replacement or a custom service, restart the Gateway through its service manager. Follow the Server's
+[database maintenance requirements](database-migrations.md).
 
 
 ## Optional Core target binding

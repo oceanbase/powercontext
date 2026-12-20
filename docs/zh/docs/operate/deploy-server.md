@@ -207,7 +207,7 @@ install -d -m 700 /path/to/private/oauth
 
 PC_GATEWAY_CORE_UDS=/path/to/core.sock \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
-PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
+PC_GATEWAY_API_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")" \
 PC_GATEWAY_SUBSCRIPTION=qwen \
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/path/to/private/oauth/qwen.json \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
@@ -351,9 +351,9 @@ Gateway 就绪探测不会调用这两个端点。
 - **OAuth 订阅限制**：仅 `codex` 订阅支持前缀抽取，且要求 Core 处于非 `enforcing` 模式（消耗订阅账号额度，不传输出上限）。
 
 - **网关配置**：设置 `PC_GATEWAY_SEDIMENT=on` 开启回合沉淀（默认关闭）。网关在内存中缓存每个回合终止响应对应的实际请求与输出（上限 30 分钟、64 个回合或总计 64 MiB，超限淘汰最早回合回退普通抽取），并在沉淀 Source 元数据中记录不透明句柄及终止响应的输入/输出 Token 数（Chat 需要会话 ID 和单条完整文本，独立路由还支持能完整重建并以 `stop` 结束的流式回复；原始请求与响应本身不入 Source/证据/日志）。沉淀 Source（投影 `gateway-turn-text.v2`）完整保留步骤、工具参数/输出/错误及未知条目（剔除推理密文、ID 等传输元数据，二进制记为字节数占位，不含网关注入块）。单段按 Core 字符估算上限为 `50,000` Token（若 Server 的 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` 默认 `64,000` 更低则以其为准；注意不要把 Server 上限设在 50,000 附近或更低，否则加上抽取指令与元数据后必然超限）。超大回合按步骤边界拆段后通过 `POST /v1/sources/content/batch` 原子写入（要求 `/v1/capabilities` 包含 `context_protection.limits.capture_batch_sources`，超段数或缺失能力时不沉淀）。
-- **Server 配置**：设置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 指向网关地址，并将 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` 设为 `{"Authorization":"Bearer <PC_GATEWAY_API_KEY>"}`。运行[配置 Gateway 密钥](install-gateway.md#配置-gateway-密钥)即可同步回调头和宿主密钥。保留常规生成模型用于回退。配置回连地址后，Server 默认使用 `one_pass` 模式整理 Atomic Memory（可通过 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` 显式设为 `per_candidate` 或 `one_pass`）。
+- **Server 配置**：将 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 设为网关的本机回环地址和端口。将 `gateway.env` 放在 Server 环境文件的同一目录，安装程序会[同步回调密钥](install-gateway.md#配置-gateway-密钥)。单独配置远程回调时，在 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` 中设置 `{"Authorization":"Bearer <PC_GATEWAY_API_KEY>"}`。保留常规生成模型用于回退。配置回连地址后，Server 默认使用 `one_pass` 模式整理 Atomic Memory（可通过 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` 显式设为 `per_candidate` 或 `one_pass`）。
 
-Server 日志出现 `atomic_memory.prefixed_extraction` 且 `fallback_reason=gateway_key_rejected` 时，将回调 Authorization 头与 `PC_GATEWAY_API_KEY` 对齐，再重新加载 Server 环境。
+Server 日志出现 `atomic_memory.prefixed_extraction` 且 `fallback_reason=gateway_key_rejected` 时，本机个人服务使用原 `--env-file` 重新运行 `powercontext service install`。独立配置的回调请核对目标网关的密钥并重新加载 Server 环境。
 
 #### 成本评估、回退与单次整理行为
 

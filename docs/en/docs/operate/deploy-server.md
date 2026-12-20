@@ -224,7 +224,7 @@ install -d -m 700 /path/to/private/oauth
 
 PC_GATEWAY_CORE_UDS=/path/to/core.sock \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
-PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
+PC_GATEWAY_API_KEY="$(. "$HOME/powercontext/gateway.env"; printf '%s' "$PC_GATEWAY_API_KEY")" \
 PC_GATEWAY_SUBSCRIPTION=qwen \
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/path/to/private/oauth/qwen.json \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
@@ -399,13 +399,14 @@ provider's prompt cache for the agent's conversation instead of sending the tran
   that offers batch capture. When the Server's capabilities do not report
   `context_protection.limits.capture_batch_sources`, the gateway logs an error at startup and does not capture turns;
   other requests are unaffected. A turn with more parts than that limit is not captured either.
-- **Server:** `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` set to the gateway's listen address, and
-  `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` set to `{"Authorization": "Bearer <PC_GATEWAY_API_KEY>"}`
-  for the authenticated callback. [Gateway key setup](install-gateway.md#set-up-the-gateway-key) synchronizes that header
-  with the host's key. Keep a generation model configured for ordinary extraction fallback.
+- **Server:** set `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` to the Gateway's loopback address and port.
+  Place `gateway.env` beside the Server environment file for [automatic callback key synchronization](install-gateway.md#set-up-the-gateway-key).
+  For a separately configured remote callback, set `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` to
+  `{"Authorization": "Bearer <PC_GATEWAY_API_KEY>"}`. Keep a generation model configured for ordinary extraction fallback.
 
-If the Server logs `atomic_memory.prefixed_extraction` with `fallback_reason=gateway_key_rejected`, align the callback
-Authorization header with `PC_GATEWAY_API_KEY` and reload the Server environment.
+If the Server logs `atomic_memory.prefixed_extraction` with `fallback_reason=gateway_key_rejected`, rerun
+`powercontext service install` with the original `--env-file` for a local personal service. For a separately configured
+callback, check the target Gateway key and reload the Server environment.
 
 With `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` configured, the Server defaults Atomic Memory processing to `one_pass` unless a mode was explicitly supplied. Set `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate` to retain per-candidate extraction, or `one_pass` to select one-pass explicitly. A Server without the callback URL and direct SDK configurations keep their existing `per_candidate` default. The gateway cannot discover or configure this URL for a separately started Server.
 

@@ -34,7 +34,10 @@ from typer.testing import CliRunner
 
 import powercontext.service.cli as service_cli
 import powercontext_service_bootstrap.__main__ as service_bootstrap
+from powercontext.env_file import read_environment_file
 from powercontext.paths import POWERCONTEXT_HOME_ENV, powercontext_data_dir
+from powercontext.server import cli as server_cli
+from powercontext.server.configuration import server_settings_context
 from powercontext.service import launcher as service_launcher
 from powercontext.service import probe as service_probe
 from powercontext.service.adapters.base import decode_metadata, definition_state, encode_metadata
@@ -791,6 +794,257 @@ def test_service_install_accepts_a_private_environment_file(
     assert adapter.definition.endpoint == "http://127.0.0.1:8123"
     assert adapter.definition.env_file is not None
     assert adapter.definition.env_file.path == str(environment)
+
+
+_PREFIX_HEADERS = "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS"
+_PREFIX_SETTINGS = (
+    "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:test\n"
+    "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787\n"
+)
+
+
+@pytest.fixture
+def gateway_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    if os.name == "nt":
+        pytest.skip("Gateway installations use Linux or macOS")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    directory = tmp_path / "powercontext"
+    directory.mkdir()
+    server = directory / ".env"
+    server.write_text(_PREFIX_SETTINGS)
+    server.chmod(0o600)
+    gateway = directory / "gateway.env"
+    gateway.write_text("PC_GATEWAY_DEFAULT_SCOPE=existing\n")
+    adapter = FakeAdapter(tmp_path)
+    controller = ServiceController(adapter, probe=_manager_probe(adapter), sleep=lambda _: None)
+    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
+    return server, gateway, adapter
+
+
+def test_service_install_synchronizes_one_gateway_key_and_reloads_only_changed_settings(gateway_install) -> None:
+    server, gateway, adapter = gateway_install
+    command = ["install", "--env-file", str(server)]
+    runner = CliRunner()
+    result = runner.invoke(service_app, command)
+    assert result.exit_code == 0, result.output
+    key = read_environment_file(gateway)["PC_GATEWAY_API_KEY"]
+    assert key and key not in result.output
+    assert read_environment_file(gateway)["PC_GATEWAY_DEFAULT_SCOPE"] == "existing"
+    assert json.loads(read_environment_file(server)[_PREFIX_HEADERS]) == {"Authorization": f"Bearer {key}"}
+    assert adapter.loaded_definition.env_file == load_protected_environment_file(server).identity
+    assert gateway.stat().st_mode & 0o777 == 0o600
+    assert server.stat().st_mode & 0o777 == 0o600
+
+    server.write_text(
+        _PREFIX_SETTINGS + _PREFIX_HEADERS + '=\'{\n  "X-Other": "keep",\n  "authorization": "old"\n}\' # note\n'
+    )
+    adapter.events.clear()
+    result = runner.invoke(service_app, command)
+    assert result.exit_code == 0, result.output
+    assert "start:True" in adapter.events
+    assert json.loads(read_environment_file(server)[_PREFIX_HEADERS]) == {
+        "X-Other": "keep",
+        "Authorization": f"Bearer {key}",
+    }
+    assert "# note" in server.read_text()
+    adapter.events.clear()
+    before = [path.stat().st_ino for path in (server, gateway)]
+    assert runner.invoke(service_app, command).exit_code == 0
+    assert [path.stat().st_ino for path in (server, gateway)] == before
+    assert not any(event.startswith("start:") for event in adapter.events)
+
+
+def test_service_upgrade_separates_shared_credentials_and_migrates_host_launchers(
+    gateway_install, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, gateway, _ = gateway_install
+    gateway.write_text("export PC_GATEWAY_API_KEY=original # note\nPC_GATEWAY_CORE_TOKEN=original\n")
+    launchers = tmp_path / ".local/bin"
+    launchers.mkdir(parents=True)
+    codex = launchers / "codex-pc"
+    codex.write_text('#!/bin/sh\nexport PC_GATEWAY_KEY=local\nexec codex --profile powercontext-gateway "$@"\n')
+    opencode = launchers / "opencode-pc"
+    opencode.write_text(
+        '#!/bin/sh\nexport OPENCODE_CONFIG="$HOME/powercontext/opencode-gateway.json"\nexec opencode "$@"\n'
+    )
+    for launcher in (codex, opencode):
+        launcher.chmod(0o755)
+    config = server.parent / "opencode-gateway.json"
+    options = {"baseURL": "http://127.0.0.1:8787/gateway/v1", "apiKey": "local"}
+    config.write_text(json.dumps({"provider": {"powercontext-gateway": {"options": options}}, "model": "keep"}))
+    unit = tmp_path / ".config/systemd/user/powercontext-gateway.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(f"[Service]\nExecStart=/bin/sh {server.parent}/run-gateway.sh\n")
+    monkeypatch.setattr(sys, "platform", "linux")
+    restart = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr("powercontext.service.native_command.run_native_command", restart)
+
+    command = ["install", "--env-file", str(server)]
+    result = CliRunner().invoke(service_app, command)
+    assert result.exit_code == 0, result.output
+    values = read_environment_file(gateway)
+    key = values["PC_GATEWAY_API_KEY"]
+    assert key != values["PC_GATEWAY_CORE_TOKEN"] == "original"
+    assert key not in result.output and "original" not in result.output
+    assert "# note" in gateway.read_text()
+    assert json.loads(read_environment_file(server)[_PREFIX_HEADERS]) == {"Authorization": f"Bearer {key}"}
+    for launcher in (codex, opencode):
+        script = launcher.read_text()
+        assert "PC_GATEWAY_KEY=local" not in script
+        assert "export PC_GATEWAY_KEY=" in script and '"$HOME/powercontext/gateway.env"' in script
+        assert key not in script and launcher.stat().st_mode & 0o777 == 0o755
+    migrated = json.loads(config.read_text())
+    assert migrated["provider"]["powercontext-gateway"]["options"]["apiKey"] == "{env:PC_GATEWAY_KEY}"
+    assert migrated["model"] == "keep"
+    assert restart.call_args.args[0] == ["systemctl", "--user", "try-restart", unit.name]
+    restart.reset_mock()
+    assert CliRunner().invoke(service_app, command).exit_code == 0
+    restart.assert_not_called()
+
+
+def test_gateway_upgrade_preserves_nested_callback_headers_and_custom_host_endpoints(gateway_install, tmp_path) -> None:
+    server, gateway, _ = gateway_install
+    inference = {
+        "generation_model": "openai-chat:test",
+        "prefix_extraction_gateway_url": "http://127.0.0.1:8787",
+        "prefix_extraction_gateway_headers": {"authorization": "old", "X-Other": "keep"},
+    }
+    server.write_text(f"POWERCONTEXT_SERVER_INFERENCE='{json.dumps(inference)}'\n")
+    codex = tmp_path / ".local/bin/codex-pc"
+    codex.parent.mkdir(parents=True)
+    codex.write_text('#!/bin/sh\nexport PC_GATEWAY_KEY=local\nexec codex --profile powercontext-gateway "$@"\n')
+    profile = tmp_path / ".codex/powercontext-gateway.config.toml"
+    profile.parent.mkdir()
+    profile.write_text('[model_providers.powercontext-gateway]\nbase_url="https://example.org/gateway/v1"\n')
+    config = server.parent / "opencode-gateway.json"
+    options = {"baseURL": "http://127.0.0.1:8788/gateway/v1", "apiKey": "local"}
+    config.write_text(json.dumps({"provider": {"powercontext-gateway": {"options": options}}}))
+    before = (codex.read_bytes(), config.read_bytes())
+    result = CliRunner().invoke(service_app, ["install", "--env-file", str(server)])
+    assert result.exit_code == 0, result.output
+    with server_settings_context(env_file=server) as installed:
+        headers = installed.inference.prefix_extraction_gateway_headers
+        assert {k.lower(): v.get_secret_value() for k, v in headers.items()} == {
+            "authorization": "Bearer " + read_environment_file(gateway)["PC_GATEWAY_API_KEY"],
+            "x-other": "keep",
+        }
+    assert (codex.read_bytes(), config.read_bytes()) == before
+
+
+@pytest.mark.parametrize("invalid", ["shell", "headers", "opencode", "token", "symlink"])
+def test_invalid_gateway_upgrade_leaves_both_environment_files_intact(gateway_install, invalid: str) -> None:
+    server, gateway, adapter = gateway_install
+    if invalid == "shell":
+        gateway.write_text('PC_GATEWAY_API_KEY="$MY_GATEWAY_KEY"\n')
+    elif invalid == "headers":
+        server.write_text(_PREFIX_SETTINGS + _PREFIX_HEADERS + "='invalid'\n")
+    elif invalid == "token":
+        gateway.write_text("PC_GATEWAY_API_KEY='not a token'\n")
+    elif invalid == "symlink":
+        gateway.symlink_to(gateway.rename(gateway.with_suffix(".other")))
+    else:
+        (server.parent / "opencode-gateway.json").write_text("{")
+    before = (server.read_bytes(), gateway.read_bytes())
+    result = CliRunner().invoke(service_app, ["install", "--env-file", str(server)])
+    assert result.exit_code == 2, result.output
+    assert (server.read_bytes(), gateway.read_bytes()) == before
+    assert adapter.definition is None
+
+
+@pytest.mark.parametrize("failure", ["write", "reload", "registration"])
+def test_failed_gateway_upgrade_preserves_registered_files_for_retry(
+    gateway_install, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
+) -> None:
+    server, gateway, adapter = gateway_install
+    command = ["install", "--env-file", str(server)]
+    runner = CliRunner()
+    gateway.unlink()
+    assert runner.invoke(service_app, command).exit_code == 0
+    gateway.write_text("PC_GATEWAY_DEFAULT_SCOPE=old\n")
+    previous = gateway.read_bytes(), server.read_bytes()
+    unit = tmp_path / ".config/systemd/user/powercontext-gateway.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(f"[Service]\nExecStart=/bin/sh {server.parent}/run-gateway.sh\n")
+    monkeypatch.setattr(sys, "platform", "linux")
+    restart = Mock(return_value=subprocess.CompletedProcess([], int(failure == "reload")))
+    monkeypatch.setattr("powercontext.service.native_command.run_native_command", restart)
+    with monkeypatch.context() as failing:
+        if failure == "write":
+            from powercontext.cli.installation import write_bytes
+
+            def fail_server_write(path: Path, value: bytes) -> None:
+                if path == server:
+                    raise OSError("disk full")  # noqa: TRY003
+                write_bytes(path, value)
+
+            failing.setattr("powercontext.cli.installation.write_bytes", fail_server_write)
+        if failure == "registration":
+            failing.setattr(adapter, "fail_enable", True)
+        assert runner.invoke(service_app, command).exit_code == 1
+    assert (gateway.read_bytes(), server.read_bytes()) == previous
+    assert adapter.definition.env_file == load_protected_environment_file(server).identity
+    assert not list(server.parent.glob("*.bak"))
+    restart.return_value = subprocess.CompletedProcess([], 0)
+    assert runner.invoke(service_app, command).exit_code == 0
+    assert adapter.loaded_definition.env_file == load_protected_environment_file(server).identity
+    assert read_environment_file(gateway)["PC_GATEWAY_API_KEY"]
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_gateway_upgrade_respects_launch_agent_state(gateway_install, monkeypatch, tmp_path, running) -> None:
+    server, _, _ = gateway_install
+    label = "io.oceanbase.powercontext.gateway"
+    plist = tmp_path / f"Library/LaunchAgents/{label}.plist"
+    plist.parent.mkdir(parents=True)
+    arguments = ["/bin/sh", str(server.parent / "run-gateway.sh")]
+    plist.write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": arguments}))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    state = ManagerState.ACTIVE if running else ManagerState.INACTIVE
+    monkeypatch.setattr(LaunchdUserAdapter, "manager_state", lambda _: state)
+    launchctl = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr("powercontext.service.native_command.run_native_command", launchctl)
+    result = CliRunner().invoke(service_app, ["install", "--env-file", str(server)])
+    assert result.exit_code == 0, result.output
+    target = f"gui/{os.getuid()}/{label}"
+    commands = [call.args[0] for call in launchctl.call_args_list]
+    assert commands == ([["launchctl", "kickstart", "-k", target]] if running else [])
+
+
+@pytest.mark.parametrize("url", [None, "https://example.com", "http://127.0.0.1:8788", "http://127.0.0.2:8787"])
+def test_install_does_not_inject_gateway_credentials_into_other_callbacks(gateway_install, url: str | None) -> None:
+    server, gateway, _ = gateway_install
+    content = _PREFIX_SETTINGS.replace("http://127.0.0.1:8787", url) if url else ""
+    server.write_text(content)
+    result = CliRunner().invoke(service_app, ["install", "--env-file", str(server)])
+    assert result.exit_code == 0, result.output
+    assert server.read_text() == content
+    assert read_environment_file(gateway)["PC_GATEWAY_API_KEY"]
+
+
+def test_explicit_server_run_loads_synchronized_gateway_callback(
+    gateway_install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, gateway, _ = gateway_install
+    gateway.write_text("PC_GATEWAY_LISTEN=0.0.0.0:8787\nPC_GATEWAY_API_KEY=existing+/==\n")
+    started = Mock()
+    monkeypatch.setattr(server_cli, "_run_configured_server", started)
+    result = CliRunner().invoke(server_cli.app, ["run", "--env-file", str(server)])
+    assert result.exit_code == 0, result.output
+    headers = started.call_args.args[0].inference.prefix_extraction_gateway_headers
+    assert headers["Authorization"].get_secret_value() == "Bearer existing+/=="
+    assert "existing+/==" not in result.output
+    assert server.read_text() == _PREFIX_SETTINGS
+
+
+def test_implicit_server_run_ignores_sibling_gateway(gateway_install, monkeypatch: pytest.MonkeyPatch) -> None:
+    server, gateway, _ = gateway_install
+    monkeypatch.chdir(server.parent)
+    started = Mock()
+    monkeypatch.setattr(server_cli, "_run_configured_server", started)
+    result = CliRunner().invoke(server_cli.app, ["run"])
+    assert result.exit_code == 0, result.output
+    assert not started.call_args.args[0].inference.prefix_extraction_gateway_headers
+    assert "PC_GATEWAY_API_KEY" not in read_environment_file(gateway)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="UDS listeners are supported on Unix platforms")

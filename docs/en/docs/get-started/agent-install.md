@@ -10,7 +10,7 @@ Execute this guide when the user asks you to install PowerContext. Detect the ta
 ## Rules
 
 1. **Detect before asking**. Do not ask the user for facts you can detect on the system. Ask only for information you cannot safely establish and decisions the user needs to make; group the questions in [step 2](#2-ask-the-user).
-2. **Keep keys in local configuration**. Use the Gateway key setup to write local credentials without displaying them. Ask the user to fill in any external provider API key privately. Only check whether the provider's existing credential file is present.
+2. **Keep keys in local configuration**. Installation synchronizes the local Gateway key automatically. Keep the value private. Ask the user to fill in any external provider API key privately. Only check whether the provider's existing credential file is present.
 3. **Confirm before changing things**. Back up an existing configuration file and say what you will change before modifying it. Ask before registering a background service.
 4. **Check the installed workflow**. Use the acceptance check for the chosen path. If a command fails, report the failure and the relevant output.
 5. **Only the acceptance check counts**. A running service or a passing `doctor` only shows that installation and connections work, not that memory works. Do not tell the user the installation is complete before [step 4](#4-acceptance-check) passes.
@@ -154,7 +154,17 @@ POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS=60
 - When the platform does not support seekdb, change `POWERCONTEXT_SERVER_DATABASE_KIND` to `sqlite`. seekdb uses the `seekdb` subdirectory of the user data directory; SQLite uses the default persistent database path. Preserve existing deployments' configuration. seekdb does not accept `POWERCONTEXT_SERVER_DATABASE_URL`; a new seekdb deployment must not retain that variable in either its environment file or the Server process environment.
 - Keep any existing embedding configuration. To add an embedding API, follow [Configure models](configure-models.md).
 
-Run [Gateway key setup](../operate/install-gateway.md#set-up-the-gateway-key) to prepare the Gateway and Server callback together. Then register the personal Server service so it starts at login.
+For a new installation, create `gateway.env` in the same directory first, using the detected Codex credential path below. Keep the existing file on upgrades.
+
+```dotenv
+PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
+PC_GATEWAY_INJECTION=on
+PC_GATEWAY_SEDIMENT=on
+PC_GATEWAY_SUBSCRIPTION=codex
+PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
+```
+
+Register the personal Server service to start at login. Installation [synchronizes the Gateway key](../operate/install-gateway.md#set-up-the-gateway-key) and the local prefix extraction callback. Once the Server starts, resolve the selected workspace’s Scope.
 
 ```bash
 cd "$HOME/powercontext"
@@ -163,20 +173,9 @@ export POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:17429
 powercontext scope resolve --cwd '<workspace>' --integration '<codex-or-opencode>'
 ```
 
-Use the returned Scope ID as `<scope_id>` below. Resolution uses the chosen workspace's binding or the Server's default Scope. On upgrades, keep the Scope ID already set in `gateway.env`.
-
 ### Configure the Gateway
 
-Set these values in `<HOME>/powercontext/gateway.env`, keeping the key already saved there:
-
-```dotenv
-PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
-PC_GATEWAY_DEFAULT_SCOPE=<scope_id>
-PC_GATEWAY_INJECTION=on
-PC_GATEWAY_SEDIMENT=on
-PC_GATEWAY_SUBSCRIPTION=codex
-PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
-```
+On first installation, add the returned Scope ID to `gateway.env` as `PC_GATEWAY_DEFAULT_SCOPE=<scope_id>`, preserving the generated key. Resolution uses the chosen workspace’s binding or the Server’s default Scope. Keep the existing Scope ID on upgrades.
 
 The Gateway connects over HTTP and uses `PC_GATEWAY_INJECTION=on` for recall. This local Core explicitly authorizes independent execution, so it needs no `PC_GATEWAY_CORE_TOKEN`.
 
@@ -439,7 +438,16 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 
 Without one-pass, append `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate`.
 
-Before starting the Server, run [Gateway key setup](../operate/install-gateway.md#set-up-the-gateway-key) if you are deploying the Gateway.
+For a Gateway deployment, put the following settings in `gateway.env` beside `.env` before starting the Server. Preserve existing settings. For a network listener, also set `PC_GATEWAY_LISTEN=0.0.0.0:8787`. Both the personal service installation and foreground startup with an explicit `--env-file` below [synchronize the Gateway key](../operate/install-gateway.md#set-up-the-gateway-key).
+
+```dotenv
+PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
+PC_GATEWAY_INJECTION=on
+PC_GATEWAY_SEDIMENT=on
+PC_GATEWAY_UPSTREAM_PROFILE=team-upstream
+PC_GATEWAY_UPSTREAM_URL_RESPONSES=<upstream-endpoint>
+PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
+```
 
 ### Initialize OceanBase before starting the Server
 
@@ -514,17 +522,7 @@ The last command prints a line such as `scp_... team (version 1)`. The leading `
 
 ### Configure the Gateway
 
-Skip this section without the Gateway. Set these values in `<HOME>/powercontext/gateway.env`, keeping the key already saved there:
-
-```dotenv
-PC_GATEWAY_CORE_BASE=http://127.0.0.1:17429
-PC_GATEWAY_DEFAULT_SCOPE=<scope_id>
-PC_GATEWAY_INJECTION=on
-PC_GATEWAY_SEDIMENT=on
-PC_GATEWAY_UPSTREAM_PROFILE=team-upstream
-PC_GATEWAY_UPSTREAM_URL_RESPONSES=<upstream-endpoint>
-PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
-```
+Skip this section without the Gateway. Set `PC_GATEWAY_DEFAULT_SCOPE=<scope_id>` in `gateway.env`, preserving the saved key.
 
 - Leave `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=` empty and ask the administrator to fill in the upstream API key. Start the Gateway only after the administrator confirms.
 - To turn injection off, use `PC_GATEWAY_INJECTION=off`; to turn capture off, delete `PC_GATEWAY_SEDIMENT=on`. To turn Steering off, append `PC_GATEWAY_STEERING=off`; for team instructions, append `PC_GATEWAY_STEERING_FILE=<file path>`. To turn prefix extraction off, append `PC_GATEWAY_PREFIX_EXTRACTION=off`.
@@ -532,13 +530,12 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
 
   ```bash
   printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$POWERCONTEXT_CLIENT_API_TOKEN" >> "$HOME/powercontext/gateway.env"
-  curl --fail-with-body http://127.0.0.1:17429/v1/access/bindings/create \
+  curl --fail http://127.0.0.1:17429/v1/access/bindings/create \
     -H "Authorization: Bearer $POWERCONTEXT_CLIENT_API_TOKEN" -H 'Content-Type: application/json' \
     -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'
   ```
 
 - With independent execution, leave `PC_GATEWAY_CORE_TOKEN` unset.
-- When listening on a network address, also append `PC_GATEWAY_LISTEN=0.0.0.0:8787`.
 
 Create `run-gateway.sh` and start the Gateway automatically as in [step 3a](#start-the-gateway-automatically).
 

@@ -82,50 +82,16 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## 配置 Gateway 密钥
 
-首次启动服务前或升级时运行一次。命令使用 [Agent 安装指南](../get-started/agent-install.md) 中的两个环境文件，已有环境文件路径不同则传入原路径。它复用 `gateway.env` 中的 `PC_GATEWAY_API_KEY`，缺少时自动生成；Server 配置了回调地址时，用同一密钥设置回调的 Authorization 请求头。宿主启动脚本按 Agent 安装指南读取 `gateway.env`。
+按照 [Agent 安装指南](../get-started/agent-install.md)，将 `gateway.env` 与 Server 的 `.env` 放在同一目录。首次安装和升级都使用原来的个人服务命令。
 
 ```bash
-python3 - "$HOME/powercontext/gateway.env" "$HOME/powercontext/.env" <<'PY'
-import json
-import os
-import secrets
-import shlex
-import sys
-from pathlib import Path
-
-gateway, server = map(Path, sys.argv[1:])
-gateway_lines = gateway.read_text(encoding="utf-8").splitlines() if gateway.exists() else []
-server_lines = server.read_text(encoding="utf-8").splitlines()
-
-def name_of(line):
-    return line.partition("=")[0].strip().removeprefix("export ").strip()
-
-def setting(lines, name):
-    for line in reversed(lines):
-        if name_of(line) == name and "=" in line:
-            words = shlex.split(line.partition("=")[2], comments=True)
-            return words[0] if words else ""
-    return ""
-
-def update(path, lines, **values):
-    updated = [line for line in lines if name_of(line) not in values]
-    updated.extend(f"{name}={shlex.quote(value)}" for name, value in values.items())
-    if path.exists():
-        path.chmod(0o600)
-    if updated != lines:
-        path.write_text("\n".join(updated) + "\n", encoding="utf-8")
-
-os.umask(0o077)
-key = setting(gateway_lines, "PC_GATEWAY_API_KEY") or secrets.token_urlsafe(32)
-update(gateway, gateway_lines, PC_GATEWAY_API_KEY=key)
-if setting(server_lines, "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL"):
-    name = "POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS"
-    headers = json.loads(setting(server_lines, name) or "{}")
-    headers = {name: value for name, value in headers.items() if name.lower() != "authorization"}
-    headers["Authorization"] = f"Bearer {key}"
-    update(server, server_lines, **{name: json.dumps(headers, ensure_ascii=False)})
-PY
+cd "$HOME/powercontext"
+powercontext service install --env-file .env
 ```
+
+安装程序复用 `gateway.env` 中的 `PC_GATEWAY_API_KEY`。密钥缺失或与 Core 令牌相同时，安装程序生成独立的 Gateway 密钥并保留 Core 令牌。当前缀抽取 URL 指向该 Gateway 的本机回环地址和端口时，安装程序自动同步 Server 的 Authorization 请求头，并保留其他请求头。两个环境文件均使用权限 `0600`，请使用字面值，避免 shell 变量展开。
+
+使用 `powercontext server run --env-file .env` 时，Server 也会准备同目录的 Gateway 密钥，并在本次运行中配置本机回调。
 
 ## 连接 Core 并验证
 
@@ -134,8 +100,9 @@ PY
 独立模式下通过 HTTP 连接 Core，配置可访问的 Scope 和上游服务商后启动：
 
 ```bash
+. "$HOME/powercontext/gateway.env"
+export PC_GATEWAY_API_KEY
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:8000 \
-PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
 PC_GATEWAY_UPSTREAM_URL_CHAT=https://provider.example/v1/chat/completions \
@@ -162,7 +129,7 @@ Scope；一把 Gateway key 不构成多用户隔离边界。
 
 ## 升级与回退
 
-升级时先停止 Gateway，替换为与 Core 匹配的新版本，再运行[配置 Gateway 密钥](#配置-gateway-密钥)。把原来使用占位密钥的本机宿主启动脚本改为读取已保存的密钥。开启回调时，重新加载 Server 的环境后再启动 Gateway。已注册的个人 Server 使用原 `--env-file` 重新运行 `powercontext service install`。数据库维护参见[数据库迁移](database-migrations.md)。
+升级时替换为与 Core 匹配的 Gateway 版本，用原 `--env-file` 再次运行 `powercontext service install`。安装程序会迁移指南中使用 `local` 占位密钥的 Codex、OpenCode 启动脚本和 OpenCode 配置。重新启动宿主以读取密钥。Gateway 由独立服务管理。安装程序更新密钥时，只重载本部署已运行的 systemd 用户服务或 launchd 任务。仅替换二进制文件或使用自定义服务时，请通过相应的服务管理器重启 Gateway。数据库维护参见[数据库迁移](database-migrations.md)。
 
 ## 从源码构建
 

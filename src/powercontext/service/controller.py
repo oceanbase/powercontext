@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
@@ -35,6 +35,7 @@ from uuid import UUID, uuid4
 from powercontext.env_file import environment_context
 from powercontext.paths import POWERCONTEXT_HOME_ENV, powercontext_data_dir
 from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+from powercontext.server.settings import ServerSettings
 from powercontext.service.adapters import NativeServiceAdapter, native_service_adapter
 from powercontext.service.adapters.base import atomic_write, definition_state, service_python_executable
 from powercontext.service.environment import (
@@ -43,6 +44,7 @@ from powercontext.service.environment import (
     read_protected_file,
     write_protected_file,
 )
+from powercontext.service.gateway import install_gateway_configuration
 from powercontext.service.model import (
     DEFINITION_VERSION,
     OWNERSHIP_MARKER,
@@ -198,20 +200,16 @@ class ServiceController:
         require_ready: bool = False,
         observability: bool = False,
     ) -> ServiceStatus:
-        if not start_on_login and sys.platform != "win32":
-            raise ServiceError(  # noqa: TRY003
-                "disabling login auto-start is currently supported only on Windows",
-                exit_code=2,
-            )
+        _validate_start_on_login(start_on_login)
         self._require_support()
-        definition = self.preview_definition(env_file, start_on_login=start_on_login, observability=observability)
+        definition, settings = self._installation_target(env_file, start_on_login, observability)
         initial_probe = self._probe(definition.endpoint)
         if initial_probe.state is ProbeState.CONFLICT:
             raise ServiceError(  # noqa: TRY003
                 f"refusing to install over another listener: {initial_probe.detail}"
             )
 
-        with self.mutation():
+        with self.mutation(), ExitStack() as configuration:
             record = self._maintenance_record()
             if record is not None and not (require_ready and record.get("phase") == "start_failed"):
                 if record.get("phase") not in {"manual_stopped", "manual_switching"}:
@@ -219,12 +217,17 @@ class ServiceController:
                         "the personal service is stopped for maintenance; finish migration or use service start first"
                     )
                 self._recover_definition_switch()
+                definition = install_gateway_configuration(configuration, definition, settings)
                 self._update_manually_stopped_definition(definition)
+                configuration.close()
                 return self.status()
             registration = self._adapter.inspect()
             self._require_mutable_registration(registration)
             loaded = self._adapter.loaded_registration()
             self._require_mutable_manager_registration(loaded)
+            # Ops registers an immutable configuration revision from an accepted plan.
+            if not require_ready:
+                definition = install_gateway_configuration(configuration, definition, settings)
             # Native settings such as launchd's scheduling policy are not
             # represented in the shared metadata, but still require a reload.
             changed = registration.definition != definition or registration.content != self._adapter.render(definition)
@@ -245,6 +248,8 @@ class ServiceController:
                 self._commit_definition(definition, registration.content)
             else:
                 self._adapter.enable()
+            # Startup failures retain the committed registration and its matching files.
+            configuration.close()
 
             should_restart = manager_before is ManagerState.ACTIVE and (
                 changed or loaded_changed or initial_probe.state is ProbeState.UNREACHABLE
@@ -502,8 +507,7 @@ class ServiceController:
         overwritten. An interrupted switch requires this explicit operation to
         finish, and recovery preserves the stopped state.
         """
-        if not start_on_login and sys.platform != "win32":
-            raise ServiceError("disabling login auto-start is currently supported only on Windows", exit_code=2)  # noqa: TRY003
+        _validate_start_on_login(start_on_login)
         with self.mutation():
             target = self.preview_definition(env_file, start_on_login=start_on_login)
             record = self._maintenance_record()
@@ -1045,6 +1049,12 @@ class ServiceController:
         self, env_file: Path | None = None, *, start_on_login: bool = True, observability: bool = False
     ) -> ServiceDefinition:
         """Validate and describe the target definition without writing or starting it."""
+        definition, _ = self._installation_target(env_file, start_on_login, observability)
+        return definition
+
+    def _installation_target(
+        self, env_file: Path | None, start_on_login: bool, observability: bool
+    ) -> tuple[ServiceDefinition, ServerSettings]:
         try:
             loaded_env = load_protected_environment_file(env_file) if env_file is not None else None
         except ProtectedEnvironmentFileError as error:
@@ -1096,7 +1106,7 @@ class ServiceController:
 
             observability_home = str(state_directory())
 
-        return ServiceDefinition(
+        definition = ServiceDefinition(
             ownership=OWNERSHIP_MARKER,
             definition_version=DEFINITION_VERSION,
             package_version=target.package_version,
@@ -1108,6 +1118,7 @@ class ServiceController:
             isolated_runtime=target.isolated_runtime,
             observability_home=observability_home,
         )
+        return definition, settings
 
     def _run_uninstall_stage(self, stage: str, operation: Callable[[], None]) -> None:
         try:
@@ -1194,6 +1205,11 @@ class ServiceController:
     def _require_mutable_manager_registration(registration: ManagerRegistration) -> None:
         if registration.state in {ManagerOwnershipState.FOREIGN, ManagerOwnershipState.UNKNOWN}:
             raise ServiceError(registration.detail or "the native manager registration cannot be safely modified")
+
+
+def _validate_start_on_login(start_on_login: bool) -> None:
+    if not start_on_login and sys.platform != "win32":
+        raise ServiceError("disabling login auto-start is currently supported only on Windows", exit_code=2)  # noqa: TRY003
 
 
 @contextmanager

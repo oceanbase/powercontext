@@ -1020,6 +1020,7 @@ def _required(values: Mapping[str, str], name: str) -> str:
 
 
 def _is_secret_name(name: str) -> bool:
+    name = name.upper()
     return (
         name in _SECRET_NAMES
         or name.endswith(("_KEY", "_PASSWORD", "_SECRET", "_TOKEN", "_AUTHORIZATION"))
