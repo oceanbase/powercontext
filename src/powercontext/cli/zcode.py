@@ -185,6 +185,43 @@ def _runtime_observation_detail(item: dict[str, Any]) -> str:
     return detail
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(character) < 32 or ord(character) == 127 for character in value)
+
+
+def _scope_probe_checks(item: dict[str, Any]) -> dict[str, str] | None:
+    if item.get("status") != "ok":
+        return None
+    scope_id = item.get("scope_id")
+    session_key_used = item.get("session_key_used")
+    if (
+        not isinstance(scope_id, str)
+        or len(scope_id) > 256
+        or not scope_id.strip()
+        or _has_control_chars(scope_id)
+        or not isinstance(session_key_used, bool)
+    ):
+        raise ValueError
+    result = {
+        "scope_id": scope_id,
+        "session_key_used": "true" if session_key_used else "false",
+    }
+    matched_key = item.get("matched_key")
+    if matched_key is not None:
+        if (
+            not isinstance(matched_key, str)
+            or not 1 <= len(matched_key) <= 400
+            or _has_control_chars(matched_key)
+            or (
+                matched_key not in {"explicit", "default"}
+                and (len(parts := matched_key.split(":", 2)) != 3 or not all(parts))
+            )
+        ):
+            raise ValueError
+        result["matched_key"] = matched_key
+    return result
+
+
 def _decode_zcode_probe(output: str, prepare: bool) -> dict[str, Diagnostic]:
     result = json.loads(output)
     if result.get("schema") != "powercontext.zcode.diagnostics.v2":
@@ -213,9 +250,13 @@ def _decode_zcode_probe(output: str, prepare: bool) -> dict[str, Diagnostic]:
             for key, value in stages.items()
         ):
             raise ValueError
-        diagnostics[name] = Diagnostic(
-            status, message, checks=item.get("checks") if name == "server" else stages or None
-        )
+        if name == "server":
+            extra_checks = item.get("checks")
+        elif name == "scope_probe":
+            extra_checks = _scope_probe_checks(item)
+        else:
+            extra_checks = stages or None
+        diagnostics[name] = Diagnostic(status, message, checks=extra_checks)
     return diagnostics
 
 
@@ -230,7 +271,7 @@ def _probe_zcode(destination: Path, runtime_data_dir: Path | None, prepare: bool
     if prepare:
         args.append("--prepare")
     try:
-        process = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=False, timeout=6)  # noqa: S603
+        process = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=False, timeout=7)  # noqa: S603
         diagnostics = _decode_zcode_probe(process.stdout, prepare)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         return {
