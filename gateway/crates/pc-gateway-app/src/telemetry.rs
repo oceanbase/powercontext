@@ -187,7 +187,25 @@ pub(crate) async fn scrape(State((state, _)): State<SharedProxy>) -> impl IntoRe
             state
                 .models
                 .get()
-                .map(|routes| routes.executor.capture_stats())
+                .map(|routes| {
+                    routes.channels.iter().fold(
+                        pc_gateway_core::CaptureStats::default(),
+                        |mut total, channel| {
+                            let next = channel.executor.capture_stats();
+                            total.queued += next.queued;
+                            total.started += next.started;
+                            total.queue_wait_ms += next.queue_wait_ms;
+                            total.retry += next.retry;
+                            total.accepted += next.accepted;
+                            total.skipped += next.skipped;
+                            total.failed += next.failed;
+                            total.prefixes += next.prefixes;
+                            total.prefix_found += next.prefix_found;
+                            total.prefix_missing += next.prefix_missing;
+                            total
+                        },
+                    )
+                })
                 .unwrap_or_default(),
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

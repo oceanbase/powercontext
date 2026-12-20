@@ -437,6 +437,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -532,6 +537,11 @@
                       "external_id": "conversation-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -637,6 +647,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -764,6 +779,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -873,6 +893,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -968,6 +993,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -1078,6 +1108,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -1183,6 +1218,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -1311,6 +1351,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -1423,6 +1468,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -1511,6 +1561,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -1592,6 +1647,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -1717,6 +1777,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -1890,6 +1955,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -1995,6 +2065,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -2106,6 +2181,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -2214,6 +2294,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -2382,6 +2467,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -2453,6 +2543,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -2521,6 +2616,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -2598,6 +2698,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -2666,6 +2771,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -2778,6 +2888,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -2899,6 +3014,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -2977,6 +3097,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -3043,6 +3168,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3118,6 +3248,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3230,6 +3365,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -3336,6 +3476,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3454,6 +3599,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -3556,6 +3706,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -3619,6 +3774,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3726,6 +3886,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -3867,6 +4032,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4137,6 +4307,11 @@
                       },
                       {
                         "external_id": "$WORKSPACE_KEY",
+                        "integration": "shared",
+                        "kind": "workspace"
+                      },
+                      {
+                        "external_id": "$WORKSPACE_KEY",
                         "integration": "codex",
                         "kind": "workspace"
                       }
@@ -4233,6 +4408,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -4296,6 +4476,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4398,6 +4583,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -4458,6 +4648,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4524,6 +4719,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -4585,6 +4785,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
@@ -4677,6 +4882,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -4765,6 +4975,11 @@
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
                       "integration": "codex",
                       "kind": "workspace"
                     }
@@ -4849,6 +5064,11 @@
                       "external_id": "thread-a",
                       "integration": "codex",
                       "kind": "session"
+                    },
+                    {
+                      "external_id": "$WORKSPACE_KEY",
+                      "integration": "shared",
+                      "kind": "workspace"
                     },
                     {
                       "external_id": "$WORKSPACE_KEY",

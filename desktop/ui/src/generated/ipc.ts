@@ -312,7 +312,7 @@ export type FamilyCount = { family: string, total: number, };
 export type FeatureContract = { version: ContractVersion, operations: Array<string>, };
 export type GetStatsRequest = { selection: ScopeSelection, period?: StatsPeriod,
 /**
- * Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
+ * Include current processing intent counters and, from a process that runs background processing, the scheduling state read from each processing intent. Does not reconstruct complete history.
  */
 include_processing?: boolean, };
 export type HandoffArtifactCitation = { kind: HandoffArtifactCitationKind, artifact_ref: ArtifactReference, };
@@ -346,7 +346,7 @@ export type OutputKind = "candidate" | "tag_candidate";
 export type PreparedContextSchema = "powercontext.prepared-context.v1";
 export type ProcessingObservation = { binding: string, family?: string | null, state: ProcessingState, observed_at: string, scheduler_observed?: boolean, reason?: ProcessingReason, requested_generation?: number, handled_generation?: number, dirty_generation?: number, clean_generation?: number,
 /**
- * Local lower bound, not the durable age of all pending work.
+ * When this process first saw the pending request. A lower bound known only to this process, not the durable age of all pending work.
  */
 pending_since?: string | null, running_seconds?: number | null,
 /**
@@ -354,7 +354,7 @@ pending_since?: string | null, running_seconds?: number | null,
  */
 next_check_seconds?: number | null, worker_id?: string | null, attempt_generation?: number | null, retry_failures?: number | null, block_code?: string | null,
 /**
- * Content-free failure category for this Scope and binding's current local retry cycle. Absent before observation or after acknowledgement, restart, or retry-cache eviction. Never an exception message.
+ * Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message.
  */
 last_error_code?: string | null,
 /**
@@ -362,15 +362,15 @@ last_error_code?: string | null,
  */
 last_error_stage?: string | null,
 /**
- * UTC time the local supervisor observed this failure, not the child event time or a durable history.
+ * UTC database time at which the failure was reported, not the child event time or a durable history.
  */
 last_error_at?: string | null,
 /**
- * Existing execution identity of the last failed worker in this local retry cycle. Absent for admission failures without a launched worker. Not a metric label.
+ * Existing execution identity of the invocation that reported the failure. Not a metric label.
  */
 last_error_worker_id?: string | null,
 /**
- * Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the local failure observation.
+ * Existing trace identity of the last failed worker when supplied by the tracing adapter. Does not prove sampling or backend storage. Cleared with the failure report.
  */
 last_error_trace_id?: string | null, };
 export type ProcessingReason = "unobserved" | "waiting_schedule" | "waiting_dispatch" | "waiting_capacity" | "executing" | "retry_backoff" | "policy_block" | "idle";
