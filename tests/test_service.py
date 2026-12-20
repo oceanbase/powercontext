@@ -815,6 +815,7 @@ def gateway_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     server.chmod(0o600)
     gateway = directory / "gateway.env"
     gateway.write_text("PC_GATEWAY_DEFAULT_SCOPE=existing\n")
+    gateway.chmod(0o600)
     adapter = FakeAdapter(tmp_path)
     controller = ServiceController(adapter, probe=_manager_probe(adapter), sleep=lambda _: None)
     monkeypatch.setattr(service_cli, "_controller", lambda: controller)
@@ -872,6 +873,7 @@ def test_service_upgrade_separates_shared_credentials_and_migrates_host_launcher
     config = server.parent / "opencode-gateway.json"
     options = {"baseURL": "http://127.0.0.1:8787/gateway/v1", "apiKey": "local"}
     config.write_text(json.dumps({"provider": {"powercontext-gateway": {"options": options}}, "model": "keep"}))
+    config.chmod(0o600)
     unit = tmp_path / ".config/systemd/user/powercontext-gateway.service"
     unit.parent.mkdir(parents=True)
     unit.write_text(f"[Service]\nExecStart=/bin/sh {server.parent}/run-gateway.sh\n")
@@ -913,12 +915,14 @@ def test_gateway_upgrade_preserves_nested_callback_headers_and_custom_host_endpo
     codex = tmp_path / ".local/bin/codex-pc"
     codex.parent.mkdir(parents=True)
     codex.write_text('#!/bin/sh\nexport PC_GATEWAY_KEY=local\nexec codex --profile powercontext-gateway "$@"\n')
+    codex.chmod(0o755)
     profile = tmp_path / ".codex/powercontext-gateway.config.toml"
     profile.parent.mkdir()
     profile.write_text('[model_providers.powercontext-gateway]\nbase_url="https://example.org/gateway/v1"\n')
     config = server.parent / "opencode-gateway.json"
     options = {"baseURL": "http://127.0.0.1:8788/gateway/v1", "apiKey": "local"}
     config.write_text(json.dumps({"provider": {"powercontext-gateway": {"options": options}}}))
+    config.chmod(0o600)
     before = (codex.read_bytes(), config.read_bytes())
     result = CliRunner().invoke(service_app, ["install", "--env-file", str(server)])
     assert result.exit_code == 0, result.output
@@ -961,6 +965,7 @@ def test_failed_gateway_upgrade_preserves_registered_files_for_retry(
     gateway.unlink()
     assert runner.invoke(service_app, command).exit_code == 0
     gateway.write_text("PC_GATEWAY_DEFAULT_SCOPE=old\n")
+    gateway.chmod(0o600)
     previous = gateway.read_bytes(), server.read_bytes()
     unit = tmp_path / ".config/systemd/user/powercontext-gateway.service"
     unit.parent.mkdir(parents=True)

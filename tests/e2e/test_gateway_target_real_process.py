@@ -710,6 +710,7 @@ async def test_gateway_key_upgrade_preserves_prefix_reuse_and_memory_readback(
         server_file.chmod(0o600)
         gateway_file = tmp_path / "gateway.env"
         gateway_file.write_text(f"PC_GATEWAY_LISTEN=127.0.0.1:{port}\n")
+        gateway_file.chmod(0o600)
         if callback_matches_gateway:
             adapter = FakeAdapter(tmp_path)
             ServiceController(adapter, probe=_manager_probe(adapter)).install(env_file=server_file)
