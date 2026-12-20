@@ -104,6 +104,7 @@ import {
   CreateSpaceDialog,
   RenameSpaceDialog,
   type PendingCreations,
+  type PendingRenames,
 } from "./SpaceDialogs";
 export { CreateSpaceDialog, RenameSpaceDialog };
 import {
@@ -297,6 +298,7 @@ export function App() {
   const [dirty, setDirty] = useState(false);
   // Only unresolved creates survive closing a dialog. Never persist form data to disk.
   const [pendingCreations] = useState<PendingCreations>(() => new Map());
+  const [pendingRenames] = useState<PendingRenames>(() => new Map());
   const [scopeOutcomeUnknown, setScopeOutcomeUnknown] = useState(false);
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
   const [renameScopeOpen, setRenameScopeOpen] = useState(false);
@@ -1586,6 +1588,7 @@ export function App() {
           preview={previewMode}
           onClose={() => setRenameScopeOpen(false)}
           onState={receiveSpaceState}
+          pendingRenames={pendingRenames}
           onUpdated={(scope, nextState) => {
             if (nextState) {
               receiveUserState(nextState);

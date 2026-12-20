@@ -833,6 +833,44 @@ async fn scope_mutations_reject_connections_without_verified_discovery() {
 }
 
 #[tokio::test]
+async fn dispatched_identity_failure_publishes_retryable_state_and_recovers_scope() {
+    let server = mutation_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(&dir);
+    let id = add(&manager, "A", &server.endpoint);
+    let generation = manager.check(&id, true).await.unwrap().generation;
+    let selected = manager
+        .select_scope(generation, "scope-existing")
+        .await
+        .unwrap();
+    server.deny_after_write.store(true, Ordering::Relaxed);
+    let error = manager
+        .update_scope(
+            selected.generation,
+            "scope-existing",
+            1,
+            "New Title",
+            "New Summary",
+            Some("scope-parent"),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.dispatched);
+    let interrupted = manager.state().unwrap();
+    assert!(interrupted.active.is_none());
+    let retry_generation = interrupted.retry_generation.unwrap();
+
+    server.deny_after_write.store(false, Ordering::Relaxed);
+    let recovered = manager.retry_connection(retry_generation).await.unwrap();
+    let active = recovered.active.unwrap();
+    assert!(recovered.retry_generation.is_none());
+    assert_eq!(active.scope.unwrap().scope_id, "scope-existing");
+    assert!(active.generation > retry_generation);
+}
+
+#[tokio::test]
 async fn identity_denial_after_success_is_not_a_rejected_scope_write() {
     for create in [true, false] {
         let server = mutation_fixture().await;

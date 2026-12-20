@@ -727,6 +727,94 @@ test("replays only the same unresolved submission after reconnecting to the veri
   expect(screen.getByLabelText<HTMLInputElement>("Space name").value).toBe("");
 });
 
+test("preserves an uncertain rename draft across reconnect and refresh", async () => {
+  const user = userEvent.setup();
+  const pending = new Map();
+  const initial = connectedState();
+  const identity = {
+    value: {
+      server_id: "main",
+      authentication: "authenticated" as const,
+      access_mode: "enforced" as const,
+      principal: { type: "user" as const, id: "a" },
+    },
+    error: null,
+  };
+  initial.active!.report.connectionIdentity = identity;
+  const disconnected = { ...initial, active: null, generation: 3 };
+  const refreshedScope = {
+    ...initial.active!.scope!,
+    title: "Server title",
+    version: 4,
+  };
+  const refreshed = connectedState(undefined, refreshedScope, 5);
+  refreshed.active!.report.connectionIdentity = identity;
+  const finalScope = { ...refreshedScope, title: "Draft title", version: 5 };
+  const finalState = connectedState(undefined, finalScope, 6);
+  finalState.active!.report.connectionIdentity = identity;
+  vi.mocked(desktopApi.updateScope)
+    .mockRejectedValueOnce({ code: "network", dispatched: true })
+    .mockResolvedValueOnce({ scope: finalScope, state: finalState });
+  vi.mocked(desktopApi.state).mockResolvedValue(disconnected);
+  vi.mocked(desktopApi.selectScope).mockResolvedValue(refreshed);
+  const onState = vi.fn();
+  const onUpdated = vi.fn();
+  const first = render(
+    <RenameSpaceDialog
+      language="en"
+      state={initial}
+      scope={initial.active!.scope!}
+      pendingRenames={pending}
+      onClose={vi.fn()}
+      onUpdated={onUpdated}
+      onState={onState}
+      returnFocus={() => null}
+    />,
+  );
+  await user.clear(screen.getByLabelText("Space name"));
+  await user.type(screen.getByLabelText("Space name"), "Draft title");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(onState).toHaveBeenCalledWith(disconnected, true));
+  first.unmount();
+
+  render(
+    <RenameSpaceDialog
+      language="en"
+      state={refreshed}
+      scope={refreshedScope}
+      pendingRenames={pending}
+      onClose={vi.fn()}
+      onUpdated={onUpdated}
+      onState={onState}
+      returnFocus={() => null}
+    />,
+  );
+  expect(screen.getByLabelText<HTMLInputElement>("Space name").value).toBe(
+    "Draft title",
+  );
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" })
+      .disabled,
+  ).toBe(true);
+  await user.click(
+    screen.getByRole("button", { name: "Refresh latest space" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    expect(onUpdated).toHaveBeenCalledWith(finalScope, finalState),
+  );
+  expect(desktopApi.updateScope).toHaveBeenLastCalledWith(
+    5,
+    "scope-default",
+    4,
+    "Draft title",
+    "Initial space summary",
+    "scope-root",
+    ["ctx-1"],
+    [{ kind: "repo", value: "oceanbase/powercontext" }],
+  );
+});
+
 test("distinguishes parents with the same name and submits the chosen ID", async () => {
   const state = connectedState();
   const user = userEvent.setup();

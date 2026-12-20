@@ -63,28 +63,48 @@ type PendingCreation = {
   key: string;
 };
 
+type PendingRename = {
+  target: string;
+  scopeId: string;
+  title: string;
+  summary: string;
+};
+
 export type PendingCreations = Map<string, PendingCreation>;
+export type PendingRenames = Map<string, PendingRename>;
 
 type SpaceStateHandler = (state: DesktopState, uncertain?: boolean) => void;
 
-function creationTarget(state: DesktopState | null) {
+function connectionTarget(state: DesktopState | null) {
   const active = state?.active;
   const profile = state?.profiles.find(
     (item) => item.id === active?.connectionId,
   );
-  const identity = active?.report.connectionIdentity?.value;
+  const report = active?.report;
+  const identity = report?.connectionIdentity?.value;
+  const legacyIdentity = report?.identity.value;
+  const serverId = identity?.server_id ?? report?.discovery?.server?.server_id;
   // Never carry a submission across sessions without a verified deployment and identity.
-  if (!profile || !active?.report.compatibilityVerified || !identity?.server_id)
+  if (!profile || !active || !report?.compatibilityVerified || !serverId)
     return JSON.stringify([active?.connectionId, active?.generation]);
   return JSON.stringify([
     profile.id,
     connectionEndpointKey(profile.endpoint),
-    identity.server_id,
-    identity.authentication,
-    identity.access_mode,
-    identity.principal?.type,
-    identity.principal?.id,
+    serverId,
+    identity?.authentication ??
+      (profile.authentication === "bearer" ? "authenticated" : "disabled"),
+    identity?.access_mode ?? legacyIdentity?.mode,
+    identity?.principal?.type ?? legacyIdentity?.principal?.type,
+    identity?.principal?.id ?? legacyIdentity?.principal?.id,
   ]);
+}
+
+function creationTarget(state: DesktopState | null) {
+  return connectionTarget(state);
+}
+
+function renameTarget(state: DesktopState | null, scopeId: string) {
+  return JSON.stringify([connectionTarget(state), scopeId]);
 }
 
 function createIdempotencyKey(): string {
@@ -661,6 +681,7 @@ export function RenameSpaceDialog({
   scope,
   onClose,
   onUpdated,
+  pendingRenames,
   onState,
   returnFocus,
   preview,
@@ -670,6 +691,7 @@ export function RenameSpaceDialog({
   scope: ScopeDescriptor;
   onClose: () => void;
   onUpdated: (scope: ScopeDescriptor, nextState?: DesktopState) => void;
+  pendingRenames?: PendingRenames;
   onState?: SpaceStateHandler;
   returnFocus: () => HTMLElement | null;
   preview?: boolean;
@@ -691,11 +713,19 @@ export function RenameSpaceDialog({
   const [refreshedGeneration, setRefreshedGeneration] = useState<number | null>(
     null,
   );
-  const [title, setTitle] = useState(scope.title);
-  const [summary, setSummary] = useState(scope.summary);
+  const [localPending] = useState<PendingRenames>(() => new Map());
+  const pending = pendingRenames ?? localPending;
+  const pendingKey = renameTarget(state, scope.scope_id);
+  const recovered = pending.get(pendingKey);
+  const [title, setTitle] = useState(recovered?.title ?? scope.title);
+  const [summary, setSummary] = useState(recovered?.summary ?? scope.summary);
   const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [error, setError] = useState<string | null>(
+    recovered
+      ? updateScopeErrorMessage({ code: "timeout", dispatched: true }, language)
+      : null,
+  );
+  const [needsRefresh, setNeedsRefresh] = useState(Boolean(recovered));
   const [refreshedNotice, setRefreshedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -821,10 +851,19 @@ export function RenameSpaceDialog({
         workingScope.context_references,
         workingScope.external_references,
       );
+      pending.delete(pendingKey);
       onUpdated(result.scope, result.state);
     } catch (reason: unknown) {
       const code = connectionErrorCode(reason);
       const uncertain = isUncertainDispatchedFailure(reason);
+      if (uncertain) {
+        pending.set(pendingKey, {
+          target: connectionTarget(state),
+          scopeId: workingScope.scope_id,
+          title,
+          summary,
+        });
+      }
       if (code === "conflict" || uncertain) setNeedsRefresh(true);
       setError(updateScopeErrorMessage(reason, language));
       if (onState)
