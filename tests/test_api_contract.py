@@ -1277,6 +1277,8 @@ def test_gateway_readiness_is_not_a_core_operation_and_keeps_scope_diagnostic_se
         "default_scope": {"status": "not_checked"},
     }
     assert GatewayReady.model_validate(ready).model_dump(mode="json") == ready
+    unchecked = ready | {"default_scope": {"status": "not_checked"}}
+    assert GatewayReady.model_validate(unchecked).model_dump(mode="json") == unchecked
     assert GatewayNotReady.model_validate(not_ready).model_dump(mode="json") == not_ready
     with pytest.raises(ValidationError):
         GatewayReady.model_validate(ready | {"reason": "core_unavailable"})

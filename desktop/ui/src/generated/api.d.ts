@@ -2795,7 +2795,7 @@ export interface components {
             status: components["schemas"]["GatewayReadyStatus"];
             /** @enum {boolean} */
             restart_required: false;
-            default_scope: components["schemas"]["GatewayDefaultScopeReady"] | components["schemas"]["GatewayDefaultScopeNotReady"];
+            default_scope: components["schemas"]["GatewayDefaultScopeReady"] | components["schemas"]["GatewayDefaultScopeNotReady"] | components["schemas"]["GatewayDefaultScopeNotChecked"];
         };
         GatewayNotReady: {
             status: components["schemas"]["GatewayNotReadyStatus"];

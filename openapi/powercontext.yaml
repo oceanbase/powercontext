@@ -6228,6 +6228,7 @@ components:
           oneOf:
             - $ref: '#/components/schemas/GatewayDefaultScopeReady'
             - $ref: '#/components/schemas/GatewayDefaultScopeNotReady'
+            - $ref: '#/components/schemas/GatewayDefaultScopeNotChecked'
     GatewayNotReady:
       type: object
       additionalProperties: false

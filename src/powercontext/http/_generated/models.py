@@ -4936,7 +4936,7 @@ class GatewayReady(BaseModel):
     )
     status: GatewayReadyStatus
     restart_required: RestartRequired
-    default_scope: GatewayDefaultScopeReady | GatewayDefaultScopeNotReady
+    default_scope: GatewayDefaultScopeReady | GatewayDefaultScopeNotReady | GatewayDefaultScopeNotChecked
 
 
 class GatewayNotReady(BaseModel):

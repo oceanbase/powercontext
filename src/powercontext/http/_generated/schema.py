@@ -7187,6 +7187,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "oneOf": [
                             {"$ref": "#/components/schemas/GatewayDefaultScopeReady"},
                             {"$ref": "#/components/schemas/GatewayDefaultScopeNotReady"},
+                            {"$ref": "#/components/schemas/GatewayDefaultScopeNotChecked"},
                         ]
                     },
                 },
