@@ -37,7 +37,6 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.processing_migration import bootstrap_processing_schema
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
     BUILTIN_TABLES,
@@ -66,6 +65,7 @@ from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.sources import SourceCursor
 from powercontext.sources import SourceRef
 from tests.e2e.dream_support import atomic_memory_pipeline, memory_source_text
+from tests.processing_claims import claim_intent
 
 # Observe cold child imports, execution, and natural exit separately from fault deadlines.
 _WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
@@ -149,14 +149,13 @@ async def prepare(profile, family, *, runtime: RuntimeConfig | None = None):
     if family == "profile":
         await contexts.profiles.put_policy(scope, generation_enabled=True, expected_version=0)
     async with profile.database.transaction() as connection:
-        lease = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "worker-test")
         intent = await ArtifactProcessingIntentRepository().request(connection, scope, FAMILY_BINDINGS[family])
+        await claim_intent(connection, scope, FAMILY_BINDINGS[family], "worker-1")
     assignment = ArtifactProcessingWorkAssignment(
         binding_name=FAMILY_BINDINGS[family],
         scope_id=scope,
         artifact_family=family,
         claimed_request_generation=intent.requested_generation,
-        fence=lease.fence("single-process"),
         worker_id="worker-1",
     )
     return contexts, assignment
@@ -217,6 +216,9 @@ def test_memory_timeout_retries_shrink_without_acknowledging_or_skipping_input(t
                         assert intent.dirty_generation > intent.clean_generation
                         request = await ArtifactProcessingIntentRepository().request(
                             connection, assignment.scope_id, assignment.binding_name
+                        )
+                        await claim_intent(
+                            connection, assignment.scope_id, assignment.binding_name, assignment.worker_id
                         )
                         assignment = replace(assignment, claimed_request_generation=request.requested_generation)
                     else:
@@ -376,6 +378,7 @@ def test_completed_memory_generation_does_not_consume_new_input_and_new_trigger_
                 request = await ArtifactProcessingIntentRepository().request(
                     connection, assignment.scope_id, assignment.binding_name
                 )
+                await claim_intent(connection, assignment.scope_id, assignment.binding_name, assignment.worker_id)
             await process_family_invocation(
                 contexts, replace(assignment, claimed_request_generation=request.requested_generation), config=config
             )
@@ -405,6 +408,7 @@ def test_profile_candidate_success_and_pending_noop_never_advance_review_cursor(
                 request = await ArtifactProcessingIntentRepository().request(
                     connection, assignment.scope_id, assignment.binding_name
                 )
+                await claim_intent(connection, assignment.scope_id, assignment.binding_name, assignment.worker_id)
             successor = replace(assignment, claimed_request_generation=request.requested_generation)
             assert (await process_family_invocation(contexts, successor, config=config)).outcome == "succeeded"
             assert (await contexts.profiles.get_policy(assignment.scope_id)).pending_candidate_id == pending
@@ -548,12 +552,6 @@ def test_spawned_memory_worker_reconstructs_configured_write_gate(monkeypatch, t
             scope_id="scope-a",
             artifact_family="memory",
             claimed_request_generation=1,
-            fence=ArtifactProcessingFence(
-                supervisor_group="global",
-                holder_id="worker-test",
-                supervisor_generation=1,
-                lease_mode="single-process",
-            ),
             worker_id="worker-1",
         )
 
@@ -586,18 +584,15 @@ def test_memory_worker_completion_preserves_hold_details(tmp_path):
     asyncio.run(scenario())
 
 
-def test_dedicated_fence_cannot_commit_another_family(tmp_path):
+def test_invocation_without_the_claim_cannot_commit(tmp_path):
     async def scenario():
-        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'wrong-family.db'}"))
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'lost-claim.db'}"))
         async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
             contexts, assignment = await prepare(profile, "memory")
-            async with profile.database.transaction() as connection:
-                lease = await ArtifactProcessingLeaseRepository().start_single_process_term(
-                    connection, "profile-worker", supervisor_group="artifact:profile"
-                )
-            wrong = replace(assignment, fence=lease.fence("single-process"))
-            with pytest.raises(ValueError, match="another Family"):
-                await process_family_invocation(contexts, wrong, config=config)
+            # Another invocation took the row over; this one still runs with its old identity.
+            replaced = replace(assignment, worker_id="worker-0")
+            result = await process_family_invocation(contexts, replaced, config=config)
+            assert result.outcome == ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST
             async with profile.database.transaction() as connection:
                 assert (
                     await SourceCursorRepository().load(connection, assignment.scope_id, assignment.binding_name)
@@ -668,6 +663,7 @@ def test_dream_yields_to_source_after_four_attempts_across_worker_instances(tmp_
                 contexts.profiles.generator = ProfileGenerator()
                 async with profile.database.transaction() as connection:
                     intent = await intents.load(connection, assignment.scope_id, assignment.binding_name)
+                    await claim_intent(connection, assignment.scope_id, assignment.binding_name, assignment.worker_id)
                 assert intent is not None and intent.requested_generation > intent.handled_generation
                 work = replace(assignment, claimed_request_generation=intent.requested_generation)
                 await process_family_invocation(

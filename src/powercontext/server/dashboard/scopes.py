@@ -39,7 +39,7 @@ async def _public_listing(api, query, cursor, parent, summaries):
             "scope_id": item["scope_id"],
             "title": item["title"],
             "display_title": item["title"],
-            "parent_scope_id": parent,
+            "parent_scope_id": item.get("parent_scope_id"),
             **({"summary": item["summary"]} if summaries else {}),
         }
         for item in result["items"]

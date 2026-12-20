@@ -261,16 +261,35 @@ class OrganizationApplication:
         await connection.execute(
             insert(SCOPE_OWNERS).values(scope_id=scope.scope_id, org_id=org_id, owner_kind=kind, owner_id=owner_id)
         )
-        role = AccessRole.SCOPE_CONTRIBUTOR if kind == "personal" else AccessRole.SCOPE_ADMIN
-        await self.access.grant_new_scope(
-            connection,
-            principal,
-            scope.scope_id,
-            role=role,
-            context=context,
-            operation="organization",
-            reason="Organization scope allocation",
-        )
+        if kind == "personal":
+            await self.access.grant_new_scope(
+                connection,
+                principal,
+                scope.scope_id,
+                role=AccessRole.SCOPE_CONTRIBUTOR,
+                context=context,
+                operation="organization",
+                reason="Organization scope allocation",
+            )
+            await self.access.grant_new_scope(
+                connection,
+                principal,
+                scope.scope_id,
+                role=AccessRole.SCOPE_REVIEWER,
+                context=context,
+                operation="organization-review",
+                reason="Organization personal scope review allocation",
+            )
+        else:
+            await self.access.grant_new_scope(
+                connection,
+                principal,
+                scope.scope_id,
+                role=AccessRole.SCOPE_ADMIN,
+                context=context,
+                operation="organization",
+                reason="Organization scope allocation",
+            )
         if self._background_principal is not None:
             await self.access.grant_new_scope(
                 connection,
@@ -781,7 +800,13 @@ class OrganizationApplication:
         org_id: str,
         member_id: str,
     ) -> Row:
-        return _required(await _one(connection, MEMBERS, MEMBERS.c.org_id == org_id, MEMBERS.c.member_id == member_id))
+        member = _required(
+            await _one(connection, MEMBERS, MEMBERS.c.org_id == org_id, MEMBERS.c.member_id == member_id)
+        )
+        # Reject trailing-space SQL matches under PAD SPACE collations (for example MySQL/OceanBase utf8mb4_bin).
+        if member["member_id"] != member_id:
+            raise _not_found()
+        return member
 
     async def edit_member(self, slug: str, principal: PrincipalRef, member_id: str, kind: str) -> None:
         if kind not in MEMBER_KINDS:
@@ -789,16 +814,17 @@ class OrganizationApplication:
         async with self._write() as connection:
             org, caller = await self._require_membership(connection, slug, principal, admin=True)
             member = await self._target(connection, org["org_id"], member_id)
-            if member_id == caller["member_id"]:
+            target_id = member["member_id"]
+            if target_id == caller["member_id"]:
                 raise AccessDeniedError
             if member["kind"] == "admin" and kind != "admin":
-                await require_scope_administrators(connection, departing_member=member_id)
+                await require_scope_administrators(connection, departing_member=target_id)
             await connection.execute(
-                update(MEMBERS).where(MEMBERS.c.member_id == member_id).values(kind=kind, updated_at=_now())
+                update(MEMBERS).where(MEMBERS.c.member_id == target_id).values(kind=kind, updated_at=_now())
             )
             await connection.execute(
                 update(INVITATIONS)
-                .where(_unused_invitation(org["org_id"]), INVITATIONS.c.member_id == member_id)
+                .where(_unused_invitation(org["org_id"]), INVITATIONS.c.member_id == target_id)
                 .values(member_kind=kind)
             )
 
@@ -813,11 +839,12 @@ class OrganizationApplication:
         async with self._write() as connection:
             org, caller = await self._require_membership(connection, slug, principal, admin=True)
             member = await self._target(connection, org["org_id"], member_id)
-            if member_id == caller["member_id"]:
+            target_id = member["member_id"]
+            if target_id == caller["member_id"]:
                 raise AccessDeniedError
             if member["account_id"] is not None:
                 if member["kind"] == "admin":
-                    await require_scope_administrators(connection, departing_member=member_id)
+                    await require_scope_administrators(connection, departing_member=target_id)
                 await self.access.revoke_scope_bindings(
                     connection,
                     principal,
@@ -832,18 +859,23 @@ class OrganizationApplication:
                     .where(_unused_invitation(org["org_id"]), INVITATIONS.c.email == member["invite_email"])
                     .values(deleted_at=_now())
                 )
-            await connection.execute(delete(MEMBERS).where(MEMBERS.c.member_id == member_id))
+            await connection.execute(delete(MEMBERS).where(MEMBERS.c.member_id == target_id))
 
     async def assign_team(self, slug: str, principal: PrincipalRef, member_id: str, team_id: str | None) -> None:
         async with self._write() as connection:
             org, _ = await self._require_membership(connection, slug, principal, admin=True)
             member = await self._target(connection, org["org_id"], member_id)
+            target_id = member["member_id"]
             if member["state"] != "active":
                 raise OrganizationError(409, "inactive_organization_member", "The member must be active.")
             if team_id is not None:
-                _required(await _one(connection, TEAMS, TEAMS.c.org_id == org["org_id"], TEAMS.c.team_id == team_id))
+                team = _required(
+                    await _one(connection, TEAMS, TEAMS.c.org_id == org["org_id"], TEAMS.c.team_id == team_id)
+                )
+                if team["team_id"] != team_id:
+                    raise _not_found()
             await connection.execute(
-                update(MEMBERS).where(MEMBERS.c.member_id == member_id).values(team_id=team_id, updated_at=_now())
+                update(MEMBERS).where(MEMBERS.c.member_id == target_id).values(team_id=team_id, updated_at=_now())
             )
 
     async def create_entity(

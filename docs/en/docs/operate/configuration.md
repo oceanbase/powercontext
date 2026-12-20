@@ -224,7 +224,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` owns one Lease; `dedicated` owns one Lease per registered Family |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | inferred from models | JSON Family list; API-only instances can declare capabilities without model credentials |
-| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | Linux only. When enabled, an eligible built-in Worker process handles up to 8 assignments for the same binding, family and leadership fence. Other platforms still start a fresh process per assignment. Worker concurrency limits are unchanged. Server tracing supports reuse and captures fresh trace context for each assignment. |
+| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | Linux only. When enabled, an eligible built-in Worker process handles up to 8 assignments for the same binding, artifact family and Supervisor group. Other platforms still start a fresh process per assignment. Worker concurrency limits are unchanged. Server tracing supports reuse and captures fresh trace context for each assignment. |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS` | `1` | Independent Memory Worker quota |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_MAX_WORKERS` | `1` | Independent Experience Worker quota |
 | `POWERCONTEXT_SERVER_RUNTIME_SKILL_MAX_WORKERS` | `1` | Skill Worker quota for Dream derivation |
@@ -237,6 +237,10 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Memory Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Total Experience Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Total Profile Scope timeout |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | Implementation of the processing queue. `memory`: the queue lives in the process that holds the Lease, and only that process runs Workers. `database`: the queue is a database table, and every background process pops from it and runs Workers (see [Processing in several processes](#processing-in-several-processes)) |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` | `1` | Seconds between two scans of the Leader for pending Scopes |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` | `1` | Seconds between two pops of a node from the processing queue; a node pops at once when one of its Workers ends |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_LIMIT` | `100` | Maximum length of each artifact's processing queue; the Leader stops putting at the limit and continues at the next scan |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | Queued model-usage records per Runtime, excluding its in-flight batch; further records are dropped with a diagnostic |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per usage batch; only provably unapplied attempts may retry within it |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local usage at statistics reads and explicit flush boundaries; ordinary requests do not wait |
@@ -537,6 +541,16 @@ SQLite and embedded seekdb support only the single-process `all` role. Automatic
 explicit flush work remains recoverable regardless of that interval. Topic workers need file-backed SQLite: configuring
 a generation model with an in-memory SQLite database is rejected before processing is advertised. Use a persistent
 `POWERCONTEXT_SERVER_DATABASE_URL`, such as `sqlite+aiosqlite:////srv/powercontext/runtime.db`.
+
+A Scope whose processing fails is retried after a backoff that starts at 30 seconds, doubles with each consecutive
+failure, and stops growing at 30 minutes. A Scope that a domain check reports as blocked is checked again every
+5 minutes; new requests do not shorten the wait, and only a manual disposition such as the Topic Memory administrator
+retry, or the acceptance of a Dream request for the Scope, lifts the block earlier. A failure recorded before the
+block keeps its count and backoff when the block is lifted. The failure count and time are
+stored with the Scope's processing intent, so a restart or a change of Leader continues the backoff instead of
+retrying at once. The Leader scans for pending Scopes at the scan interval (every second by default), also when
+nothing is pending; an idle scan only reads.
+
 Memory, Topic Memory, Experience, and Profile all use the Supervisor. OceanBase permits their schedules in split roles.
 SQLite and embedded seekdb retain one `all` host. Every Family has its own quota and timeout in both modes; spare quota
 is not shared. Disabling automatic admission preserves already accepted requests. The API and background instances must
@@ -607,6 +621,37 @@ inspection and download, exact import, usage recording, and external Skill scan/
 Experience incubation has its own Supervisor binding and persisted Source cursor. Each invocation inspects a
 finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
 `"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+
+### Processing in several processes
+
+`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` lets every `all` or `background` process of a
+deployment run Workers. There is still one Leader: it scans for pending Scopes and puts them into the database table
+`pc_artifact_processing_queue`. Every background process pops from the table at the pop interval, claims the Scope on
+its processing intent, and starts a Worker. One Scope is processed by one process at a time.
+
+- **All background processes use the same value.** To switch the queue implementation, stop every `all` and
+  `background` process and start them with the new setting. Queue contents need no migration: the Leader puts the
+  pending Scopes again from their processing intents.
+- **Worker quotas are per process.** `*_MAX_WORKERS` limits each process, and the deployment runs the sum. Lower the
+  quota by the number of background processes when the model provider limits your request rate.
+- **Takeover after a crash.** The claim of a crashed process expires after the Worker timeout plus 60 seconds, and
+  another process then takes the Scope. A process that stops normally releases its claims at once.
+- **Single-process deployments.** SQLite and embedded seekdb accept `database` too, but with one process it brings
+  nothing: after a crash and restart, an interrupted Scope resumes only when its claim expires, while `memory` resumes
+  it at once.
+
+Tuning:
+
+| Symptom | Adjustment |
+| --- | --- |
+| New work starts slowly while Workers are free | Lower `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` or `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`. While Workers are free, shorter intervals shorten the wait for the scan and the pop that pick accepted work up. A backlog, or several processes popping the same queue entries, can add further waiting. When every Worker is busy, queued work waits for a Worker to end, and lower intervals do not start it sooner |
+| The Leader's scan query takes a visible share of the database | Raise `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS`; the pop interval need not follow |
+| Many background processes access the queue table too often | Raise `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` |
+| The model provider limits the request rate | Lower the `*_MAX_WORKERS` concerned by the number of background processes |
+| Work of a crashed process is taken over late | Lower the `*_WORKER_TIMEOUT_SECONDS` concerned; takeover waits for about that timeout plus 60 seconds |
+
+The metrics to watch are in [Logs, metrics, and tracing](observability.md): `discovery_seconds`,
+`unacknowledged_requests`, `ready`, and `used_workers` of each process.
 
 ### Automatic approval by Scope
 

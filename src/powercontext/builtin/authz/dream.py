@@ -61,11 +61,36 @@ def evidence_resource(scope_id: str, ref: EvidenceReference | None) -> ResourceR
 class DreamAuthorization:
     """Check a recorded Dream principal; background work carries no request identity."""
 
-    def __init__(self, access: AccessControlService) -> None:
+    def __init__(
+        self,
+        access: AccessControlService,
+        *,
+        background_principal: PrincipalRef | None = None,
+    ) -> None:
         self.access = access
+        self.background_principal = background_principal
 
     def _request_id(self) -> str | None:
         return None
+
+    async def authorize_background(self, scope_id: str) -> None:
+        if self.background_principal is None:
+            return
+        try:
+            await self.access.for_background(self.background_principal).require(
+                self.background_principal,
+                AccessAction.SCOPE_CONTRIBUTE,
+                ResourceRef.scope(scope_id),
+                context=AccessAuditContext(
+                    request_id=self._request_id(),
+                    transport="background",
+                    operation="artifact_dreaming",
+                ),
+            )
+        except AccessDeniedError as error:
+            raise DreamError("access_revoked") from error
+        except AccessControlError as error:
+            raise DreamError("access_unavailable") from error
 
     async def authorize(
         self,
@@ -104,7 +129,10 @@ class DreamAuthorization:
     async def attest_candidate(
         self, connection: AsyncConnection, record: DreamRecord, candidate_id: str, family: str
     ) -> None:
-        bound = type(self)(self.access.with_connection(connection))
+        bound = type(self)(
+            self.access.with_connection(connection),
+            background_principal=self.background_principal,
+        )
         await bound.authorize(record.run.scope_id, record.principal_id, "contribute", None)
         await bound.access.attest_candidate_owner(
             scope_id=record.run.scope_id,
@@ -122,7 +150,10 @@ class DreamAuthorization:
     async def authorize_candidate(
         self, connection: AsyncConnection, record: DreamRecord, candidate_id: str, family: str
     ) -> None:
-        bound = type(self)(self.access.with_connection(connection))
+        bound = type(self)(
+            self.access.with_connection(connection),
+            background_principal=self.background_principal,
+        )
         await bound.authorize(record.run.scope_id, record.principal_id, "read", record.run.target)
         if record.run.operation == "revise_tags" and record.run.tag_target is not None:
             await bound.authorize(

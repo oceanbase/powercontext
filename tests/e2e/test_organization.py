@@ -21,6 +21,7 @@ import asyncio
 import json
 import sqlite3
 from contextlib import AsyncExitStack, asynccontextmanager, closing
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
@@ -34,13 +35,21 @@ from pydantic import SecretStr
 from powercontext.builtin.authz import AccessDeniedError
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.models import PrincipalRef
+from powercontext.builtin.authz.scope_eligibility import RelationalScopeEligibility
 from powercontext.builtin.authz.worker import WorkerSecuritySpec, open_worker_security
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.scope_ownership import read_managed_scope_ids, read_scope_owners
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.portability import BundleCompatibilityError
-from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, RuntimeConfig, open_builtin_runtime
+from powercontext.builtin.runtime import (
+    BuiltinConfig,
+    CaptureSource,
+    InferenceConfig,
+    RuntimeConfig,
+    open_builtin_runtime,
+)
+from powercontext.builtin.runtime.dream_processing import process_dream_invocation
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
@@ -48,8 +57,10 @@ from powercontext.client import PowerContextClient
 from powercontext.server.authentication import AuthenticationRejectedError, AuthenticationResult, ProviderReadiness
 from powercontext.server.factory import create_server_app
 from powercontext.server.organization.accounts import OrganizationAccount
+from powercontext.server.organization.application import OrganizationApplication, OrganizationError
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, ServerSettings
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server
+from tests.processing_claims import claim_intent
 
 
 class Accounts:
@@ -83,12 +94,13 @@ def _headers(account: str) -> dict[str, str]:
 
 
 @asynccontextmanager
-async def _replica(settings, accounts, *, experience_generator=None, skill_generator=None):
+async def _replica(settings, accounts, *, experience_generator=None, skill_generator=None, dream_generator=None):
     app = create_server_app(
         settings=settings,
         authentication_provider=accounts,
         experience_generator=experience_generator,
         skill_generator=skill_generator,
+        dream_generator=dream_generator,
     )
     async with (
         app.router.lifespan_context(app),
@@ -410,17 +422,22 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
         assert replay.status_code == 200, replay.text
         assert replay.json() == info.json()
         assert (await legacy.get("/v1/scopes")).status_code == 503
-        reserved = await first.post(
+        custom_standalone = await first.post(
             "/v1/scopes",
             headers=operator,
             json={
                 "title": "Standalone",
                 "summary": "User-managed metadata",
                 "idempotency_key": "standalone",
-                "external_references": [{"kind": "organization-scope-owner", "value": "managed"}],
+                "external_references": [{"kind": "organization-scope-owner", "value": "dept42"}],
             },
         )
-        assert reserved.status_code == 422, reserved.text
+        assert custom_standalone.status_code == 201, custom_standalone.text
+        custom_standalone_id = custom_standalone.json()["scope_id"]
+        assert (await _grant(first, operator, custom_standalone_id, "admin")).status_code == 201
+        custom_read = await second.get(f"/v1/scopes/{custom_standalone_id}", headers=operator)
+        assert custom_read.status_code == 200, custom_read.text
+        assert custom_read.json()["external_references"] == [{"kind": "organization-scope-owner", "value": "dept42"}]
         assert (await second.get("/v1/my/org-session", headers=admin)).json() == info.json()
         assert (await second.get("/v1/scopes/default", headers=operator)).json()["scope_id"] == old_default
         assert (await second.post("/v1/org-registration", json={})).status_code == 400
@@ -739,14 +756,13 @@ async def test_managed_scope_background_processing_requires_current_service_gran
         project_scope = project.json()["scope_id"]
         binding_name = FAMILY_BINDINGS["memory"]
         async with profile.database.transaction() as connection:
-            lease = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "worker")
             pending = await ArtifactProcessingIntentRepository().request(connection, scope_id, binding_name)
+            await claim_intent(connection, scope_id, binding_name, worker_id)
         assignment = ArtifactProcessingWorkAssignment(
             binding_name=binding_name,
             scope_id=scope_id,
             artifact_family="memory",
             claimed_request_generation=pending.requested_generation,
-            fence=lease.fence("single-process"),
             worker_id=worker_id,
         )
         with pytest.raises(AccessDeniedError):
@@ -976,7 +992,7 @@ async def test_managed_scope_archive_requires_same_organization_and_owner(tmp_pa
             json={"expected_version": 1, "title": "Search", "summary": "Updated project summary"},
         )
         assert edited.status_code == 200, edited.text
-        assert edited.json()["external_references"] == [{"kind": "organization-scope-owner", "value": "managed"}]
+        assert edited.json()["external_references"] == []
 
     def copy_target(name: str) -> Path:
         target = tmp_path / f"{name}.sqlite"
@@ -1028,3 +1044,609 @@ async def test_managed_scope_archive_requires_same_organization_and_owner(tmp_pa
             for operation in (target.archive.validate, target.archive.restore):
                 with pytest.raises(BundleCompatibilityError, match="organization ownership must match"):
                     await operation(archive_path)
+
+
+@pytest.mark.anyio
+async def test_personal_scope_review_and_background_service_governance(tmp_path: Path):
+    from tests.e2e.test_reviewed_generation import _ExperienceGenerator
+
+    worker_id = "worker"
+    accounts = Accounts()
+    accounts.services.update({worker_id, "other-worker"})
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'personal-governance.sqlite'}")
+    settings = ServerSettings(
+        database=config,
+        access=AccessControlConfig(mode="enforced", background_principal_id=worker_id),
+        runtime=RuntimeConfig(artifact_processing_families=()),
+    )
+    await _seed_organization_admin(settings)
+    operator, mei = _headers("admin"), _headers("mei")
+    async with _replica(settings, accounts, experience_generator=_ExperienceGenerator()) as client:
+        admin, _ = await _bootstrap_admin(client, operator)
+        assert (
+            await client.post(
+                "/v1/orgs/example/members/invite",
+                headers=admin,
+                json={"email": "mei@example.test", "org_member_kind": "collaborator"},
+            )
+        ).status_code == 200
+        assert (await client.post("/v1/my/org-membership-requests/example/accept", headers=mei)).status_code == 204
+        personal_scope = (await client.get("/v1/my/org-session", headers=mei)).json()["personal_scope_id"]
+
+        # Personal Scope owner gets both scope.contributor and scope.reviewer and can approve own candidates.
+        capture = await client.post(
+            "/v1/sources/content",
+            headers=mei,
+            json={"scope_id": personal_scope, "source_id": "personal-note", "content": "Personal insight."},
+        )
+        assert capture.status_code == 202, capture.text
+        generated = await client.post(
+            "/v1/experience/generate",
+            headers=mei,
+            json={"scope_id": personal_scope, "source_refs": [capture.json()["source"]], "artifact_refs": []},
+        )
+        assert generated.status_code == 200, generated.text
+        candidate = generated.json()["candidate"]
+        approved = await client.post(
+            "/v1/candidates/approve",
+            headers=mei,
+            json={
+                "scope_id": personal_scope,
+                "candidate_id": candidate["candidate_id"],
+                "expected_version": candidate["version"],
+            },
+        )
+        assert approved.status_code == 200, approved.text
+
+        # Org admin cannot read personal Scope content or list unfiltered/human bindings.
+        assert (await client.get(f"/v1/scopes/{personal_scope}", headers=admin)).status_code == 403
+        assert (
+            await client.post(
+                "/v1/access/bindings/list",
+                headers=admin,
+                json={"management_resource": {"type": "scope", "scope_id": personal_scope}},
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/v1/access/bindings/list",
+                headers=admin,
+                json={
+                    "management_resource": {"type": "scope", "scope_id": personal_scope},
+                    "subject": {"type": "user", "id": "mei"},
+                },
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/v1/access/bindings/create",
+                headers=admin,
+                json={
+                    "subject": {"type": "user", "id": "outsider"},
+                    "resource": {"type": "scope", "scope_id": personal_scope},
+                    "role": "scope.viewer",
+                    "idempotency_key": "personal-human-deny",
+                },
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/v1/access/bindings/create",
+                headers=admin,
+                json={
+                    "subject": {"type": "service", "id": "other-worker"},
+                    "resource": {"type": "scope", "scope_id": personal_scope},
+                    "role": "scope.contributor",
+                    "idempotency_key": "personal-other-service-deny",
+                },
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/v1/access/bindings/create",
+                headers=admin,
+                json={
+                    "subject": {"type": "service", "id": worker_id},
+                    "resource": {"type": "scope", "scope_id": personal_scope},
+                    "role": "scope.reviewer",
+                    "idempotency_key": "personal-bg-wrong-role-deny",
+                },
+            )
+        ).status_code == 403
+
+        # Org admin and personal Scope owner can list, revoke, re-grant, and replace ONLY background_principal_id.
+        for actor, prefix in ((admin, "admin"), (mei, "owner")):
+            listed = await client.post(
+                "/v1/access/bindings/list",
+                headers=actor,
+                json={
+                    "management_resource": {"type": "scope", "scope_id": personal_scope},
+                    "subject": {"type": "service", "id": worker_id},
+                },
+            )
+            assert listed.status_code == 200, listed.text
+            active = [item for item in listed.json()["items"] if item["state"] == "active"]
+            assert len(active) == 1
+            bg_binding = active[0]
+            assert bg_binding["role"] == "scope.contributor"
+
+            replaced = await client.post(
+                "/v1/access/bindings/replace",
+                headers=actor,
+                json={
+                    "binding_id": bg_binding["binding_id"],
+                    "expected_version": bg_binding["version"],
+                    "replacement": {
+                        "subject": {"type": "service", "id": worker_id},
+                        "reason": f"{prefix} rotate background grant",
+                    },
+                    "idempotency_key": f"{prefix}-bg-replace",
+                },
+            )
+            assert replaced.status_code == 200, replaced.text
+            current = replaced.json()["current"]
+
+            revoked = await client.post(
+                "/v1/access/bindings/revoke",
+                headers=actor,
+                json={
+                    "binding_id": current["binding_id"],
+                    "expected_version": current["version"],
+                    "idempotency_key": f"{prefix}-bg-revoke",
+                },
+            )
+            assert revoked.status_code == 200, revoked.text
+
+            regranted = await client.post(
+                "/v1/access/bindings/create",
+                headers=actor,
+                json={
+                    "subject": {"type": "service", "id": worker_id},
+                    "resource": {"type": "scope", "scope_id": personal_scope},
+                    "role": "scope.contributor",
+                    "idempotency_key": f"{prefix}-bg-regrant",
+                },
+            )
+            assert regranted.status_code == 201, regranted.text
+
+        # Org admin still cannot revoke or replace Mei's own personal Scope bindings.
+        with closing(sqlite3.connect(tmp_path / "personal-governance.sqlite")) as raw:
+            member_binding = raw.execute(
+                "SELECT binding_id, version FROM pc_access_relationships "
+                "WHERE scope_id = ? AND subject_type = 'user' AND subject_id = 'mei' AND state = 'active' LIMIT 1",
+                (personal_scope,),
+            ).fetchone()
+        assert member_binding is not None
+        assert (
+            await client.post(
+                "/v1/access/bindings/revoke",
+                headers=admin,
+                json={
+                    "binding_id": member_binding[0],
+                    "expected_version": member_binding[1],
+                    "idempotency_key": "admin-revoke-member-personal",
+                },
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/v1/access/bindings/replace",
+                headers=admin,
+                json={
+                    "binding_id": member_binding[0],
+                    "expected_version": member_binding[1],
+                    "replacement": {"subject": {"type": "service", "id": worker_id}},
+                    "idempotency_key": "admin-hijack-member-personal",
+                },
+            )
+        ).status_code == 403
+
+
+@pytest.mark.anyio
+async def test_admin_handoff_requires_non_expiring_scope_admin_delegation_and_exact_member_id(tmp_path: Path):
+    accounts = Accounts()
+    accounts.registered.add("lin")
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'handoff-delegation.sqlite'}"),
+        access=AccessControlConfig(mode="enforced"),
+    )
+    await _seed_organization_admin(settings)
+    operator, mei, lin = _headers("admin"), _headers("mei"), _headers("lin")
+    async with _replica(settings, accounts) as client:
+        admin, _ = await _bootstrap_admin(client, operator)
+        base = "/v1/orgs/example"
+        for email, kind, headers in (
+            ("mei@example.test", "admin", mei),
+            ("lin@example.test", "collaborator", lin),
+        ):
+            assert (
+                await client.post(
+                    f"{base}/members/invite",
+                    headers=admin,
+                    json={"email": email, "org_member_kind": kind},
+                )
+            ).status_code == 200
+            assert (
+                await client.post("/v1/my/org-membership-requests/example/accept", headers=headers)
+            ).status_code == 204
+        (admin_member,) = (await client.get("/v1/my/orgs", headers=admin)).json()
+        admin_member_id = admin_member["id"]
+
+        project = await client.post(f"{base}/projects", headers=admin, json={"name": "Shared"})
+        assert project.status_code == 201, project.text
+        project_scope = project.json()["scope_id"]
+
+        # Trailing-space member_id must be rejected on edit/remove (including PAD SPACE DB matches).
+        assert (
+            await client.post(
+                f"{base}/members/{admin_member_id}%20/edit",
+                headers=admin,
+                json={"member_kind": "collaborator"},
+            )
+        ).status_code in {403, 404}
+        assert (await client.delete(f"{base}/members/{admin_member_id}%20", headers=admin)).status_code in {403, 404}
+
+        # Temporary (expiring) scope.admin must NOT satisfy last-admin handoff.
+        expiring_grant = await client.post(
+            "/v1/access/bindings/create",
+            headers=admin,
+            json={
+                "subject": {"type": "user", "id": "mei"},
+                "resource": {"type": "scope", "scope_id": project_scope},
+                "role": "scope.admin",
+                "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+                "idempotency_key": "temp-admin-handoff",
+            },
+        )
+        assert expiring_grant.status_code == 201, expiring_grant.text
+        demote_blocked = await client.post(
+            f"{base}/members/{admin_member_id}/edit",
+            headers=mei,
+            json={"member_kind": "collaborator"},
+        )
+        assert demote_blocked.status_code == 409, demote_blocked.text
+        assert demote_blocked.json()["error"]["code"] == "scope_admin_handoff_required"
+
+        # Non-expiring scope.admin satisfies last-admin handoff.
+        permanent_grant = await client.post(
+            "/v1/access/bindings/create",
+            headers=admin,
+            json={
+                "subject": {"type": "user", "id": "mei"},
+                "resource": {"type": "scope", "scope_id": project_scope},
+                "role": "scope.admin",
+                "idempotency_key": "permanent-admin-handoff",
+            },
+        )
+        assert permanent_grant.status_code == 201, permanent_grant.text
+        assert (
+            await client.post(
+                f"{base}/members/{admin_member_id}/edit",
+                headers=mei,
+                json={"member_kind": "collaborator"},
+            )
+        ).status_code == 204
+
+        # Grant collaborator Lin scope.contributor + scope.delegator and give demoted owner scope.viewer.
+        owner_id = (await client.get("/v1/access/me", headers=admin)).json()["principal"]["id"]
+        for role in ("scope.contributor", "scope.delegator"):
+            assert (
+                await client.post(
+                    "/v1/access/bindings/create",
+                    headers=mei,
+                    json={
+                        "subject": {"type": "user", "id": "lin"},
+                        "resource": {"type": "scope", "scope_id": project_scope},
+                        "role": role,
+                        "idempotency_key": f"lin-{role}",
+                    },
+                )
+            ).status_code == 201
+        assert (
+            await client.post(
+                "/v1/access/bindings/create",
+                headers=mei,
+                json={
+                    "subject": {"type": "user", "id": owner_id},
+                    "resource": {"type": "scope", "scope_id": project_scope},
+                    "role": "scope.viewer",
+                    "idempotency_key": "owner-viewer",
+                },
+            )
+        ).status_code == 201
+
+        handoff_src = await client.post(
+            "/v1/sources/content",
+            headers=lin,
+            json={"scope_id": project_scope, "source_id": "handoff-src", "content": "Verified milestone evidence."},
+        )
+        assert handoff_src.status_code == 202, handoff_src.text
+        citation = {"kind": "source", "source_ref": {"name": "content", "source_id": "handoff-src"}}
+        committed_handoff = await client.post(
+            "/v1/handoff/commit",
+            headers=lin,
+            json={
+                "scope_id": project_scope,
+                "handoff": {
+                    "schema": "powercontext.prepared-handoff.v1",
+                    "scope_id": project_scope,
+                    "base": None,
+                    "content": {
+                        "schema": "powercontext.handoff.v1",
+                        "objective": "Share verified milestone.",
+                        "state": [{"text": "Milestone prepared.", "citations": [citation]}],
+                        "disposition": "continuable",
+                        "next_action": {"text": "Continue from milestone.", "citations": [citation]},
+                        "omissions": [],
+                    },
+                },
+            },
+        )
+        assert committed_handoff.status_code == 200, committed_handoff.text
+        handoff_id = committed_handoff.json()["reference"]["artifact_id"]
+        handoff_resource = {
+            "type": "artifact",
+            "scope_id": project_scope,
+            "identity": {"family": "handoff", "artifact_id": handoff_id},
+        }
+        check = await client.post(
+            "/v1/access/check",
+            headers=lin,
+            json={
+                "match": "all",
+                "requirements": [
+                    {"action": "scope.delegate", "resource": {"type": "scope", "scope_id": project_scope}},
+                    {"action": "artifact.share", "resource": handoff_resource},
+                ],
+            },
+        )
+        assert check.status_code == 200 and check.json()["allowed"] is True, check.text
+
+        shared = await client.post(
+            "/v1/access/bindings/create",
+            headers=lin,
+            json={
+                "subject": {"type": "user", "id": owner_id},
+                "resource": handoff_resource,
+                "role": "handoff.receiver",
+                "idempotency_key": "lin-share-handoff",
+            },
+        )
+        assert shared.status_code == 201, shared.text
+        revoked = await client.post(
+            "/v1/access/bindings/revoke",
+            headers=lin,
+            json={
+                "binding_id": shared.json()["binding_id"],
+                "expected_version": shared.json()["version"],
+                "idempotency_key": "lin-revoke-handoff",
+            },
+        )
+        assert revoked.status_code == 200, revoked.text
+
+        # Non-participant outsider and Scope-level grants remain denied for collaborator Lin.
+        assert (
+            await client.post(
+                "/v1/access/bindings/create",
+                headers=lin,
+                json={
+                    "subject": {"type": "user", "id": "outsider"},
+                    "resource": handoff_resource,
+                    "role": "handoff.receiver",
+                    "idempotency_key": "lin-share-outsider",
+                },
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/v1/access/bindings/create",
+                headers=lin,
+                json={
+                    "subject": {"type": "user", "id": owner_id},
+                    "resource": {"type": "scope", "scope_id": project_scope},
+                    "role": "scope.contributor",
+                    "idempotency_key": "lin-scope-grant-deny",
+                },
+            )
+        ).status_code == 403
+
+
+@pytest.mark.anyio
+async def test_organization_target_rejects_pad_space_mismatch(monkeypatch: pytest.MonkeyPatch):
+    async def fake_one(_connection, _table, *_conditions):
+        return {"member_id": "abc123", "org_id": "org1", "kind": "admin", "state": "active"}
+
+    monkeypatch.setattr("powercontext.server.organization.application._one", fake_one)
+    app = object.__new__(OrganizationApplication)
+    with pytest.raises(OrganizationError) as error:
+        await app._target(None, "org1", "abc123 ")  # type: ignore[arg-type]
+    assert error.value.status == 404
+
+
+@pytest.mark.anyio
+async def test_dream_submission_and_worker_enforce_background_service_access(tmp_path: Path):
+    from powercontext.builtin.dream.models import DreamPlan
+    from powercontext.builtin.inference.models import GenerationResult, InferenceUsage
+
+    class _StubDreamGenerator:
+        config_id = "stub-dream"
+
+        async def generate(self, _value):
+            return GenerationResult(
+                output=DreamPlan(outcome="no_change", reason="stub"),
+                usage=InferenceUsage(requests=1),
+            )
+
+    worker_id = "worker"
+    accounts = Accounts()
+    accounts.services.add(worker_id)
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'dream-bg.sqlite'}")
+    settings = ServerSettings(
+        database=config,
+        access=AccessControlConfig(mode="enforced", background_principal_id=worker_id),
+        inference=InferenceConfig.model_validate({
+            "generation_model": "openai:gpt-4o-mini",
+            "generation_base_url": "http://127.0.0.1:1/v1",
+            "generation_api_key": "test-key",
+        }),
+        runtime=RuntimeConfig(
+            artifact_processing_families=("memory",),
+            artifact_processing_supervisor_mode="dedicated",
+        ),
+    )
+    await _seed_organization_admin(settings)
+    operator, mei = _headers("admin"), _headers("mei")
+    async with _replica(settings, accounts, dream_generator=_StubDreamGenerator()) as client:
+        admin, _ = await _bootstrap_admin(client, operator)
+        assert (
+            await client.post(
+                "/v1/orgs/example/members/invite",
+                headers=admin,
+                json={"email": "mei@example.test", "org_member_kind": "collaborator"},
+            )
+        ).status_code == 200
+        assert (await client.post("/v1/my/org-membership-requests/example/accept", headers=mei)).status_code == 204
+        personal_scope = (await client.get("/v1/my/org-session", headers=mei)).json()["personal_scope_id"]
+        remembered = await client.post(
+            "/v1/memory/remember",
+            headers=mei,
+            json={
+                "scope_id": personal_scope,
+                "kind": "preference",
+                "text": "Prefer concise SQL queries.",
+            },
+        )
+        assert remembered.status_code == 200, remembered.text
+        memory_ref = remembered.json()["records"][0]["artifact"]
+
+        # 1. Revoke background service grant on personal Scope -> Dream submission is rejected immediately (403).
+        listed = await client.post(
+            "/v1/access/bindings/list",
+            headers=admin,
+            json={
+                "management_resource": {"type": "scope", "scope_id": personal_scope},
+                "subject": {"type": "service", "id": worker_id},
+            },
+        )
+        assert listed.status_code == 200, listed.text
+        bg_binding = next(item for item in listed.json()["items"] if item["state"] == "active")
+        assert (
+            await client.post(
+                "/v1/access/bindings/revoke",
+                headers=admin,
+                json={
+                    "binding_id": bg_binding["binding_id"],
+                    "expected_version": bg_binding["version"],
+                    "idempotency_key": "dream-bg-revoke-1",
+                },
+            )
+        ).status_code == 200
+
+        dream_headers = {**mei, "X-PowerContext-Dream-Contract": "2"}
+        denied = await client.post(
+            f"/v1/scopes/{personal_scope}/dream",
+            headers=dream_headers,
+            json={
+                "operation": "revise_memory",
+                "target": memory_ref,
+                "sources": [],
+                "artifacts": [memory_ref],
+                "idempotency_key": "dream-without-bg",
+            },
+        )
+        assert denied.status_code == 403, denied.text
+
+        # 2. Re-grant background service -> Dream submission succeeds (202 queued).
+        regranted = await client.post(
+            "/v1/access/bindings/create",
+            headers=admin,
+            json={
+                "subject": {"type": "service", "id": worker_id},
+                "resource": {"type": "scope", "scope_id": personal_scope},
+                "role": "scope.contributor",
+                "idempotency_key": "dream-bg-regrant",
+            },
+        )
+        assert regranted.status_code == 201, regranted.text
+        accepted = await client.post(
+            f"/v1/scopes/{personal_scope}/dream",
+            headers=dream_headers,
+            json={
+                "operation": "revise_memory",
+                "target": memory_ref,
+                "sources": [],
+                "artifacts": [memory_ref],
+                "idempotency_key": "dream-with-bg",
+            },
+        )
+        assert accepted.status_code == 202, accepted.text
+        run_id = accepted.json()["run_id"]
+        assert accepted.json()["status"] == "queued"
+
+        # 3. Revoke background service AFTER queuing -> worker fails queued Dream with error="access_revoked".
+        assert (
+            await client.post(
+                "/v1/access/bindings/revoke",
+                headers=admin,
+                json={
+                    "binding_id": regranted.json()["binding_id"],
+                    "expected_version": regranted.json()["version"],
+                    "idempotency_key": "dream-bg-revoke-2",
+                },
+            )
+        ).status_code == 200
+
+        binding_name = FAMILY_BINDINGS["memory"]
+        spec = WorkerSecuritySpec(
+            principal=PrincipalRef(type="service", id=worker_id),
+            deployment_id=settings.access.deployment_id,
+        )
+        from powercontext.builtin.runtime.relational import RelationalContexts
+
+        runtime_cfg = BuiltinConfig(database=config, inference=settings.inference, runtime=settings.runtime)
+        async with open_builtin_runtime(runtime_cfg) as runtime:
+            contexts = runtime._provider
+            assert isinstance(contexts, RelationalContexts)
+            async with (
+                open_worker_security(spec.model_dump(mode="json"), contexts.database) as security,
+            ):
+                assert security is not None
+                async with contexts.database.transaction() as connection:
+                    intent = await ArtifactProcessingIntentRepository().load(connection, personal_scope, binding_name)
+                    assert intent is not None
+                    await claim_intent(connection, personal_scope, binding_name, worker_id)
+                assignment = ArtifactProcessingWorkAssignment(
+                    binding_name=binding_name,
+                    scope_id=personal_scope,
+                    artifact_family="memory",
+                    claimed_request_generation=intent.requested_generation,
+                    worker_id=worker_id,
+                )
+                handled = await process_dream_invocation(
+                    contexts,
+                    assignment,
+                    config=runtime_cfg,
+                    security=security,
+                )
+                assert handled is True
+
+        final_run = await client.get(f"/v1/scopes/{personal_scope}/dream/{run_id}", headers=dream_headers)
+        assert final_run.status_code == 200, final_run.text
+        assert final_run.json()["status"] == "failed"
+        assert final_run.json()["error"] == "access_revoked"
+        assert final_run.json()["completed_at"] is not None
+
+
+@pytest.mark.anyio
+async def test_managed_scope_ownership_and_eligibility_batch_past_sqlite_bind_limit(tmp_path: Path):
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'many-scopes.sqlite'}")
+    prepare_server_storage(ServerSettings(database=config))
+    async with SQLiteProfile.open(config, tables=()) as profile:
+        scope_ids = tuple(f"scp_{index:04d}" for index in range(1050))
+        async with profile.database.transaction() as connection:
+            assert set(await read_managed_scope_ids(connection, scope_ids)) == set()
+            assert await read_scope_owners(connection, scope_ids) == {}
+        eligibility = await RelationalScopeEligibility.open(profile.database)
+        assert eligibility is not None
+        assert set(await eligibility.managed_scope_ids(scope_ids)) == set()
+        assert await eligibility.membership(PrincipalRef(type="user", id="mei"), scope_ids) == {}

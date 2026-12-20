@@ -99,7 +99,9 @@ powercontext archive restore ./backups/payments.pcb --yes
 受组织管理的 Scope 使用 `scope_organization_owner` 记录保存 `scope_id`、`org_id`、`owner_kind` 和
 `owner_id`。个人 Scope 使用原始 `member_id` 作为归属对象 ID。dry-run 和实际恢复都要求目标数据库已保存同一
 组织下的相同 Scope 归属。归属缺失或不一致会在恢复写入前被拒绝。成员资格和 Access 权限以目标库为准。
-恢复整个组织目录时，使用原生数据库备份。
+恢复整个组织目录时，请使用原生数据库备份，并一并备份和恢复该部署的游标签名密钥（显式配置时为
+`POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET`，未显式配置 SQLite 密钥时为数据库同级目录下的
+`.<数据库文件名>.cursor-key` 文件），否则恢复后的 Server 启动时会因邀请密钥校验不一致而拒绝启动。
 
 - **幂等与严格冲突保护**：重复恢复同一归档时，完全一致的记录计入 `already_present`；若同一不可变 identity 对应不同 payload，恢复立即回滚事务并以退出码 `3` 退出，绝不静默覆盖。解决冲突或换用干净目标后重试即可。
 - **维护模式限制**：`restore` 以维护模式打开 Runtime，不预先创建默认 Scope（使含规范默认 Scope 的归档可在干净库中还原原始 identity 与创建幂等键，后续启动自动复用），且不启动后台 Artifact 处理 supervisor。
@@ -130,8 +132,8 @@ powercontext archive restore ./payments.pcb --env-file ./oceanbase.env --yes
 需要 crash-consistent 的全库物理备份时，请使用部署原生方案：
 
 - **SQLite**：复制前停止所有 PowerContext 写入进程，或使用 online backup API：
-  `sqlite3 powercontext.db ".backup './backups/powercontext.db'"`，随后运行 `sqlite3 ./backups/powercontext.db "PRAGMA integrity_check"` 并测试重新打开。
-- **OceanBase**：按部署版本启用租户级数据备份与日志归档，独立保管备份目录与加密密钥，并在隔离租户中定期演练时间点恢复（PITR）。
+  `sqlite3 powercontext.db ".backup './backups/powercontext.db'"`，随后运行 `sqlite3 ./backups/powercontext.db "PRAGMA integrity_check"` 并测试重新打开。若部署启用了组织目录且未显式设置 `POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET`，请将数据库同级目录的 `.<数据库文件名>.cursor-key` 一并备份并按原权限（`0600`）恢复；否则在恢复启动前保持相同的 `POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET`。
+- **OceanBase**：按部署版本启用租户级数据备份与日志归档，独立保管备份目录与加密密钥，并在隔离租户中定期演练时间点恢复（PITR）。恢复包含组织目录的部署时，请妥善保留并在恢复环境中配置相同的 `POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET`。
 
 ## 性能与内存工作集边界
 

@@ -32,7 +32,6 @@ from powercontext.builtin.persistence.processing_migration import (
     bootstrap_processing_schema,
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_PENDING_TABLE,
     ARTIFACT_PROCESSING_SCHEMA_TABLE,
@@ -51,6 +50,8 @@ from powercontext.builtin.runtime.composition import (
 )
 from powercontext.builtin.runtime.family_processing import FamilyWorkerSpec, run_family_worker
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest, processing_capabilities
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWorkerSpec, run_topic_memory_worker
@@ -95,9 +96,6 @@ def _assignment(family: str) -> ArtifactProcessingWorkAssignment:
         scope_id="project",
         artifact_family=family,
         claimed_request_generation=1,
-        fence=ArtifactProcessingFence(
-            supervisor_group="global", holder_id="stopped-parent", supervisor_generation=1, lease_mode="single-process"
-        ),
         worker_id="composition-worker",
     )
 
@@ -357,6 +355,35 @@ def test_composition_opens_one_global_or_four_dedicated_controllers(
             )
             assert all(status["used_workers"] == 0 for status in group.family_status.values())
         launch.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("queue", "implementation"),
+    [("memory", InMemoryArtifactProcessingQueue), ("database", DatabaseArtifactProcessingQueue)],
+)
+def test_configured_queue_limit_and_intervals_reach_every_supervisor(tmp_path: Path, queue, implementation) -> None:
+    async def scenario() -> None:
+        config = BuiltinConfig(
+            database=_sqlite(tmp_path / "queue-settings.db"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(
+                artifact_processing_supervisor_mode="dedicated",
+                artifact_processing_queue=queue,
+                artifact_processing_queue_limit=7,
+                artifact_processing_scan_interval_seconds=3,
+                artifact_processing_pop_interval_seconds=0.5,
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            group = runtime.artifact_processing_supervisor
+            assert group is not None and len(group.supervisors) == 4
+            assert {
+                (controller._queue_limit, controller._scan_interval, controller._pop_interval)
+                for controller in group.supervisors
+            } == {(7, 3, 0.5)}
+            assert all(type(controller._queue) is implementation for controller in group.supervisors)
 
     asyncio.run(scenario())
 

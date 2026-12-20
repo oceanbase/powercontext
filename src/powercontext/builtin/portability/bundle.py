@@ -89,7 +89,6 @@ from powercontext.builtin.persistence.errors import (
     RepositoryNotFoundError,
 )
 from powercontext.builtin.persistence.scope_ownership import (
-    ORGANIZATION_SCOPE_REFERENCE,
     read_managed_scope_ids,
     read_scope_owners,
 )
@@ -2263,11 +2262,6 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
     elif record.record_type == "scope_context_reference":
         if not contains("scope", {"scope_id": identity["referenced_scope_id"]}):
             raise BundleFormatError("scope context references missing scope")
-    elif record.record_type == "scope_external_reference":
-        if payload["kind"] == ORGANIZATION_SCOPE_REFERENCE and not contains(
-            "scope_organization_owner", {"scope_id": scope}
-        ):
-            raise BundleFormatError("managed Scope is missing its organization ownership")
     elif record.record_type == "source":
         if not contains("source_journal_head", {"scope_id": scope}):
             raise BundleFormatError("source has no journal head")

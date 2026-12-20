@@ -113,7 +113,12 @@ from powercontext.builtin.artifacts.topic_memory import (
 from powercontext.builtin.context import BuiltinArtifacts, BuiltinSources
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.dream.models import DreamBudget, DreamOperation
-from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer, DreamService
+from powercontext.builtin.dream.service import (
+    CandidateAttester,
+    DreamAuthorizer,
+    DreamBackgroundAuthorizer,
+    DreamService,
+)
 from powercontext.builtin.evidence.resolver import AuthorizationContext, EvidenceAuthorizer, EvidenceResolver
 from powercontext.builtin.inference import (
     EmbeddingModel,
@@ -887,6 +892,7 @@ class RelationalContexts:
         budget: DreamBudget,
         max_pending_per_scope: int,
         authorize: DreamAuthorizer | None = None,
+        authorize_background: DreamBackgroundAuthorizer | None = None,
         authorization_context: AuthorizationContext = nullcontext,
         attest_candidate: CandidateAttester | None = None,
         authorize_candidate: CandidateAttester | None = None,
@@ -902,6 +908,7 @@ class RelationalContexts:
             budget=budget,
             max_pending_per_scope=max_pending_per_scope,
             authorize=authorize,
+            authorize_background=authorize_background,
             authorization_context=authorization_context,
             attest_candidate=attest_candidate,
             authorize_candidate=authorize_candidate,

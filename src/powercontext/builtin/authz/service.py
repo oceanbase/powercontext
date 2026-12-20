@@ -670,6 +670,15 @@ class ScopeEligibility(Protocol):
 
     async def validate_admin_coverage(self, scope_id: str) -> None: ...
 
+    async def allows_personal_background_service_management(
+        self,
+        actor: PrincipalRef,
+        subject: AccessSubjectRef | None,
+        resource: ResourceRef,
+        *,
+        role: AccessRole | None = None,
+    ) -> bool: ...
+
     async def validate_grant(
         self,
         actor: PrincipalRef,
@@ -1392,22 +1401,36 @@ class AccessControlService:
             raise AccessInvalidRequestError("limit")
         actor = _required_principal(principal)
         resource = request.management_resource
-        checks = await self._scope_management_checks(
-            resource, _binding_list_checks(resource, deployment_id=self.deployment_id)
+        policy = self.scope_eligibility
+        personal_background = (
+            policy is not None
+            and request.subject is not None
+            and await _access_call(
+                policy.allows_personal_background_service_management(
+                    actor, request.subject, resource, role=request.role
+                )
+            )
         )
-        decisions = await self.require_any(actor, checks, context=context)
-        policy_revision = next(
-            (decision.policy_revision for decision in decisions if decision.allowed),
-            None,
-        )
-        delegate_only = (
-            request.management_resource.type is AccessResourceType.SCOPE
-            and decisions[0].allowed
-            and not any(decision.allowed for decision in decisions[1:])
-        )
-        visible_roles = (
-            (AccessRole.HANDOFF_VIEWER, AccessRole.HANDOFF_RECEIVER) if delegate_only else request.visible_roles
-        )
+        if personal_background:
+            policy_revision = None
+            visible_roles = request.visible_roles or (AccessRole.SCOPE_CONTRIBUTOR,)
+        else:
+            checks = await self._scope_management_checks(
+                resource, _binding_list_checks(resource, deployment_id=self.deployment_id)
+            )
+            decisions = await self.require_any(actor, checks, context=context)
+            policy_revision = next(
+                (decision.policy_revision for decision in decisions if decision.allowed),
+                None,
+            )
+            delegate_only = (
+                request.management_resource.type is AccessResourceType.SCOPE
+                and decisions[0].allowed
+                and not any(decision.allowed for decision in decisions[1:])
+            )
+            visible_roles = (
+                (AccessRole.HANDOFF_VIEWER, AccessRole.HANDOFF_RECEIVER) if delegate_only else request.visible_roles
+            )
         query = _binding_query_identity(request, visible_roles=visible_roles)
         after = self._decode_scoped_cursor(
             request.cursor,
@@ -1665,11 +1688,17 @@ class AccessControlService:
         actor = _required_principal(principal)
         if policy is not None:
             await policy.validate_grant(actor, request.subject, request.resource, role=request.role)
-        checks = await self._scope_management_checks(
-            request.resource,
-            _administrative_checks(request.resource, deployment_id=self.deployment_id),
+        personal_background = policy is not None and await _access_call(
+            policy.allows_personal_background_service_management(
+                actor, request.subject, request.resource, role=request.role
+            )
         )
-        await self.require_any(actor, checks, context=context)
+        if not personal_background:
+            checks = await self._scope_management_checks(
+                request.resource,
+                _administrative_checks(request.resource, deployment_id=self.deployment_id),
+            )
+            await self.require_any(actor, checks, context=context)
         if validate_resource is not None:
             await validate_resource(request.resource)
         candidate = AccessBinding(
@@ -1723,11 +1752,17 @@ class AccessControlService:
             if decision.allowed:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
-        checks = await self._scope_management_checks(
-            binding.resource,
-            _administrative_checks(binding.resource, deployment_id=self.deployment_id),
+        personal_background = policy is not None and await _access_call(
+            policy.allows_personal_background_service_management(
+                actor, binding.subject, binding.resource, role=binding.role
+            )
         )
-        await self.require_any(actor, checks, context=context)
+        if not personal_background:
+            checks = await self._scope_management_checks(
+                binding.resource,
+                _administrative_checks(binding.resource, deployment_id=self.deployment_id),
+            )
+            await self.require_any(actor, checks, context=context)
         revoked = await _access_call(
             self._relationship_writer().revoke_binding(
                 binding_id,
@@ -1789,11 +1824,25 @@ class AccessControlService:
             raise AccessInvalidRequestError("group-subjects-unavailable")
         if request.expires_at is not None and request.expires_at <= self._clock():
             raise AccessInvalidRequestError("binding-expired")
-        checks = await self._scope_management_checks(
-            current.resource,
-            _administrative_checks(current.resource, deployment_id=self.deployment_id),
+        personal_background = (
+            policy is not None
+            and await _access_call(
+                policy.allows_personal_background_service_management(
+                    actor, current.subject, current.resource, role=current.role
+                )
+            )
+            and await _access_call(
+                policy.allows_personal_background_service_management(
+                    actor, request.subject, current.resource, role=current.role
+                )
+            )
         )
-        await self.require_any(actor, checks, context=context)
+        if not personal_background:
+            checks = await self._scope_management_checks(
+                current.resource,
+                _administrative_checks(current.resource, deployment_id=self.deployment_id),
+            )
+            await self.require_any(actor, checks, context=context)
         changed = await _access_call(
             self._relationship_writer().replace_binding(
                 request,

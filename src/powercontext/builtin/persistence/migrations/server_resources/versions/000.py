@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the organization and account schema."""
+"""Add processing claim/queue tables and the organization and account schema."""
 
 import json
 from pathlib import Path

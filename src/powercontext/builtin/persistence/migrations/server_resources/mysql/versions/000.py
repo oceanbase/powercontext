@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the organization and account schema."""
+"""Add processing claim/queue and organization schema through the registered MySQL DDL executor."""
 
 from alembic import context
 
