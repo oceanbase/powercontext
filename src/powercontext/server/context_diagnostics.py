@@ -155,7 +155,7 @@ def _release_sqlite_file_lock(handle) -> None:
 
 
 @asynccontextmanager
-async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]:
+async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]:  # noqa: C901
     """Keep one sweep budget active per database across processes."""
 
     dialect = database.engine.dialect.name
@@ -192,6 +192,10 @@ async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]:
         # can allow two sessions to acquire the same fresh lock name. The row
         # lock is released automatically when this transaction closes.
         async with database.engine.connect() as connection, connection.begin():
+            if connection.dialect.name == "mysql":
+                # MySQL's begin hook is a no-op; start the native transaction
+                # explicitly so autocommit=true still holds the row lock.
+                await connection.exec_driver_sql("START TRANSACTION")
             locked = await connection.execute(
                 text("SELECT version_num FROM pc_schema_revision ORDER BY version_num LIMIT 1 FOR UPDATE")
             )
