@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Sequence
@@ -29,15 +30,22 @@ sys.path.insert(0, str(_PLUGIN_ROOT))
 
 from claude_code_host import CLAUDE_CODE  # noqa: E402
 from claude_code_settings import ClaudeCodePluginSettings  # noqa: E402
-from powercontext_lifecycle.scope_binding import bind_scope, clear_scope_binding, resolve_scope_id  # noqa: E402
+from powercontext_lifecycle.scope_binding import (  # noqa: E402
+    bind_scope,
+    clear_scope_binding,
+    diagnose_scope_binding,
+    resolve_scope_id,
+)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cwd", default=os.getcwd())
+    parser.add_argument("--session-id")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--bind-scope", metavar="SCOPE_ID")
     action.add_argument("--clear-scope", action="store_true")
+    action.add_argument("--diagnose", action="store_true")
     arguments = parser.parse_args(argv)
     loaded = ClaudeCodePluginSettings.from_environment()
     settings = loaded.scope_binding_settings()
@@ -47,7 +55,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.clear_scope:
         clear_scope_binding(CLAUDE_CODE, arguments.cwd, settings=settings, deadline=deadline)
-    print(resolve_scope_id(CLAUDE_CODE, arguments.cwd, session_id=None, settings=settings, deadline=deadline))
+    if arguments.diagnose:
+        print(
+            json.dumps(
+                diagnose_scope_binding(
+                    CLAUDE_CODE, arguments.cwd, session_id=arguments.session_id, settings=settings, deadline=deadline
+                )
+            )
+        )
+        return 0
+    print(
+        resolve_scope_id(
+            CLAUDE_CODE, arguments.cwd, session_id=arguments.session_id, settings=settings, deadline=deadline
+        )
+    )
     return 0
 
 
