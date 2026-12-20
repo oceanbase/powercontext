@@ -20,7 +20,7 @@ With `stream: true` on an [independent route](#configure-core-protection), the G
 
 ## Multiple channels
 
-`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model alias map:
+`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model aliases and output-token ceilings:
 
 ```json
 [
@@ -30,7 +30,8 @@ With `stream: true` on an [independent route](#configure-core-protection), the G
     "upstream_url_chat": "https://api.example/v1/chat/completions",
     "upstream_url_responses": "https://api.example/v1/responses",
     "upstream_api_key": "provider-secret",
-    "models": {"fast": "provider-fast-model"}
+    "models": {"fast": "provider-fast-model"},
+    "output_token_ceilings": {"provider-fast-model": 4096}
   },
   {
     "id": "codex",
@@ -44,6 +45,8 @@ With `stream: true` on an [independent route](#configure-core-protection), the G
 ```
 
 `adapter` is `api_key` by default, or one of `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. A subscription channel requires `subscription_credentials`; Claude uses `cli-managed`. `profile` defaults to the channel ID; `responses_profile` can override it for Responses. `upstream_api_key_chat` and `upstream_api_key_responses` override the shared `upstream_api_key` per route.
+
+The optional `output_token_ceilings` object maps exact upstream model IDs (after alias resolution) to positive integer ceilings for this channel only. Use separate channels for deployments of the same model that have different ceilings. The Gateway returns HTTP 400 `output_token_limit_exceeded` with the client request's `field` and the allowed `maximum` before forwarding a request that exceeds its ceiling. This covers Chat's `max_completion_tokens` (which takes precedence over `max_tokens`) and `max_output_tokens` on Responses and retained-prefix extraction. Extraction applies the ceiling of the channel and upstream model recorded with the retained prefix. Omitted limits and explicit values within the ceiling or for models without a configured ceiling retain their existing handling, including Core checks where applicable. There is no default, automatic clamping, learning or retry.
 
 Selection precedence is:
 
@@ -59,6 +62,23 @@ A bare model mapped by two channels is rejected as `ambiguous_model` even when a
 The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Core `target_profile`. Named channels namespace Gateway-generated conversation identities for Core capture, and each channel owns its prepared-context replay, prefix retention and renewal state, so one expired login does not prevent another channel from serving requests. The gateway still sends every resolved request through the same Core admission and release checks.
 
 For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed, Core-released response registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
+
+## Model discovery
+
+For a single subscription, set `PC_GATEWAY_SUBSCRIPTION_MODELS` to a JSON array of upstream model IDs or an object mapping client aliases to upstream IDs. After device login and Core setup, run the Gateway from `gateway/`. This example advertises `coding` for a Kimi account that supports `kimi-for-coding`.
+
+```bash
+PC_GATEWAY_SUBSCRIPTION=kimi \
+PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/private/powercontext/oauth/kimi.json \
+PC_GATEWAY_SUBSCRIPTION_MODELS='{"coding":"kimi-for-coding"}' \
+./target/release/pc-gateway
+```
+
+Use `PC_GATEWAY_SUBSCRIPTION_MODELS='["kimi-for-coding"]'` to keep the original ID. With `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`, set `models` on each subscription channel in the same format. Named channels ignore the single-subscription settings. Use unique IDs in a list and unique keys in a map. Subscription model IDs and aliases must be nonempty. Named API-key channels can map an empty client model to a provider default, for example `{"":"provider-default"}`. These mappings stay out of subscription discovery.
+
+Query `GET /gateway/v1/models`, `/v1/models` or `/models` with the Gateway key when configured. For the alias example, send `"model":"coding"` in Chat Completions or Responses. If multiple channels define `coding`, discovery uses a qualified ID such as `work/coding` when it resolves unambiguously. If the qualified ID also conflicts, that entry is omitted. To list a single channel's literal aliases, send `X-PowerContext-Channel` on both the list and generation requests.
+
+The list describes configured routes. Discovery does not read subscription credentials, check account entitlements or spend generation quota. Choose IDs supported by the account, region and requested API. Until routes are ready or when no IDs are configured, the list is empty. You can still enter a known upstream ID manually in the client's `model` field once routes are ready. For a named channel, select it with the channel header or a `channel/model` ID.
 
 ## Configure credentials
 
@@ -94,6 +114,41 @@ For Gemini, set the credential path to the existing `oauth_creds.json`. The Gate
 For Claude, no Gateway credential file is needed. Sign in with `claude auth login`, set `PC_GATEWAY_SUBSCRIPTION=claude`, and optionally set `CLAUDE_CLI_EXECUTABLE` to the installed executable. API-key, custom Anthropic endpoint, cloud-backend and explicit OAuth-token environment overrides are rejected. The installed CLI must support the adapter's print-mode flags.
 
 HTTP destinations are limited to each provider's supported HTTPS endpoints, and redirects are disabled. `PC_GATEWAY_UPSTREAM_URL_CHAT` and `PC_GATEWAY_UPSTREAM_URL_RESPONSES` may select an allowed endpoint or disable a route with an empty value. Errors and uncertain delivery do not trigger authentication-layer model replay. An interrupted refresh can require a new login if the remote service rotated a token before its replacement was saved.
+
+## Check local credentials
+
+Run `pc-gateway subscription-status` as the Gateway service user with the same working directory and channel configuration. The command reads local files without starting a listener, contacting Core or a provider, launching a CLI, starting login or refreshing tokens. For example, while Kimi browser approval is pending, run this in another terminal from `gateway/`.
+
+```bash
+PC_GATEWAY_SUBSCRIPTION=kimi \
+PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/private/powercontext/oauth/kimi.json \
+./target/release/pc-gateway subscription-status
+```
+
+```json
+{
+  "provider_access": "unchecked",
+  "channels": [
+    {
+      "id": "default",
+      "subscription": "kimi",
+      "credential_status": "missing",
+      "action": "Complete login or check the configured credential file."
+    }
+  ]
+}
+```
+
+After approval writes the file at the configured path, rerun the command. The status changes to `available` without restarting the Gateway. The public `/healthz` endpoint can report `model_ready=true` throughout because it measures route readiness.
+
+| `credential_status` | Meaning and next step |
+| --- | --- |
+| `missing` | The file does not exist. Finish login or check the configured path. |
+| `unreadable` | The file cannot be read or fails the adapter's local checks. Check permissions, file format and login. |
+| `available` | The file passes local checks. A model request may still require token refresh. Provider access, quota and model entitlement remain unverified. |
+| `cli_managed` | Claude owns the login. Check it separately in the Claude CLI. |
+
+The single subscription has ID `default`. With `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`, the report lists each named subscription independently and omits API-key channels. Exit code `1` means at least one file is missing or unreadable, `2` means the subscription configuration could not be loaded, and `0` means no file problems were detected. Use the per-channel results for diagnosis. A missing file leaves other channels available.
 
 ## Configure Core protection
 

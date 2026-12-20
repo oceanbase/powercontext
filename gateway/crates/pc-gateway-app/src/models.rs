@@ -15,8 +15,8 @@
 //! OpenAI-compatible model discovery.
 //!
 //! When a compatible upstream is explicitly configured, its `/models` reply is
-//! proxied with the same provider credential used for model traffic. Otherwise
-//! the endpoint returns a minimal list so clients can still probe the Gateway.
+//! proxied with the same provider credential used for model traffic. Subscription
+//! discovery uses only configured routes and never opens a credential file.
 
 use crate::ingress::unauthorized;
 use crate::proxy::SharedProxy;
@@ -77,7 +77,17 @@ pub async fn list(State((state, _)): State<SharedProxy>, headers: HeaderMap) -> 
         return rejected;
     }
     let Some(upstream) = state.models_upstream.as_ref() else {
-        return Json(json!({ "object": "list", "data": [] })).into_response();
+        let data: Vec<_> = state
+            .models
+            .get()
+            .filter(|routes| routes.max_body_bytes != 0)
+            .into_iter()
+            .flat_map(|routes| routes.channels.subscription_model_ids(&headers))
+            .map(
+                |id| json!({"id": id, "object": "model", "created": 0, "owned_by": "powercontext"}),
+            )
+            .collect();
+        return Json(json!({ "object": "list", "data": data })).into_response();
     };
     let mut request = upstream.client.get(&upstream.url);
     if !upstream.api_key.is_empty() {
