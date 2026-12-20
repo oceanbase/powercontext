@@ -527,6 +527,56 @@ def test_catalog_overlapping_rejection_reports_terminal_over_stale_inputs(tmp_pa
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("outcome", ["rejected", "pending", "approved"])
+def test_catalog_overlapping_revision_reports_rejection_over_stale_version(tmp_path, outcome):
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'overlapping-revision-{outcome}.db'}")
+        async with seed(config) as (contexts, scope, source, artifact):
+            first = contexts.catalog_changes(scope)
+            contender = contexts.catalog_changes(scope)
+            item = await first.propose(
+                await proposal(contexts, scope, artifact), sources=(source,), reason="Verified correction"
+            )
+
+            waiting = asyncio.Event()
+            resume = asyncio.Event()
+
+            async def pause_once(*_args) -> None:
+                if not waiting.is_set():
+                    waiting.set()
+                    await resume.wait()
+
+            contender.authorize_action = pause_once
+            approve_task = asyncio.create_task(contender.approve(item.candidate_id, item.version))
+            await waiting.wait()
+
+            revised = await first.revise(
+                item.candidate_id, item.version, after_tags=("revised",), reason="Narrow classification"
+            )
+            if outcome == "rejected":
+                await first.reject(item.candidate_id, revised.version, "Rejected after revision")
+            elif outcome == "approved":
+                await first.approve(item.candidate_id, revised.version)
+
+            resume.set()
+            if outcome == "rejected":
+                with pytest.raises(CandidateTerminalError) as error:
+                    await approve_task
+                assert error.value.status == "rejected"
+                with pytest.raises(CandidateTerminalError) as retry_error:
+                    await contender.approve(item.candidate_id, item.version)
+                assert retry_error.value.status == "rejected"
+                assert (await contexts.records.get_tags(scope, item.proposal.target)).tags == ()
+            else:
+                with pytest.raises(CandidateConflictError):
+                    await approve_task
+                expected_tags = ("revised",) if outcome == "approved" else ()
+                assert (await contexts.records.get_tags(scope, item.proposal.target)).tags == expected_tags
+            assert (await first.get(item.candidate_id)).status == outcome
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("change", ["revise", "retire"])
 def test_catalog_memory_entry_changes_invalidate_pending_candidate(database, change):
     async def scenario():

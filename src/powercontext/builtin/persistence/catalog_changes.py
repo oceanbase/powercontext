@@ -68,6 +68,8 @@ class CatalogCandidateRepository:
             .values(version=table.c.version)
         )
         current = await self.get(connection, scope_id, candidate_id, current=True)
+        if current.status == "rejected":
+            raise CandidateTerminalError(candidate_id, current.status)
         if current.version != expected_version:
             raise CandidateConflictError(candidate_id, expected_version, current.version)
         if current.status != "pending":
