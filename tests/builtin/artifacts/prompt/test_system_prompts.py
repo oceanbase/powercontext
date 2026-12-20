@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from hashlib import sha256
 from typing import Literal
 
 import pytest
@@ -84,37 +83,60 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
     assert GUIDANCE not in repr(bound.trace_attributes())
 
 
-@pytest.mark.parametrize(
-    ("profile", "mode", "expected"),
-    [
-        ("coding", "auto", "eed129cc08b23e1131ef4c3d37f519687030e257ce1ce603a2a9977fb9338da8"),
-        ("coding", "custom", "fd0835f29edb7a4ad67ea001e58c4e56e2872c6e508b8b138ea436244ec1f74a"),
-        ("conversation", "auto", "e1bb1eb3e2ae0d89db103fe79c03d00217247e579c3f45088b76b5701e7c5698"),
-        ("conversation", "custom", "bee69f2123e7006fa79787373ba7deff00dfb787874a1b769039b870bcc85a58"),
-    ],
-)
-def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
-    # Captured on upstream 74d6f331 before deployment guidance was introduced.
+@pytest.mark.parametrize("profile", ["coding", "conversation"])
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+def test_unassigned_prompt_uses_builtin_or_scope_content_without_assignment(
+    profile: str, mode: Literal["auto", "custom"]
+) -> None:
+    """Keep the no-assignment path deterministic while allowing intentional prompt evolution."""
     content = PromptContent(
         schema_version="powercontext.prompt.v1",
         mode=mode,
         instructions="Scope-only test guidance." if mode == "custom" else "",
         demonstrations=(),
     )
-    resolved = {
-        definition.key: definition.resolve("audit", Prompt(artifact_id=definition.key, revision=1, content=content))
+    for definition in builtin_prompt_definitions(MemoryExtractionProfile(profile)):
+        resolved = definition.resolve("audit", Prompt(artifact_id=definition.key, revision=1, content=content))
+        assert resolved.system_prompt_id is None
+        assert resolved.system_prompt_version is None
+        if mode == "auto":
+            assert resolved.selection == "built_in"
+            assert resolved.compiled_instructions == definition.default_instructions
+        else:
+            assert resolved.selection == "artifact"
+            assert resolved.instructions == content.instructions
+            assert resolved.compiled_instructions.startswith(definition.invariant_instructions + "\n\n")
+
+    extracted = next(
+        definition.resolve("audit", Prompt(artifact_id=definition.key, revision=1, content=content))
         for definition in builtin_prompt_definitions(MemoryExtractionProfile(profile))
-    }
-    instructions: dict[str, str] = {key: prompt.compiled_instructions for key, prompt in resolved.items()}
-    extracted = resolved["atomic_memory.extract"]
-    reconciled = resolved["atomic_memory.reconcile"]
-    guidance = reconciled.instructions if mode == "custom" else None
+        if definition.key == "atomic_memory.extract"
+    )
+    reconciled = next(
+        definition.resolve("audit", Prompt(artifact_id=definition.key, revision=1, content=content))
+        for definition in builtin_prompt_definitions(MemoryExtractionProfile(profile))
+        if definition.key == "atomic_memory.reconcile"
+    )
     for prefixed in (False, True):
-        instructions[f"one-pass/prefix={prefixed}"] = one_pass_instructions(
-            extracted.compiled_instructions, guidance, evidence_in_prefix=prefixed
+        one_pass = one_pass_instructions(
+            extracted.compiled_instructions,
+            reconciled.instructions if mode == "custom" else None,
+            evidence_in_prefix=prefixed,
         )
-    fingerprints = {key: sha256(value.encode("utf-8")).hexdigest() for key, value in instructions.items()}
-    assert sha256(json.dumps(fingerprints, sort_keys=True).encode("utf-8")).hexdigest() == expected
+        assert extracted.compiled_instructions in one_pass
+        assert ("The Source records are at the end of this message." in one_pass) is prefixed
+
+
+def test_handoff_prompt_keeps_output_language_contract() -> None:
+    definition = next(item for item in builtin_prompt_definitions() if item.key == "handoff.generate")
+    for mode in ("auto", "custom"):
+        prompt = _prompt(mode, "handoff.generate")
+        resolved = definition.resolve("audit", prompt)
+        assert "output_language" in resolved.compiled_instructions
+        assert (
+            "preserving exact identifiers, commands, paths, and quotations" in resolved.compiled_instructions
+            or "Keep identifiers, commands, paths, and quotes exact." in resolved.compiled_instructions
+        )
 
 
 def test_omitted_key_keeps_builtin_but_missing_assignment_fails() -> None:

@@ -198,6 +198,7 @@ _MCP_READ_ONLY_OPERATION_IDS = frozenset({
     "preview_atomic_memory_restoration",
     GET_ARTIFACT.operation_id,
     GET_ARTIFACT_REVISION.operation_id,
+    GET_CONNECTION_IDENTITY.operation_id,
     GET_EXPERIENCE.operation_id,
     GET_SKILL.operation_id,
     LIST_MANAGED_SKILLS.operation_id,
