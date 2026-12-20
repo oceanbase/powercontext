@@ -281,47 +281,91 @@ fn unsupported(field: &str) -> RenderError {
     }
 }
 
-pub(super) fn restore_response(request: &CanonicalRequest, body: Bytes) -> Option<Bytes> {
-    let names = tool_names(
-        request.tools.iter(),
-        request
-            .messages
-            .iter()
-            .flat_map(|message| message.content.iter()),
-        request.tool_choice.as_ref(),
-    )
-    .ok()?;
-    if names.values().all(|identity| identity.namespace.is_empty()) {
-        return Some(body);
+/// The inverse of this request's Magpie name flattening. A literal double
+/// underscore in a tool name alone never establishes a namespace.
+pub struct GrokToolNames(BTreeMap<String, ToolIdentity>);
+
+impl GrokToolNames {
+    pub fn from_request(request: &CanonicalRequest) -> Result<Option<Self>, RenderError> {
+        let mut names = tool_names(
+            request.tools.iter(),
+            request
+                .messages
+                .iter()
+                .flat_map(|message| message.content.iter()),
+            request.tool_choice.as_ref(),
+        )?;
+        names.retain(|_, identity| !identity.namespace.is_empty());
+        Ok((!names.is_empty()).then_some(Self(names)))
     }
-    let mut response = crate::json::unambiguous_value(&body)?;
-    let mut changed = false;
-    if let Some(items) = response.get_mut("output").and_then(Value::as_array_mut) {
-        for item in items {
-            if item["type"] != "function_call" {
-                continue;
-            }
-            let identity =
-                if let Some(namespace) = item["namespace"].as_str().filter(|ns| !ns.is_empty()) {
-                    names.values().find(|identity| {
-                        identity.namespace == namespace && item["name"] == identity.name
-                    })
-                } else {
-                    item["name"].as_str().and_then(|name| names.get(name))
-                };
-            let Some(identity) = identity.filter(|identity| !identity.namespace.is_empty()) else {
-                continue;
+
+    fn restore_name(&self, item: &mut Value, call: bool) -> bool {
+        let identity =
+            if let Some(namespace) = item["namespace"].as_str().filter(|ns| !ns.is_empty()) {
+                self.0.values().find(|identity| {
+                    identity.namespace == namespace && item["name"] == identity.name
+                })
+            } else {
+                item["name"].as_str().and_then(|name| self.0.get(name))
             };
-            item["name"] = json!(identity.name);
-            item["namespace"] = json!(identity.namespace);
+        let (Some(identity), Some(object)) = (identity, item.as_object_mut()) else {
+            return false;
+        };
+        object.insert("name".into(), json!(identity.name));
+        object.insert("namespace".into(), json!(identity.namespace));
+        if call {
             // Magpie marks unsealed arguments explicitly for Codex sub-agent dispatch.
-            item.as_object_mut()?
+            object
                 .entry("encrypted_function_args")
                 .or_insert_with(|| json!([]));
-            changed = true;
         }
+        true
     }
-    if changed {
+
+    fn restore_output(&self, response: &mut Value) -> bool {
+        let mut changed = false;
+        if let Some(items) = response.get_mut("output").and_then(Value::as_array_mut) {
+            for item in items {
+                if item["type"] == "function_call" {
+                    changed |= self.restore_name(item, true);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Restore the same tool identity in incremental items and final snapshots.
+    /// Preserve unmodified event bytes, including argument and text deltas.
+    pub fn restore_event(&self, name: &str, data: &[u8]) -> Result<Option<Vec<u8>>, RenderError> {
+        if name == "error" || data.is_empty() || data == b"[DONE]" {
+            return Ok(None);
+        }
+        let mut event = crate::json::unambiguous_value(data).ok_or_else(invalid)?;
+        let mut changed = false;
+        if let Some(item) = event
+            .get_mut("item")
+            .filter(|item| item["type"] == "function_call")
+        {
+            changed |= self.restore_name(item, true);
+        }
+        if let Some(response) = event.get_mut("response") {
+            changed |= self.restore_output(response);
+        }
+        if event["type"].as_str().unwrap_or(name) == "response.function_call_arguments.done" {
+            changed |= self.restore_name(&mut event, false);
+        }
+        changed
+            .then(|| serde_json::to_vec(&event).map_err(|_| invalid()))
+            .transpose()
+    }
+}
+
+pub(super) fn restore_response(request: &CanonicalRequest, body: Bytes) -> Option<Bytes> {
+    let Some(names) = GrokToolNames::from_request(request).ok()? else {
+        return Some(body);
+    };
+    let mut response = crate::json::unambiguous_value(&body)?;
+    if names.restore_output(&mut response) {
         serde_json::to_vec(&response).ok().map(Bytes::from)
     } else {
         Some(body)

@@ -498,6 +498,42 @@ async fn rotating_token_is_committed_once_across_processes() {
 }
 
 #[tokio::test]
+async fn credential_status_does_not_start_login_refresh_or_project_discovery() {
+    let server = Server::new(&json!({"token_responses":[]})).await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("grant.json");
+    let mut kimi = server.auth(Subscription::Kimi, &path);
+    kimi.device_peer(format!("{}/device", server.base));
+    assert_eq!(kimi.credential_status(), CredentialStatus::Missing);
+    assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+
+    let mut grant = json!({
+        "schema":"powercontext.gateway.oauth.v1","subscription":"kimi","token_type":"Bearer",
+        "access_token":"expired","refresh_token":"local-only","expires_at":0
+    });
+    replace(&path, &grant);
+    assert_eq!(kimi.credential_status(), CredentialStatus::Unreadable);
+    grant["device_id"] = json!("fixture");
+    let original = replace(&path, &grant);
+    assert_eq!(kimi.credential_status(), CredentialStatus::Available);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+
+    let mut gemini = server.auth(Subscription::Gemini, &path);
+    if let Provider::Gemini(provider) = &mut gemini.provider {
+        provider.codeassist_url = format!("{}/load", server.base);
+    }
+    replace(
+        &path,
+        &json!({"access_token":"google-access","expiry_date":32_503_680_000_000_i64}),
+    );
+    assert_eq!(gemini.credential_status(), CredentialStatus::Available);
+    assert!(server.peer.device_forms.lock().unwrap().is_empty());
+    assert!(server.peer.forms.lock().unwrap().is_empty());
+    assert!(server.peer.tokens.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn managed_device_login_then_refresh_and_readback() {
     for (kind, target, verification, client_id) in [
         (

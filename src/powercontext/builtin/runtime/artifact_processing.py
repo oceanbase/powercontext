@@ -1068,6 +1068,12 @@ class ArtifactProcessingSupervisor:
             for state in self._families.values()
         }
 
+    @property
+    def binding_families(self) -> dict[str, str]:
+        """The Family each registered binding processes, including plugin bindings."""
+
+        return {name: state.binding.artifact_family for name, state in self._families.items()}
+
     async def __aenter__(self) -> ArtifactProcessingSupervisor:
         await self.start()
         return self
@@ -1141,9 +1147,11 @@ class ArtifactProcessingSupervisor:
                 if state is not None:
                     await self._stop_workers((state,), revoke_unconfirmed=True)
                     del self._families[name]
-                    with suppress(Exception):
-                        while await self._queue.pop(name, _DISCOVERY_PAGE_SIZE):
-                            pass
+                    if not self._queue.shared:
+                        # Other nodes may still run this binding and pop what a shared queue holds.
+                        with suppress(Exception):
+                            while await self._queue.pop(name, _DISCOVERY_PAGE_SIZE):
+                                pass
                 if binding is not None:
                     if any(item.binding.artifact_family == binding.artifact_family for item in self._families.values()):
                         raise ValueError("an Artifact family already has a binding")  # noqa: TRY003, TRY301
@@ -1295,8 +1303,12 @@ class ArtifactProcessingSupervisor:
     async def _produce_with_health(self, state: _FamilyState, started_at: float) -> bool:
         outcome = "success"
         state.discovery_pending = False
-        state.conflict_holds = [until for until in state.conflict_holds if until > started_at]
-        state.next_discovery_at = min((started_at + self._scan_interval, *state.conflict_holds))
+        holding = [until for until in state.conflict_holds if until > started_at]
+        if state.requested_after == 0:
+            # Only a scan from the start reaches every held Scope. A hold that ended while the scan was on a later
+            # page is kept until then; the wrap of that scan starts the next one.
+            state.conflict_holds = holding
+        state.next_discovery_at = min((started_at + self._scan_interval, *holding))
         try:
             async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
                 await self._produce(state)
@@ -1424,9 +1436,11 @@ class ArtifactProcessingSupervisor:
             state.consume_pending = True
             self._log_queued(binding, ready)
         if len(rows) < limit or state.requested_after >= upper:
-            # One pass over the pending Scopes is complete; the next scan starts over.
+            # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
+            # ended while this pass was beyond its Scope.
             state.requested_after = 0
             state.round_upper = None
+            state.next_discovery_at = min((state.next_discovery_at, *state.conflict_holds))
             state.scan_counts, state.round_counts = state.round_counts, {}
             retained = {key for key, seen in state.pending_round.items() if seen == state.scan_round}
             retained |= state.running.keys()
@@ -2376,9 +2390,15 @@ class ArtifactProcessingSupervisor:
     def _next_wake_seconds(self) -> float:
         # Backoff, claim expiry and block rechecks are found by the next scan; other nodes' puts by the next pop.
         wait = min(self._tick, self._scan_interval, self._pop_interval)
+        now = asyncio.get_running_loop().time()
+        for state in self._families.values():
+            # A Family with a free Worker slot pops when its interval ends, not at the first wake after it. One
+            # without a free slot pops when a Worker ends. A pop time already passed keeps the plain wait, so a
+            # cycle that failed before popping is not retried at once.
+            if self._used_workers(state) < state.binding.max_workers and state.next_pop_at > now:
+                wait = min(wait, state.next_pop_at - now)
         if self._fence is not None and not self._lease_lost:
             # An earlier scan for a Family that can put more: the next page, or a Scope whose claim is held briefly.
-            now = asyncio.get_running_loop().time()
             for state in self._families.values():
                 if state.queue_size < self._queue_limit:
                     wait = min(wait, state.next_discovery_at - now)
@@ -2523,6 +2543,10 @@ class ArtifactProcessingSupervisors:
         return {
             family: snapshot for item in self.supervisors for family, snapshot in item.processing_observations.items()
         }
+
+    @property
+    def binding_families(self) -> dict[str, str]:
+        return {name: family for item in self.supervisors for name, family in item.binding_families.items()}
 
     def observe_scope(self, scope_id: str) -> tuple[ProcessingObservation, ...]:
         return tuple(row for supervisor in self.supervisors for row in supervisor.observe_scope(scope_id))
