@@ -98,6 +98,41 @@ For Claude, no Gateway credential file is needed. Sign in with `claude auth logi
 
 HTTP destinations are limited to each provider's supported HTTPS endpoints, and redirects are disabled. `PC_GATEWAY_UPSTREAM_URL_CHAT` and `PC_GATEWAY_UPSTREAM_URL_RESPONSES` may select an allowed endpoint or disable a route with an empty value. Errors and uncertain delivery do not trigger authentication-layer model replay. An interrupted refresh can require a new login if the remote service rotated a token before its replacement was saved.
 
+## Check local credentials
+
+Run `pc-gateway subscription-status` as the Gateway service user with the same working directory and channel configuration. The command reads local files without starting a listener, contacting Core or a provider, launching a CLI, starting login or refreshing tokens. For example, while Kimi browser approval is pending, run this in another terminal from `gateway/`.
+
+```bash
+PC_GATEWAY_SUBSCRIPTION=kimi \
+PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/private/powercontext/oauth/kimi.json \
+./target/release/pc-gateway subscription-status
+```
+
+```json
+{
+  "provider_access": "unchecked",
+  "channels": [
+    {
+      "id": "default",
+      "subscription": "kimi",
+      "credential_status": "missing",
+      "action": "Complete login or check the configured credential file."
+    }
+  ]
+}
+```
+
+After approval writes the file at the configured path, rerun the command. The status changes to `available` without restarting the Gateway. The public `/healthz` endpoint can report `model_ready=true` throughout because it measures route readiness.
+
+| `credential_status` | Meaning and next step |
+| --- | --- |
+| `missing` | The file does not exist. Finish login or check the configured path. |
+| `unreadable` | The file cannot be read or fails the adapter's local checks. Check permissions, file format and login. |
+| `available` | The file passes local checks. A model request may still require token refresh. Provider access, quota and model entitlement remain unverified. |
+| `cli_managed` | Claude owns the login. Check it separately in the Claude CLI. |
+
+The single subscription has ID `default`. With `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`, the report lists each named subscription independently and omits API-key channels. Exit code `1` means at least one file is missing or unreadable, `2` means the subscription configuration could not be loaded, and `0` means no file problems were detected. Use the per-channel results for diagnosis. A missing file leaves other channels available.
+
 ## Configure Core protection
 
 The Gateway reads Core capabilities at startup. When Core advertises `powercontext.gateway-independent.v1` with access control and inference protection disabled, a locally configured subscription can use the [independent route](README.md). The Gateway contacts Core for optional recall and capture without per-request checks. The subscription's endpoint, credential and protocol requirements still apply.

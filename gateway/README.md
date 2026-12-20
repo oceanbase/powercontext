@@ -126,6 +126,8 @@ Named channels can optionally [configure an output-token ceiling per upstream mo
 
 `PC_GATEWAY_SUBSCRIPTION` selects `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. HTTP channels require an explicit credential path in `PC_GATEWAY_SUBSCRIPTION_CREDENTIALS`. Copilot, Qwen and Kimi also support `pc-gateway login <provider> <new-file>`. To serve several API-key providers and subscription channels from one process, configure `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`, select a channel with `X-PowerContext-Channel` or a `channel/model` ID, and set `PC_GATEWAY_DEFAULT_CHANNEL` for unlisted models.
 
+Run [`pc-gateway subscription-status`](SUBSCRIPTIONS.md#check-local-credentials) as the service user with the same channel settings to check local credentials before sending a request. The `model_ready` field in `/healthz` reports route readiness and can remain true while a channel awaits login.
+
 See [OAuth subscriptions](SUBSCRIPTIONS.md) for login steps, credential renewal, supported routes and protection limits. Gemini disables context injection. Claude CLI requires a confirmed non-enforcing Core deployment. Codex can be withheld when Core requires an output token cap its endpoint cannot enforce.
 
 Streaming Responses on an independent Codex subscription can reuse an upstream WebSocket. Clients keep

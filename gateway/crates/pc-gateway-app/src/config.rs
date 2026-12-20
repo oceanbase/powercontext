@@ -141,7 +141,7 @@ impl DeploymentConfig {
         // Named channels take precedence over the legacy single-provider layout.
         let legacy = channels.is_none();
         let subscription = if models_enabled && legacy {
-            subscription()?
+            subscription_auth_from_env()?
         } else {
             None
         };
@@ -423,7 +423,7 @@ fn provider_key(name: &str) -> Result<Option<String>, String> {
     Ok(value)
 }
 
-fn subscription() -> Result<Option<SubscriptionAuth>, String> {
+pub(crate) fn subscription_auth_from_env() -> Result<Option<SubscriptionAuth>, String> {
     let Some(value) = setting("PC_GATEWAY_SUBSCRIPTION")? else {
         return Ok(None);
     };
