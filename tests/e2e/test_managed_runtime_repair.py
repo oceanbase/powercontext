@@ -97,8 +97,6 @@ def test_same_version_repair_preserves_public_memory_history_and_user_configurat
             return original, await memory.get(original.ref.artifact_id)
 
     original, current = asyncio.run(seed_history())
-    # Corrupt a file in the owned bundle. The actual resource verifier and
-    # publisher repair the programs; no Server executable is run by this test.
     (installer.directory / "LICENSE").write_bytes(b"damaged program resource")
     repair_plan = _plan(ops, "repair")
     assert repair_plan["installation"]["database"]["classification"] == "existing_unknown"

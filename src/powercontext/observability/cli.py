@@ -86,6 +86,9 @@ def up(
     background_target: Annotated[
         str | None, typer.Option(help="Optional standalone background metrics host:port.")
     ] = None,
+    model_gateway_target: Annotated[
+        str | None, typer.Option(help="Optional Rust model Gateway metrics host:port reachable from Docker.")
+    ] = None,
     server_mode: Annotated[
         str | None, typer.Option(help="Existing Server deployment: local (default) or docker.")
     ] = None,
@@ -119,6 +122,7 @@ def up(
                         server_env,
                         metrics_target,
                         background_target,
+                        model_gateway_target,
                         grafana_port,
                         gateway_port,
                         phoenix,
@@ -142,6 +146,7 @@ def up(
                     phoenix_port=phoenix or 6006,
                     target=metrics_target,
                     background_target=background_target,
+                    model_gateway_target=model_gateway_target,
                     server_mode=server_mode or "local",
                     server_uid=10001 if server_uid is None else server_uid,
                     server_gid=10001 if server_gid is None else server_gid,
@@ -165,18 +170,24 @@ def up(
         _row("Config", BACKEND, "deployment files in:")
         _detail(directory)
         _server_instructions(directory, state)
+        if target := state.get("model_gateway_target"):
+            _row("Model Gateway metrics", target, "OTLP settings in:")
+            _detail(directory / "model-gateway.env")
+            _row("Model Gateway logs", "Explore", "URL with Gateway evidence selected:")
+            _detail(explore_logs_url(state, gateway=True))
     except (ObservabilityError, OSError, ValueError, subprocess.TimeoutExpired, httpx.HTTPError, ImportError) as error:
         _failure(error)
 
 
-def explore_logs_url(state: dict[str, Any]) -> str:
+def explore_logs_url(state: dict[str, Any], *, gateway: bool = False) -> str:
     """Explore deep link; Grafana provisioning cannot set Explore default queries or fields."""
+    identity_field = "service_name" if gateway else "powercontext_service_role"
     pane = {
         "datasource": "loki",
         "queries": [
             {
                 "refId": "A",
-                "expr": '{service_name=~".+"}',
+                "expr": '{service_name="powercontext-gateway"}' if gateway else '{service_name=~".+"}',
                 "queryType": "range",
                 "datasource": {"type": "loki", "uid": "loki"},
                 "editorMode": "code",
@@ -187,7 +198,7 @@ def explore_logs_url(state: dict[str, Any]) -> str:
         "panelsState": {
             "logs": {
                 "visualisationType": "logs",
-                "displayedFields": ["powercontext_service_role", "trace_id", "___LOG_LINE_BODY___"],
+                "displayedFields": [identity_field, "trace_id", "___LOG_LINE_BODY___"],
             }
         },
         "compact": False,
@@ -330,6 +341,8 @@ def status(backend: Backend = None) -> None:
         _status_row("Backend", state["backend"])
         _status_row("Grafana", f"http://127.0.0.1:{state['grafana_port']}")
         _status_row("Loki logs", explore_logs_url(state))
+        if state.get("model_gateway_target"):
+            _status_row("Gateway logs", explore_logs_url(state, gateway=True))
         _status_row("Tempo traces", explore_traces_url(state))
         _status_row("Phoenix", f"http://127.0.0.1:{phoenix_port(state)}")
     except (ObservabilityError, OSError) as error:
@@ -366,6 +379,8 @@ def check(
             return
         state = load_state(directory)
         with backend_client(directory, state) as client:
+            if target := state.get("model_gateway_target"):
+                _check_model_gateway(client, target, require_traffic=exercise)
             if exercise:
                 trace_id = secrets.token_hex(16)
                 token = (directory / ".local" / "observe-token").read_text().strip()
@@ -548,6 +563,77 @@ def _json(client: httpx.Client, path: str, **params):
     if response.status_code != 200:
         raise ObservabilityError("Backend query failed; check component health and gateway credentials")  # noqa: TRY003
     return response.json()
+
+
+def _check_model_gateway(client: httpx.Client, target: str, *, require_traffic: bool) -> None:
+    labels = f'job="powercontext-gateway",instance={json.dumps(target)}'
+    series = f"up{{{labels}}}"
+    result = _json(client, "/prometheus/api/v1/query", query=f"{series} and (time() - timestamp({series}) < 45)")[
+        "data"
+    ]["result"]
+    if not result or any(float(row["value"][1]) != 1 for row in result):
+        raise ObservabilityError("Model Gateway metrics target is unavailable or stale")  # noqa: TRY003
+    if require_traffic:
+        # Match the metric names referenced by the packaged Model Gateway dashboard.
+        names = {
+            "powercontext_gateway_admitted_in_flight",
+            "powercontext_gateway_attempt_duration_ms_count",
+            "powercontext_gateway_attempt_token_observations_total",
+            "powercontext_gateway_attempt_tokens_total",
+            "powercontext_gateway_attempts_total",
+            "powercontext_gateway_blocked_total",
+            "powercontext_gateway_cache_responses_total",
+            "powercontext_gateway_cache_reuse_tokens_total",
+            "powercontext_gateway_call_duration_ms_bucket",
+            "powercontext_gateway_call_duration_ms_count",
+            "powercontext_gateway_calls_total",
+            "powercontext_gateway_check_before_release_duration_ms_bucket",
+            "powercontext_gateway_check_before_send_duration_ms_bucket",
+            "powercontext_gateway_context_refresh_total",
+            "powercontext_gateway_degraded_total",
+            "powercontext_gateway_delivery_events_total",
+            "powercontext_gateway_evidence_dropped_total",
+            "powercontext_gateway_evidence_write_failed_total",
+            "powercontext_gateway_in_flight",
+            "powercontext_gateway_injected_bytes_total",
+            "powercontext_gateway_injected_contexts_total",
+            "powercontext_gateway_otlp_enabled",
+            "powercontext_gateway_otlp_exported_events_total",
+            "powercontext_gateway_otlp_queue_dropped_total",
+            "powercontext_gateway_otlp_queued_events",
+            "powercontext_gateway_prepare_duration_ms_bucket",
+            "powercontext_gateway_prepare_total",
+            "powercontext_gateway_release_authorized_ms_bucket",
+            "powercontext_gateway_release_decision_ms_bucket",
+            "powercontext_gateway_request_body_bytes_bucket",
+            "powercontext_gateway_request_body_bytes_count",
+            "powercontext_gateway_request_body_bytes_sum",
+            "powercontext_gateway_response_complete_ms_bucket",
+            "powercontext_gateway_response_complete_ms_count",
+            "powercontext_gateway_response_first_byte_ms_bucket",
+            "powercontext_gateway_response_first_byte_ms_count",
+            "powercontext_gateway_send_indeterminate_total",
+            "powercontext_gateway_upstream_events_total",
+            "powercontext_gateway_upstream_http_rate_limited_total",
+            "powercontext_gateway_upstream_http_responses_total",
+            "powercontext_gateway_withheld_total",
+        }
+        selector = f'{{{labels},__name__=~"{"|".join(sorted(names))}"}}'
+        samples = _json(client, "/prometheus/api/v1/query", query=selector)["data"]["result"]
+        missing = names.difference(row["metric"]["__name__"] for row in samples)
+        if missing:
+            message = "Model Gateway dashboard metrics are missing: " + ", ".join(sorted(missing))
+            if "powercontext_gateway_calls_total" in missing:
+                message += "; send a model call and wait for a scrape"
+            raise ObservabilityError(message)
+        if not any(
+            row["metric"]["__name__"] == "powercontext_gateway_calls_total" and float(row["value"][1]) > 0
+            for row in samples
+        ):
+            raise ObservabilityError(  # noqa: TRY003
+                "No completed Model Gateway calls observed yet; send a model call and wait for a scrape"
+            )
+    typer.echo("Model Gateway metrics: current scrape is healthy")
 
 
 def _inspect(client: httpx.Client, state: dict[str, Any]) -> None:

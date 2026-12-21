@@ -11,6 +11,19 @@ Start with the [CI guide](../../docs/en/development/ci-scope.md)
 - Copy the relevant shared setup, installation and cache-save sequence from an
   example. Runner configuration supplies cache endpoints and credentials; new
   jobs do not need their own infrastructure credentials or prewarming steps.
+- Read the CI guide's [automatic download coverage](../../docs/en/development/ci-scope.md#automatic-download-coverage)
+  before adding a dependency or download client. The internal Pod supplies
+  transparent HTTP(S) routing and standard client trust, including supported
+  Docker containers and BuildKit builds. Use normal pinned download/install
+  commands and retain shared helpers; download caching does not replace installs,
+  builds, tests or dependency snapshots. Preserve the supplied network/trust
+  configuration and check the documented limits for custom containers/builders.
+- If the source, URL pattern, protocol or client is outside the support table,
+  mention @frf12 in the PR or an issue for infrastructure support. Include the
+  public URL, pinned version/hash, command, runner pool, execution context
+  (runner, Docker or BuildKit), and relevant job/log link. Do not publish tokens
+  or signed URLs. Do not add a per-job proxy or prewarm step, disable TLS checks,
+  move Linux work to hosted runners, or add concurrency caps to hide the gap.
 - Check the runner of the executing job, including every matrix entry and the
   called workflow. A selector or caller on an internal runner does not place its
   downstream jobs there. Hosted Linux exceptions need a specific capability and

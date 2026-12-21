@@ -261,9 +261,9 @@ def test_oceanbase_fts_initializes_and_queries_both_current_projection_channels(
         ]
         assert create_statements == [
             "CREATE FULLTEXT INDEX ix_pc_topic_memory_active_topics_fts "
-            "ON pc_topic_memory_active_topics (searchable_text) WITH PARSER SPACE",
+            "ON pc_topic_memory_active_topics (searchable_text)",
             "CREATE FULLTEXT INDEX ix_pc_topic_memory_active_chunks_fts "
-            "ON pc_topic_memory_active_chunks (searchable_text) WITH PARSER SPACE",
+            "ON pc_topic_memory_active_chunks (searchable_text)",
         ]
         assert "MATCH (pc_topic_memory_active_topics.searchable_text) AGAINST" in query_statements[0]
         assert " AS raw_score" in query_statements[0]

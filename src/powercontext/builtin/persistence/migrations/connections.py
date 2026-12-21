@@ -46,8 +46,8 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 
-from .locking import local_migration_lock
-from .models import MigrationError, digest
+from .locking import local_migration_lock, read_existing_migration_lock
+from .models import MigrationError, digest, migration_storage_error
 from .oceanbase import oceanbase_migration_lock, pending_run
 
 _T = TypeVar("_T")
@@ -67,8 +67,9 @@ class MaintenanceConnections:
 
     The connection and lock verifier are valid only during the supplied callback.
     A callback must commit its completed work explicitly; connection shutdown
-    rolls back unfinished transactions. A missing seekdb inspection supplies no
-    connection and does not start an engine or create any directory.
+    rolls back unfinished transactions. A missing or empty seekdb inspection
+    supplies no connection and does not start an engine or create any directory
+    or lock, so it can run against a read-only parent directory.
     """
 
     def __init__(
@@ -83,6 +84,7 @@ class MaintenanceConnections:
         self.evidence_directory = evidence_directory.expanduser().resolve() if evidence_directory is not None else None
         self.lock_coordination = lock_coordination
         self.acknowledge_previous_run = acknowledge_previous_run
+        self.seekdb_inode: tuple[int, int] | None = None
 
     def coordination(self, identity: BackendIdentity) -> dict[str, str]:
         if isinstance(self.config, SQLiteConfig):
@@ -110,14 +112,19 @@ class MaintenanceConnections:
         if isinstance(self.config, SQLiteConfig):
             return self._sqlite(operation, self.config, writable=writable)
         if isinstance(self.config, SeekDBConfig):
+            self.seekdb_inode = None
             path = self.config.path.expanduser().resolve()
             identity = BackendIdentity(
                 "seekdb",
                 digest({"backend": "seekdb", "path": str(path), "database": self.config.database}),
                 self.config.database,
             )
-            if not path.exists() and not writable:
-                return operation(None, identity, lambda: None)
+            if not writable and _seekdb_target_is_empty(path):
+                # Keep the final observation under any existing migration lock.
+                # An absent lock gives only a point-in-time diagnostic.
+                with read_existing_migration_lock(path):
+                    if _seekdb_target_is_empty(path):
+                        return operation(None, identity, lambda: None)
             with local_migration_lock(path):
                 if path.exists() and not path.is_dir():
                     raise MigrationError("unsupported_target", "The configured seekdb target must be a directory.")
@@ -198,6 +205,8 @@ class MaintenanceConnections:
             raise MigrationError("backend_unavailable", "The embedded seekdb binding is unavailable.") from error
         try:
             instance = await seekdb_profile._open_instance(module, path)
+        except seekdb_profile.SeekDBInspectionError as error:
+            raise MigrationError("unsupported_target", str(error)) from error
         except RuntimeError as error:
             raise MigrationError("backend_open_failed", "The embedded seekdb instance could not be opened.") from error
         try:
@@ -248,6 +257,7 @@ class MaintenanceConnections:
                             sync.exec_driver_sql("START TRANSACTION")
                         result = operation(sync, identity, verify)
                         verify()
+                        self.seekdb_inode = inode
                         return result
 
                     return await connection.run_sync(execute)
@@ -345,6 +355,15 @@ async def _require_explicit_database(config: SeekDBConfig, options: Mapping[str,
         raise MigrationError("explicit_database_required", str(error)) from error
 
 
+def _seekdb_target_is_empty(path: Path) -> bool:
+    try:
+        return not any(path.iterdir())
+    except FileNotFoundError:
+        return True
+    except NotADirectoryError as error:
+        raise MigrationError("unsupported_target", "The configured seekdb target must be a directory.") from error
+
+
 def _directory_inode(path: Path) -> tuple[int, int]:
     try:
         stat = path.stat()
@@ -367,6 +386,9 @@ def _oceanbase_identity(connection: Connection) -> BackendIdentity:
             return _standalone_seekdb_identity(connection)
         raise MigrationError("unsupported_target", "OceanBase maintenance requires a MySQL user tenant.")
     except (SQLAlchemyError, ValueError, TypeError) as error:
+        # Metadata grants are part of the documented identity-probe contract.
+        if (storage := migration_storage_error(error)) is not None and storage.code != "database_access_denied":
+            raise storage from error
         raise MigrationError(
             "target_identity_unavailable", "The connected OceanBase identity could not be verified."
         ) from error

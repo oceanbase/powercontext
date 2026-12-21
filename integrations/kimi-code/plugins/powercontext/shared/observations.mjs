@@ -44,8 +44,10 @@ function identity(input, settings) {
   if (!isAbsolute(input.cwd ?? '')) throw new Error('workspace_required')
   if (input.session_id !== undefined && (typeof input.session_id !== 'string' ||
       !input.session_id.trim() || input.session_id.length > 256)) throw new Error('invalid_session')
+  // Recall on keeps the fingerprint that Hooks wrote before the setting existed, when recall was always on.
   return { workspace: hash(resolve(input.cwd)), session: hash(input.session_id ?? ''),
-    configuration: hash(JSON.stringify([settings.serverUrl, settings.scopeId, settings.capturePrompts, settings.useToken])) }
+    configuration: hash(JSON.stringify([settings.serverUrl, settings.scopeId, settings.capturePrompts, settings.useToken,
+      ...settings.promptRecall === false ? [false] : []])) }
 }
 
 function directory() {

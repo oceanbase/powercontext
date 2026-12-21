@@ -55,16 +55,16 @@ def _location(frame):
     return f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno} in {frame.f_code.co_name}"
 
 
-def _task_state(task):
-    if task is None:
+def _future_state(future):
+    if future is None:
         return "not_started"
-    if not isinstance(task, asyncio.Task):
+    if not isinstance(future, asyncio.Future):
         return "unknown"
-    return f"{id(task)} done={task.done()} cancelled={task.cancelled()}"
+    return f"{id(future)} done={future.done()} cancelled={future.cancelled()}"
 
 
 def _task_lines(task, handles):
-    lines = [f"task={_task_state(task)}"]
+    lines = [f"task={_future_state(task)}"]
     awaited = task.get_coro()
     while isinstance(awaited, (CoroutineType, GeneratorType)):
         if isinstance(awaited, CoroutineType):
@@ -110,11 +110,14 @@ def _handle_lines(handle):
     returncode = getattr(popen, "returncode", None)
     lock = getattr(handle, "_close_lock", None)
     locked = lock.locked() if isinstance(lock, asyncio.Lock) else "unknown"
+    threads = getattr(getattr(handle, "_executor", None), "_threads", None)
     return [
         f"worker={id(handle)} name={getattr(process, 'name', 'unknown')} pid={pid if pid is not None else 'unknown'} "
         f"cached_returncode={returncode if returncode is not None else 'unknown'} "
         f"closed={getattr(handle, '_closed', 'unknown')} close_lock_locked={locked} "
-        f"join_task={_task_state(getattr(handle, '_join_task', 'unknown'))}",
+        f"join_future={_future_state(getattr(handle, '_join_future', 'unknown'))} "
+        f"result_future={_future_state(getattr(handle, '_result_future', 'unknown'))} "
+        f"worker_executor_threads={len(threads) if threads is not None else 'unknown'}",
         f"  {_proc_state(pid)}",
     ]
 

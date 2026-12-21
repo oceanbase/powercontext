@@ -46,7 +46,7 @@ pub struct ExecutionSnapshot {
 }
 
 struct Shared {
-    deadline: Instant,
+    deadline: Option<Instant>,
     request_id: Option<String>,
     call_id: String,
     started: std::time::Instant,
@@ -68,6 +68,15 @@ pub struct RequestControl {
 
 impl RequestControl {
     pub fn new(deadline: Instant, request_id: Option<String>) -> Self {
+        Self::from_deadline(Some(deadline), request_id)
+    }
+
+    /// Independent streams use per-stage idle timers. Cancellation still owns every stage.
+    pub fn without_deadline(request_id: Option<String>) -> Self {
+        Self::from_deadline(None, request_id)
+    }
+
+    fn from_deadline(deadline: Option<Instant>, request_id: Option<String>) -> Self {
         Self {
             lifecycle: RequestLifecycle {
                 shared: Arc::new(Shared {
@@ -117,6 +126,21 @@ pub struct RequestLifecycle {
 }
 
 impl RequestLifecycle {
+    /// A separate model call shares cancellation and the parent deadline while
+    /// retaining its own sending facts, call ID and evidence.
+    pub(crate) fn auxiliary_control(&self, budget: std::time::Duration) -> RequestControl {
+        let mut control = RequestControl::new(
+            self.shared
+                .deadline
+                .map_or(Instant::now() + budget, |deadline| {
+                    deadline.min(Instant::now() + budget)
+                }),
+            self.shared.request_id.clone(),
+        );
+        control.lifecycle.cancellation = self.cancellation();
+        control
+    }
+
     /// The response is handed to its actual delivery owner. Body EOF is not completion.
     pub fn begin_local_delivery(&self) {
         let mut snapshot = self.shared.snapshot();
@@ -125,7 +149,7 @@ impl RequestLifecycle {
         }
     }
 
-    /// Call only after normal completion of the model's closing HTTP/1 connection.
+    /// Call after normal HTTP completion, or after flushing the complete independent protocol terminator to the local socket.
     /// This does not claim the client application read or accepted the response.
     pub fn complete_local_delivery(&self) {
         let mut snapshot = self.shared.snapshot();
@@ -159,7 +183,11 @@ impl RequestLifecycle {
     pub fn checkpoint(&self) -> Result<(), LifecycleStopReason> {
         let mut snapshot = self.shared.snapshot();
         let reason = snapshot.stop_reason.or_else(|| {
-            if Instant::now() >= self.shared.deadline {
+            if self
+                .shared
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
                 Some(LifecycleStopReason::DeadlineExceeded)
             } else {
                 *self.cancellation.signal.borrow()
@@ -184,7 +212,12 @@ impl RequestLifecycle {
         let result = tokio::select! {
             biased;
             _ = self.cancellation.cancelled() => Err(self.checkpoint().unwrap_err()),
-            _ = tokio::time::sleep_until(self.shared.deadline) => Err(self.checkpoint().unwrap_err()),
+            _ = async {
+                match self.shared.deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => Err(self.checkpoint().unwrap_err()),
             result = work => Ok(result),
         };
         self.checkpoint()?;
@@ -258,8 +291,16 @@ impl ExecutionObservation {
         self.shared.started.elapsed().as_millis() as u64
     }
 
-    pub fn deadline(&self) -> Instant {
+    pub fn absolute_deadline(&self) -> Option<Instant> {
         self.shared.deadline
+    }
+
+    /// Compatibility for observers of bounded calls. Use absolute_deadline for streams.
+    pub fn deadline(&self) -> Instant {
+        self.absolute_deadline().unwrap_or_else(|| {
+            Instant::from_std(self.shared.started)
+                + std::time::Duration::from_secs(86400 * 365 * 30)
+        })
     }
 
     pub fn request_id(&self) -> Option<&str> {

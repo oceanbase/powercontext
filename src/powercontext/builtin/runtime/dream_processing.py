@@ -17,9 +17,10 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from functools import partial
 from typing import TYPE_CHECKING
 
-from powercontext.builtin.dream.generation import DreamGenerator
+from powercontext.builtin.dream.generation import DreamGeneratorFactory
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
@@ -34,7 +35,7 @@ async def process_dream_invocation(
     assignment: ArtifactProcessingWorkAssignment,
     *,
     config: BuiltinConfig,
-    generator: DreamGenerator | None,
+    generator_factory: DreamGeneratorFactory | None = None,
     security: WorkerSecurity | None = None,
 ) -> bool:
     access = None
@@ -43,12 +44,17 @@ async def process_dream_invocation(
 
         access = DreamAuthorization(security.access)
     service = contexts.dream(
-        generator,
+        None,
         budget=config.runtime.dream_budget,
         max_pending_per_scope=config.runtime.dream_max_pending_per_scope,
         authorize=None if access is None else access.authorize,
         authorization_context=nullcontext if access is None else access.access.defer_decision_audit,
         attest_candidate=None if access is None else access.attest_candidate,
-        processing=ScopeInvocation(assignment),
+        processing=ScopeInvocation(
+            assignment,
+            authorize_transaction=None
+            if security is None
+            else partial(security.authorize_transaction, scope_id=assignment.scope_id),
+        ),
     )
-    return await service.execute()
+    return await service.execute(generator_factory=generator_factory)

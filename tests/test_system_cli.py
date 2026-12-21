@@ -26,7 +26,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 from typer.testing import CliRunner
@@ -2195,6 +2195,77 @@ def test_default_doctor_preserves_not_ready_checks_in_human_and_json_output(monk
             "runtime": "ready",
             "database": "unavailable",
         },
+    }
+
+
+@pytest.mark.parametrize(
+    ("failure", "detail"),
+    [
+        (TimeoutError(), "readiness request timed out"),
+        (URLError(TimeoutError()), "readiness request timed out"),
+        (URLError(ConnectionRefusedError()), "cannot reach"),
+    ],
+)
+def test_default_doctor_reports_readiness_transport_failure(monkeypatch, failure, detail) -> None:
+    _mock_optional_personal_service(monkeypatch)
+    monkeypatch.setattr(
+        system_cli,
+        "urlopen",
+        Mock(
+            side_effect=[
+                _Response(200, {"status": "ok"}),
+                failure,
+                _Response(200, _MEMORY_CONTRACT),
+            ]
+        ),
+    )
+    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--json"])
+    assert result.exit_code == 1
+    checks = json.loads(result.output)["checks"]
+    assert checks["server_liveness"]["ok"]
+    assert checks["server_readiness"]["status"] == "failed"
+    assert detail in checks["server_readiness"]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "detail"),
+    [
+        (
+            503,
+            {"code": "server_overloaded", "message": "At capacity", "details": None},
+            "http://127.0.0.1:8000 error=server_overloaded",
+        ),
+        (503, {"code": "server_overloaded"}, "readiness returned an invalid response"),
+        (503, {"code": "first\nsecond", "message": "At capacity", "details": None}, "readiness returned HTTP 503"),
+        (503, {"code": "x" * 65, "message": "At capacity", "details": None}, "readiness returned HTTP 503"),
+        (
+            200,
+            {"code": "server_overloaded", "message": "At capacity", "details": None},
+            "readiness returned an invalid response",
+        ),
+    ],
+)
+def test_default_doctor_distinguishes_readiness_overload_from_invalid_responses(monkeypatch, status, error, detail):
+    _mock_optional_personal_service(monkeypatch)
+    monkeypatch.setattr(
+        system_cli,
+        "urlopen",
+        Mock(
+            side_effect=[
+                _Response(200, {"status": "ok"}),
+                _Response(status, {"error": error}),
+                _Response(200, _MEMORY_CONTRACT),
+            ]
+        ),
+    )
+
+    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--server-url", "http://127.0.0.1:8000", "--json"])
+
+    assert result.exit_code == 1
+    assert json.loads(result.output)["checks"]["server_readiness"] == {
+        "ok": False,
+        "status": "failed",
+        "detail": detail,
     }
 
 

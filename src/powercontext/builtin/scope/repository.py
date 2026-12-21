@@ -17,12 +17,33 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from functools import lru_cache
 from hashlib import sha256
 
-from sqlalchemy import bindparam, delete, false, insert, literal, null, select, true, union_all, update
+from sqlalchemy import (
+    Select,
+    bindparam,
+    case,
+    delete,
+    false,
+    func,
+    insert,
+    inspect,
+    literal,
+    null,
+    or_,
+    select,
+    true,
+    tuple_,
+    union_all,
+    update,
+)
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
+from powercontext.builtin.persistence.scope_ownership import SCOPE_OWNERS
 from powercontext.builtin.persistence.tables import (
     SCOPE_BINDINGS_TABLE,
     SCOPE_CONTEXT_REFERENCES_TABLE,
@@ -32,6 +53,7 @@ from powercontext.builtin.persistence.tables import (
     SCOPES_TABLE,
 )
 from powercontext.builtin.scope.models import (
+    ProjectDiscovery,
     ScopeBinding,
     ScopeBindingKey,
     ScopeDescriptor,
@@ -43,6 +65,7 @@ from powercontext.builtin.scope.models import (
 from powercontext.builtin.scope.search import literal_contains
 
 _DEFAULT_SETTING = "default"
+_TARGETED_SUBTREE_LEVELS = 2
 
 
 def _without_reference_kind(kind: str | None):
@@ -57,6 +80,104 @@ def _without_reference_kind(kind: str | None):
         .correlate(SCOPES_TABLE)
         .exists()
     )
+
+
+async def _owner_filter(connection, group):
+    if group is None:
+        return true()
+    # Standalone stores need not install the organization tables.
+    if not await connection.run_sync(lambda sync: inspect(sync).has_table(SCOPE_OWNERS.name)):
+        return true() if group == "independent" else false()
+    owners = select(SCOPE_OWNERS.c.scope_id)
+    if group == "primary":
+        owners = owners.where(SCOPE_OWNERS.c.owner_kind.in_(("personal", "team")))
+    elif group == "project":
+        owners = owners.where(SCOPE_OWNERS.c.owner_kind == "project")
+    managed = SCOPES_TABLE.c.scope_id.in_(owners)
+    return ~managed if group == "independent" else managed
+
+
+def _candidate_filter(candidates: Select[tuple[str]] | None):
+    return true() if candidates is None else SCOPES_TABLE.c.scope_id.in_(candidates)
+
+
+async def root_candidates(connection, candidates, readable, *, exclude_external_reference_kind):
+    """Prune wide branches only after verifying their parents in this snapshot."""
+    columns = SCOPES_TABLE.c
+    parent = columns.parent_scope_id
+    # Bound the preflight. The normal root check covers every remaining parent.
+    frequent = (
+        select(parent)
+        .where(parent.is_not(None), _candidate_filter(candidates))
+        .group_by(parent)
+        .having(func.count() > 1)
+        .order_by(func.count().desc(), parent)
+        .limit(100)
+        .subquery()
+    )
+    parents = (
+        select(columns.scope_id)
+        .join(frequent, columns.scope_id == frequent.c.parent_scope_id)
+        .where(
+            await _owner_filter(connection, "independent"),
+            _without_reference_kind(exclude_external_reference_kind),
+            _candidate_filter(candidates),
+        )
+    )
+    ids = tuple(await connection.scalars(parents))
+    visible = await readable(connection, ids)
+    if not visible:
+        return candidates
+    return select(columns.scope_id).where(_candidate_filter(candidates), or_(parent.is_(None), parent.not_in(visible)))
+
+
+async def expandable_scopes(connection, parent_ids, readable, *, exclude_external_reference_kind, candidates=None):
+    """Probe one child per parent first, then page through any unresolved branches."""
+    if not parent_ids:
+        return set()
+    columns = SCOPES_TABLE.c
+    parent = columns.parent_scope_id
+    children = select(columns.scope_id, parent).where(
+        parent.in_(parent_ids),
+        await _owner_filter(connection, "independent"),
+        _without_reference_kind(exclude_external_reference_kind),
+        _candidate_filter(candidates),
+    )
+    first = children.with_only_columns(func.min(columns.scope_id).label("scope_id"), parent).group_by(parent)
+    batch = (await connection.execute(first)).all()
+    pending = {row.parent_scope_id for row in batch}
+    expandable = set()
+    children = children.where(columns.scope_id.not_in([row.scope_id for row in batch]))
+    after = ""
+    while batch:
+        visible = await readable(connection, tuple(row.scope_id for row in batch))
+        expandable.update(row.parent_scope_id for row in batch if row.scope_id in visible)
+        pending.difference_update(expandable)
+        if not pending:
+            break
+        batch = (
+            await connection.execute(
+                children.where(parent.in_(pending), columns.scope_id > after).order_by(columns.scope_id).limit(100)
+            )
+        ).all()
+        if batch:
+            after = batch[-1].scope_id
+    return expandable
+
+
+def _discovery_window(discovery, after):
+    columns = SCOPES_TABLE.c
+    if not isinstance(discovery, ProjectDiscovery):
+        return columns.scope_id > after, (columns.scope_id,)
+    order = [columns.title, columns.scope_id]
+    if discovery.recent:
+        priority = {item: rank for rank, item in enumerate(discovery.recent)}
+        order.insert(0, case(priority, value=columns.scope_id, else_=len(priority)))
+    if not after:
+        return true(), order
+    # Seek with the database's own collation. Only the stable ID travels in the cursor.
+    position = select(*order).where(columns.scope_id == after).correlate(None).scalar_subquery()
+    return tuple_(*order) > position, order
 
 
 def _scope_projection(statement):
@@ -103,6 +224,39 @@ def _scopes_by_id_query():
     return _scope_projection(selected)
 
 
+@lru_cache(maxsize=1)
+def _children_query():
+    """Read direct children in the identity order the subtree walk exposes."""
+    return (
+        select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.parent_scope_id)
+        .where(SCOPES_TABLE.c.parent_scope_id.in_(bindparam("parent_scope_ids", expanding=True)))
+        .order_by(SCOPES_TABLE.c.parent_scope_id, SCOPES_TABLE.c.scope_id)
+        .limit(SELECTION_BATCH_SIZE + 1)
+    )
+
+
+def _group_parent_links(rows: Iterable[Row[tuple[object, object]]]) -> dict[str, list[str]]:
+    children: dict[str, list[str]] = defaultdict(list)
+    for scope_id, parent_scope_id in rows:
+        children[str(parent_scope_id)].append(str(scope_id))
+    return children
+
+
+async def _all_parent_links(connection: AsyncConnection) -> dict[str, list[str]]:
+    """Read only the identifiers and parent links, in sibling order."""
+    rows = await connection.execute(
+        select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.parent_scope_id)
+        .where(SCOPES_TABLE.c.parent_scope_id.is_not(None))
+        .order_by(SCOPES_TABLE.c.scope_id)
+    )
+    return _group_parent_links(rows)
+
+
+async def _bounded_children(connection: AsyncConnection, parents: list[str]) -> dict[str, list[str]] | None:
+    rows = (await connection.execute(_children_query(), {"parent_scope_ids": parents})).all()
+    return _group_parent_links(rows) if len(rows) <= SELECTION_BATCH_SIZE else None
+
+
 class ScopeRepository:
     async def get(self, connection: AsyncConnection, scope_id: str, /) -> ScopeDescriptor | None:
         scopes = await self.get_many(connection, (scope_id,))
@@ -118,16 +272,49 @@ class ScopeRepository:
             return ()
         return await self._load(connection, _scopes_by_id_query(), {"scope_ids": scope_ids})
 
-    async def navigation(self, connection, scope_ids):
+    async def navigation(self, connection, scope_ids, *, exclude_external_reference_kind=None):
         """Read only the names and parent links needed for Scope navigation."""
         rows = (
             await connection.execute(
                 select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.title, SCOPES_TABLE.c.parent_scope_id).where(
-                    SCOPES_TABLE.c.scope_id.in_(scope_ids)
+                    SCOPES_TABLE.c.scope_id.in_(scope_ids), _without_reference_kind(exclude_external_reference_kind)
                 )
             )
         ).mappings()
         return tuple(dict(row) for row in rows)
+
+    async def subtree_ids(self, connection: AsyncConnection, root_scope_id: str, /) -> tuple[str, ...] | None:
+        """Walk one subtree by parent links without materializing unrelated Scope descriptors."""
+        root = (
+            await connection.execute(select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id == root_scope_id))
+        ).scalar_one_or_none()
+        if root is None:
+            return None
+        ordered = [str(root)]
+        pending = [str(root)]
+        visited = {str(root)}
+        # SQLite has no parent index. Other backends can answer small, shallow
+        # selections with two targeted reads. Bound the round trips and rows
+        # before switching to one narrow read for deep or wide subtrees.
+        targeted_levels = 0 if connection.dialect.name == "sqlite" else _TARGETED_SUBTREE_LEVELS
+        all_links = None
+        while pending:
+            children = all_links
+            if children is None:
+                children = await _bounded_children(connection, pending) if targeted_levels > 0 else None
+                targeted_levels -= 1
+                if children is None:
+                    all_links = children = await _all_parent_links(connection)
+            next_pending: list[str] = []
+            for parent_scope_id in pending:
+                for child_scope_id in children.get(parent_scope_id, ()):
+                    if child_scope_id in visited:
+                        continue
+                    visited.add(child_scope_id)
+                    ordered.append(child_scope_id)
+                    next_pending.append(child_scope_id)
+            pending = next_pending
+        return tuple(ordered)
 
     async def list(
         self, connection: AsyncConnection, /, *, exclude_external_reference_kind: str | None = None
@@ -168,8 +355,12 @@ class ScopeRepository:
         /,
         *,
         after: str,
+        candidates: Select[tuple[str]] | None = None,
     ) -> tuple[tuple[ScopeDescriptor, ...], bool]:
-        statement = select(SCOPES_TABLE).where(SCOPES_TABLE.c.scope_id > after)
+        window, order = _discovery_window(discovery, after)
+        statement = select(SCOPES_TABLE).where(
+            window, _candidate_filter(candidates), await _owner_filter(connection, discovery.owner_group)
+        )
         query = discovery.query
 
         if query is not None and discovery.query_field in {"scope_id", "title", "summary"}:
@@ -204,9 +395,16 @@ class ScopeRepository:
         if len(binding_conditions) > 1:
             statement = statement.where(select(1).where(*binding_conditions).correlate(SCOPES_TABLE).exists())
 
-        scopes = await self._load(
-            connection, _scope_projection(statement.order_by(SCOPES_TABLE.c.scope_id).limit(discovery.limit + 1))
-        )
+        statement = statement.order_by(*order).limit(discovery.limit + 1)
+        return await self._discovery_page(connection, statement, discovery)
+
+    async def _discovery_page(self, connection, statement, discovery):
+        if isinstance(discovery, ProjectDiscovery):
+            # The relationship projection groups rows by ID, so keep the ordered keys separately.
+            ids = tuple(await connection.scalars(statement.with_only_columns(SCOPES_TABLE.c.scope_id)))
+            projects = {scope.scope_id: scope for scope in await self.get_many(connection, ids[: discovery.limit])}
+            return tuple(projects[key] for key in ids if key in projects), len(ids) > discovery.limit
+        scopes = await self._load(connection, _scope_projection(statement))
         return scopes[: discovery.limit], len(scopes) > discovery.limit
 
     async def lock_write_transaction(self, connection: AsyncConnection, /) -> None:

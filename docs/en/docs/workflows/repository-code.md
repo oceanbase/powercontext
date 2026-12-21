@@ -77,7 +77,7 @@ Code storage follows this database selection. seekdb uses `pc_code_generations`,
 and the atomic current-version pointer remain under `cache_dir`. Keep both the database and cache on this host;
 sharing the database alone does not make the code index available to another service instance.
 
-The `seekdb` extra requires `pylibseekdb>=1.4.0.post1`. The CLI and Server can open the same embedded directory locally,
+The `seekdb` extra pins `pylibseekdb==1.4.0.post2`. The CLI and Server can open the same embedded directory locally,
 so the commands below also work while the Server is running. Use the same environment file and cache path for both.
 Each operation releases its database connections before its embedded handle closes. Changing the backend or database
 path selects a separate cache binding; build a new index after changing either. Existing SQLite files are not migrated.

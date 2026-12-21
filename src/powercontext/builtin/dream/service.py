@@ -40,6 +40,7 @@ from powercontext.builtin.artifacts.profile.models import (
 from powercontext.builtin.artifacts.prompt.models import PromptContent
 from powercontext.builtin.artifacts.skill import SkillContent
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
+from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.catalog_changes.models import CatalogChangeCandidate, CatalogChangeProposal, TagChangeProposal
 from powercontext.builtin.catalog_changes.service import CatalogChangeService
 from powercontext.builtin.dream.bindings import (
@@ -48,7 +49,12 @@ from powercontext.builtin.dream.bindings import (
     operation_spec,
     operations_for_binding,
 )
-from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator
+from powercontext.builtin.dream.generation import (
+    DreamGenerationInput,
+    DreamGenerator,
+    DreamGeneratorFactory,
+    LLMDreamGenerator,
+)
 from powercontext.builtin.dream.models import (
     DREAM_PROMPT_VERSION,
     CreateDreamRunRequest,
@@ -73,6 +79,7 @@ from powercontext.builtin.evidence.models import (
 from powercontext.builtin.evidence.resolver import EvidenceAuthorizer, EvidenceReference, EvidenceResolver, evidence_id
 from powercontext.builtin.evidence.selection import select_evidence
 from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     InvalidInferenceOutputError,
@@ -82,12 +89,16 @@ from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.candidates import attach_candidate_audit, proposal_digest
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.dream import DreamRepository, database_now
-from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.tables import CANDIDATE_HEADS_TABLE, SCOPES_TABLE
 from powercontext.builtin.processing_diagnostics import (
+    ProcessingDiagnostics,
+    ProcessingFailureReason,
+    ProcessingStage,
     allow_processing_failure_log,
+    attach_diagnostics,
     safe_classify_processing_error,
     safe_log_fields,
 )
@@ -101,6 +112,7 @@ from powercontext.builtin.tags import TagPreconditionError
 
 DreamPermission = Literal["read", "contribute", "write", "write_tags"]
 DreamAuthorizer = Callable[[str, str, DreamPermission, EvidenceReference | None], Awaitable[None]]
+DreamBackgroundAuthorizer = Callable[[str], Awaitable[None]]
 EvidenceFactory = Callable[[str, EvidenceAuthorizer], EvidenceResolver]
 ReviewFactory = Callable[[str, AsyncConnection | None], ReviewService]
 CandidateAttester = Callable[[AsyncConnection, DreamRecord, str, str], Awaitable[None]]
@@ -120,6 +132,7 @@ class DreamService:
         budget: DreamBudget | None = None,
         max_pending_per_scope: int = 32,
         authorize: DreamAuthorizer | None = None,
+        authorize_background: DreamBackgroundAuthorizer | None = None,
         authorization_context: Callable[[], AbstractAsyncContextManager[None]] = nullcontext,
         attest_candidate: CandidateAttester | None = None,
         authorize_candidate: CandidateAttester | None = None,
@@ -136,6 +149,7 @@ class DreamService:
         self.budget = DreamBudget() if budget is None else budget
         self.max_pending_per_scope = max_pending_per_scope
         self.authorize = authorize
+        self.authorize_background = authorize_background
         self.authorization_context = authorization_context
         self.attest_candidate = attest_candidate
         self.authorize_candidate = authorize_candidate
@@ -178,6 +192,8 @@ class DreamService:
             if existing is not None:
                 return existing.run
         await self._authorize(scope_id, principal_id, "contribute")
+        if self.authorize_background is not None:
+            await self.authorize_background(scope_id)
         if request.operation not in self.operations:
             raise DreamError("capability_unavailable")
         if request.operation == "revise_prompt" and request.target is not None:
@@ -224,6 +240,9 @@ class DreamService:
             )
             if await self.repository.pending_count(connection, scope_id) >= self.max_pending_per_scope:
                 raise DreamError("capacity_exceeded")
+            # The Run has its own evidence and budget, so a block of the Family's Source window must not hold it
+            # until the recheck time. The block check lets the Dream through and a later check finds the block again.
+            await self.intents.lift_block(connection, scope_id, binding)
             intent = await self.intents.request(connection, scope_id, binding)
             record = DreamRecord(
                 run=DreamRun(
@@ -252,7 +271,7 @@ class DreamService:
         async with self._transaction() as connection:
             return await self.repository.list(connection, scope_id, request)
 
-    async def execute(self) -> bool:  # noqa: C901 - fenced admission, fair dispatch, and bounded recovery
+    async def execute(self, *, generator_factory: DreamGeneratorFactory | None = None) -> bool:  # noqa: C901
         """Execute one accepted Run attempt within a Supervisor Scope invocation.
 
         Returning false leaves a non-Dream invocation to the Family processor.
@@ -266,8 +285,11 @@ class DreamService:
         operations = operations_for_binding(work.binding_name)
         if not operations:
             raise ValueError("Dream operation and processing binding do not match")  # noqa: TRY003
-        async with self._transaction() as connection:
-            await self.processing.start(connection)
+        async with self.authorization_context(), self.database.transaction() as connection:
+            try:
+                intent = await self.processing.start(connection)
+            except AccessDeniedError:
+                return await self._fail_denied_pending(connection, operations)
             record = await self.repository.next_pending(
                 connection,
                 work.scope_id,
@@ -277,7 +299,6 @@ class DreamService:
             )
             if record is None:
                 return False
-            intent = await self.processing.guard(connection)
             yield_to_sources = (
                 intent.consecutive_dream_attempts >= 4
                 and intent.dirty_generation > intent.clean_generation
@@ -296,6 +317,8 @@ class DreamService:
                 if intent.requested_generation == work.claimed_request_generation:
                     await self.intents.request(connection, work.scope_id, work.binding_name)
                 return False
+            if generator_factory is not None:
+                self.generator = await generator_factory(record.run.budget)
             record = await self.repository.claim(
                 connection, record, model_config_id=None if self.generator is None else self.generator.config_id
             )
@@ -309,8 +332,11 @@ class DreamService:
             deadline = asyncio.timeout(max(remaining, 0))
             async with deadline:
                 await self._execute(record)
-        except (ArtifactProcessingLeadershipLostError, InvocationAlreadyHandled):
+        except (ArtifactProcessingClaimLostError, InvocationAlreadyHandled):
             raise
+        except AccessDeniedError as error:
+            self._log_attempt_failure(record, error)
+            await self._fail_access_revoked(record)
         except (InferenceTimeoutError, InferenceUnavailableError) as error:
             self._log_attempt_failure(record, error)
             await self._fail_or_retry(record, _error_code(error), retry=True)
@@ -377,15 +403,79 @@ class DreamService:
         # Dream never consumes or clears the Family's ordinary Source progress.
         await self.processing.complete(connection, remaining_work=True, dream=True)
 
+    async def _complete_denied_invocation(self, connection: AsyncConnection) -> None:
+        if self.processing is None:
+            raise RuntimeError("Dream execution requires a Supervisor invocation")  # noqa: TRY003
+        work = self.processing.assignment
+        current = await self.processing.guard_claim(connection)
+        remaining = await self.repository.next_pending(
+            connection,
+            work.scope_id,
+            operations_for_binding(work.binding_name),
+            binding=work.binding_name,
+        )
+        if remaining is not None and current.requested_generation == work.claimed_request_generation:
+            await self.intents.request(connection, work.scope_id, work.binding_name)
+        await self.processing.complete_denied(connection, remaining_work=True, dream=True)
+
+    async def _fail_denied_pending(
+        self,
+        connection: AsyncConnection,
+        operations: tuple[DreamOperation, ...],
+    ) -> bool:
+        if self.processing is None:
+            raise AccessDeniedError
+        work = self.processing.assignment
+        await self.processing.guard_claim(connection)
+        pending = await self.repository.pending_for_binding(
+            connection,
+            work.scope_id,
+            operations,
+            through_generation=work.claimed_request_generation,
+            binding=work.binding_name,
+        )
+        if not pending:
+            raise AccessDeniedError
+        now = await database_now(connection)
+        for record in pending:
+            await self.repository.fail_pending(
+                connection,
+                record,
+                error="access_revoked",
+                completed_at=now,
+            )
+        await self._complete_denied_invocation(connection)
+        return True
+
+    async def _fail_access_revoked(self, record: DreamRecord) -> None:
+        if self.processing is None:
+            raise AccessDeniedError
+        try:
+            async with self.authorization_context(), self.database.transaction() as connection:
+                await self.processing.guard_claim(connection)
+                await self.repository.lock_owned(connection, record)
+                current = await self.repository.get(connection, record.run.scope_id, record.run.run_id, current=True)
+                now = await database_now(connection)
+                failed = current.run.model_copy(
+                    update={"status": "failed", "error": "access_revoked", "completed_at": now}
+                )
+                await self.repository.finish(connection, current, failed)
+                await self._complete_denied_invocation(connection)
+        except DreamError as error:
+            if error.code != "attempt_conflict":
+                raise
+
     async def _execute(self, record: DreamRecord) -> None:  # noqa: C901 - bounded execution and audit checks
         run = record.run
         if record.request is None:
             raise DreamError("dream_request_unavailable")
-        if (
-            self.generator is None
-            or self.generator.config_id != run.model_config_id
-            or run.prompt_version != DREAM_PROMPT_VERSION
-        ):
+        if self.generator is None or self.generator.config_id != run.model_config_id:
+            raise DreamError("capability_unavailable")
+        if isinstance(self.generator, LLMDreamGenerator):
+            supports_prompt_version = self.generator.supports_prompt_version(run.prompt_version)
+        else:
+            supports_prompt_version = run.prompt_version == DREAM_PROMPT_VERSION
+        if not supports_prompt_version:
             raise DreamError("capability_unavailable")
         await self._authorize(run.scope_id, record.principal_id, "contribute")
         prompt_definition = None
@@ -419,6 +509,7 @@ class DreamService:
         generated = await self.generator.generate(
             DreamGenerationInput(
                 operation=run.operation,
+                prompt_version=run.prompt_version,
                 target_evidence_id=_target_evidence_id(record.request),
                 evidence=resolved.projection,
                 profile_policy=record.profile_policy,
@@ -441,10 +532,34 @@ class DreamService:
         if generated.usage.requests > 1 or (
             generated.usage.output_tokens is not None and generated.usage.output_tokens > run.budget.max_output_tokens
         ):
-            raise DreamError("budget_exceeded")
+            raise attach_diagnostics(
+                DreamError("budget_exceeded"),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.GENERATION,
+                    reason=ProcessingFailureReason.USAGE_LIMIT,
+                    effective_budget=run.budget.max_output_tokens,
+                    failure_location="requests" if generated.usage.requests > 1 else "output-tokens",
+                    validation_rule=(
+                        "max_requests_per_attempt" if generated.usage.requests > 1 else "max_output_tokens_per_attempt"
+                    ),
+                ),
+            )
         if record.request is None:
             raise DreamError("dream_request_unavailable")
-        operation_spec(run.operation).validator(generated.output, record.request)
+        try:
+            operation_spec(run.operation).validator(generated.output, record.request)
+        except DreamError as error:
+            if error.code != "invalid_generation_output":
+                raise
+            raise attach_diagnostics(
+                error,
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.BUSINESS_VALIDATION,
+                    reason=ProcessingFailureReason.INVALID_OUTPUT,
+                    failure_location="operation-contract",
+                    validation_rule=f"{run.operation}:operation_contract",
+                ),
+            ) from error
         plan = _supported_plan(record, generated.output, resolved)
         if isinstance(plan.proposal, TagChangeProposal) and plan.proposal.after_tags == before_tags:
             plan = DreamPlan(outcome="no_change", reason="The proposed labels already match the current tag set.")
@@ -603,7 +718,7 @@ class DreamService:
                 policy_snapshot=policy,
                 policy_digest=policy.digest,
                 generator_id=self.generator.config_id,
-                generator_version=DREAM_PROMPT_VERSION,
+                generator_version=record.run.prompt_version,
                 created_at=await database_now(connection),
             )
             candidate = await review.propose_profile_dream(
@@ -877,6 +992,8 @@ def _add_tokens(previous: int | None, current: int | None, *, first: bool) -> in
 
 
 def _error_code(error: Exception) -> str:
+    if isinstance(error, AccessDeniedError):
+        return "access_revoked"
     if isinstance(error, EvidenceResolutionError) and error.code in {"invalid_memory_citation", "reference_not_found"}:
         return "evidence_unavailable"
     if isinstance(error, (DreamError, EvidenceResolutionError)):
@@ -887,4 +1004,6 @@ def _error_code(error: Exception) -> str:
         return "tag_precondition_failed"
     if isinstance(error, (InvalidInferenceOutputError, InvalidCandidateError)):
         return "invalid_generation_output"
+    if isinstance(error, InferenceBudgetExceededError):
+        return "input_budget_exceeded"
     return "generation_failed"

@@ -5,7 +5,7 @@ description: "Design decisions for reading saved content, showing Scope boundari
 
 # Dashboard design principles
 
-The Dashboard is a content viewer for personal use and demonstrations, disabled by default. It shares the Server access mode: local access can be anonymous, while enforced access requires a static token. This document helps developers and reviewers decide what a page should show, how to organize reading, and whether a change preserves the behavior users need. The API contract in `openapi/powercontext.yaml` and the service implementation define the available capabilities.
+The Dashboard is disabled by default and follows the Server access mode. With built-in authentication, members can sign in with their own organization account tokens. This document helps developers and reviewers decide what a page should show, how to organize reading, and whether a change preserves the behavior users need. The API contract in `openapi/powercontext.yaml` and the service implementation define the available capabilities.
 
 ## What the Dashboard helps users do
 
@@ -33,9 +33,9 @@ Home and collection pages may shorten previews; detail pages preserve the full t
 
 ### Scopes determine what the user is viewing
 
-A scope defines content membership and selects what the user reads. An entry point without an explicit scope uses the Server's configured default. Choosing another scope in the dropdown changes the browsing location, not the default save destination or tool bindings.
+A Scope determines which content the reader sees. An organization member opening the home page or a built-in content page without a Scope starts in their personal Scope. The dashboard switcher changes the browsing location. It leaves the default save destination and tool bindings unchanged.
 
-Users need to distinguish scopes with similar names. The selector shows each scope's name and recorded ancestry, using the Server's parent-child relationships. A child collection does not automatically include its parent's content. Explicit references to other scopes during context preparation are also separate from hierarchy.
+Personal, team and project Scopes are managed roots. Only independent Scopes can form a tree. The switcher shows each readable path up to the first inaccessible ancestor. If a parent is inaccessible, the readable child appears at the root of the visible tree. A child collection does not automatically include its parent's content. Explicit references for context preparation are separate from the hierarchy.
 
 Content collections and usage both read the current scope and update when the user switches scopes. Usage for a parent does not automatically include its children. For example, an empty child may have no memories even when its parent has some. That is a valid state; the page must not fill the child with the parent's content.
 
@@ -229,7 +229,7 @@ Source text can be long. Size its reading area to the viewport, keep the heading
 
 ## Scope, authority, and read results
 
-Without an explicit Scope selection, the page uses the default Scope. Changing the default binding affects subsequent requests once the current request has selected its Scope. Viewing another Scope does not change the default. Default selection requires `server.observe`; reading its content still requires content authority. Observer authority alone does not grant content access.
+Built-in content pages honor the Scope in the link. An explicit `?scope=` leaves the selection empty. When the parameter is absent, members use their personal Scope and other identities use the deployment default. Runtime state and Cloud-native monitoring do not select a Scope. Reading the deployment default requires `server.observe`. Reading content still requires content authority. Switching Scopes leaves the default binding unchanged.
 
 Scope read authority permits browsing that Scope's collections and usage. An Artifact-only grant permits the selected record's exact revision and references; the page does not expose the Scope title, neighboring records, or Scope usage. Valid grants remain effective when an owner relation is missing, while owner-derived authority requires the actual relation. Retrying a page does not restore revoked authority; see [Artifact ownership](../rfcs/1396_handoff_access_control.md#artifact-ownership).
 
@@ -289,9 +289,9 @@ The four generation counters belong to the durable invocation. For Topic Memory,
 | Handoff | Not applicable | `refresh_handoff` |
 | Prompt | Not applicable | `revise_prompt` |
 
-The drawer shows the last failed attempt for this Scope and binding when the local supervisor has a known failure category and timestamp. It also shows the stage when available. A later successful acknowledgement clears that observation.
+The drawer shows the last failed attempt for this Scope and binding when the processing intent records a known failure category and timestamp. It also shows the stage when available. A later successful acknowledgement clears that record.
 
-Each page also includes `revise_tags` runs targeting that family. Invocation counters come from the Scope’s processing intent. The executor observation comes from the local supervisor for that binding.
+Each page also includes `revise_tags` runs targeting that family. Invocation counters and the executor state both come from the Scope’s processing intent: its claim and its latest failure or block report decide the executor state.
 
 The details drawer shows safe diagnostic reasons and each dimension's source and time, without raw errors, private input or worker identifiers. Budget-derived blocks are distinguished from retained block records. Execution observations apply only to this process, Scope and shared binding; they do not identify a specific Dream run or establish other workers' activity. After 30 seconds, a local execution snapshot is marked stale without polling.
 
@@ -301,7 +301,7 @@ With Playwright available to Node, run `node scripts/dashboard_processing_browse
 
 ## Enablement and access
 
-Enable Dashboard with `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`. Local `ACCESS_MODE=disabled` opens directly without a token. With `ACCESS_MODE=enforced`, it requires `AUTH_TOKEN` and uses the built-in static Bearer identity, with the same permissions for every token holder. Team deployments that inject authentication or authorization Providers must disable it. Pages follow the Server access mode and current authority, and provide no member or role management. See [Install and run](../docs/get-started/install-and-run.md) for personal setup.
+Enable Dashboard with `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`. Local `ACCESS_MODE=disabled` allows direct access. With `ACCESS_MODE=enforced`, the deployment must configure `AUTH_TOKEN`. Holders of that token share one administrator identity. Members should sign in with their own account tokens. Pages check the current identity’s permissions. Disable Dashboard when injecting custom authentication or authorization providers. Pages provide no member or role management. See [Install and run](../docs/get-started/install-and-run.md) and [Team access](../docs/workflows/scopes-and-access.md#team-access).
 
 ## Visible behavior acceptance
 
@@ -322,7 +322,7 @@ The HTTP API specification defines request fields and limits.
 
 | Page capability | API | Boundary to preserve |
 | --- | --- | --- |
-| Scope selection | `GET /v1/scopes`, `GET /v1/scopes/default`, `GET /v1/scopes/{scope_id}` | Treat defaults, explicit selection, hierarchy and readable scopes separately |
+| Scope selection | `GET /dashboard/scope-options`, `GET /v1/my/org-session`, `GET /v1/scopes`, `GET /v1/scopes/default`, `GET /v1/scopes/{scope_id}` | Treat defaults, explicit selection, hierarchy and readable scopes separately |
 | Memory collection and text | `POST /v1/atomic-memory/list`, `POST /v1/memory/search`, exact Atomic Memory revision and state reads | Preserve Atomic Memory identities, lifecycle filters, the selected search mode and hit evidence; return up to 50 matches |
 | Handoff collection and text | `GET /v1/scopes/{scope_id}/artifacts/handoff` and exact revision reads | Retain cursors; list order does not imply chronological order |
 | Experience collection and text | `GET /v1/scopes/{scope_id}/artifacts/experience`, `POST /v1/experience/get`, `POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard provides paged browsing and Family relevance search; search covers approved active revisions only, returns up to 200 matches, and suggests a narrower query at that limit |
@@ -359,7 +359,7 @@ The evidence drawer maps each displayed fact to its owner:
 | Profile policy and pending review | `pc_profile_policies`, keyed by Scope | Show whether Source-window generation is enabled, the activation policy, and whether a pending candidate pointer exists. An absent Policy does not enable generation. The section exposes no candidate body or identity. |
 | Configured processing capability | Assembled Runtime declarations, registered processors, and injected generation pipelines | A declaration does not establish a live worker. API-only composition can declare externally executed capabilities. An injected Runtime without this declaration reports configuration unavailable. Disabling automatic scheduling does not itself disable explicit invocation or recovery of accepted requests. |
 | Current execution, scheduling reason, running seconds, next-check seconds, retry failures | `observe_scope()` for the selected Scope, filtered to the exact processing family and binding | Accept only scheduler observations sampled within five seconds. Display their separate observation time and local origin. Missing, stale, failed, or external observations remain unavailable. Local admission blocking is not a durable recovery record. |
-| Durable evidence observation time | Time captured by the passive inspector | The cursor, head, intent, Policy, and Scope authorization share a consistent read snapshot. The timestamp identifies inspection, not the historical time when a counter changed. Local scheduling is sampled separately. |
+| Durable evidence observation time | Time captured by the passive inspector | The cursor, head, intent, Policy, and Scope authorization share a consistent read snapshot. The timestamp identifies inspection, not the historical time when a counter changed. The scheduling state comes from the processing intent in the same snapshot. |
 | Dedicated target / flush counters | Not applicable | Topic Memory pending watermarks and flush generations do not govern these three Source-consumption paths. They are not fabricated from intent generations. |
 | Publication / explicit no-change outcome | Unavailable from these records | A saved Artifact list, cursor movement, acknowledged request, or candidate creation cannot establish the current invocation's publication or no-change outcome. |
 

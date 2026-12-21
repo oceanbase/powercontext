@@ -21,7 +21,6 @@ limitations under the License.
   {% if entity.scope_id in readable_scopes %}
     <div class="d-flex flex-wrap gap-2">
       <a class="btn" href="{{ link('notes', scope=entity.scope_id) }}">{{ t.organization_open_memory }}</a>
-      <a class="btn btn-link" href="{{ link('scopes', branch=entity.scope_id, from_page='notes') }}">{{ t.scope_children }}</a>
     </div>
   {% else %}<p class="text-secondary">{{ t.organization_no_read }}</p>{% endif %}
 {% endmacro %}

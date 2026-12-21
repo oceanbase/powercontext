@@ -95,15 +95,21 @@ _CODEC = TypeAdapter(_Intent)
 
 @dataclass(frozen=True, slots=True)
 class PendingOwnerWrite:
-    """Operator metadata; no Artifact, Candidate, or Source content is included."""
+    """Operator metadata; no Artifact, Candidate, or Source content is included.
+
+    An intent whose stored payload is undecodable or does not match its stored row
+    identity is listed by its stored identity with every payload field unset;
+    replaying it reports ``owner_recovery_payload_invalid``.
+    """
 
     operation_id: str
     scope_id: str
-    kind: Literal["artifact", "candidate"]
-    principal: PrincipalRef
+    kind: Literal["artifact", "candidate"] | None
+    principal: PrincipalRef | None
     resource: ResourceRef | None
     candidate_id: str | None
     target: ResourceRef | None
+    reason: Literal["pending", "payload_invalid"] = "pending"
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +175,21 @@ class OwnerRecovery:
         statement = statement.order_by(OWNER_RECOVERY_TABLE.c.operation_id).limit(limit)
         async with self.database.transaction() as connection:
             rows = (await connection.execute(statement)).mappings().all()
-        return tuple(_pending(str(row["operation_id"]), self._decode_row(row)) for row in rows)
+        items = []
+        for row in rows:
+            operation_id = str(row["operation_id"])
+            try:
+                intent = self._decode_row(row)
+            except AccessUnavailableError:
+                # One damaged row must not hide the rest of the page.
+                items.append(
+                    PendingOwnerWrite(
+                        operation_id, str(row["scope_id"]), None, None, None, None, None, reason="payload_invalid"
+                    )
+                )
+                continue
+            items.append(_pending(operation_id, intent))
+        return tuple(items)
 
     async def inventory_gaps(
         self,
@@ -454,6 +474,31 @@ class OwnerCommit:
     def __init__(self, recovery: OwnerRecovery, connection: AsyncConnection) -> None:
         self.recovery = recovery
         self.connection = connection
+
+    async def artifact_owner(self, resource: ResourceRef) -> ArtifactOwnerRelation | None:
+        """Return the delivered owner, else the first owner this deployment durably accepted.
+
+        A different Principal must not stage itself as owner while delivery is pending.
+        """
+        delivered = await self.recovery.access.artifact_owner(resource)
+        if delivered is not None:
+            return delivered
+        row = (
+            (
+                await self.connection.execute(
+                    select(OWNER_RECOVERY_TABLE).where(
+                        OWNER_RECOVERY_TABLE.c.operation_id
+                        == _key(self.recovery.access.deployment_id, "artifact", resource.key)
+                    )
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        intent = self.recovery._decode_row(row)
+        return intent.relation if isinstance(intent, _ArtifactIntent) else None
 
     async def establish_artifact_owner(
         self, resource: ResourceRef, owner: PrincipalRef, *, idempotency_key: str, context: AccessAuditContext

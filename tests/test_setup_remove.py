@@ -63,6 +63,11 @@ def client_config(tmp_path: Path, monkeypatch) -> Path:
     # Removal deletes each host's stored credential; keep those paths off the real home too.
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "opencode"))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    # A saved DSH record without a home belongs to the default ~/.dsh; tests use that home under tmp_path.
+    # Windows resolves the home from USERPROFILE and ignores HOME.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "antigravity")
     # Removal consults OpenCode whenever its CLI is on PATH; tests that use OpenCode fake the CLI themselves.
     monkeypatch.setattr("powercontext.cli.opencode.which", lambda _name: None)
     monkeypatch.chdir(tmp_path)
@@ -334,6 +339,63 @@ def test_kimi_remove_keeps_other_registrations(tmp_path: Path, monkeypatch, clie
     assert not (home / "plugins" / "managed" / "powercontext").exists()
     assert "kimi-code" not in _saved_hosts(client_config)
     assert _doctor("kimi-code")["checks"]["plugin"]["detail"] == "not installed"
+
+
+def test_antigravity_remove_undoes_setup_and_keeps_other_plugins(
+    tmp_path: Path, monkeypatch, client_config: Path, server_checks
+) -> None:
+    import os
+
+    from powercontext.cli import antigravity
+    from powercontext.cli.authorization import credential_path
+
+    home = tmp_path / "home" / ".gemini" / "config"
+    monkeypatch.setattr(antigravity, "antigravity_home", lambda: home)
+    monkeypatch.setattr(antigravity, "antigravity_executable", lambda: "agy")
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", "test-token")
+    other_plugin = home / "plugins" / "other-plugin"
+    other_plugin.mkdir(parents=True)
+    (other_plugin / "plugin.json").write_text('{"name": "other"}\n', encoding="utf-8")
+    (home / "config.json").write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
+
+    setup = CliRunner().invoke(create_cli([setup_app]), ["setup", "antigravity", "--source", str(REPOSITORY)])
+    assert setup.exit_code == 0, setup.output
+    assert antigravity.antigravity_plugin_dir().is_dir()
+    assert credential_path("antigravity").is_file()
+    assert "antigravity" in _saved_hosts(client_config)
+
+    for removal in ("removed", "not_set_up"):
+        code, payload = _remove("antigravity")
+        assert code == 0
+        assert payload["hosts"]["antigravity"]["removal"] == removal
+
+    assert not antigravity.antigravity_plugin_dir().exists()
+    assert not credential_path("antigravity").exists()
+    assert "antigravity" not in _saved_hosts(client_config)
+    assert (other_plugin / "plugin.json").is_file()
+    assert json.loads((home / "config.json").read_text(encoding="utf-8")) == {"theme": "dark"}
+    assert _doctor("antigravity")["checks"]["plugin"]["status"] == "failed"
+
+    # Leftover credential + saved connection after `agy plugin uninstall` (or alongside a dev symlink) still clean up.
+    _save_connection(client_config, "antigravity")
+    dev_target = tmp_path / "dev-plugin"
+    dev_target.mkdir()
+    (dev_target / "antigravity_host.py").write_text("# dev\n", encoding="utf-8")
+    has_symlink = False
+    try:
+        antigravity.antigravity_plugin_dir().symlink_to(dev_target, target_is_directory=True)
+        has_symlink = True
+    except OSError:
+        if os.name != "nt":
+            raise
+    code, payload = _remove("antigravity")
+    assert code == 0
+    assert payload["hosts"]["antigravity"]["removal"] == "removed"
+    assert not credential_path("antigravity").exists()
+    assert _saved_hosts(client_config) == {"zcode": {}}
+    if has_symlink:
+        assert antigravity.antigravity_plugin_dir().is_symlink()
+        assert (dev_target / "antigravity_host.py").is_file()
 
 
 def test_zcode_remove_keeps_other_plugin_directories(
@@ -676,7 +738,7 @@ def test_dsh_remove_keeps_shared_state_while_another_profile_uses_it(
     from powercontext.cli import dsh, dsh_runtime
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     monkeypatch.setenv("DSH_HOME", str(home))
     web, desktop = home / "profiles" / "web", home / "profiles" / "desktop"
     _register_dsh(web, "powercontext-dsh", "powercontext-dsh-pet")
@@ -923,7 +985,7 @@ def test_dsh_remove_keeps_a_checkout_that_another_profile_links_into(
     plugin.mkdir(parents=True)
     _dsh_profiles(
         monkeypatch,
-        tmp_path / "dsh",
+        tmp_path / ".dsh",
         {
             "web": {"powercontext-dsh": plugin, "powercontext-dsh-pet": plugin.parent / "dsh-pet"},
             "desktop": {"powercontext-dsh": plugin},
@@ -953,6 +1015,40 @@ def test_dsh_remove_keeps_a_checkout_that_another_profile_links_into(
     assert not any(note.startswith("Kept the source checkout") for note in row["result"]["notes"])
 
 
+def test_dsh_remove_keeps_a_checkout_that_another_dsh_home_links_into(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    # The default home was set up from a GitHub source; a provider home then pointed --source into that checkout.
+    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
+    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+    plugin.mkdir(parents=True)
+    provider = tmp_path / "Lody" / "dsh" / "providers" / "powercontext"
+    _register_dsh(provider / "profiles" / "lody-acp", "powercontext-dsh")
+    manifest = provider / "profiles" / "lody-acp" / "package.json"
+    manifest.write_text(
+        json.dumps({**json.loads(manifest.read_text()), "dependencies": {"powercontext-dsh": f"link:{plugin}"}}),
+        encoding="utf-8",
+    )
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
+    monkeypatch.delenv("DSH_HOME")
+    settings = json.loads(client_config.read_text(encoding="utf-8"))
+    settings["hosts"]["dsh"]["homes"] = {str(provider.resolve()): {"profile": "lody-acp"}}
+    client_config.write_text(json.dumps(settings), encoding="utf-8")
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    row = payload["hosts"]["dsh"]
+    assert row["removal"] == "removed"
+    assert checkout.is_dir()
+    assert str(checkout) not in row["result"]["removed"]
+    assert (
+        f"Kept the source checkout {checkout} because it is still linked from DSH profile lody-acp in DSH home "
+        f"{provider.resolve()}." in row["result"]["notes"]
+    )
+    assert _saved_hosts(client_config)["dsh"]["homes"] == {str(provider.resolve()): {"profile": "lody-acp"}}
+
+
 def test_opencode_remove_keeps_a_checkout_that_a_dsh_profile_links_into(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
@@ -960,7 +1056,7 @@ def test_opencode_remove_keeps_a_checkout_that_a_dsh_profile_links_into(
     # DSH was set up with --source pointing into OpenCode's checkout.
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
 
     code, payload = _remove("opencode")
 
@@ -982,7 +1078,7 @@ def test_dsh_remove_keeps_a_checkout_that_opencodes_tui_entry_links_into(
     _config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
 
     code, payload = _remove("dsh")
 
@@ -1044,7 +1140,7 @@ def test_dsh_remove_after_opencode_keeps_a_checkout_that_a_remaining_tui_entry_l
     tui.write_text(json.dumps(payload), encoding="utf-8")
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
 
     code, payload = _remove("opencode")
 
@@ -1072,7 +1168,7 @@ def test_dsh_remove_keeps_a_checkout_while_a_saved_opencode_cannot_be_located(
     checkout = tmp_path / "data" / "checkouts" / "0123abcd"
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
     settings = json.loads(client_config.read_text(encoding="utf-8"))
     settings["hosts"]["opencode"] = {"server_url": "http://127.0.0.1:8000"}
     client_config.write_text(json.dumps(settings), encoding="utf-8")
@@ -1102,7 +1198,7 @@ def test_remove_keeps_a_checkout_that_another_dsh_package_links_into(
         packages = {"powercontext-dsh": plugin}
     other = checkout / "other-dsh-plugin"
     other.mkdir()
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {**packages, "other-plugin": other}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {**packages, "other-plugin": other}})
 
     code, payload = _remove(removed)
 
@@ -1115,7 +1211,7 @@ def test_remove_keeps_a_checkout_that_another_dsh_package_links_into(
         f"Kept the source checkout {checkout} because it is still linked from DSH profile web."
         in (row["result"]["notes"])
     )
-    manifest = json.loads((tmp_path / "dsh" / "profiles" / "web" / "package.json").read_text(encoding="utf-8"))
+    manifest = json.loads((tmp_path / ".dsh" / "profiles" / "web" / "package.json").read_text(encoding="utf-8"))
     assert manifest["dependencies"] == {"other-plugin": f"link:{other}"}
 
 
@@ -1127,7 +1223,7 @@ def test_dsh_remove_keeps_a_checkout_that_a_local_marketplace_points_into(
     checkout = tmp_path / "data" / "checkouts" / "0123abcd"
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
     if host == "codex":
         (tmp_path / "codex").mkdir()
         (tmp_path / "codex" / "config.toml").write_text(
@@ -1165,7 +1261,7 @@ def test_remove_keeps_a_checkout_when_another_agents_state_cannot_be_read(
         config, checkout = tmp_path / "config", tmp_path / "data" / "checkouts" / "0123abcd"
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": plugin} if removed == "dsh" else {}, "desktop": {}})
     unreadable = config / "tui.json" if broken == "opencode-tui" else home / "profiles" / "desktop" / "package.json"
     unreadable.write_text("[]" if broken == "dsh-profile-array" else "{not json", encoding="utf-8")
@@ -1195,7 +1291,7 @@ def test_dsh_remove_keeps_shared_state_while_another_profile_manifest_cannot_be_
 
     source = tmp_path / "source" / "integrations" / "dsh" / "plugins" / "powercontext"
     source.mkdir(parents=True)
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": source}, "desktop": {"powercontext-dsh": source}})
     manifest = home / "profiles" / "desktop" / "package.json"
     manifest.write_text(content, encoding="utf-8")
@@ -1229,7 +1325,7 @@ def test_dsh_remove_without_its_command_forgets_the_connection(
     from powercontext.cli import dsh
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     monkeypatch.setenv("DSH_HOME", str(home))
     web = home / "profiles" / "web"
     _register_dsh(web, "powercontext-dsh", "powercontext-dsh-pet")
@@ -1288,7 +1384,7 @@ def test_dsh_desktop_remove_without_its_command_points_at_the_desktop_command(
     from powercontext.cli import dsh, dsh_runtime
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     monkeypatch.setenv("DSH_HOME", str(home))
     _register_dsh(home / "profiles" / "desktop", "powercontext-dsh")
     client_config.write_text(json.dumps({"version": 1, "hosts": {"dsh": {"profile": "desktop"}}}), encoding="utf-8")
@@ -1335,7 +1431,7 @@ def test_unsupported_agent_fails_without_blocking_other_removals(
         ["setup", "kimi-code", "--remove", "--workspace-scope"],
         ["setup", "codex", "--remove", "--env-file", ".env"],
         ["setup", "codex", "--remove", "--profile", "web"],
-        ["setup", "dsh", "--remove", "--profile", "mobile"],
+        ["setup", "dsh", "--remove", "--profile", "../web"],
     ],
 )
 def test_remove_rejects_missing_agents_and_setup_options(arguments: list[str], client_config: Path) -> None:
@@ -1345,3 +1441,36 @@ def test_remove_rejects_missing_agents_and_setup_options(arguments: list[str], c
     if "--no-capture-prompts" in arguments:
         assert "--no-capture-prompts cannot be combined with --remove" in strip_ansi(result.output)
     assert not client_config.exists()
+
+
+@pytest.mark.parametrize(
+    ("patch", "reported"),
+    [
+        (
+            "- id: llm-pi-ai\n  config:\n    providers:\n      powercontext-gateway:\n        api: openai-responses\n",
+            True,
+        ),
+        (
+            "- id: llm-pi-ai\n  config:\n    providers:\n      other:\n        displayName: powercontext-gateway\n",
+            False,
+        ),
+        (None, False),
+    ],
+)
+def test_dsh_remove_reports_a_gateway_model_route_left_in_the_profile_patch(
+    tmp_path: Path, monkeypatch, client_config: Path, patch: str | None, reported: bool
+) -> None:
+    home = tmp_path / "dsh"
+    _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": tmp_path / "plugin"}})
+    patch_file = home / "profiles" / "web" / "cordis.patch.yml"
+    if patch is not None:
+        patch_file.write_text(patch, encoding="utf-8")
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    notes = payload["hosts"]["dsh"]["result"]["notes"]
+    assert any("powercontext-gateway model provider" in note and str(patch_file) in note for note in notes) is reported
+    # Removal reports the route; the user's patch stays as written.
+    if patch is not None:
+        assert patch_file.read_text(encoding="utf-8") == patch

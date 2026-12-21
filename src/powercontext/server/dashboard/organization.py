@@ -219,7 +219,7 @@ async def change_organization(api: DashboardAPI, context, form: dict[str, str]) 
     action = form.get("action")
     if page == "my-organization" and member["state"] == "invited" and action in {"accept", "reject"}:
         await api.request_json("POST", f"/v1/my/org-membership-requests/{slug}/{action}")
-        return "/dashboard/home" if action == "accept" else "/dashboard/entry"
+        return "/dashboard/home"
     if page == "organization-invitations":
         return await _change_invitation(api, context, form, base)
     if page == "organization-members" and action == "team":

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 fn main() {
-    if let Err(error) = pc_mate::cli::run() {
+    if let Err(error) = pc_mate::entrypoint::run() {
         eprintln!("pc-mate: {error:#}");
         std::process::exit(1);
     }

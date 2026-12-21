@@ -19,25 +19,29 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import secrets
-from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import nullcontext
 
 import rfc8785
 from pydantic import JsonValue
+from sqlalchemy import Select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursor_codec import Clock, SignedCursorCodec
-from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
+from powercontext.builtin.persistence.scope_ownership import read_managed_scope_ids
 from powercontext.builtin.scope.errors import (
     ScopeBindingNotFoundError,
     ScopeBindingTargetMissingError,
     ScopeIdempotencyConflictError,
+    ScopeManagedParentError,
     ScopeNotFoundError,
     ScopeRelationshipError,
     ScopeVersionConflictError,
 )
 from powercontext.builtin.scope.models import (
+    ProjectDiscovery,
     ScopeBinding,
     ScopeBindingKey,
     ScopeDescriptor,
@@ -108,8 +112,12 @@ class ScopeApplication:
                     raise
                 return await self._resolve_creation(connection, draft.idempotency_key, _draft_digest(draft), existing)
 
-    async def create_in_transaction(self, connection: AsyncConnection, draft: ScopeDraft, /) -> ScopeDescriptor:
+    async def create_in_transaction(
+        self, connection: AsyncConnection, draft: ScopeDraft, /, *, organization_managed: bool = False
+    ) -> ScopeDescriptor:
         """Create a Scope inside its caller's already acquired writer boundary."""
+        if organization_managed and draft.parent_scope_id is not None:
+            raise ScopeManagedParentError
         digest = _draft_digest(draft)
         existing = await self._repository.creation(connection, draft.idempotency_key)
         if existing is not None:
@@ -155,13 +163,18 @@ class ScopeApplication:
                 connection, exclude_external_reference_kind=exclude_external_reference_kind
             )
 
-    async def navigation(self, scope_ids, *, readable=None):
+    async def navigation(self, scope_ids, *, readable=None, connection=None, exclude_external_reference_kind=None):
         """Resolve ancestor names without discovering unrelated Scopes or their contents."""
         items = {}
         pending = set(scope_ids)
-        async with self._database.transaction(consistent_snapshot=True) as connection:
+        snapshot = (
+            self._database.transaction(consistent_snapshot=True) if connection is None else nullcontext(connection)
+        )
+        async with snapshot as connection:
             while pending:
-                rows = await self._repository.navigation(connection, tuple(pending))
+                rows = await self._repository.navigation(
+                    connection, tuple(pending), exclude_external_reference_kind=exclude_external_reference_kind
+                )
                 if readable is not None:
                     allowed = await readable(connection, tuple(row["scope_id"] for row in rows))
                     rows = tuple(row for row in rows if row["scope_id"] in allowed)
@@ -191,6 +204,7 @@ class ScopeApplication:
         /,
         *,
         caller: str,
+        candidate_ids: Callable[[AsyncConnection], Awaitable[Select[tuple[str]] | None]] | None = None,
         visible: Callable[[AsyncConnection, Sequence[ScopeDescriptor]], Awaitable[Sequence[ScopeDescriptor]]]
         | None = None,
     ) -> ScopeDescriptorPage:
@@ -208,15 +222,23 @@ class ScopeApplication:
             "limit": discovery.limit,
             "order": "scope_id:asc",
         }
+        if discovery.owner_group is not None:
+            expected["owner_group"] = discovery.owner_group
+        if isinstance(discovery, ProjectDiscovery):
+            expected["order"] = "recent:asc,title:asc,scope_id:asc"
+            expected["recent"] = list(discovery.recent)
         # Bind the original query and filters without growing the opaque cursor.
         expected = {"version": 3, "context_digest": hashlib.sha256(rfc8785.dumps(expected)).hexdigest()}
         after = self._cursor_codec.after_text(discovery.cursor, expected)
         async with self._database.transaction(consistent_snapshot=visible is not None) as connection:
-            items, has_more = await self._repository.discover(connection, discovery, after=after)
+            candidates = await candidate_ids(connection) if candidate_ids is not None else None
+            items, has_more = await self._repository.discover(connection, discovery, after=after, candidates=candidates)
             if visible is not None:
                 matching = list(await visible(connection, items))
                 while has_more and len(matching) <= discovery.limit:
-                    items, has_more = await self._repository.discover(connection, discovery, after=items[-1].scope_id)
+                    items, has_more = await self._repository.discover(
+                        connection, discovery, after=items[-1].scope_id, candidates=candidates
+                    )
                     matching.extend(await visible(connection, items))
                 items = tuple(matching[: discovery.limit])
                 has_more = len(matching) > discovery.limit
@@ -233,10 +255,13 @@ class ScopeApplication:
             current = await self._required(connection, scope_id)
             if current.version != mutation.expected_version:
                 raise ScopeVersionConflictError(scope_id, mutation.expected_version, current.version)
+            if mutation.parent_scope_id is not None and await read_managed_scope_ids(connection, (scope_id,)):
+                raise ScopeManagedParentError
             await self._validate_relationships(
                 connection,
                 scope_id=scope_id,
                 parent_scope_id=mutation.parent_scope_id,
+                previous_parent=current.parent_scope_id,
                 context_references=mutation.context_references,
             )
             if not await self._repository.replace(connection, scope_id, mutation):
@@ -322,7 +347,7 @@ class ScopeApplication:
             return await self._binding_target(connection, default_scope_id)
 
     async def resolve_selection(self, selection: ScopeSelection, /) -> tuple[ScopeDescriptor, ...]:
-        async with self._database.transaction() as connection:
+        async with self._database.transaction(consistent_snapshot=selection.mode == "subtree") as connection:
             if selection.mode == "all":
                 return await self._repository.list(connection)
             if selection.mode == "exact":
@@ -334,8 +359,14 @@ class ScopeApplication:
             root_scope_id = selection.root_scope_id
             if root_scope_id is None:
                 raise AssertionError
-            scopes = await self._repository.list(connection)
-            return _subtree(scopes, root_scope_id)
+            scope_ids = await self._repository.subtree_ids(connection, root_scope_id)
+            if scope_ids is None:
+                raise ScopeNotFoundError(root_scope_id)
+            loaded = {}
+            for offset in range(0, len(scope_ids), SELECTION_BATCH_SIZE):
+                batch = scope_ids[offset : offset + SELECTION_BATCH_SIZE]
+                loaded.update((scope.scope_id, scope) for scope in await self._repository.get_many(connection, batch))
+            return tuple(loaded[scope_id] for scope_id in scope_ids)
 
     async def _required(self, connection: AsyncConnection, scope_id: str) -> ScopeDescriptor:
         scope = await self._repository.get(connection, scope_id)
@@ -356,11 +387,16 @@ class ScopeApplication:
         scope_id: str | None,
         parent_scope_id: str | None,
         context_references: tuple[str, ...],
+        previous_parent: str | None = None,
     ) -> None:
         if scope_id is not None and parent_scope_id == scope_id:
             raise ScopeRelationshipError("Parent", "a Scope cannot parent itself")
         if parent_scope_id is not None:
             parent = await self._required(connection, parent_scope_id)
+            if parent_scope_id != previous_parent and await read_managed_scope_ids(connection, (parent_scope_id,)):
+                raise ScopeRelationshipError(
+                    "parent", "independent Scopes cannot attach to an organization-managed Scope"
+                )
             while parent.parent_scope_id is not None:
                 if parent.parent_scope_id == scope_id:
                     raise ScopeRelationshipError("Parent", "relationships must be acyclic")
@@ -385,26 +421,3 @@ def generate_scope_id() -> str:
 def _draft_digest(draft: ScopeDraft) -> str:
     payload = draft.model_dump_json(exclude={"idempotency_key"})
     return hashlib.sha256(payload.encode()).hexdigest()
-
-
-def _subtree(scopes: tuple[ScopeDescriptor, ...], root_scope_id: str) -> tuple[ScopeDescriptor, ...]:
-    by_id = {scope.scope_id: scope for scope in scopes}
-    root = by_id.get(root_scope_id)
-    if root is None:
-        raise ScopeNotFoundError(root_scope_id)
-    children: dict[str, list[ScopeDescriptor]] = {}
-    for scope in scopes:
-        if scope.parent_scope_id is not None:
-            children.setdefault(scope.parent_scope_id, []).append(scope)
-    resolved = [root]
-    pending = deque([root.scope_id])
-    visited = {root.scope_id}
-    while pending:
-        parent_scope_id = pending.popleft()
-        for child in children.get(parent_scope_id, ()):
-            if child.scope_id in visited:
-                continue
-            visited.add(child.scope_id)
-            resolved.append(child)
-            pending.append(child.scope_id)
-    return tuple(resolved)

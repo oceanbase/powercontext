@@ -20,15 +20,6 @@ fn main() {
     for icon in ["icons/icon.icns", "icons/icon.ico", "icons/icon.png"] {
         println!("cargo:rerun-if-changed={icon}");
     }
-    if std::env::var_os("CARGO_FEATURE_CI_FIXTURES").is_some() {
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../.artifacts/ci-compatibility.json");
-        println!("cargo:rerun-if-changed={}", manifest.display());
-        let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        std::fs::copy(manifest, output.join("ci-compatibility.json")).expect(
-            "ci-fixtures requires explicit built-wheel qualification; run fixture_qualification.py",
-        );
-    }
     // Integration-test executables also need ComCtl32 v6 for Tauri's menu imports.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
@@ -40,6 +31,8 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "foundation_info",
             "set_menu_language",
+            "desktop_login",
+            "notify_connection_lost",
             "connect_local_server",
             "ops_references",
             "ops_inspect",
@@ -49,9 +42,17 @@ fn main() {
             "ops_operation_status",
             "ops_cancel",
             "ops_resume",
+            "ops_local_model_status",
+            "ops_check_local_model",
+            "ops_save_local_model_config",
+            "ops_check_agent_model_config",
             "remember_memory",
+            "list_atomic_memories",
             "search_memory",
             "atomic_memory_entry",
+            "atomic_memory_state",
+            "replace_atomic_memory",
+            "forget_atomic_memory",
             "cancel_memory_reads",
             "observe_runtime_liveness",
             "observe_runtime_capabilities",

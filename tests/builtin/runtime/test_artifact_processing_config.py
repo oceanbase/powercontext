@@ -50,7 +50,20 @@ def test_artifact_processing_configuration_defaults_match_the_rfc() -> None:
     assert runtime.artifact_processing_max_workers == 10
     assert runtime.artifact_processing_worker_timeout_seconds == 600
     assert runtime.artifact_processing_role == "all"
+    assert runtime.artifact_processing_queue == "memory"
+    assert runtime.artifact_processing_queue_limit == 100
+    assert runtime.artifact_processing_scan_interval_seconds == 1
+    assert runtime.artifact_processing_pop_interval_seconds == 1
     assert InferenceConfig().generation_model_context_window_tokens == 125_000
+
+
+def test_worker_reuse_requires_explicit_runtime_opt_in(monkeypatch) -> None:
+    monkeypatch.delenv("POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE", raising=False)
+    assert ServerSettings().runtime.worker_reuse is False
+
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE", "true")
+    assert ServerSettings().runtime.worker_reuse is True
+    assert RuntimeConfig().worker_reuse is False
 
 
 def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
@@ -63,6 +76,18 @@ def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
         RuntimeConfig(topic_memory_schedule_seconds=0)
     with pytest.raises(ValidationError):
         RuntimeConfig(artifact_processing_worker_timeout_seconds=0)
+    for name in (
+        "artifact_processing_queue_limit",
+        "artifact_processing_scan_interval_seconds",
+        "artifact_processing_pop_interval_seconds",
+    ):
+        with pytest.raises(ValidationError):
+            RuntimeConfig.model_validate({name: 0})
+    with pytest.raises(ValidationError):
+        RuntimeConfig.model_validate({"artifact_processing_queue": "redis"})
+    assert RuntimeConfig.model_validate({"artifact_processing_queue": "database"}).artifact_processing_queue == (
+        "database"
+    )
     with pytest.raises(ValidationError):
         RuntimeConfig(topic_memory_history_max_candidates=21)
     assert RuntimeConfig(atomic_memory_related_page_size=60).atomic_memory_related_page_size == 60
@@ -196,8 +221,8 @@ def test_server_cli_routes_background_role_without_starting_http(monkeypatch) ->
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", OCEANBASE_URL)
     monkeypatch.setattr("powercontext.server.cli._run_background", run_background)
     monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_tracing", lambda _config, **_kwargs: tracing)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
 
     result = CliRunner().invoke(create_cli([server_app]), ["server", "run", "--no-env-file", "--role", "background"])
 
@@ -222,7 +247,7 @@ def test_server_cli_routes_split_role_with_a_migrated_schedule(monkeypatch) -> N
     run_background = Mock()
     monkeypatch.setattr("powercontext.server.cli._run_background", run_background)
     # Foreground logging must not retain CliRunner's temporary stdout after it closes.
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
     result = CliRunner().invoke(create_cli([server_app]), ["server", "run", "--role", "background"])
 
     assert result.exit_code == 0, result.output

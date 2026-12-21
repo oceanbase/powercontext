@@ -23,10 +23,15 @@ limitations under the License.
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#dashboard-navigation" aria-controls="dashboard-navigation" aria-expanded="false" aria-label="{{ t.navigation }}"><span class="navbar-toggler-icon"></span></button>
     <a class="navbar-brand" href="{{ link('home') }}">{% include 'components/brand.html' %}</a>
     <div class="collapse d-lg-flex flex-column flex-fill w-100" id="dashboard-navigation">
-    <div class="navbar-collapse">
+    <div class="nav-scroll">
     <ul class="navbar-nav w-100" aria-label="{{ t.navigation }}">
-      {% for group, items in [('', ['home']), ('nav_runtime', ['source_records', 'dream_records']), ('nav_content', ['notes', 'topics', 'methods', 'profile']), ('nav_work', ['review', 'handoff']), ('nav_observation', ['usage_resources', 'context-diagnostics']), ('nav_configuration', ['prompts'])] %}
-      {% if group %}<li class="nav-section" role="presentation">{{ t[group] }}</li>{% endif %}
+      {% for group, items in [('', ['home']), ('nav_content', ['notes', 'topics', 'methods', 'profile']), ('nav_work', ['review', 'handoff']), ('nav_runtime', ['source_records', 'dream_records']), ('nav_observation', ['usage_resources', 'context-diagnostics']), ('nav_configuration', ['prompts'])] %}
+      {% if group %}
+      <li class="nav-group">
+        <details {% if group in ['nav_content','nav_work'] or page in items or parent_page in items or (group == 'nav_runtime' and page == 'processing') or (group == 'nav_observation' and page == 'usage') %}open{% endif %}>
+          <summary>{{ t[group] }}</summary>
+          <ul class="list-unstyled m-0">
+      {% endif %}
       {% for item in items %}
       {% set processing_entry = {'source_records':'sources','dream_records':'dreams'}.get(item) %}
       {% set active = (page == 'processing' and processing_kind == processing_entry) if processing_entry else page == ('usage' if item == 'usage_resources' else item) or parent_page == item %}
@@ -37,19 +42,30 @@ limitations under the License.
       {% endfor %}
       {% if not group and membership and membership.state == 'active' %}
         {% for item in ['my-projects', 'my-team'] %}
-        <li class="nav-item {% if page == item %}active{% endif %}"><a href="{{ link(item) }}" class="nav-link" {% if page == item %}aria-current="page"{% endif %}>{{ icon('topics' if item == 'my-projects' else 'profile') }}<span class="nav-link-title">{{ t[item] }}</span></a></li>
+        <li class="nav-item nav-item-root {% if page == item %}active{% endif %}"><a href="{{ link(item) }}" class="nav-link {% if page == item %}active{% endif %}" {% if page == item %}aria-current="page"{% endif %}>{{ icon('topics' if item == 'my-projects' else 'profile') }}<span class="nav-link-title">{{ t[item] }}</span></a></li>
         {% endfor %}
       {% endif %}
+      {% if group %}</ul></details></li>{% endif %}
       {% endfor %}
-      {% if plugin_pages %}<li class="nav-section" role="presentation">{{ t.nav_plugins }}</li>{% endif %}
+      {% if plugin_pages %}<li class="nav-group"><details {% if plugin_page %}open{% endif %}><summary>{{ t.nav_plugins }}</summary><ul class="list-unstyled m-0">{% endif %}
       {% for item in plugin_pages %}
       {% set active = plugin_page and plugin_page.name == item.name %}
-      <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {'scope': scope or '', 'lang': language}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
+      <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {'scope': scope or '', 'lang': language, 'period': period}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
         {{ icon('plugin') }}<span class="nav-link-title">{{ item.title }}</span>
       </a></li>
       {% endfor %}
+      {% if plugin_pages %}</ul></details></li>{% endif %}
     </ul>
     </div>
+    {% if not record_only %}
+    <details class="scope-hub nav-group" hidden open>
+      <summary>{{ t.scope_pinned }} <span class="ms-1 small"></span>
+        <button type="button" class="btn btn-sm btn-ghost-secondary" data-all-pins hidden aria-label="{{ t.scope_all_pins }}" title="{{ t.scope_all_pins }}">•••</button>
+      </summary>
+      <div data-scope-pins></div>
+    </details>
+    {% endif %}
+    {% if membership or deployment_navigation %}
     <div class="mt-auto p-3 w-100">
       <nav class="d-flex flex-wrap gap-2 small mb-2" aria-label="{{ t.account_settings }}">
         {% if membership %}
@@ -60,10 +76,9 @@ limitations under the License.
         {% endif %}
         {% if deployment_navigation %}<a href="{{ link('runtime') }}" {% if page in ['runtime', 'observability'] %}aria-current="page"{% endif %}>{{ t.deployment_management }}</a>{% endif %}
       </nav>
-      {% if membership %}<p class="small text-secondary mb-2">{{ membership.account_name or membership.account_email }} · {{ membership.org_name }}</p>{% endif %}
-      {% with preferences_placement='top-start' %}{% include 'components/preferences.html' %}{% endwith %}
+      {% if membership %}<p class="small text-secondary mb-0">{{ membership.account_name or membership.account_email }} · {{ membership.org_name }}</p>{% endif %}
     </div>
+    {% endif %}
     </div>
-
   </div>
 </aside>

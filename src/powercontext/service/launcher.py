@@ -138,18 +138,24 @@ def _service_logging(config: ServerLoggingConfig, *, redirected: bool) -> Server
 
 
 def _environment_identity(options: argparse.Namespace) -> EnvironmentFileIdentity:
-    fields = {
-        "device": options.env_file_device,
-        "inode": options.env_file_inode,
-        "size": options.env_file_size,
-        "modified_ns": options.env_file_modified_ns,
-        "owner_uid": options.env_file_owner_uid,
-        "mode": options.env_file_mode,
-        "owner_sid": options.env_file_owner_sid,
-    }
-    if any(value is None for name, value in fields.items() if name != "owner_sid"):
+    if (
+        options.env_file_inode is None
+        or options.env_file_size is None
+        or options.env_file_modified_ns is None
+        or options.env_file_owner_uid is None
+        or options.env_file_mode is None
+    ):
         raise ProtectedEnvironmentFileError("the installed --env-file identity is incomplete")  # noqa: TRY003
-    return EnvironmentFileIdentity(path=str(options.env_file), **fields)
+    return EnvironmentFileIdentity(
+        path=str(options.env_file),
+        inode=options.env_file_inode,
+        size=options.env_file_size,
+        modified_ns=options.env_file_modified_ns,
+        owner_uid=options.env_file_owner_uid,
+        mode=options.env_file_mode,
+        owner_sid=options.env_file_owner_sid,
+        device=options.env_file_device,
+    )
 
 
 def _endpoint(host: str, port: int) -> str:

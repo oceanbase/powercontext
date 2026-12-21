@@ -157,18 +157,7 @@ def test_description_upgrade_preserves_registered_owner_recovery_and_evidence(tm
     plan = upgraded.plan()
     assert plan.source_revision == "v1_4_1_004"
     assert plan.target_revision == current.head
-    assert plan.revisions == (
-        "v1_4_1_005",
-        "v1_4_1_006",
-        "v1_5_0_001",
-        "v1_5_0_002",
-        "v1_5_0_003",
-        "v1_5_0_004",
-        "v1_5_0_005",
-        "v1_5_0_006",
-        "v1_6_0",
-        "000",
-    )
+    assert plan.revisions == appended
     assert plan.domain_steps == (
         "artifact_storage",
         "atomic_memory_evidence",
@@ -177,7 +166,9 @@ def test_description_upgrade_preserves_registered_owner_recovery_and_evidence(tm
         "source_collection",
     )
     assert upgraded.evidence_path.read_bytes() == original_evidence_bytes
-    assert upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True).revision == current.head
+    assert (
+        upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True).revision == plan.target_revision
+    )
     assert upgraded.verify().state == "ready"
     evidence = json.loads(upgraded.evidence_path.read_text(encoding="utf-8"))
     for revision, checksum in original_evidence["release_checksums"].items():

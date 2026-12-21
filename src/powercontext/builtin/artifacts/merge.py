@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import replace
 from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
@@ -491,9 +491,34 @@ class ArtifactMergeService:
         )
 
     async def prepare_change(self, plan: ArtifactMergePlan) -> PreparedArtifactMerge:
+        (prepared,) = await self.prepare_many((plan,))
+        return prepared
+
+    async def prepare_many(self, plans: Sequence[ArtifactMergePlan]) -> tuple[PreparedArtifactMerge, ...]:
         """Perform external preparation only, with no database connection."""
 
-        projections: list[tuple[str, Any]] = []
+        inputs = [
+            (position, artifact_id, content)
+            for position, plan in enumerate(plans)
+            for artifact_id, content in self._projection_inputs(plan)
+        ]
+        by_plan: list[list[tuple[str, Any]]] = [[] for _ in plans]
+        if inputs:
+            contents = tuple(content for _, _, content in inputs)
+            prepare_many = getattr(self.adapter, "prepare_many", None)
+            projections = (
+                await prepare_many(contents)
+                if prepare_many is not None
+                else tuple([await self.adapter.prepare(content) for content in contents])
+            )
+            for (position, artifact_id, _), projection in zip(inputs, projections, strict=True):
+                by_plan[position].append((artifact_id, projection))
+        return tuple(
+            PreparedArtifactMerge(plan=plan, projections=tuple(plan_projections))
+            for plan, plan_projections in zip(plans, by_plan, strict=True)
+        )
+
+    def _projection_inputs(self, plan: ArtifactMergePlan) -> Iterator[tuple[str, Any]]:
         for write in plan.writes:
             if write.state is not ArtifactLifecycleState.ACTIVE:
                 continue
@@ -506,8 +531,7 @@ class ArtifactMergeService:
             )
             if content is None:
                 raise self.errors.relation("active publication has no content")  # noqa: TRY003
-            projections.append((write.artifact_id, await self.projections.prepare(content)))
-        return PreparedArtifactMerge(plan=plan, projections=tuple(projections))
+            yield write.artifact_id, content
 
     async def prepare_merge(self, plan: ArtifactMergePlan) -> PreparedArtifactMerge:
         return await self.prepare_change(plan)

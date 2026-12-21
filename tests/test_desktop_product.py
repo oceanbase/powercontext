@@ -31,13 +31,17 @@ from tests.test_ops_resources import _archive, _spec
 _ROOT = Path(__file__).resolve().parents[1]
 
 
-def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, Path]:
+def fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, server_platform: str = "windows"
+) -> tuple[Path, str, Path]:
     root = tmp_path / "producer"
     (root / "server").mkdir(parents=True)
     (root / "ops/runtime").mkdir(parents=True)
     (root / "ops/entry.py").write_text("# fixture")
     (root / "ops/.runtime-marker").write_bytes(b"included")
-    python = root / "ops/runtime/python.exe"
+    python_relative = "runtime/bin/python3" if server_platform == "linux" else "runtime/python.exe"
+    python = root / "ops" / python_relative
+    python.parent.mkdir(parents=True, exist_ok=True)
     python.write_bytes(b"synthetic interpreter")
     python.chmod(0o755)
     content = inventory(root / "ops")
@@ -45,9 +49,9 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str,
         "format_version": 1,
         "python_version": "3.13.0",
         "requirements_sha256": "d" * 64,
-        "platform": "win32",
-        "architecture": "amd64",
-        "python_relative": "runtime/python.exe",
+        "platform": "linux" if server_platform == "linux" else "win32",
+        "architecture": "x86_64" if server_platform == "linux" else "amd64",
+        "python_relative": python_relative,
         "arguments": ["-I", "-S", "-B", "entry.py"],
         "installed_bytes": sum(f["size"] for f in content),
         "files_sha256": {f["path"]: f["sha256"] for f in content},
@@ -55,7 +59,13 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str,
     (root / "ops/bundle.json").write_bytes(json_bytes(manifest))
     archive = _archive()
     (root / "server/server.tar.gz").write_bytes(archive)
-    spec = _spec(archive, source_refs=["git+https://github.com/oceanbase/powercontext@" + "a" * 40])
+    spec = _spec(
+        archive,
+        platform=server_platform,
+        architecture="x86_64",
+        python_relative="python/pythonw.exe",
+        source_refs=["git+https://github.com/oceanbase/powercontext@" + "a" * 40],
+    )
     (root / "server/catalog.json").write_bytes(
         json_bytes({"format_version": 1, "resources": [spec.model_dump(mode="json")]})
     )
@@ -72,22 +82,9 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str,
     }
     (root / "candidate.json").write_bytes(json_bytes(candidate))
     repo = tmp_path / "repository"
-    for folder in ("connections", "transport"):
-        (repo / "desktop/src-tauri/src" / folder).mkdir(parents=True)
+    (repo / "desktop/src-tauri/src/transport").mkdir(parents=True)
     (repo / "desktop/src-tauri/src/transport/operations.json").write_bytes(
         json_bytes({"contractSha256": "c" * 64, "operations": {"search_memory": {}}})
-    )
-    (repo / "desktop/src-tauri/src/connections/compatibility.json").write_bytes(
-        json_bytes([
-            {
-                "id": "qualified",
-                "serverCommit": "a" * 40,
-                "artifactSha256": "b" * 64,
-                "contractSha256": "c" * 64,
-                "operations": ["search_memory"],
-                "evidence": "synthetic",
-            }
-        ])
     )
     monkeypatch.setattr(product, "ROOT", repo)
     return root, digest(root / "candidate.json"), tmp_path / "product"
@@ -204,6 +201,19 @@ def test_product_staging_preserves_ops_and_pins_the_download(tmp_path: Path, mon
     assert inventory(output / "ops") == inventory(root / "ops")
 
 
+def test_product_staging_accepts_linux_ops_and_server_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = fixture(tmp_path, monkeypatch, server_platform="linux")
+    run(inputs)
+    output = inputs[2]
+    manifest = json.loads((output / "ops/bundle.json").read_bytes())
+    catalog = json.loads((output / "server/catalog.json").read_bytes())
+    assert manifest["platform"] == "linux"
+    assert catalog["resources"][0]["platform"] == "linux"
+    assert catalog["resources"][0]["architecture"] == "x86_64"
+
+
 @pytest.mark.parametrize("damage", ["ops", "archive", "catalog", "qualification", "url", "link"])
 def test_product_staging_rejects_invalid_inputs_without_publishing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
@@ -231,18 +241,18 @@ def test_product_staging_rejects_invalid_inputs_without_publishing(
     assert not output.exists()
 
 
-@pytest.mark.parametrize("field", ["serverCommit", "artifactSha256", "contractSha256", "operations"])
-def test_product_requires_exact_bundled_qualification(
+@pytest.mark.parametrize("field", ["contractSha256", "operations"])
+def test_product_requires_valid_desktop_contract_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     field: str,
 ) -> None:
     inputs = fixture(tmp_path, monkeypatch)
-    path = product.ROOT / "desktop/src-tauri/src/connections/compatibility.json"
-    profiles = json.loads(path.read_bytes())
-    profiles[0][field] = [] if field == "operations" else "mismatch"
-    path.write_bytes(json_bytes(profiles))
-    with pytest.raises(ValueError, match="no exact bundled product qualification"):
+    path = product.ROOT / "desktop/src-tauri/src/transport/operations.json"
+    manifest = json.loads(path.read_bytes())
+    manifest[field] = {} if field == "operations" else "mismatch"
+    path.write_bytes(json_bytes(manifest))
+    with pytest.raises(ValueError, match="missing or invalid Desktop HTTP contract manifest"):
         run(inputs)
     assert not inputs[2].exists()
 

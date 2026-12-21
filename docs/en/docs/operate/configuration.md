@@ -21,6 +21,15 @@ secret-bearing deployment artifact.
 group or other permissions. The service records its identity and refuses to launch if the file is replaced or its
 ownership, permissions, or contents change; run `service install` again after an intentional update.
 
+## Deployment system prompts
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON object mapping binding IDs to a positive integer `version` and a `keys` object containing replacement default guidance keyed by supported Prompt operations |
+
+See [Configure deployment-owned system prompts](../workflows/manage-prompts.md#deployment-system-prompts) for
+a JSON example and the Scope binding workflow.
+
 ## Atomic Memory
 
 See [Use Atomic Memory](../workflows/atomic-memory.md) for creation, search, lifecycle and restoration examples,
@@ -144,7 +153,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server startup directory | Resolution root for local project Agent Skill folders |
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | Enable Streamable HTTP MCP |
 | `POWERCONTEXT_SERVER_MCP_PATH` | `/mcp` | MCP path |
-| `POWERCONTEXT_SERVER_DASHBOARD_ENABLED` | `false` | Personal and demonstration Dashboard; local `ACCESS_MODE=disabled` needs no token, while `enforced` requires a static Bearer token; injected authentication or authorization Providers are unsupported |
+| `POWERCONTEXT_SERVER_DASHBOARD_ENABLED` | `false` | Enable Dashboard. Local `disabled` mode requires no sign-in. With `enforced`, configure `AUTH_TOKEN`. Members can sign in with their own account tokens. Injected authentication or authorization providers are unsupported |
 | `POWERCONTEXT_SERVER_AUTH_ENABLED` | `false` | Legacy static bearer switch; `true` maps to `ACCESS_MODE=enforced` and requires `AUTH_TOKEN` |
 | `POWERCONTEXT_SERVER_AUTH_TOKEN` | unset | Legacy static bearer token; used as compatibility authentication and mapped to the built-in administrator when no Authentication Provider is injected |
 | `POWERCONTEXT_SERVER_ACCESS_MODE` | `disabled` | The only supported Access switch: `disabled` or `enforced` |
@@ -215,6 +224,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` owns one Lease; `dedicated` owns one Lease per registered Family |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | inferred from models | JSON Family list; API-only instances can declare capabilities without model credentials |
+| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | Linux only. When enabled, an eligible built-in Worker process handles up to 8 assignments for the same binding, artifact family and Supervisor group. Other platforms still start a fresh process per assignment. Worker concurrency limits are unchanged. Server tracing supports reuse and captures fresh trace context for each assignment. |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS` | `1` | Independent Memory Worker quota |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_MAX_WORKERS` | `1` | Independent Experience Worker quota |
 | `POWERCONTEXT_SERVER_RUNTIME_SKILL_MAX_WORKERS` | `1` | Skill Worker quota for Dream derivation |
@@ -227,9 +237,16 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Memory Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Total Experience Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Total Profile Scope timeout |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | Implementation of the processing queue. `memory`: the queue lives in the process that holds the Lease, and only that process runs Workers. `database`: the queue is a database table, and every background process pops from it and runs Workers (see [Processing in several processes](#processing-in-several-processes)) |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` | `1` | Seconds between two scans of the Leader for pending Scopes |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` | `1` | Seconds between two pops of a node from the processing queue; a node pops at once when one of its Workers ends |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_LIMIT` | `100` | Maximum length of each artifact's processing queue; the Leader stops putting at the limit and continues at the next scan |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | Queued model-usage records per Runtime, excluding its in-flight batch; further records are dropped with a diagnostic |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per usage batch; only provably unapplied attempts may retry within it |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local usage at statistics reads and explicit flush boundaries; ordinary requests do not wait |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_QUEUE_CAPACITY` | `256` | Queued recall-token jobs per Runtime, excluding its in-flight job; further jobs are dropped with a diagnostic |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per recall-token job; recall-token evidence reads have a separate budget of the same duration; only provably unapplied writes may retry within it |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local recall-token jobs at statistics reads; ordinary requests do not wait |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL` | unset | Pydantic AI model used by configured extraction, generation, Handoff, and reranking operations |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` | provider default | Custom generation provider base URL |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` | `{}` | JSON object of static generation client headers; values are secrets |
@@ -239,6 +256,12 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAMING` | `disabled` | When `auto`, only generation models whose provider prefix is `anthropic`, `openai`, `openai-chat`, or `openai-responses` use a streamed request aggregated locally into one complete response. Other prefixes stay on non-streaming requests. `disabled` keeps every model on non-streaming requests |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAM_IDLE_TIMEOUT_SECONDS` | `60` | Maximum idle seconds while aggregating a streamed request: while the stream opens and waits for its first model event, and between model events (text, thinking, or tool-call parts). Provider heartbeat frames do not reset this timer; a longer gap fails as a timeout |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_CONTEXT_WINDOW_TOKENS` | `125000` | Total generation-model context window used to budget Topic processing |
+| `POWERCONTEXT_SERVER_INFERENCE_GENERATION_REQUEST_BUDGET` | `{}` | JSON object for the deployment generation budget: `context_semantics` (`joint_window` or `separate_limits`), `input_tokens_limit`, `output_tokens_limit`, `output_reserve_tokens`, `safety_margin_ratio`, `safety_margin_tokens`, `estimator_id`, and `estimator_version`. Unset derives a 125000-token window, a 4096-token output reserve, and a 5% safety margin; the context window is declared by `GENERATION_MODEL_CONTEXT_WINDOW_TOKENS` |
+| `POWERCONTEXT_SERVER_INFERENCE_GENERATION_OPERATION_BUDGETS` | `{}` | JSON object of per-operation generation allowances; keys must be registered operations (`atomic_memory.extract`, `atomic_memory.reconcile`, `experience.incubate`, `experience.generate`, `handoff.generate`, `memory.rerank`, `memory.write-gate`, `profile.generate`, `prompt_demonstrations`, `skill.generate`, `topic_memory.<stage>`). Each entry accepts `input_tokens_limit`, `output_tokens_limit`, `max_requests`, and `timeout_seconds`; values can only narrow the deployment ceiling, and widening fails at startup |
+| `POWERCONTEXT_SERVER_INFERENCE_DECISION_CONTEXT_WINDOW_TOKENS` | unset | Context window (positive integer) of a separate decision endpoint. Must be declared together with `DECISION_REQUEST_BUDGET` and requires `DECISION_MODEL` |
+| `POWERCONTEXT_SERVER_INFERENCE_DECISION_REQUEST_BUDGET` | unset | Capacity JSON object for a separate decision endpoint, same fields as `GENERATION_REQUEST_BUDGET`; when set, `memory.write-gate` admits against that capacity |
+| `POWERCONTEXT_SERVER_INFERENCE_RERANK_CONTEXT_WINDOW_TOKENS` | unset | Context window (positive integer) of a separate rerank endpoint. Must be declared together with `RERANK_REQUEST_BUDGET` and requires `RERANK_MODEL` |
+| `POWERCONTEXT_SERVER_INFERENCE_RERANK_REQUEST_BUDGET` | unset | Capacity JSON object for a separate rerank endpoint; when set, `memory.rerank`'s demonstration generation admits against that capacity |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` | unset | Base URL of a gateway on the same host; extracts Atomic Memory for a single gateway turn over its cached prefix and falls back to normal extraction. Requires `GENERATION_MODEL`. See [Memory extraction over the cached prefix](deploy-server.md#memory-extraction-over-the-cached-prefix) |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` | `0.1` | Price of a cached input token relative to an uncached one for the agent's target, greater than 0 and at most 1; the prefix is reused only when it is estimated to cost less than normal extraction |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` | `{}` | JSON object of static headers for the gateway, such as its `Authorization` key; values are secrets |
@@ -252,6 +275,9 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` | `unit` | Vector normalization: `unit` or `none` |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | Timeout in seconds for one embedding request |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | Maximum texts sent in one embedding request |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | unset | Estimated token ceiling for one text; exceeding it rejects before any request is sent |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | unset | Estimated token ceiling for one embedding request batch; adapters slice contiguous inputs to fit and reject any single text that exceeds it before sending |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | Estimator identity used for embedding budgets; unknown identities fail at startup |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL` | generation model | Optional dedicated Pydantic AI model for LLM reranking |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_BASE_URL` | inherited/provider default | Custom LLM reranker provider base URL |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_HEADERS` | `{}` | JSON object of static LLM reranker client headers; values are secrets |
@@ -374,16 +400,14 @@ authenticated Server over a network.
 `POWERCONTEXT_SERVER_ACCESS_MODE` is the only supported switch. `disabled` bypasses authorization decisions inside the
 trusted local boundary. `enforced` enables one policy enforcement point plus Binding and audit behavior. Authorization
 defaults to the built-in implementation and can be replaced through `create_server_app(access_control=...)`;
-Authentication is supplied through `create_server_app(authentication_provider=...)`. Without an injected Authentication
-Provider, the Server accepts only the legacy `AUTH_TOKEN` fallback and bootstraps its fixed `server-token` Principal as a
-built-in administrator. Startup fails when neither is available. The old `AUTH_ENABLED=true` plus `AUTH_TOKEN`
+Authentication is supplied through `create_server_app(authentication_provider=...)`. Built-in authentication accepts organization account tokens.
+The static `AUTH_TOKEN` maps to a single `server-token` administrator Principal. The old `AUTH_ENABLED=true` plus `AUTH_TOKEN`
 configuration maps automatically to `ACCESS_MODE=enforced`.
 
 Authentication establishes a Principal; Access Control decides what that Principal may do. Principal IDs are
 deployment-wide unique, non-reused identifiers; `description` is display metadata and is not part of identity. The
 built-in static token always represents one service Principal, so it cannot distinguish user A from user B. The
-compatibility token materializes explicit Server and per-scope roles for that Principal. Inject the deployment
-Authentication Provider and corresponding AccessControlService when different users or groups need different access.
+compatibility token materializes explicit Server and per-scope roles for that Principal. Use distinct account tokens for members.
 
 Source-driven background Memory, Topic Memory, Experience, and Profile processing use the service Principal selected by
 `ACCESS_BACKGROUND_PRINCIPAL_ID`, falling back to the fixed static Principal. That Principal must have
@@ -431,6 +455,8 @@ current health verdict. `--json` returns the Server payload unchanged.
   `last_success_at` records a successful nonempty flush or acknowledged worker invocation. `last_failure` records a safe
   `code`, `stage`, and `occurred_at`, such as `model_timeout` at `inference` or `worker_crash` at `worker`.
   Generic failures retain the observing boundary (`flush` or `worker`) without assuming a model failure.
+  Worker authorization failures and Worker results without a durable acknowledgement also report `worker`;
+  `code` names the category, such as `access_denied` or `missing_durable_acknowledgement`.
 
 Success and failure records are independent: Scope B succeeding does not clear Scope A's failure or prove its recovery.
 A historical failure also does not mean an incident is still unresolved. Observations reset on Runtime restart and do
@@ -513,6 +539,16 @@ SQLite and embedded seekdb support only the single-process `all` role. Automatic
 explicit flush work remains recoverable regardless of that interval. Topic workers need file-backed SQLite: configuring
 a generation model with an in-memory SQLite database is rejected before processing is advertised. Use a persistent
 `POWERCONTEXT_SERVER_DATABASE_URL`, such as `sqlite+aiosqlite:////srv/powercontext/runtime.db`.
+
+A Scope whose processing fails is retried after a backoff that starts at 30 seconds, doubles with each consecutive
+failure, and stops growing at 30 minutes. A Scope that a domain check reports as blocked is checked again every
+5 minutes; new requests do not shorten the wait, and only a manual disposition such as the Topic Memory administrator
+retry, or the acceptance of a Dream request for the Scope, lifts the block earlier. A failure recorded before the
+block keeps its count and backoff when the block is lifted. The failure count and time are
+stored with the Scope's processing intent, so a restart or a change of Leader continues the backoff instead of
+retrying at once. The Leader scans for pending Scopes at the scan interval (every second by default), also when
+nothing is pending; an idle scan only reads.
+
 Memory, Topic Memory, Experience, and Profile all use the Supervisor. OceanBase permits their schedules in split roles.
 SQLite and embedded seekdb retain one `all` host. Every Family has its own quota and timeout in both modes; spare quota
 is not shared. Disabling automatic admission preserves already accepted requests. The API and background instances must
@@ -582,11 +618,51 @@ inspection and download, exact import, usage recording, and external Skill scan/
 
 Experience incubation has its own Supervisor binding and persisted Source cursor. Each invocation inspects a
 finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
-`"kind": "task-outcome"` to the model. It creates pending Experience Candidates in the Review Inbox; it does not
-approve them, place them in PreparedContext, create a managed Skill, export it to an Agent target, or execute anything.
-Memory and Experience keep independent scheduling intervals, Worker quotas, and business cursors. Unsetting an interval
-stops new automatic admission for that Family while preserving accepted work.
-See [Create and review an Experience](../workflows/create-and-review-experience.md) for setup and verification steps.
+`"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+
+### Processing in several processes
+
+`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` lets every `all` or `background` process of a
+deployment run Workers. There is still one Leader: it scans for pending Scopes and puts them into the database table
+`pc_artifact_processing_queue`. Every background process pops from the table at the pop interval, claims the Scope on
+its processing intent, and starts a Worker. One Scope is processed by one process at a time.
+
+- **All background processes use the same value.** To switch the queue implementation, stop every `all` and
+  `background` process and start them with the new setting. Queue contents need no migration: the Leader puts the
+  pending Scopes again from their processing intents.
+- **Worker quotas are per process.** `*_MAX_WORKERS` limits each process, and the deployment runs the sum. Lower the
+  quota by the number of background processes when the model provider limits your request rate.
+- **Takeover after a crash.** The claim of a crashed process expires after the Worker timeout plus 60 seconds, and
+  another process then takes the Scope. A process that stops normally releases its claims at once.
+- **Single-process deployments.** SQLite and embedded seekdb accept `database` too, but with one process it brings
+  nothing: after a crash and restart, an interrupted Scope resumes only when its claim expires, while `memory` resumes
+  it at once.
+
+Tuning:
+
+| Symptom | Adjustment |
+| --- | --- |
+| New work starts slowly while Workers are free | Lower `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` or `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`. While Workers are free, shorter intervals shorten the wait for the scan and the pop that pick accepted work up. A backlog, or several processes popping the same queue entries, can add further waiting. When every Worker is busy, queued work waits for a Worker to end, and lower intervals do not start it sooner |
+| The Leader's scan query takes a visible share of the database | Raise `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS`; the pop interval need not follow |
+| Many background processes access the queue table too often | Raise `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` |
+| The model provider limits the request rate | Lower the `*_MAX_WORKERS` concerned by the number of background processes |
+| Work of a crashed process is taken over late | Lower the `*_WORKER_TIMEOUT_SECONDS` concerned; takeover waits for about that timeout plus 60 seconds |
+
+The metrics to watch are in [Logs, metrics, and tracing](observability.md): `discovery_seconds`,
+`unacknowledged_requests`, `ready`, and `used_workers` of each process.
+
+### Automatic approval by Scope
+
+Each setting lists the exact Scope IDs eligible for one family. Both lists default to empty. Before enabling automatic approval, update clients that read candidates or generation results to support the approval identity and the `approved` generation status. Replace the example ID with an existing Scope ID, apply the same settings to all API and background processes, and restart them.
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+POWERCONTEXT_SERVER_RUNTIME_SKILL_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+```
+
+The Experience setting covers new Experience from explicit generation and scheduled incubation. The Skill setting covers new Skills generated from approved Experience. The service applies the existing approval checks, publishes in the candidate creation transaction, and records `auto_approved_by`. Enabling a setting accepts publication without human review or independent validation of effectiveness. Skill export, installation and execution remain explicit operations.
+
+With enforced access, approval uses the existing background principal (or the static identity in a local static administrator deployment). It needs Scope review and evidence read access. Candidates stay pending when the principal lacks permission or ownership cannot be confirmed in the same transaction. Existing pending candidates, replacements, manual proposals, Dream proposals, imports and Skills generated directly from Sources stay on their explicit review paths.
 
 ### Agent Skill targets
 

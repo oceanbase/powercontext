@@ -34,12 +34,12 @@ def test_discovery_recovery_and_worker_retry_count_each_failure_once(tmp_path):
             allow_discovery = asyncio.Event()
 
             class Intents(ArtifactProcessingIntentRepository):
-                async def scan(self, *args, **kwargs):
+                async def scan_schedule(self, *args, **kwargs):
                     if not discovery_failed.is_set():
                         discovery_failed.set()
                         raise RuntimeError("private discovery detail")  # noqa: TRY003 - redaction fixture
                     await allow_discovery.wait()
-                    return await super().scan(*args, **kwargs)
+                    return await super().scan_schedule(*args, **kwargs)
 
             intents = Intents()
             attempts = 0
@@ -58,7 +58,13 @@ def test_discovery_recovery_and_worker_retry_count_each_failure_once(tmp_path):
                     if attempts == 1:
                         raise RuntimeError("private worker detail")  # noqa: TRY003 - redaction fixture
                     async with profile.database.transaction() as connection:
-                        await intents.acknowledge(connection, "scope", "binding", assignment.claimed_request_generation)
+                        await intents.acknowledge(
+                            connection,
+                            "scope",
+                            "binding",
+                            assignment.claimed_request_generation,
+                            claim_token=assignment.worker_id,
+                        )
                     return Handle()
 
             async with profile.database.transaction() as connection:
@@ -68,9 +74,9 @@ def test_discovery_recovery_and_worker_retry_count_each_failure_once(tmp_path):
                 bindings=[ArtifactProcessingBinding("binding", "memory", Launcher())],
                 intents=intents,
                 lease_mode="single-process",
-                oceanbase_tick_seconds=0.01,
+                scan_interval_seconds=0.01,
                 retry_base_seconds=0.001,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             )
             try:
                 await supervisor.start()
@@ -79,7 +85,13 @@ def test_discovery_recovery_and_worker_retry_count_each_failure_once(tmp_path):
                     while not supervisor.processing_observations["memory"].error_counts:  # noqa: ASYNC110 - observe recovery
                         await asyncio.sleep(0.001)
                 assert dict(supervisor.processing_observations["memory"].error_counts) == {"internal": 1}
-                assert supervisor.family_status["memory"]["status"] == "degraded"
+                assert supervisor.family_status["memory"]["status"] == "leader"
+                assert {
+                    item.outcome: item.count
+                    for item in supervisor.processing_observations["memory"].discovery_durations
+                } == {
+                    "failure": 1,
+                }
                 allow_discovery.set()
                 async with asyncio.timeout(3):
                     while supervisor.family_status["memory"]["completed"] != 1:  # noqa: ASYNC110 - observe completion

@@ -43,6 +43,37 @@ def test_zcode_executable_finds_official_windows_desktop(tmp_path: Path, monkeyp
     assert zcode.zcode_executable() == str(desktop)
 
 
+def test_zcode_executable_finds_macos_bundle_after_overrides(tmp_path: Path, monkeypatch) -> None:
+    system_applications = tmp_path / "Applications"
+    home = tmp_path / "home"
+    bundle_entry = "Applications/ZCode.app/Contents/Resources/glm/zcode.cjs"
+    system_cli = tmp_path / bundle_entry
+    user_cli = home / bundle_entry
+    system_cli.mkdir(parents=True)
+    monkeypatch.delenv("ZCODE_CLI_BIN", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(zcode.sys, "platform", "darwin")
+    monkeypatch.setattr(zcode, "_MACOS_APPLICATIONS", system_applications)
+    monkeypatch.setattr(zcode, "which", lambda _: None)
+
+    assert zcode.zcode_executable() is None
+    user_cli.parent.mkdir(parents=True)
+    user_cli.touch()
+    assert zcode.zcode_executable() == str(user_cli)
+    system_cli.rmdir()
+    system_cli.touch()
+    assert zcode.zcode_executable() == str(system_cli)
+
+    path_cli = str(tmp_path / "bin" / "zcode")
+    monkeypatch.setattr(zcode, "which", lambda _: path_cli)
+    assert zcode.zcode_executable() == path_cli
+    monkeypatch.setenv("ZCODE_CLI_BIN", str(user_cli))
+    assert zcode.zcode_executable() == str(user_cli)
+    monkeypatch.setenv("ZCODE_CLI_BIN", str(tmp_path / "missing"))
+    assert zcode.zcode_executable() is None
+
+
 def _checkout(root: Path) -> Path:
     plugin = root / "integrations" / "zcode" / "plugins" / "powercontext"
     (plugin / ".zcode-plugin").mkdir(parents=True)
@@ -276,6 +307,9 @@ def test_zcode_doctor_uses_installed_url_with_stale_environment_override(
         assert report["checks"]["server"]["status"] == ("ok" if readiness == "ready" else "degraded")
         assert "transport" not in report["checks"]
         assert report["checks"]["protected_api"]["status"] == "ok"
+        assert report["checks"]["scope_probe"]["status"] == "ok"
+        assert report["checks"]["scope_probe"]["checks"]["scope_id"] == "scope-probe"
+        assert "matched_key" in report["checks"]["scope_probe"]["checks"]
         assert report["checks"]["mcp_session"]["status"] == "skipped"
         monkeypatch.delenv("POWERCONTEXT_ZCODE_SERVER_URL")
         monkeypatch.delenv("POWERCONTEXT_CLIENT_SERVER_URL")
@@ -404,6 +438,31 @@ def test_zcode_upgrade_keeps_saved_capture_and_boundary_options(tmp_path: Path, 
         json.loads((Path(first["plugin_path"]) / "powercontext.json").read_text(encoding="utf-8"))["boundary_flush"]
         is False
     )
+
+
+def test_zcode_setup_parses_boundary_flush_environment_like_the_plugin(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(zcode, "zcode_config_file", lambda: tmp_path / "home/.zcode/cli/config.json")
+    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+    monkeypatch.delenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", raising=False)
+    checkout = tmp_path / "checkout"
+    _checkout(checkout)
+    settings = Path(install_plugin("zcode", source=str(checkout), ref="unused", boundary_flush=True)["plugin_path"])
+    settings /= "powercontext.json"
+
+    def saved() -> bool:
+        return json.loads(settings.read_text(encoding="utf-8"))["boundary_flush"]
+
+    for value in ("", "   "):
+        monkeypatch.setenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", value)
+        install_plugin("zcode", source=str(checkout), ref="unused")
+        assert saved() is True
+    monkeypatch.setenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", " OFF ")
+    install_plugin("zcode", source=str(checkout), ref="unused")
+    assert saved() is False
+    monkeypatch.setenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", "flase")
+    with pytest.raises(SetupError, match="POWERCONTEXT_ZCODE_BOUNDARY_FLUSH must be a boolean"):
+        install_plugin("zcode", source=str(checkout), ref="unused")
+    assert saved() is False
 
 
 @pytest.mark.parametrize("command", ["setup", "config"])

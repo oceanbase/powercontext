@@ -29,6 +29,12 @@ from fastapi.responses import JSONResponse
 
 from tests.e2e.topic_memory_product.common import FakeInference, start_loopback_server
 
+# The acceptance CLI allows 660 seconds for durable worker recovery. Its outer
+# watchdog must also allow interpreter startup and Runtime shutdown. A 90-second
+# watchdog interrupted recovery under the 32-worker CI load before the CLI
+# could finish or emit its own bounded failure report.
+_ACCEPTANCE_PROCESS_TIMEOUT_SECONDS = 660 + 60
+
 
 def _source_family_output(schema: str, request: dict[str, Any]) -> dict[str, Any]:
     if schema == "ProfileGenerationOutput":
@@ -136,7 +142,7 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            timeout=90,
+            timeout=_ACCEPTANCE_PROCESS_TIMEOUT_SECONDS,
             check=False,
         )
         assert process.returncode == 0, f"{process.stdout}\n{process.stderr}"
@@ -165,7 +171,7 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            timeout=90,
+            timeout=_ACCEPTANCE_PROCESS_TIMEOUT_SECONDS,
             check=False,
         )
         assert rejected.returncode == 1, f"{rejected.stdout}\n{rejected.stderr}"

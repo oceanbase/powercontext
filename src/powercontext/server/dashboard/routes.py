@@ -18,21 +18,23 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
-from pydantic import ValidationError
+from pydantic import StringConstraints, ValidationError
 
+from powercontext.builtin.scope.models import ScopeGroup
+from powercontext.server.context import current_principal
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
+    GLOBAL_PAGES,
     collection_return,
     directory_context,
     positive_revision,
@@ -57,7 +59,7 @@ from powercontext.server.dashboard.prompts_editor import (
     submit,
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
-from powercontext.server.dashboard.scopes import browse_scopes
+from powercontext.server.dashboard.scopes import browse_scopes, scope_storage_key
 from powercontext.server.dashboard.session import login_response, same_origin
 
 ROOT = Path(__file__).parent
@@ -85,8 +87,6 @@ PAGES = {
     "observability",
     "context-diagnostics",
     "context-diagnostic-detail",
-    "entry",
-    "scopes",
     *ORGANIZATION_PAGES,
     *RECORDS,
 }
@@ -352,12 +352,9 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
             "prompts": [],
             "profile": None,
         },
-        "scopes": [],
-        "scopes_cursor": None,
         "scope_descriptor": None,
         "record_only": False,
-        "parent_scope": None,
-        "scope_navigation": None,
+        "scope_storage_key": scope_storage_key(request),
         "membership": None,
         "deployment_navigation": request.app.state.access_mode == "disabled",
         "organization_settings": False,
@@ -490,12 +487,53 @@ async def scope_options(
     query: str = Query(default="", max_length=256),
     cursor: str | None = Query(default=None, min_length=1, max_length=4096),
     current: str | None = Query(default=None, max_length=256),
+    group: ScopeGroup | Literal["initial"] | None = None,
+    branch: str | None = Query(default=None, min_length=1, max_length=256),
+    locate: str | None = Query(default=None, min_length=1, max_length=256),
+    recent: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] | None, Query(max_length=6)
+    ] = None,
+    shortcut: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] | None, Query(max_length=50)
+    ] = None,
 ) -> JSONResponse:
     """Page the public Scope discovery surface using the browser's dashboard credentials."""
 
+    if (
+        (branch and (group != "independent" or query or shortcut))
+        or (recent and group not in {"project", "initial"})
+        or (group == "initial" and (query or cursor or shortcut or current))
+        or (locate and (branch or query or cursor or shortcut or group or current))
+    ):
+        return JSONResponse(
+            {"error": {"code": "invalid_request"}}, status_code=422, headers={"Cache-Control": "no-store"}
+        )
     api = DashboardAPI(request)
     try:
-        result = await browse_scopes(api, query=query, cursor=cursor, current=current)
+        result = await browse_scopes(
+            api,
+            query=query,
+            parent=branch,
+            roots=group == "independent" and not branch and not query,
+            locate=locate,
+            recent=tuple(dict.fromkeys(recent or ())),
+            limit=7 if query or group in {"project", "initial"} else 25,
+            cursor=cursor,
+            current=current,
+            group="project" if group == "initial" else group,
+            shortcuts=tuple(shortcut) if shortcut else None,
+        )
+        if group == "initial":
+            result["roots"] = await browse_scopes(api, group="independent", roots=True)
+        if group == "initial" or (not (query or cursor or shortcut or group or locate) and api.builtin is not None):
+            result["primary"] = (await browse_scopes(api, group="primary"))["items"]
+        if locate:
+            # Include siblings and cousins, with a constant bound regardless of path depth.
+            result["children"] = {
+                item["scope_id"]: await browse_scopes(api, group="independent", parent=item["scope_id"])
+                for item in result["items"][-3:-1]
+            }
+        result["storage_key"] = scope_storage_key(request)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except ReadError as error:
         return JSONResponse(
@@ -686,58 +724,6 @@ def _rollback_return(
     return f"/dashboard/{page}?{urlencode({key: value for key, value in params.items() if value is not None})}"
 
 
-@router.get("/entry/scopes")
-async def entry_scopes(request: Request) -> HTMLResponse:
-    ctx = initial_context(request, "entry")
-    api = DashboardAPI(request)
-    try:
-        await load_entry_scopes(api, request, ctx)
-    except ReadError as error:
-        ctx.update(page_error=error, status=error.status)
-    finally:
-        await api.client.aclose()
-    return render(request, ctx, "components/entry-scopes.html", "components/entry-scopes.html")
-
-
-async def load_entry_scopes(api, request, ctx):
-    result = await browse_scopes(api, cursor=request.query_params.get("cursor"), summaries=True)
-    ctx.update(scopes=result["items"], scopes_cursor=result["next_cursor"])
-
-
-async def load_scope_browser(api, request, ctx):
-    query = request.query_params.get("query", "").strip()
-    parent = request.query_params.get("branch") or None
-    cursor = request.query_params.get("cursor") or None
-    if len(query) > 256 or (parent and len(parent) > 256) or (cursor and len(cursor) > 4096):
-        raise ReadError(422, "invalid_request")
-    requested = request.query_params.get("from_page")
-    non_content = {"entry", "scopes", "runtime", "observability", "handoff-download", *ORGANIZATION_PAGES}
-    origin = PARENTS.get(requested, requested) if requested in PAGES - non_content else "home"
-    record_type = request.query_params.get("from_record_type")
-    kind = request.query_params.get("from_kind")
-    selection = {}
-    if origin == "processing" and record_type in {"sources", "dreams"}:
-        selection["record_type"] = record_type
-    if origin == "methods" and kind in {"experience", "skill", "all"}:
-        selection["kind"] = kind
-    source = {"from_page": origin, **{f"from_{key}": value for key, value in selection.items()}}
-    ctx.update(
-        scope_navigation=await browse_scopes(
-            api,
-            query=query,
-            cursor=cursor,
-            parent=parent,
-            current=ctx["scope"],
-            roots=not query and parent is None,
-        ),
-        scope_browser_params=source,
-        scope_browser_link=partial(ctx["link"], "scopes", **source),
-        scope_return_link=partial(ctx["link"], origin, **selection),
-        scope_query=query,
-        scope_branch=parent,
-    )
-
-
 @router.get("/review/inspect")
 async def review_inspection(request: Request) -> HTMLResponse:
     ctx = initial_context(request, "review")
@@ -868,7 +854,9 @@ async def method_generation(request: Request) -> Response:
         params = {"scope": scope, "period": ctx["period"], "lang": ctx["language"]}
         if result.candidate is not None:
             params.update(
-                candidate_id=result.candidate.candidate_id, candidate_kind="artifact", review_status="pending"
+                candidate_id=result.candidate.candidate_id,
+                candidate_kind="artifact",
+                review_status=result.candidate.status.value,
             )
             destination = "/dashboard/review"
         else:
@@ -1006,6 +994,20 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+async def _member_scope(api: DashboardAPI) -> str | None:
+    # Resolve a browsing location without selecting or changing the deployment default.
+    actor = current_principal()
+    if actor is None or actor.type != "user":
+        return None
+    try:
+        session = await api.read("/v1/my/org-session")
+    except ReadError as error:
+        if error.status == 404:
+            return None
+        raise
+    return session["personal_scope_id"]
+
+
 @router.get("/{page}")
 async def screen(request: Request, page: str) -> Response:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
@@ -1016,17 +1018,11 @@ async def screen(request: Request, page: str) -> Response:  # noqa: C901 -- Keep
         if page in ORGANIZATION_PAGES:
             await load_page(api, ctx)
             return render(request, ctx)
-        if page not in {"scopes", "entry", "runtime", "observability"} and ctx["scope"] is None and ctx["membership"]:
-            if ctx["membership"]["state"] == "active":
-                personal = await api.read("/v1/my/org-session")
-                ctx["scope"] = personal["personal_scope_id"]
-            elif ctx["membership"]["state"] == "invited":
+        if ctx["scope"] is None and f"/dashboard/{page}" not in GLOBAL_PAGES:
+            if ctx["membership"] and ctx["membership"]["state"] == "invited":
                 return RedirectResponse(ctx["link"]("my-organization"), status_code=303)
-        if page == "scopes":
-            await load_scope_browser(api, request, ctx)
-        elif page == "entry":
-            await load_entry_scopes(api, request, ctx)
-        elif page == "runtime":
+            ctx["scope"] = await _member_scope(api)
+        if page == "runtime":
             from powercontext.server.dashboard.runtime import load_runtime
 
             await load_runtime(api, ctx)
@@ -1036,7 +1032,7 @@ async def screen(request: Request, page: str) -> Response:  # noqa: C901 -- Keep
                 await scope_context(api, ctx, descriptor)
             if ctx["scope"] and page == "review":
                 await load_review(api, request, ctx)
-            elif ctx["scope"] and page != "entry":
+            elif ctx["scope"]:
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
@@ -1059,19 +1055,11 @@ async def screen(request: Request, page: str) -> Response:  # noqa: C901 -- Keep
             from powercontext.server.dashboard.generation import load_generation
 
             await load_generation(api, request, ctx)
-        if (
-            page not in {"entry", "scopes", "runtime", "observability"}
-            and not ctx["scope_descriptor"]
-            and not ctx["record_only"]
-        ):
-            await load_entry_scopes(api, request, ctx)
     except ReadError as error:
         if error.status == 401:
             return login_response(request=request)
         denied_memory = (
-            error.status == 403
-            and ctx["scope"]
-            and page not in ORGANIZATION_PAGES | {"entry", "scopes", "runtime", "observability"}
+            error.status == 403 and ctx["scope"] and page not in ORGANIZATION_PAGES | {"runtime", "observability"}
         )
         if (
             ctx["membership"]

@@ -461,6 +461,9 @@ describe('Pi native tool surface', () => {
 
     expect(result.details).toMatchObject({ ok: false, code: 'unknown_write_outcome' })
     expect(result.details.message).toContain('pc_review_list')
+    expect(result.details.message).toContain('"pending"')
+    expect(result.details.message).toContain('"approved"')
+    expect(result.details.message).toMatch(/empty.*unknown/i)
   })
 
   it('publishes generation fields through Pi top-level schemas and rejects excess combined evidence before dispatch', async () => {

@@ -433,7 +433,9 @@ class CandidateRepository:
             raise InvalidCandidateError("family", family)
         target_family = row["target_family"]
         result_family = row["result_family"]
-        proposal_payload, audit = decode_candidate_proposal_envelope(stored_bytes(row["proposal"], column="proposal"))
+        proposal_payload, audit, auto_approved_by = decode_candidate_proposal_envelope(
+            stored_bytes(row["proposal"], column="proposal")
+        )
         proposal = load_model(proposal_type, proposal_payload, kind="candidate-proposal", name=family)
         return Candidate(
             candidate_id=str(row["candidate_id"]),
@@ -474,6 +476,7 @@ class CandidateRepository:
             ),
             decision_reason=None if row["decision_reason"] is None else str(row["decision_reason"]),
             audit=audit,
+            auto_approved_by=auto_approved_by,
         )
 
     def _require_proposal(self, family: str, proposal: BaseModel) -> None:
@@ -495,6 +498,15 @@ def proposal_digest(proposal: BaseModel) -> str:
 
 
 def _encode_proposal(candidate: Candidate[Any]) -> bytes:
+    if candidate.auto_approved_by is not None:
+        return json.dumps(
+            {
+                "candidate_payload_version": 2,
+                "proposal": candidate.proposal.model_dump(mode="json"),
+                "auto_approved_by": candidate.auto_approved_by,
+            },
+            ensure_ascii=False,
+        ).encode()
     if candidate.audit is None:
         return dump_model(candidate.proposal, kind="candidate-proposal", name=candidate.family)
     return json.dumps(
@@ -507,18 +519,25 @@ def _encode_proposal(candidate: Candidate[Any]) -> bytes:
     ).encode()
 
 
-def decode_candidate_proposal_envelope(payload: bytes, /) -> tuple[bytes, CandidateAudit | None]:
+def decode_candidate_proposal_envelope(payload: bytes, /) -> tuple[bytes, CandidateAudit | None, str | None]:
     """Unwrap persisted proposal provenance without changing the family-owned payload."""
 
     try:
         decoded = json.loads(payload)
+        if isinstance(decoded, dict) and decoded.get("candidate_payload_version") == 2:
+            actor = decoded["auto_approved_by"]
+            if not isinstance(actor, str) or not actor.strip():
+                raise InvalidStoredPayloadError("candidate-proposal", "envelope", "invalid automatic approval identity")
+            return json.dumps(decoded["proposal"], ensure_ascii=False).encode(), None, actor
         if isinstance(decoded, dict) and decoded.get("candidate_payload_version") == 1:
-            return json.dumps(decoded["proposal"], ensure_ascii=False).encode(), CandidateAudit.model_validate(
-                decoded["audit"]
+            return (
+                json.dumps(decoded["proposal"], ensure_ascii=False).encode(),
+                CandidateAudit.model_validate(decoded["audit"]),
+                None,
             )
     except (KeyError, ValueError, TypeError) as error:
         raise InvalidStoredPayloadError("candidate-proposal", "envelope", "invalid proposal envelope") from error
-    return payload, None
+    return payload, None, None
 
 
 async def attach_candidate_audit(
@@ -527,6 +546,13 @@ async def attach_candidate_audit(
     """Complete a newly created version inside its original uncommitted transaction."""
     if candidate.version != 1 or candidate.audit is not None or candidate.status is not CandidateStatus.PENDING:
         raise InvalidCandidateError("audit", "Dream audit must be assigned at proposal creation")
+    await store_candidate_provenance(connection, scope_id, candidate.model_copy(update={"audit": audit}))
+
+
+async def store_candidate_provenance(connection: AsyncConnection, scope_id: str, candidate: Candidate[Any]) -> None:
+    """Finish the initial Candidate envelope in the creating transaction."""
+    if candidate.version != 1:
+        raise InvalidCandidateError("version", "generation provenance belongs to the initial Candidate version")
     await connection.execute(
         update(CANDIDATE_VERSIONS_TABLE)
         .where(
@@ -534,7 +560,7 @@ async def attach_candidate_audit(
             CANDIDATE_VERSIONS_TABLE.c.candidate_id == candidate.candidate_id,
             CANDIDATE_VERSIONS_TABLE.c.version == 1,
         )
-        .values(proposal=_encode_proposal(candidate.model_copy(update={"audit": audit})))
+        .values(proposal=_encode_proposal(candidate))
     )
 
 

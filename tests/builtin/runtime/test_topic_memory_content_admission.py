@@ -38,12 +38,12 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryReductionOutput,
     TopicMemoryTemporaryOutput,
 )
-from powercontext.builtin.inference import TokenEstimator, character_token_estimator
+from powercontext.builtin.inference import InferenceUnavailableError, TokenEstimator, character_token_estimator
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.sources import SourceRepository
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.topic_memory_budget import require_topic_memory_work_available
 from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryAtomicPublisher, TopicMemoryProcessor
+from powercontext.builtin.runtime.topic_memory_scope import topic_memory_processing_block
 from powercontext.builtin.sources import CONTENT_SOURCE_ADAPTER, ContentCapture
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import SOURCE_ADAPTERS, NoteSource
@@ -54,6 +54,7 @@ from tests.builtin.runtime.test_topic_memory_processing import (
     _repositories,
     _stages,
 )
+from tests.processing_claims import hold_claim
 
 
 def _placeholder():
@@ -70,7 +71,6 @@ def test_invalid_content_preserves_topics_cursor_and_search(path, formatted):
     async def scenario():
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             valid = TopicMemoryContent(
                 title="zircon release",
                 summary="Zircon deployment uses SQLite.",
@@ -93,7 +93,7 @@ def test_invalid_content_preserves_topics_cursor_and_search(path, formatted):
                         body="在dashboard中检查是否符合预期",
                     ),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             placeholder = _placeholder()
             if formatted:
                 placeholder = TopicMemoryContent(**{
@@ -127,10 +127,10 @@ def test_invalid_content_preserves_topics_cursor_and_search(path, formatted):
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
             with pytest.raises(TopicMemoryGenerationError, match="invalid_topic_placeholder"):
-                await processor.process(_assignment(term.fence("single-process")))
+                await processor.process(_assignment())
             async with profile.database.transaction() as connection:
                 heads = await topics.browse_current(connection, "scope-a", limit=20)
                 exact = await topics.get_exact(connection, "scope-a", old.topic.as_ref())
@@ -154,7 +154,6 @@ def test_rejected_content_recovers_or_exhausts_the_original_budget(recover):
     async def scenario():
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 await sources.add(
                     connection,
@@ -165,8 +164,8 @@ def test_rejected_content_recovers_or_exhausts_the_original_budget(recover):
                         body="Zircon deployment checks pass.",
                     ),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
-            assignment = _assignment(term.fence("single-process"))
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            assignment = _assignment()
             for attempt in range(3):
                 content = (
                     TopicMemoryContent(
@@ -190,7 +189,7 @@ def test_rejected_content_recovers_or_exhausts_the_original_budget(recover):
                     sources=sources,
                     topics=topics,
                     stages=stages,
-                    publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                    publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
                 )
                 if recover and attempt:
                     assert (await processor.process(assignment)).outcome.value == "succeeded"
@@ -219,6 +218,89 @@ def test_rejected_content_recovers_or_exhausts_the_original_budget(recover):
                         await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
                         is None
                     )
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+class _Unavailable:
+    async def generate(self, _value, /):
+        raise InferenceUnavailableError("generate", "provider timeout")
+
+
+@pytest.mark.parametrize(
+    "sequence,blocked",
+    [
+        (("rejected", "unavailable", "unplanned"), "window_attempt_limit"),
+        (("rejected", "rejected", "unavailable"), "window_attempt_limit"),
+        (("unavailable", "unavailable", "rejected"), "invalid_topic_placeholder"),
+    ],
+    ids=["rejection-then-other-failures", "rejection-twice-then-timeout", "final-attempt-rejected"],
+)
+def test_exhaustion_names_a_recoverable_rejection_only_when_the_final_attempt_hit_it(sequence, blocked):
+    """A recoverable rejection on an earlier attempt is not the cause of a block it did not end."""
+
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            async with profile.database.transaction() as connection:
+                await sources.add(
+                    connection,
+                    "scope-a",
+                    NoteSource(
+                        name="target",
+                        materialization=SourceMaterialization.CAPTURED,
+                        body="Zircon deployment checks pass.",
+                    ),
+                )
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            assignment = _assignment()
+            probe = TopicMemoryProbeOutput(probes=(TopicMemoryProbe(query="zircon", evidence_ids=("evidence-0001",)),))
+
+            def rejected():
+                return _stages(
+                    probe=probe,
+                    global_output=TopicMemoryGlobalOutput(
+                        proposals=(TopicMemoryProposal(content=_placeholder(), evidence_ids=("evidence-0001",)),)
+                    ),
+                )
+
+            def unplanned():
+                return _stages(
+                    probe=probe,
+                    global_output=TopicMemoryGlobalOutput(ambiguous=True),
+                    planner=TopicMemoryPlannerOutput(items=(TopicMemoryPlanItem(probe_ids=("probe-0002",)),)),
+                )
+
+            attempts = {
+                "rejected": (rejected, TopicMemoryGenerationError, "invalid_topic_placeholder"),
+                "unavailable": (
+                    lambda: replace(rejected(), probe=_Unavailable()),
+                    InferenceUnavailableError,
+                    "generate",
+                ),
+                "unplanned": (unplanned, TopicMemoryGenerationError, "invalid_plan"),
+            }
+            for name in sequence:
+                stages, error, match = attempts[name]
+                processor = TopicMemoryProcessor(
+                    database=profile.database,
+                    sources=sources,
+                    topics=topics,
+                    stages=stages(),
+                    publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                )
+                with pytest.raises(error, match=match):
+                    await processor.process(assignment)
+            assert (await _budget_row(profile))["attempts"] == 3
+            async with profile.database.transaction() as connection:
+                with pytest.raises(TopicMemoryGenerationError, match=blocked):
+                    await require_topic_memory_work_available(
+                        connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, 0
+                    )
+                block = await topic_memory_processing_block(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+            assert block is not None and block.error_code == blocked
         finally:
             await manager.__aexit__(None, None, None)
 
@@ -280,7 +362,6 @@ def test_grounded_identity_content_publishes_with_exact_sources(path, material):
                 summary="Zircon customer import is pending.",
                 detail="Customer import requirements need confirmation.",
             )
-            leases = ArtifactProcessingLeaseRepository()
             async with profile.database.transaction() as connection:
                 old = (
                     None
@@ -308,7 +389,7 @@ def test_grounded_identity_content_publishes_with_exact_sources(path, material):
                             ),
                         )
                     )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             evidence_ids = tuple(f"evidence-{index:04d}" for index in range(1, len(stored) + 1))
             proposal = TopicMemoryProposal(
                 content=content, evidence_ids=evidence_ids, candidate_id="candidate-0001" if path == "update" else None
@@ -332,9 +413,9 @@ def test_grounded_identity_content_publishes_with_exact_sources(path, material):
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
-            assignment = _assignment(term.fence("single-process"), through=len(stored))
+            assignment = _assignment(through=len(stored))
             assert (await processor.process(assignment)).outcome.value == "succeeded"
             async with profile.database.transaction() as connection:
                 heads = await topics.browse_current(connection, "scope-a", limit=10)
@@ -362,7 +443,6 @@ def test_generation_retains_stage_ids_and_merged_inputs(identifier):
     async def scenario():
         manager, profile, sources, topics = await _repositories()
         try:
-            leases = ArtifactProcessingLeaseRepository()
             prior = TopicMemoryContent(
                 title="Zircon import", summary="Zircon import is pending.", detail="Check the import dashboard."
             )
@@ -384,7 +464,7 @@ def test_generation_retains_stage_ids_and_merged_inputs(identifier):
                     "scope-a",
                     NoteSource(name="result", materialization=SourceMaterialization.CAPTURED, body=valid.detail),
                 )
-                term = await leases.start_single_process_term(connection, "holder")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             content = (
                 TopicMemoryContent(
                     title="Zircon import",
@@ -445,9 +525,9 @@ def test_generation_retains_stage_ids_and_merged_inputs(identifier):
                 sources=sources,
                 topics=topics,
                 stages=stages,
-                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, leases=leases),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
-            assignment = _assignment(term.fence("single-process"))
+            assignment = _assignment()
             if boilerplate:
                 with pytest.raises(TopicMemoryGenerationError, match="invalid_topic_coordination_content"):
                     await processor.process(assignment)

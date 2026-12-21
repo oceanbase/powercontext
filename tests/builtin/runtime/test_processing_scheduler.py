@@ -16,12 +16,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from collections import Counter
+from contextlib import closing
 from datetime import timedelta
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import (
@@ -33,6 +40,7 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
     ProcessingStage,
+    allow_processing_failure_log,
     attach_diagnostics,
 )
 from powercontext.builtin.runtime import artifact_processing as processing
@@ -43,6 +51,8 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.server.tracing import ServerTracing
+from tests.processing_claims import age_report
 
 
 async def _wait(predicate, timeout_seconds=5):
@@ -77,6 +87,17 @@ async def _intent(database, binding, scope):
         return await ArtifactProcessingIntentRepository().load(connection, scope, binding)
 
 
+async def _schedule(database, binding, scope):
+    async with database.transaction() as connection:
+        return await ArtifactProcessingIntentRepository().schedule(connection, scope, binding)
+
+
+async def _elapse(database, binding, scope, seconds):
+    """Make ``seconds`` pass for the report stored on one intent row."""
+    async with database.transaction() as connection:
+        await age_report(connection, scope, binding, seconds)
+
+
 class _SchedulerLoop:
     def __init__(self, clock):
         self.clock = clock
@@ -94,7 +115,6 @@ class _SchedulerClock:
     def __init__(self, monkeypatch):
         self.now = 0.0
         self.waiting = None
-        self.retry_times = []
         monkeypatch.setattr(processing, "asyncio", self)
 
     def __getattr__(self, name):
@@ -102,10 +122,6 @@ class _SchedulerClock:
 
     def get_running_loop(self):
         return _SchedulerLoop(self)
-
-    def retry_jitter(self):
-        self.retry_times.append(self.now)
-        return 1
 
     async def wait_for(self, awaitable, timeout):  # noqa: ASYNC109 - asyncio-compatible test clock boundary
         wake = asyncio.ensure_future(awaitable)
@@ -181,16 +197,15 @@ class _Handle:
                 if completion is not None:
                     return completion
             async with self.launcher.database.transaction() as connection:
-                await ArtifactProcessingLeaseRepository().require_fence(connection, work.fence)
                 intents = ArtifactProcessingIntentRepository()
-                row = await intents.load(connection, work.scope_id, work.binding_name, for_update=True)
-                assert row is not None
+                row = await intents.require_claim(connection, work.scope_id, work.binding_name, work.worker_id)
                 await intents.acknowledge(
                     connection,
                     work.scope_id,
                     work.binding_name,
                     work.claimed_request_generation,
                     clean_generation=row.dirty_generation,
+                    claim_token=work.worker_id,
                 )
             return ArtifactProcessingWorkerCompletion()
         finally:
@@ -204,17 +219,32 @@ class _Handle:
 class _ObservedIntents(ArtifactProcessingIntentRepository):
     def __init__(self):
         self.scans = []
+        self.request_scans = 0
 
     async def scan(self, connection, binding_name, /, **kwargs):
         self.scans.append((binding_name, dict(kwargs)))
         return await super().scan(connection, binding_name, **kwargs)
+
+    async def scan_schedule(self, connection, binding_name, /, **kwargs):
+        rows = await super().scan_schedule(connection, binding_name, **kwargs)
+        self.request_scans += 1
+        return rows
+
+    async def more_request_scans(self, count=3):
+        """Wait until the request scan has read the pending Scopes ``count`` more times.
+
+        A Scope that must not run yet is asserted after these scans: each of
+        them saw its row and had the chance to put it.
+        """
+        target = self.request_scans + count
+        await _wait(lambda: self.request_scans >= target)
 
 
 class _CycleSupervisor(ArtifactProcessingSupervisor):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.cycles = 0
-        self.max_resident = 0
+        self.max_queued = 0
 
     async def __aenter__(self):
         await self.start()
@@ -224,8 +254,7 @@ class _CycleSupervisor(ArtifactProcessingSupervisor):
         self.cycles += 1
         await super()._cycle()
         for state in self.family_status.values():
-            resident = int(state["retry_wait"]) + int(state["ready"]) + int(state["used_workers"])
-            self.max_resident = max(self.max_resident, resident)
+            self.max_queued = max(self.max_queued, int(state["ready"]))
 
 
 def _profile(tmp_path, name):
@@ -290,7 +319,7 @@ def test_success_without_durable_acknowledgement_is_a_failure_and_retries(tmp_pa
                 lease_mode="single-process",
                 retry_base_seconds=0.15,
                 retry_cap_seconds=0.15,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["failed"] == 1)
                 await _wait(lambda: attempts == 2)
@@ -304,12 +333,97 @@ def test_success_without_durable_acknowledgement_is_a_failure_and_retries(tmp_pa
     asyncio.run(scenario())
 
 
-def test_retry_backoff_is_quiet_and_failure_does_not_starve_other_scopes(tmp_path, monkeypatch):
+def test_unreadable_worker_error_code_does_not_prevent_cleanup_or_retry(tmp_path, caplog):
+    class WorkerError(Exception):
+        @property
+        def error_code(self):
+            raise ValueError
+
+    async def scenario():
+        async with _profile(tmp_path, "worker-error-code") as profile:
+            await _request(profile.database, "memory-binding", "scope")
+
+            async def fail_once(_work):
+                if len(launcher.assignments) == 1:
+                    raise WorkerError
+
+            launcher = _Launcher(profile.database, on_work=fail_once)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
+                lease_mode="single-process",
+                scan_interval_seconds=0.01,
+                retry_base_seconds=0.01,
+                retry_cap_seconds=0.01,
+                retry_jitter=lambda *_: 1,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert launcher.terminated == ["scope"]
+                assert supervisor.family_status["memory"]["last_error"] == "processing_failed"
+                assert any(getattr(record, "exception_type", None) == "WorkerError" for record in caplog.records)
+
+    asyncio.run(scenario())
+
+
+def test_acknowledgement_lock_conflict_has_matching_spans_and_metric(tmp_path):
+    path = tmp_path / "locked-ack.db"
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}", journal_mode="DELETE", busy_timeout_ms=0)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = ServerTracing(provider)
+
+    async def scenario():
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            await _request(profile.database, "memory-binding", "scope")
+            with closing(sqlite3.connect(path)) as locker:
+
+                async def lock_before_worker_returns(_work):
+                    locker.execute("BEGIN EXCLUSIVE")
+                    return ArtifactProcessingWorkerCompletion()
+
+                launcher = _Launcher(profile.database, on_work=lock_before_worker_returns)
+                async with ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
+                    lease_mode="single-process",
+                    tracing=tracing,
+                    retry_base_seconds=60,
+                    retry_cap_seconds=60,
+                ) as supervisor:
+                    try:
+                        await _wait(
+                            lambda: any(s.name == "artifact_processing.worker" for s in exporter.get_finished_spans())
+                        )
+                    finally:
+                        locker.rollback()
+                    await _wait(lambda: supervisor.family_status["memory"]["last_error"] == "storage_lock_contention")
+                    counts = dict(supervisor.processing_observations["memory"].error_counts)
+                    assert counts.get("conflict", 0) >= 1
+                    observed = {
+                        span.name: (
+                            (span.attributes or {})["powercontext.operation.outcome"],
+                            (span.attributes or {})["powercontext.error.category"],
+                        )
+                        for span in exporter.get_finished_spans()
+                        if span.name in {"artifact_processing.worker", "artifact_processing.worker.acknowledge"}
+                    }
+                    assert observed == {
+                        "artifact_processing.worker": ("failure", "conflict"),
+                        "artifact_processing.worker.acknowledge": ("failure", "conflict"),
+                    }
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        tracing.shutdown()
+
+
+def test_failed_scope_waits_for_its_backoff_and_does_not_starve_other_scopes(tmp_path, monkeypatch):
     monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
 
     async def scenario():
-        clock = _SchedulerClock(monkeypatch)
-        retry_delay = 1
+        retry_delay = 3600
         async with _profile(tmp_path, "fair-retry") as profile:
             for scope in ("bad", "a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope)
@@ -320,29 +434,30 @@ def test_retry_backoff_is_quiet_and_failure_does_not_starve_other_scopes(tmp_pat
 
             launcher = _Launcher(profile.database, on_work=fail_bad)
             observed = _ObservedIntents()
-            async with _CycleSupervisor(
+            async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
                 lease_mode="single-process",
                 intents=observed,
+                scan_interval_seconds=0.01,
                 retry_base_seconds=retry_delay,
                 retry_cap_seconds=retry_delay,
-                retry_jitter=clock.retry_jitter,
-                pending_observation_interval_seconds=30,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
-                await clock.settle_before(0.5, lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await _wait(lambda: supervisor.family_status["memory"]["failed"] == 1)
+                # Neither later scans nor a newer request shorten the backoff of a real failure.
+                await _request(profile.database, "memory-binding", "bad", dirty=False)
+                supervisor.wake("memory-binding")
+                await observed.more_request_scans()
+                status = supervisor.family_status["memory"]
                 assert Counter(work.scope_id for work in launcher.assignments)["bad"] == 1
-                retry_at = clock.retry_times[0] + retry_delay
-                before = supervisor.cycles
-                scans = list(observed.scans)
-                await clock.settle_before(retry_at - 0.1, lambda: True)
-                clock.advance_to(retry_at - 0.1)
-                await asyncio.sleep(0.1)
-                assert supervisor.cycles - before <= 2
-                assert observed.scans == scans
-                assert Counter(work.scope_id for work in launcher.assignments)["bad"] == 1
+                assert status["retry_wait"] == 1 and status["used_workers"] == 0 and status["ready"] == 0
                 assert (await _intent(profile.database, "memory-binding", "bad")).handled_generation == 0
-                clock.advance_to(retry_at)
+                await _elapse(profile.database, "memory-binding", "bad", retry_delay - 60)
+                await observed.more_request_scans()
+                assert Counter(work.scope_id for work in launcher.assignments)["bad"] == 1
+                await _elapse(profile.database, "memory-binding", "bad", 60)
                 await _wait(lambda: supervisor.family_status["memory"]["failed"] == 2)
                 assert Counter(work.scope_id for work in launcher.assignments)["bad"] == 2
                 assert supervisor.family_status["memory"]["completed"] == 5
@@ -512,11 +627,222 @@ def test_discovery_failure_is_confined_to_its_family(tmp_path):
                     ArtifactProcessingBinding("topic-binding", "topic-memory", topic),
                 ),
                 lease_mode="single-process",
+                scan_interval_seconds=0.01,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
-                assert supervisor.family_status["memory"]["status"] == "degraded"
+                await _wait(lambda: supervisor.family_status["memory"]["status"] == "degraded")
                 assert supervisor.family_status["topic-memory"]["status"] == "leader"
                 assert (await _intent(profile.database, "topic-binding", "healthy")).handled_generation == 1
+
+    asyncio.run(scenario())
+
+
+def test_idle_discovery_retries_and_requires_consecutive_outcomes(tmp_path, caplog):
+    class DiscoveryFailure(RuntimeError):
+        pass
+
+    async def scenario():
+        async with _profile(tmp_path, "discovery-hysteresis") as profile:
+            # Every discovery pass waits here for the outcome the test assigns to it.
+            outcomes = asyncio.Queue()
+            outcomes.put_nowait(True)
+
+            class Intents(ArtifactProcessingIntentRepository):
+                async def scan_schedule(self, *args, **kwargs):
+                    if not await outcomes.get():
+                        raise DiscoveryFailure
+                    return await super().scan_schedule(*args, **kwargs)
+
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("memory-binding", "memory", _Launcher(profile.database)),),
+                lease_mode="single-process",
+                intents=Intents(),
+                scan_interval_seconds=0.01,
+            ) as supervisor:
+                assert supervisor.family_status["memory"]["status"] == "leader"
+                observed = 1  # The first pass completed before the Supervisor reported it had started.
+
+                async def finish_discovery(success, status):
+                    nonlocal observed
+                    outcomes.put_nowait(success)
+                    observed += 1
+                    await _wait(
+                        lambda: (
+                            sum(item.count for item in supervisor.processing_observations["memory"].discovery_durations)
+                            == observed
+                        )
+                    )
+                    assert supervisor.family_status["memory"]["status"] == status
+                    assert supervisor.status.value == status
+
+                await finish_discovery(False, "leader")
+                await finish_discovery(True, "leader")  # Success breaks the initial failure streak.
+
+                # An idle binding is scanned again every interval, without a notification.
+                await finish_discovery(False, "leader")
+                await finish_discovery(False, "leader")
+                await finish_discovery(False, "degraded")
+                await finish_discovery(True, "degraded")
+                await finish_discovery(False, "degraded")  # A failure interrupts recovery.
+                await finish_discovery(True, "degraded")
+                await finish_discovery(True, "leader")
+                assert dict(supervisor.processing_observations["memory"].error_counts) == {"internal": 5}
+                assert sum(getattr(record, "stage", None) == "scope_discovery" for record in caplog.records) == 5
+
+    asyncio.run(scenario())
+
+
+def test_idle_discovery_recovery_waits_one_tick_before_second_pass(tmp_path, monkeypatch):
+    class Reconcile:
+        failures = 3
+
+        async def reconcile(self, after_scope_id, limit, *, fence):
+            if self.failures:
+                self.failures -= 1
+                raise RuntimeError
+            return None
+
+    async def scenario():
+        clock = _SchedulerClock(monkeypatch)
+        async with (
+            _profile(tmp_path, "discovery-recovery-tick") as profile,
+            ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        "memory-binding", "memory", _Launcher(profile.database), pending_provider=Reconcile()
+                    ),
+                ),
+                lease_mode="single-process",
+                oceanbase_tick_seconds=1,
+            ) as supervisor,
+        ):
+            await clock.settle_before(2.5, lambda: supervisor.family_status["memory"]["status"] == "degraded")
+            assert sum(item.count for item in supervisor.processing_observations["memory"].discovery_durations) == 3
+            await clock.settle_before(3.5, lambda: True)
+            assert supervisor.family_status["memory"]["status"] == "degraded"
+            assert sum(item.count for item in supervisor.processing_observations["memory"].discovery_durations) == 4
+            await clock.settle_before(4.5, lambda: supervisor.family_status["memory"]["status"] == "leader")
+            assert sum(item.count for item in supervisor.processing_observations["memory"].discovery_durations) == 5
+
+    asyncio.run(scenario())
+
+
+def test_discovery_failure_logs_bypass_rate_limit(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(processing_diagnostics, "_failure_log_times", {})
+    for _ in range(32):
+        if not allow_processing_failure_log("", "artifact_processing.failed", "processing_failed", None):
+            break
+    else:
+        pytest.fail("expected processing failure log limiter to saturate")
+    assert not allow_processing_failure_log("", "artifact_processing.failed", "processing_failed", None)
+
+    class FailingReconcile:
+        async def reconcile(self, after_scope_id, limit, *, fence):
+            raise RuntimeError
+
+    async def scenario():
+        async with _profile(tmp_path, "discovery-log-limit") as profile:
+            with caplog.at_level(logging.ERROR, logger="powercontext.builtin.runtime.artifact_processing"):
+                async with ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(
+                        ArtifactProcessingBinding(
+                            "memory-binding", "memory", _Launcher(profile.database), pending_provider=FailingReconcile()
+                        ),
+                    ),
+                    lease_mode="single-process",
+                    oceanbase_tick_seconds=1,
+                ) as supervisor:
+                    await _wait(
+                        lambda: dict(supervisor.processing_observations["memory"].error_counts).get("internal", 0) >= 1
+                    )
+                    assert any(
+                        getattr(record, "event", None) == "artifact_processing.failed"
+                        and getattr(record, "stage", None) == "scope_discovery"
+                        for record in caplog.records
+                    )
+
+    asyncio.run(scenario())
+
+
+def test_saturated_discovery_completes_recovery_without_waiting_for_worker(tmp_path, monkeypatch):
+    class Reconcile:
+        failures = 3
+
+        async def reconcile(self, after_scope_id, limit, *, fence):
+            if self.failures:
+                self.failures -= 1
+                raise RuntimeError
+            return None
+
+    async def scenario():
+        clock = _SchedulerClock(monkeypatch)
+        async with _profile(tmp_path, "saturated-discovery") as profile:
+            await _request(profile.database, "memory-binding", "scope")
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={"scope": gate})
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding("memory-binding", "memory", launcher, pending_provider=Reconcile()),
+                ),
+                lease_mode="single-process",
+                oceanbase_tick_seconds=1,
+            ) as supervisor:
+                await clock.settle_before(3.5, lambda: bool(launcher.assignments))
+                assert supervisor.family_status["memory"]["status"] == "degraded"
+                # The second success comes with the next scan interval, while the only Worker slot is taken.
+                await clock.settle_before(4.5, lambda: supervisor.family_status["memory"]["status"] == "leader")
+                assert supervisor.status.value == "leader"
+                assert supervisor.family_status["memory"]["used_workers"] == 1
+                supervisor.wake()
+                await clock.settle_before(65, lambda: True)  # Also cross idle pending-observation deadlines.
+                assert supervisor.family_status["memory"]["status"] == "leader"
+                assert supervisor.family_status["memory"]["completed"] == 0
+                gate.set()
+                await clock.settle_before(65, lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert supervisor.family_status["memory"]["status"] == "leader"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failures_before_loss", [2, 3])
+def test_discovery_streak_does_not_cross_leadership_terms(tmp_path, monkeypatch, failures_before_loss):
+    class Reconcile:
+        def __init__(self):
+            self.failures_until_loss = failures_before_loss
+
+        async def reconcile(self, after_scope_id, limit, *, fence):
+            if self.failures_until_loss == 0:
+                self.failures_until_loss = -1
+                raise ArtifactProcessingLeadershipLostError(fence.supervisor_group, fence.holder_id, 0)
+            self.failures_until_loss -= 1
+            raise RuntimeError
+
+    async def scenario():
+        clock = _SchedulerClock(monkeypatch)
+        async with (
+            _profile(tmp_path, "discovery-new-term") as profile,
+            ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        "memory-binding", "memory", _Launcher(profile.database), pending_provider=Reconcile()
+                    ),
+                ),
+                lease_mode="single-process",
+                oceanbase_tick_seconds=1,
+            ) as supervisor,
+        ):
+            old_fence = supervisor.fence
+            await clock.settle_before(failures_before_loss + 2, lambda: supervisor.fence != old_fence)
+            assert supervisor.fence is not None
+            assert supervisor.family_status["memory"]["status"] == "leader"
+            await clock.settle_before(
+                failures_before_loss + 3, lambda: supervisor.family_status["memory"]["status"] == "degraded"
+            )
 
     asyncio.run(scenario())
 
@@ -586,7 +912,7 @@ def test_new_requests_preserve_failure_count_until_success(tmp_path, caplog):
                 lease_mode="single-process",
                 retry_base_seconds=0.1,
                 retry_cap_seconds=0.2,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["failed"] == 1)
                 await _request(profile.database, "memory-binding", "scope", dirty=False)
@@ -605,18 +931,17 @@ def test_new_requests_preserve_failure_count_until_success(tmp_path, caplog):
     asyncio.run(scenario())
 
 
-def test_retry_residency_budget_serves_healthy_suffix_after_large_failure_population(tmp_path, caplog):
-    """Keep the inherited 1512 cache budget while requiring progress past it."""
+def test_large_failure_population_stays_within_the_queue_limit_and_reaches_the_healthy_suffix(tmp_path, caplog):
     caplog.set_level(logging.CRITICAL, logger=processing.__name__)
-    retry_budget = 1000
-    ready_budget = 100
+    queue_limit = 100
     workers = 16
 
     async def scenario():
         async with _profile(tmp_path, "retry-budget") as profile:
             intents = ArtifactProcessingIntentRepository()
             async with profile.database.transaction() as connection:
-                for number in range(1200):
+                # Several times the queue limit, all of them due again shortly after they fail.
+                for number in range(4 * queue_limit):
                     await intents.request(connection, f"failed-{number:04}", "memory-binding")
                 await intents.request(connection, "healthy-tail", "memory-binding")
 
@@ -629,15 +954,15 @@ def test_retry_residency_budget_serves_healthy_suffix_after_large_failure_popula
                 database=profile.database,
                 bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher, max_workers=workers),),
                 lease_mode="single-process",
+                queue_limit=queue_limit,
                 retry_base_seconds=0.5,
                 retry_cap_seconds=0.5,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=60)
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=120)
                 assert (await _intent(profile.database, "memory-binding", "healthy-tail")).handled_generation == 1
-                # Public residency counters measure the background memory
-                # contract without depending on dict layout or eviction order.
-                assert supervisor.max_resident <= retry_budget + ready_budget + workers
+                # Failures live on their intent rows. What this process holds is bounded by the queue.
+                assert supervisor.max_queued <= queue_limit
 
     asyncio.run(scenario())
 
@@ -646,7 +971,6 @@ def test_retry_residency_budget_serves_healthy_suffix_after_large_failure_popula
 def test_continuously_due_retries_do_not_starve_fresh_discovery(tmp_path, monkeypatch, caplog, admission):
     caplog.set_level(logging.CRITICAL, logger=processing.__name__)
     monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 4)
-    monkeypatch.setattr(processing, "_CHANNEL_QUEUE_LIMIT", 2)
 
     async def scenario():
         async with _profile(tmp_path, "continuously-due") as profile:
@@ -671,87 +995,80 @@ def test_continuously_due_retries_do_not_starve_fresh_discovery(tmp_path, monkey
                     ),
                 ),
                 lease_mode="single-process",
+                queue_limit=2,
                 retry_base_seconds=0.001,
                 retry_cap_seconds=0.001,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=3)
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1, timeout_seconds=30)
                 assert (await _intent(profile.database, "memory-binding", "healthy-tail")).handled_generation == 1
 
     asyncio.run(scenario())
 
 
-def test_overflow_flush_cannot_advance_retry_and_cached_failures_cannot_extend_gate(tmp_path, monkeypatch, caplog):
-    caplog.set_level(logging.CRITICAL, logger=processing.__name__)
-    monkeypatch.setattr(processing, "_RETRY_STATE_LIMIT", 1)
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 4)
-    monkeypatch.setattr(processing, "_CHANNEL_QUEUE_LIMIT", 2)
-    monkeypatch.setattr(processing, "_CONTROL_CONFLICT_RETRY_SECONDS", 0.2)
+def test_control_conflict_ends_the_claim_and_keeps_the_failure_history(tmp_path, monkeypatch, caplog):
+    # The failure logs below are evidence: other tests must not have used up the process-wide allowance.
+    monkeypatch.setattr(processing_diagnostics, "_failure_log_times", {})
 
     async def scenario():
-        clock = _SchedulerClock(monkeypatch)
-        retry_delay = 0.8
-        async with _profile(tmp_path, "overflow-pressure") as profile:
-            await _request(profile.database, "memory-binding", "cached")
-            await _request(profile.database, "memory-binding", "overflow")
-            attempts = {"cached": [], "overflow": [], "healthy-tail": []}
+        retry_delay = 3600
+        async with _profile(tmp_path, "conflict-history") as profile:
+            await _request(profile.database, "memory-binding", "scope")
+            attempts = 0
 
-            async def pressure(work):
-                attempts[work.scope_id].append(clock.now)
-                if work.scope_id == "cached":
+            async def fail_conflict_fail(_work):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 2:
                     return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
-                if work.scope_id == "overflow":
-                    raise RuntimeError
+                raise RuntimeError
 
-            launcher = _Launcher(profile.database, on_work=pressure)
-            async with _CycleSupervisor(
+            launcher = _Launcher(profile.database, on_work=fail_conflict_fail)
+            observed = _ObservedIntents()
+            async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
                 lease_mode="single-process",
+                intents=observed,
+                scan_interval_seconds=0.01,
                 retry_base_seconds=retry_delay,
                 retry_cap_seconds=retry_delay,
-                retry_jitter=clock.retry_jitter,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
-                await clock.settle_before(0.1, lambda: supervisor.family_status["memory"]["failed"] == 1)
-                assert supervisor.family_status["memory"]["retry_wait"] == 1
-                retry_at = clock.retry_times[0] + retry_delay
-                await _request(profile.database, "memory-binding", "overflow", dirty=False)
-                await _request(profile.database, "memory-binding", "healthy-tail")
-                # Repeated API wakes must respect the omitted key's cooldown.
-                before = clock.now
-                for number in range(1, 5):
-                    clock.advance_to(before + number * 0.04)
-                    previous_wait = clock.waiting
-                    supervisor.wake("memory-binding")
-                    await _wait(lambda previous=previous_wait: clock.waiting is not previous)
-                    await clock.settle_before(clock.now, lambda: True)
-                    await asyncio.sleep(0.04)
-                assert len(attempts["overflow"]) == 1
-                # Cached retries keep failing, but cannot keep shifting the
-                # finite overflow cohort's gate beyond the original deadline.
-                await clock.settle_before(
-                    retry_at + retry_delay,
-                    lambda: supervisor.family_status["memory"]["completed"] == 1,
-                    timeout_seconds=1.5,
-                )
-                assert len(attempts["cached"]) >= 3
-                await _wait(lambda: len(attempts["overflow"]) >= 2, timeout_seconds=1.5)
-                assert attempts["overflow"][1] - attempts["overflow"][0] >= 0.78
-                assert supervisor.max_resident <= 1 + 4 + 1
-                assert (await _intent(profile.database, "memory-binding", "healthy-tail")).handled_generation == 1
+                await _wait(lambda: supervisor.family_status["memory"]["failed"] == 1)
+                first = await _schedule(profile.database, "memory-binding", "scope")
+                await _elapse(profile.database, "memory-binding", "scope", retry_delay)
+                # The conflict is not a recovery: the stored report stays, so the Scope is due at once
+                # and its next failure continues the count.
+                await _wait(lambda: supervisor.family_status["memory"]["failed"] == 2)
+                assert attempts == 3
+                await observed.more_request_scans()
+                assert attempts == 3
+                row = await _schedule(profile.database, "memory-binding", "scope")
+                assert row.claim_token is None and row.report.failures == 2
+                # Only the two failures wrote a report.
+                assert row.report_generation == first.report_generation + 1
+            retry_counts = [
+                record.retry_count
+                for record in caplog.records
+                if getattr(record, "scope", None) == "scope" and getattr(record, "stage", None) == "worker"
+            ]
+            assert retry_counts == [1, 2]
+            assert dict(supervisor.processing_observations["memory"].retry_counts) == {"conflict": 1, "failure": 2}
 
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("admission", ["requested", "automatic"])
-def test_terminal_cache_overflow_does_not_launch_blocked_workers_or_starve_healthy_tail(tmp_path, caplog, admission):
+def test_large_blocked_population_does_not_launch_workers_or_starve_healthy_tail(tmp_path, caplog, admission):
     caplog.set_level(logging.CRITICAL, logger=processing.__name__)
 
     async def scenario():
         async with _profile(tmp_path, "terminal-overflow") as profile:
             intents = ArtifactProcessingIntentRepository()
             async with profile.database.transaction() as connection:
-                for number in range(1005):
+                # Several times the default queue limit of 100.
+                for number in range(400):
                     scope = f"blocked-{number:04}"
                     await intents.mark_dirty(connection, scope, "topic-binding")
                     if admission == "requested":
@@ -778,27 +1095,27 @@ def test_terminal_cache_overflow_does_not_launch_blocked_workers_or_starve_healt
                 lease_mode="single-process",
                 blocked_check_seconds=600,
             ) as supervisor:
-                # Scanning 1005 durable intents performs real SQLite I/O. Keep
-                # the observation window below terminal-cache expiry so expiry
-                # cannot hide a failure to advance to the healthy tail.
+                # Checking 400 durable intents performs real SQLite I/O. The recheck interval is
+                # longer than the observation window, so a recheck cannot hide a failure to
+                # advance to the healthy tail.
                 await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1, timeout_seconds=120)
                 assert [a.scope_id for a in launcher.assignments] == ["healthy-tail"]
                 assert supervisor.family_status["topic-memory"]["failed"] == 0
-                assert supervisor.max_resident <= 1000 + 100 + 1
+                assert supervisor.max_queued <= 100
                 assert (await _intent(profile.database, "topic-binding", "blocked-0000")).handled_generation == 0
 
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("error_type", [OSError, TimeoutError])
-def test_work_admission_error_isolates_one_scope_and_preserves_transient_backoff(
-    tmp_path, caplog, monkeypatch, error_type
-):
+def test_work_admission_error_isolates_one_scope_and_preserves_transient_backoff(tmp_path, caplog, error_type):
     caplog.set_level(logging.ERROR, logger=processing.__name__)
 
+    def admission_failures():
+        return [r for r in caplog.records if getattr(r, "stage", None) == "work_admission"]
+
     async def scenario():
-        clock = _SchedulerClock(monkeypatch)
-        retry_delay = 1
+        retry_delay = 3600
         async with _profile(tmp_path, "admission-error") as profile:
             await _request(profile.database, "topic-binding", "bad")
             await _request(profile.database, "topic-binding", "healthy")
@@ -809,33 +1126,67 @@ def test_work_admission_error_isolates_one_scope_and_preserves_transient_backoff
                 return None
 
             launcher = _Launcher(profile.database)
+            observed = _ObservedIntents()
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, work_block=check),),
                 lease_mode="single-process",
+                intents=observed,
+                scan_interval_seconds=0.01,
                 retry_base_seconds=retry_delay,
-                retry_jitter=clock.retry_jitter,
+                retry_cap_seconds=retry_delay,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
-                await clock.settle_before(0.5, lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                await _wait(lambda: len(admission_failures()) == 1)
                 await _request(profile.database, "topic-binding", "bad", dirty=False)
-                previous_wait = clock.waiting
                 supervisor.wake("topic-binding")
-                await _wait(lambda: clock.waiting is not previous_wait)
-                retry_at = clock.retry_times[0] + retry_delay
-                await clock.settle_before(retry_at - 0.1, lambda: True)
-                clock.advance_to(retry_at - 0.1)
-                await asyncio.sleep(0.1)
+                await observed.more_request_scans()
                 assert [a.scope_id for a in launcher.assignments] == ["healthy"]
                 assert supervisor.status is processing.ArtifactProcessingSupervisorStatus.LEADER
-                records = [r for r in caplog.records if getattr(r, "stage", None) == "work_admission"]
+                records = admission_failures()
                 assert len(records) == 1 and records[0].scope == "bad"
-                assert (await _intent(profile.database, "topic-binding", "bad")).handled_generation == 0
-                clock.advance_to(retry_at)
-                await _wait(
-                    lambda: len([r for r in caplog.records if getattr(r, "stage", None) == "work_admission"]) == 2
-                )
+                row = await _schedule(profile.database, "topic-binding", "bad")
+                assert row.claim_token is None and row.handled_generation == 0
+                assert (row.report.category, row.report.failures, row.report.stage) == ("failure", 1, "work_admission")
+                await _elapse(profile.database, "topic-binding", "bad", retry_delay)
+                await _wait(lambda: len(admission_failures()) == 2)
                 assert [a.scope_id for a in launcher.assignments] == ["healthy"]
                 assert (await _intent(profile.database, "topic-binding", "bad")).handled_generation == 0
+
+    asyncio.run(scenario())
+
+
+def test_a_request_made_during_admission_runs_in_a_later_invocation(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "retry-generation") as profile:
+            initial = await _request(profile.database, "topic-binding", "scope")
+            launcher = _Launcher(profile.database)
+            retry_generation = None
+
+            async def admit(connection, scope, binding):
+                nonlocal retry_generation
+                if retry_generation is None:
+                    # A retry or an independent flush lands after the claim and before the Worker starts.
+                    retry = await ArtifactProcessingIntentRepository().request(connection, scope, binding)
+                    retry_generation = retry.requested_generation
+                return None
+
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, work_block=admit),),
+                lease_mode="single-process",
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 2)
+                assert retry_generation == initial.requested_generation + 1
+                # The first invocation acknowledges only what it claimed; the later request is not folded into it.
+                assert [work.claimed_request_generation for work in launcher.assignments] == [
+                    initial.requested_generation,
+                    retry_generation,
+                ]
+                assert (
+                    await _intent(profile.database, "topic-binding", "scope")
+                ).handled_generation == retry_generation
 
     asyncio.run(scenario())
 
@@ -863,7 +1214,9 @@ def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(
-                    ArtifactProcessingBinding("topic-binding", "topic-memory", topic, work_block=unavailable),
+                    ArtifactProcessingBinding(
+                        "topic-binding", "topic-memory", topic, max_workers=3, work_block=unavailable
+                    ),
                     ArtifactProcessingBinding("memory-binding", "memory", memory),
                 ),
                 lease_mode="single-process",
@@ -879,10 +1232,22 @@ def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure", ["io", "timeout", "deadline"])
-def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(tmp_path, monkeypatch, caplog, failure):
+@pytest.mark.parametrize(
+    ("failure", "expected_code"),
+    [
+        (OSError("private-probe-sentinel"), "OSError"),
+        (TimeoutError("private-probe-sentinel"), "TimeoutError"),
+        (None, "TimeoutError"),
+        (MigrationError("storage_lock_contention", "private-probe-sentinel"), "storage_lock_contention"),
+    ],
+    ids=["io", "timeout", "deadline", "storage-lock"],
+)
+def test_blocked_recheck_errors_preserve_spacing_and_diagnostics_across_requests_and_wakes(
+    tmp_path, monkeypatch, caplog, failure, expected_code
+):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
-    monkeypatch.setattr(processing, "_ADMISSION_PROBE_TIMEOUT_SECONDS", 0.3)
+    # Long enough for an immediate check and its report write on a slow machine.
+    monkeypatch.setattr(processing, "_ADMISSION_PROBE_TIMEOUT_SECONDS", 1.0)
 
     async def scenario():
         async with _profile(tmp_path, "blocked-recheck") as profile:
@@ -894,40 +1259,44 @@ def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
                 nonlocal checks
                 checks += 1
                 if checks in (2, 3):
-                    if failure == "deadline":
-                        await asyncio.Event().wait()
-                    error_type = OSError if failure == "io" else TimeoutError
-                    raise error_type("private-probe-sentinel")
+                    if failure is not None:
+                        raise failure
+                    await asyncio.Event().wait()
                 return block
 
             launcher = _Launcher(profile.database)
+            observed = _ObservedIntents()
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, work_block=check),),
                 lease_mode="single-process",
+                intents=observed,
+                scan_interval_seconds=0.01,
                 blocked_check_seconds=60,
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
                 await _wait(
                     lambda: any(getattr(r, "event", None) == "artifact_processing.blocked" for r in caplog.records)
                 )
                 for expected_checks in (2, 3):
+                    # A new request does not shorten the interval.
                     await _request(profile.database, "topic-binding", "blocked", dirty=False)
                     supervisor.wake("topic-binding")
+                    await observed.more_request_scans()
+                    assert checks == expected_checks - 1
+                    await _elapse(profile.database, "topic-binding", "blocked", 60)
                     await _wait(lambda expected=expected_checks: checks >= expected)
-                    # An unsuccessful recheck must retain the terminal interval,
-                    # even across wakes that do not represent a newer request.
-                    await asyncio.sleep(0.5)
+                    # An unsuccessful recheck must retain the terminal interval across wakes and scans.
                     supervisor.wake("topic-binding")
-                    await asyncio.sleep(0.05)
+                    await observed.more_request_scans()
                     assert checks == expected_checks
                 await _request(profile.database, "topic-binding", "blocked", dirty=False)
-                supervisor.wake("topic-binding")
+                await _elapse(profile.database, "topic-binding", "blocked", 60)
                 await _wait(lambda: checks == 4)
-                await asyncio.sleep(0.05)
-                assert not launcher.assignments
+                await observed.more_request_scans()
+                assert checks == 4 and not launcher.assignments
                 assert supervisor.family_status["topic-memory"]["failed"] == 0
                 intent = await _intent(profile.database, "topic-binding", "blocked")
                 assert intent.requested_generation == 4 and intent.handled_generation == 0
@@ -940,7 +1309,7 @@ def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
                 recheck_logs = [
                     r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.block_recheck_failed"
                 ]
-                assert len(recheck_logs) == 1
+                assert [record.error_code for record in recheck_logs] == [expected_code]
                 assert "private-probe-sentinel" not in caplog.text
 
     asyncio.run(scenario())
@@ -948,8 +1317,9 @@ def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
 
 def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
+    # Both checks run in one pass and together exceed the shared allowance, while each stays
+    # far inside its own timeout.
     monkeypatch.setattr(processing, "_DISCOVERY_TIMEOUT_SECONDS", 0.3)
-    monkeypatch.setattr(processing, "_ADMISSION_PROBE_TIMEOUT_SECONDS", 0.3)
 
     async def scenario():
         async with _profile(tmp_path, "admission-quantum") as profile:
@@ -968,12 +1338,12 @@ def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, 
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(
-                    ArtifactProcessingBinding("topic-binding", "topic-memory", topic, work_block=check),
+                    ArtifactProcessingBinding("topic-binding", "topic-memory", topic, max_workers=2, work_block=check),
                     ArtifactProcessingBinding("memory-binding", "memory", memory),
                 ),
                 lease_mode="single-process",
                 retry_base_seconds=60,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
                 await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
@@ -982,6 +1352,83 @@ def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, 
                 assert (await _intent(profile.database, "topic-binding", "healthy")).handled_generation == 1
                 assert (await _intent(profile.database, "topic-binding", "prefix")).handled_generation == 0
                 assert not [r for r in caplog.records if getattr(r, "stage", None) == "work_admission"]
+
+    asyncio.run(scenario())
+
+
+def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path, monkeypatch):
+    # The two checks before the healthy Scope use up the shared allowance of every pass.
+    monkeypatch.setattr(processing, "_DISCOVERY_TIMEOUT_SECONDS", 0.3)
+
+    async def scenario():
+        async with _profile(tmp_path, "admission-tail") as profile:
+            for scope in ("slow-a", "slow-b", "healthy"):
+                await _request(profile.database, "topic-binding", scope)
+            checked: list[str] = []
+
+            async def check(connection, scope, binding):
+                checked.append(scope)
+                if scope == "healthy":
+                    return None
+                # Each slow Scope is requested again while its check runs. The request does not bring a blocked
+                # Scope back before its recheck time, so it cannot stay ahead of the healthy one.
+                await ArtifactProcessingIntentRepository().request(connection, scope, binding)
+                await asyncio.sleep(0.2)
+                return ArtifactProcessingBlock("0", "topic_memory", "window_attempt_limit")
+
+            launcher = _Launcher(profile.database)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        "topic-binding", "topic-memory", launcher, max_workers=3, work_block=check
+                    ),
+                ),
+                lease_mode="single-process",
+                scan_interval_seconds=0.01,
+                blocked_check_seconds=60,
+                retry_jitter=lambda *_: 1,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                assert [a.scope_id for a in launcher.assignments] == ["healthy"]
+                assert (await _intent(profile.database, "topic-binding", "healthy")).handled_generation == 1
+                # The healthy Scope ran after the first pass that could not reach it.
+                assert checked[:3] == ["slow-a", "slow-b", "healthy"]
+
+    asyncio.run(scenario())
+
+
+def test_explicit_request_runs_while_automatic_discovery_keeps_failing(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "automatic-failure") as profile:
+            await _request(profile.database, "memory-binding", "dirty", requested=False)
+            await _request(profile.database, "memory-binding", "requested", dirty=False)
+            filtered = 0
+
+            async def failing_filter(_connection, _scopes):
+                nonlocal filtered
+                filtered += 1
+                raise RuntimeError
+
+            launcher = _Launcher(profile.database)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        "memory-binding",
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(days=30),
+                        automatic_scope_filter=failing_filter,
+                    ),
+                ),
+                lease_mode="single-process",
+                scan_interval_seconds=0.01,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert filtered >= 1
+                assert [a.scope_id for a in launcher.assignments] == ["requested"]
+                assert (await _intent(profile.database, "memory-binding", "dirty")).requested_generation == 0
 
     asyncio.run(scenario())
 
@@ -1014,7 +1461,7 @@ def test_worker_blocked_log_carries_diagnostics(tmp_path, caplog):
                 lease_mode="single-process",
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
                 blocked_check_seconds=60,
             ) as supervisor:
                 await _wait(

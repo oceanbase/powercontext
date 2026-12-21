@@ -15,10 +15,10 @@
  */
 
 import { useState } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   defaultDesktopPreferences,
@@ -28,7 +28,10 @@ import {
 } from "../src/app/desktop-preferences";
 import { SettingsPage } from "../src/app/SettingsPage";
 
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(() => false) }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  isTauri: vi.fn(() => false),
+}));
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn().mockResolvedValue(undefined),
 }));
@@ -36,8 +39,117 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 afterEach(() => {
   cleanup();
   globalThis.localStorage.clear();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.mocked(isTauri).mockReturnValue(false);
+});
+
+test("shows the operating system login setting on open and after a rejected change", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(true)
+    .mockRejectedValueOnce(new Error("registration unavailable"));
+  const user = userEvent.setup();
+  render(
+    <SettingsPage
+      preferences={{
+        ...defaultDesktopPreferences,
+        language: "en",
+        openDesktopAtLogin: false,
+      }}
+      onPreferenceChange={() => {}}
+    />,
+  );
+  const launch = screen.getByRole("switch", { name: "Open Desktop at login" });
+  await waitFor(() => expect(launch.getAttribute("aria-checked")).toBe("true"));
+  await user.click(launch);
+  expect(
+    await screen.findByText("Could not verify the system login setting"),
+  ).toBeTruthy();
+  expect(launch.getAttribute("aria-checked")).toBe("true");
+});
+
+test("allows retrying the initial operating system login check after failure", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  vi.mocked(invoke)
+    .mockRejectedValueOnce(new Error("transient read failure"))
+    .mockRejectedValueOnce(new Error("still unavailable"))
+    .mockResolvedValueOnce(true);
+  const user = userEvent.setup();
+  render(
+    <SettingsPage
+      preferences={{
+        ...defaultDesktopPreferences,
+        language: "en",
+        openDesktopAtLogin: false,
+      }}
+      onPreferenceChange={() => {}}
+    />,
+  );
+
+  const launch = screen.getByRole<HTMLButtonElement>("switch", {
+    name: "Open Desktop at login",
+  });
+  expect(
+    await screen.findByText("Could not verify the system login setting"),
+  ).toBeTruthy();
+  expect(launch.disabled).toBe(true);
+
+  const retry = screen.getByRole("button", { name: "Retry read" });
+  await user.click(retry);
+  expect(
+    await screen.findByText("Could not verify the system login setting"),
+  ).toBeTruthy();
+  expect(launch.disabled).toBe(true);
+
+  await user.click(screen.getByRole("button", { name: "Retry read" }));
+  await waitFor(() => expect(launch.disabled).toBe(false));
+  expect(launch.getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByText("Could not verify the system login setting")).toBe(
+    null,
+  );
+  expect(invoke).toHaveBeenCalledTimes(3);
+  expect(invoke).toHaveBeenNthCalledWith(3, "desktop_login", {
+    enabled: null,
+  });
+});
+
+test("guides the user to System Settings when login startup requires approval", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(false)
+    .mockRejectedValueOnce("forbidden");
+  const user = userEvent.setup();
+  render(
+    <SettingsPage
+      preferences={{
+        ...defaultDesktopPreferences,
+        language: "en",
+        openDesktopAtLogin: false,
+      }}
+      onPreferenceChange={() => {}}
+    />,
+  );
+
+  const launch = screen.getByRole<HTMLButtonElement>("switch", {
+    name: "Open Desktop at login",
+  });
+  await waitFor(() => expect(launch.disabled).toBe(false));
+  expect(launch.getAttribute("aria-checked")).toBe("false");
+
+  await user.click(launch);
+  expect(
+    await screen.findByText("Allow login startup in System Settings"),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Enable PowerContext Desktop in System Settings → General → Login Items & Extensions.",
+    ),
+  ).toBeTruthy();
+  expect(launch.getAttribute("aria-checked")).toBe("false");
 });
 
 function SettingsHarness({ initial = defaultDesktopPreferences }) {

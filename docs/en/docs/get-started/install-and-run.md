@@ -76,6 +76,8 @@ If you edit `.env`, including adding Scope IDs, rerun `powercontext service inst
 
 For development, debugging, or systems without a native user-service manager, use the [foreground Server instructions](#run-the-local-server).
 
+To add the optional knowledge-base plugin to an existing Server, follow [Enable on an existing Server](../workflows/knowledge-base.md#enable-on-an-existing-server). The plugin is copy-installed and is not part of the default installation; that section covers version matching, environment setup, verification, and first retrieval.
+
 ## Install Agent integrations
 
 Install each Agent's CLI first, then add its PowerContext integration. For Codex:
@@ -90,15 +92,15 @@ To install an integration with the package, pass `--host codex` to the installer
 
 ## Installer version selection
 
-Without `--version`, the default installs or upgrades to the newest compatible stable release on the selected index, equivalent to `--version latest`. Specify a version only when you need a pinned release, for example PowerContext 1.6.1:
+Without `--version`, the default installs or upgrades to the newest compatible stable release on the selected index, equivalent to `--version latest`. Specify a version only when you need a pinned release, for example PowerContext 1.6.3:
 
 ```bash tab="macOS / Linux"
-curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.1
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.3
 ```
 
 ```powershell tab="Windows"
 irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.3
 ```
 
 You can also request an explicit prerelease, such as `1.3.0rc1`. If the selected index lacks that version, installation fails and preserves the installed tool. `latest` excludes prereleases. A mirror may lag PyPI, so its latest available release may differ.
@@ -131,7 +133,7 @@ Existing uv settings take precedence over automatic mirrors. `--index-url` chang
 
 An unavailable automatic mirror can fall back to an official source. A reachable package mirror that lacks the requested version returns an installation error. Select `--region global` or an explicit index to retry elsewhere. Explicit sources stay selected when they fail.
 
-On macOS and Linux, file downloads through `curl` retry timeouts, connection refusals and temporary HTTP errors up to three times at the selected source. Each connection attempt allows up to 15 seconds for DNS, TCP and TLS setup. These retries fetch the file again; they do not rerun an installer that has already started.
+On macOS and Linux, file downloads through `curl` retry timeouts, connection refusals and temporary HTTP errors up to three times at the selected source. Each connection attempt allows up to 15 seconds for DNS, TCP and TLS setup. If `curl` reports a TLS connection error (exit 35) while fetching the uv installer script, the bootstrap allows one extra download attempt from the same URL within the 120-second retry window. Certificate verification stays enabled. The bootstrap never reruns an installer that has already started.
 
 ## Recover a failed installation
 
@@ -159,11 +161,11 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 
 ### Choose a version
 
-To pin a release, for example PowerContext 1.6.1, keep the package and Agent integration on the same version: package `1.6.1` and Git tag `powercontext-v1.6.1`.
+To pin a release, for example PowerContext 1.6.3, keep the package and Agent integration on the same version: package `1.6.3` and Git tag `powercontext-v1.6.3`.
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.1"
-powercontext setup codex --ref powercontext-v1.6.1
+uv tool install --force "powercontext[cli,server]==1.6.3"
+powercontext setup codex --ref powercontext-v1.6.3
 ```
 
 Check the [capability matrix](../integrations/capabilities.md) for host support and maintenance status. Capabilities marked `experimental` remain experimental in this release.
@@ -176,10 +178,10 @@ You need Python 3.11 or newer, Git, and [`uv`](https://docs.astral.sh/uv/) on ma
 uv tool install --upgrade --force "powercontext[cli,server]"
 ```
 
-For a source installation of a pinned release, for example PowerContext 1.6.1:
+For a source installation of a pinned release, for example PowerContext 1.6.3:
 
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.1"
+uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.3"
 ```
 
 For a machine that only connects to a remote Server, the `cli` extra includes `setup`, `doctor`, and remote content commands. Add `server` to run a local Server or use the `service` commands. If a command provider has a missing dependency, the CLI reports the provider and missing module so the installation can be repaired.
@@ -206,7 +208,7 @@ Without environment variables or an environment file, the Server:
 
 `Ctrl-C` performs a clean shutdown. Restarting the command reopens the same database.
 
-The Dashboard is an optional content viewer for personal use and demonstrations. It is disabled by default and needs no separate frontend installation or model configuration. To enable it locally without a token, save these settings in an environment file:
+The Dashboard is an optional content viewer. It is disabled by default and needs no separate frontend installation or model configuration. To enable it locally without a token, save these settings in an environment file:
 
 ```dotenv
 POWERCONTEXT_SERVER_HTTP_HOST=127.0.0.1
@@ -222,13 +224,13 @@ powercontext config validate --env-file /path/to/powercontext.env
 powercontext server run --env-file /path/to/powercontext.env
 ```
 
-Open `http://127.0.0.1:8000/dashboard/home`, using the actual port if you change it. With authentication disabled, the page opens directly. When enabled, sign in with the Server token and configure connected Agents to use it for API and MCP requests. The CLI does not automatically load a directory's `.env` file.
+Open `http://127.0.0.1:8000/dashboard/home`, using the actual port if you change it. With authentication disabled, the page opens directly. When enabled, members sign in with their own organization account tokens. Personal deployments can use the Server token. The CLI does not automatically load a directory's `.env` file.
 
-The first visit selects the Server default Scope. Pages are empty until content is saved. Save a Memory through an Agent or public API, then refresh Memories in the same Scope. Experiences, skills, handoffs, and usage also come from saved records. The Dashboard does not capture sessions, run generation, or approve candidates. The Dashboard and Agent must use the same Server and Scope.
+Members start in their personal Scope. Other identities start in the Server default Scope. Pages are empty until content is saved. Save a Memory through an Agent or public API, then refresh Memories in the same Scope. Experiences, skills, handoffs, and usage also come from saved records. The Dashboard does not capture sessions, run generation, or approve candidates. The Dashboard and Agent must use the same Server and Scope.
 
 Open **Profile** to read the saved profile, inspect **Version history**, or verify its sources. Selecting a historical revision does not change the current profile. In **Handoff**, use **Export Markdown** on a collection entry or its detail page to download that exact revision, including its full text, omissions, and citations. If sign-in expires, sign in again to return to the selected detail, then repeat the download.
 
-When authentication is enabled, all token holders use one identity. Multi-user RBAC deployments should leave the Dashboard disabled and use the API, MCP, or host integrations. See [Deploy the Server](../operate/deploy-server.md) for network and credential configuration.
+The static Server token represents a shared administrator identity. Never distribute it to members. Disable Dashboard when injecting custom authentication or authorization providers. See [Deploy the Server](../operate/deploy-server.md) for network and credential configuration.
 
 This minimal launch does not enable model-backed extraction or vector search. To generate and validate one explicit environment file for those capabilities, continue with the [Enable extraction and vector search](configure-models.md).
 
@@ -237,7 +239,7 @@ This minimal launch does not enable model-backed extraction or vector search. To
 Embedded seekDB is available on Linux and macOS when a compatible `pylibseekdb` wheel is available. Windows does not support this embedded backend. Install or replace the tool with the optional seekDB extra:
 
 ```bash
-uv tool install --force "powercontext[cli,server,seekdb]==1.6.1"
+uv tool install --force "powercontext[cli,server,seekdb]==1.6.3"
 ```
 
 When switching from SQLite, remove `POWERCONTEXT_SERVER_DATABASE_URL` from the Server process environment. An explicit SQLAlchemy database URL is not valid for seekDB. Then select the backend and start the Server:
@@ -347,11 +349,11 @@ release or Git ref before resuming capability reads. This endpoint does not nego
 disabling protection does not restore compatibility. This client requirement is additional to the database upgrade
 gates above.
 
-To install 1.6.1 in a separate environment for a fresh deployment:
+To install 1.6.3 in a separate environment for a fresh deployment:
 
 ```bash
 uv venv /path/to/powercontext-preview
-uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.1"
+uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.3"
 ```
 
 To install another Git ref in the separate environment:
@@ -367,7 +369,7 @@ Use the matching ref for clients and Agent integrations connected to the fresh d
 An application that imports the async Client SDK should add it to that application's environment:
 
 ```bash
-uv add "powercontext[client]==1.6.1"
+uv add "powercontext[client]==1.6.3"
 ```
 
 Use `builtin` for in-process Python composition, `server` for the service, `client` for the Python SDK, or `cli` for the Server-backed command line. An extra that is only present in the isolated `uv tool` environment is not importable by an unrelated Python project.

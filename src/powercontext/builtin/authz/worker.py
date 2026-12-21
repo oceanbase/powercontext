@@ -30,8 +30,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.builtin.authz.keys import bounded_idempotency_key
 from powercontext.builtin.authz.models import AccessAction, CandidateOwnerAttestation, PrincipalRef, ResourceRef
 from powercontext.builtin.authz.repository import RelationalAccessRepository
+from powercontext.builtin.authz.scope_eligibility import RelationalScopeEligibility
 from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService, BuiltinAuthorizationProvider
-from powercontext.builtin.organization.policy import OrganizationPolicy
 from powercontext.builtin.persistence.database import AsyncDatabase
 
 
@@ -57,7 +57,7 @@ async def build_host_access(security: dict[str, Any] | None, database: AsyncData
         deployment_id=spec.deployment_id,
         static_scope_principal=spec.static_scope_principal,
     )
-    access.organization_policy = await OrganizationPolicy.open(database, deployment_id=access.deployment_id)
+    access.scope_eligibility = await RelationalScopeEligibility.open(database, deployment_id=access.deployment_id)
     return access
 
 
@@ -104,6 +104,34 @@ class WorkerSecurity:
                 )
                 for candidate in candidates
             )
+        )
+
+    async def automatic_reviewer(self, connection, scope_id, candidate):
+        from powercontext.builtin.authz.dream import evidence_resource
+        from powercontext.builtin.authz.errors import AccessUnavailableError
+
+        bound = self.access.with_connection(connection)
+        context = AccessAuditContext(transport="background", operation="auto_approve_candidate")
+        scope = ResourceRef.scope(scope_id)
+        await bound.require(self.principal, AccessAction.SCOPE_REVIEW, scope, context=context)
+        owner = await bound.candidate_owner(scope_id, candidate.candidate_id)
+        if owner is None:
+            raise AccessUnavailableError("artifact_owner_pending")
+
+        async def authorize(ref):
+            resource = evidence_resource(scope_id, ref)
+            action = AccessAction.SCOPE_READ if resource == scope else AccessAction.ARTIFACT_READ
+            await bound.require(self.principal, action, resource, context=context)
+
+        return owner.proposed_owner, authorize
+
+    async def record_approved_owner(self, connection, scope_id, candidate, owner):
+        result = candidate.result_artifact
+        await self.access.with_connection(connection).establish_artifact_owner(
+            ResourceRef.artifact(scope_id, family=result.family, artifact_id=result.artifact_id),
+            owner,
+            idempotency_key=bounded_idempotency_key("candidate-artifact-owner", scope_id, candidate.candidate_id),
+            context=AccessAuditContext(transport="background", operation="auto_approve_candidate"),
         )
 
     async def authorize_profile(self, scope_id: str, current: Any) -> None:
@@ -177,5 +205,5 @@ async def open_worker_security(
         deployment_id=spec.deployment_id,
         static_scope_principal=spec.principal if spec.static_preset else None,
     )
-    access.organization_policy = await OrganizationPolicy.open(database, deployment_id=access.deployment_id)
+    access.scope_eligibility = await RelationalScopeEligibility.open(database, deployment_id=access.deployment_id)
     yield WorkerSecurity(access.for_background(spec.principal), spec.principal)

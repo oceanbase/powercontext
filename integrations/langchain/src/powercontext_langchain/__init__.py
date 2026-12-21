@@ -14,12 +14,15 @@
 
 """LangChain middleware integration for PowerContext durable memory."""
 
+from .mcp_tools import McpToolDefinitionsMiddleware, mcp_tool_definitions
 from .middleware import PowerContextMiddleware
 from .scope import PowerContextScope
 from .settings import PowerContextLangChainSettings
 
 __all__ = [
+    "McpToolDefinitionsMiddleware",
     "PowerContextLangChainSettings",
     "PowerContextMiddleware",
     "PowerContextScope",
+    "mcp_tool_definitions",
 ]

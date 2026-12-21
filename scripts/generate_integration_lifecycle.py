@@ -41,6 +41,7 @@ _OPENCODE = "integrations/opencode/plugins/powercontext"
 _PI = "integrations/pi/plugins/powercontext"
 _KIMI_CODE = "integrations/kimi-code/plugins/powercontext"
 _ZCODE = "integrations/zcode/plugins/powercontext"
+_ANTIGRAVITY = "integrations/antigravity/plugins/powercontext"
 # The SDK adapters and Bub install with the PowerContext package, but they also support released cores that predate
 # powercontext_integration_lifecycle, so each keeps a private copy beside its own modules.
 _BUB = "integrations/bub/src/powercontext_bub"
@@ -50,7 +51,11 @@ _PYDANTIC_AI = "integrations/pydantic-ai/src/powercontext_pydantic_ai"
 # Claude Code and Codex ship the whole package, so a module added to the source reaches both without an entry here.
 # The copies use another name than the source, so a process that has already imported the source, such as the test
 # suite, still loads the plugin's own copy.
-PACKAGE_COPIES = (f"{_CLAUDE_CODE}/powercontext_lifecycle", f"{_CODEX}/powercontext_lifecycle")
+PACKAGE_COPIES = (
+    f"{_CLAUDE_CODE}/powercontext_lifecycle",
+    f"{_CODEX}/powercontext_lifecycle",
+    f"{_ANTIGRAVITY}/powercontext_lifecycle",
+)
 # WorkBuddy, Hermes, Bub, and the SDK adapters ship single modules where their hooks, installers, and imports already
 # expect them.
 COPIES = {
@@ -96,6 +101,12 @@ TYPESCRIPT_COPIES = {
         f"{_OPENCODE}/src/prompt-privacy.ts",
         f"{_PI}/src/prompt-privacy.ts",
     ),
+    "recall-query.ts": (
+        f"{_DSH}/src/recall-query.ts",
+        f"{_OPENCLAW}/src/recall-query.ts",
+        f"{_OPENCODE}/src/recall-query.ts",
+        f"{_PI}/src/recall-query.ts",
+    ),
     "transport.ts": (
         f"{_DSH}/src/transport.ts",
         f"{_OPENCLAW}/src/transport.ts",
@@ -113,6 +124,10 @@ JAVASCRIPT_COPIES = {
     "prompt-privacy.ts": (
         f"{_KIMI_CODE}/shared/prompt-privacy.mjs",
         f"{_ZCODE}/shared/prompt-privacy.mjs",
+    ),
+    "recall-query.ts": (
+        f"{_KIMI_CODE}/shared/recall-query.mjs",
+        f"{_ZCODE}/shared/recall-query.mjs",
     ),
 }
 # The single-file copies, each table with the directory its modules come from.
@@ -157,7 +172,7 @@ _CONST_ASSERTION = re.compile(r"(?<=[\])}])\s+as\s+const(?=[;,)]?$)")
 _TYPESCRIPT_ONLY = re.compile(
     r"^\s*(?:export\s+)?(?:declare|type|interface|enum|namespace|abstract)\b|^\s*(?:import|export)\s+type\b|"
     r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*[!:]|\bfunction\b|\([^()]*:[^()]*\)\s*(?::[^=]*)?=>|"
-    r"\bas\s+\S|\bsatisfies\b|\b(?:private|protected|public|readonly)\s+\w|\w!\.|\w<(?![<=])"
+    r"\bas\s+\S|\bsatisfies\b|\b(?:private|protected|public|readonly)\s+\w|[\w$)\]]!(?!=)|\w<(?![<=])"
 )
 # Stands in for every character of a comment or literal, so that no pattern matches inside one.
 _MASK = "\0"

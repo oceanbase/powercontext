@@ -179,10 +179,128 @@ after confirming no operation is running. Select free `--grafana-port`/`--gatewa
 status and retry up after fixing the cause. Package upgrades do not silently replace deployed configuration; incompatible
 template versions fail explicitly and require the matching version to manage that deployment.
 
+To upgrade Grafana in an existing CLI-managed stack, back up the deployed `compose.yaml` and the Grafana data volume.
+Copy only the `services.grafana.image` value, including the tag and SHA256 digest, from the new package's
+`powercontext/observability/resources/compose.yaml` into the deployed `compose.yaml`. Run `powercontext observability up`
+and check the version at `/api/health` on the Grafana URL printed by the CLI.
+
 Server-owned JSON files preserve console output and use independent process files. Each file rotates at 10 MiB with
 three backups; startup prunes to at most 64 process file groups (nominally 2.5 GiB; live processes can recreate pruned
 files, so this is not a strict disk quota). Write and OTLP log-export failures do not alter business results. The
 Collector receives approved structured fields over OTLP and drops arbitrary messages, exception stacks and paths.
+
+## Observe an existing Model Gateway
+
+Start the same reference stack with the Gateway address as seen from the Prometheus container. Use the original
+Server and Gateway configuration. The stack starts the monitoring containers and writes a private
+`model-gateway.env` file for the Gateway's outbound OTLP connection.
+
+```bash
+powercontext observability up --server-env /path/to/existing.env \
+  --model-gateway-target host.docker.internal:8787
+powercontext server run --env-file /path/to/existing.env --observability
+```
+
+Start the Server and Gateway in separate terminals. Before starting or restarting the Gateway, load the
+`model-gateway.env` file from the deployment directory printed by `up`.
+
+```bash
+set -a
+. /path/to/observability/model-gateway.env
+set +a
+pc-gateway
+```
+
+The Gateway HTTP listener must be reachable from Docker. For Linux host routing, use an appropriate
+`PC_GATEWAY_LISTEN` bind and restrict it with the host firewall. A non-loopback model listener requires
+`PC_GATEWAY_API_KEY`. The Gateway scrape endpoint is unauthenticated. Use the container name and port as the
+scrape target when the Gateway shares the monitoring network. Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://gateway:8080`
+in that container when using the Compose telemetry proxy.
+
+Send a regular Chat Completions or Responses call through the Gateway and wait for a scrape before running the check.
+
+```bash
+powercontext observability check --exercise
+```
+
+The check verifies a current Gateway scrape, the metric families used by the Gateway dashboard, and at least one
+completed model call in the scraped Gateway process. Counters for rare outcomes can remain at zero. The exercise
+generates one read-only Server request. Supply Gateway model traffic separately.
+Open **PowerContext · Model Gateway** (`pc-gateway`) in Grafana. Choose **Gateway lifecycle** in **View** and
+select an exemplar on **Gateway call duration** to open the sampled call in Tempo.
+The generated profile enables Gateway OTLP evidence logs. Open the Gateway logs URL printed by `up` or `status`,
+or select Loki in Grafana Explore and query `{service_name="powercontext-gateway"} | json`.
+The Gateway root span links to its evidence via **Logs for this span**.
+Loki entries carrying a sampled trace ID link back to Tempo. This works for host and container Gateways that can reach
+the authenticated OTLP receiver. The logs retain the complete evidence JSON. See the [evidence contract](gateway-evidence.md).
+
+The same Collector can deliver Gateway traces to Phoenix. See [Gateway telemetry](observability.md#gateway-telemetry)
+for units, label definitions, and sampling. To add the monitored Gateway to an existing managed deployment without
+overwriting its saved configuration, set a separate `POWERCONTEXT_OBSERVABILITY_HOME` and use unused monitoring ports.
+
+### Inspect Gateway recall disambiguation
+
+Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` and configure the Gateway scrape target. Open **PowerContext · Gateway Recall** (`pc-gateway-recall`). **Initial recall paths** counts eligible external user turns once by their initial path. Original includes fallback. Replay reuses earlier handling, which may be a skip. **Prepare after a changed query** counts recorded Core results. A refresh can add another result to a request. Empty includes a missing reuse binding. Counts are Prometheus estimates. Shares are blank when the denominator is zero. The configuration card reports configuration at the end of the selected range. It shows Unknown when Gateway configuration coverage is incomplete or there are no targets.
+
+Use **Searchable requests** to filter sampled Gateway traces by Session, initial path, or any recorded prepare result. The Session filter applies to request details. Enable `PC_GATEWAY_SESSION_EVIDENCE=on` for process-local fingerprints. Unbound requests are visible with Session set to All. Trace details show preparation, send checks and transport handoffs in order. A handoff with context confirms the Gateway passed that payload to the transport. The send outcome indicates whether a complete upstream response was observed. Trace sampling and export availability affect the detail list. Opening trace details requires Grafana Explore access.
+
+Expand **Recall diagnostics** for upstream attempts, auxiliary latency, cache reuse and its reporting coverage. These panels describe runtime handling. Use the [synthetic recall evaluation](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall) to assess relevance against labelled cases. Operational telemetry excludes query and recalled text.
+
+### Inspect and compare Gateway Sessions
+
+Start the Gateway with `PC_GATEWAY_SESSION_EVIDENCE=on` in addition to the generated telemetry environment.
+The same host conversation and Scope retain their fingerprint within one Gateway process. A restart or another
+instance can yield a different fingerprint.
+
+Open **PowerContext · Model Gateway** (`pc-gateway`) and set the Grafana time range. **Global** shows aggregated
+Gateway metrics. To find a Session, pick **Find a fingerprint** in **View** and select a fingerprint in the
+**Recent observed fingerprints** table. The link opens **Session** for that fingerprint and time range.
+If you already have a fingerprint, choose **Session** in **View** and paste it into **Session fingerprint**.
+You can also find fingerprints in Loki Explore:
+
+```text
+{service_name="powercontext-gateway"} | json session="evidence.session_fingerprint" | session!=""
+```
+
+Open a second browser tab to compare another Session or time range. Each tab keeps its own fingerprint and
+time selection. In **Attempt details**, select a trace ID to open the sampled trace in Tempo.
+
+Global totals use Prometheus counter increases estimated from scrape samples. Session totals count matching
+Loki evidence. An attempt and its enclosing call can appear in different time ranges. The views distinguish
+transport handoffs, retries, observed HTTP response headers, and pre-send blocks. **Upstream HTTP status**
+shows HTTP 429 separately from other 4xx responses. In **Attempt details**, **Transport** shows HTTP, WS full
+or WS delta. **Stage** shows the latest progress, and **Detail** explains a failure or an HTTP fallback.
+**Write done** records local WebSocket write completion. A successful write does not prove model delivery.
+
+Request size measures the HTTP body or serialized WebSocket message handed to the transport, excluding
+headers and framing. **First chunk** can be an HTTP body chunk or a converted WebSocket event. Global
+latency charts show percentiles and measure completion only for HTTP bodies. Session charts also show
+completion of WebSocket event streams, with up to 1,000 records per chart or table.
+
+Request cache hit rate divides responses with positive cache reads by responses with known cache reads. Input
+reuse divides cache-read tokens by input tokens across responses where both fields are known. Compare the
+ratios with **Cache observations in range** and **Input reuse sample in range**. A stream marked `missing_terminal`
+is excluded from cache ratios. Token totals and coverage include complete responses and interrupted attempts
+that reported at least one count. Explicitly reported zero remains zero. A token direction without a reported value,
+or a ratio without a usable denominator, has no value.
+
+Both token trend charts show tokens per second. Global trends use Grafana's Prometheus rate interval and may
+include scrapes before the selected start. Session trends look back one chart interval, at least one second,
+and include only evidence in the selected range. Session rates divide the observed count by the chart interval
+in seconds. Grafana can clip the last plotted point if its bucket ends after the selected range. The Session
+range totals and attempt table still include the matching records.
+
+Choose **Telemetry** to see Gateway, Collector, and Loki scrape status, Gateway stdout evidence loss, OTLP queue
+and export results, and Collector-to-Loki failures. These signals cover the deployment. A missing Session record
+can reflect disabled evidence, export loss, or Loki availability and retention. An OTLP success means the receiver
+returned HTTP 2xx. Query Loki or Tempo to check what was stored. See [Gateway evidence](gateway-evidence.md) for
+the fields, sampling, and privacy boundaries.
+
+For an existing deployment, package upgrades preserve deployed files. Back up any customized dashboards, then
+replace the deployed `grafana/dashboards/main/pc-gateway.json` with the matching file from the new package to
+retain its UID and links. If the old `pc-gateway-session.json` file is an unmodified copy of the previously
+packaged dashboard, move it to a backup outside the provisioned directory. Leave custom dashboards and storage
+volumes in place. Grafana reloads the dashboard from the provisioned directory.
 
 ## Start from a source checkout
 
@@ -370,9 +488,9 @@ The topology covers seven processing families: Memory, Topic Memory, Profile, Ex
 
 The four searchable families show their own shared direct-retrieval p95. Context preparation is included in the overall retrieval metrics below and is not attributed to individual families. Profile shows direct head/revision read p95, including successful conditional reads (304); it does not measure Profile reads inside Context preparation. Direct reads have separate outcome and duration panels and do not enter retrieval denominators. Handoff shows successful `continue_handoff` p95; Prompt shows successful `get_prompt_configuration` p95. These observations do not prove host adoption or configuration use. Retrieval and Profile nodes link to their duration trends; Handoff and Prompt consumption nodes link to related API operation logs. `artifact.read.completed` identifies the read family and distinguishes returned content, 304, failure and cancellation in scoped logs.
 
-`POST /v1/stats` accepts optional `include_processing: true` (default false). Each `by_scope` row then includes processing bindings, durable requested/handled and dirty/clean generations, and an independently timestamped local scheduler observation when available. `acknowledged` does not prove artifact creation. `pending_since` is a local lower bound. `next_check_seconds` is a check estimate, not an execution guarantee. API/background splits without a local leader report scheduler state as unobserved; remote state and attempt history are not reconstructed.
+`POST /v1/stats` accepts optional `include_processing: true` (default false). Each `by_scope` row then includes processing bindings, durable requested/handled and dirty/clean generations, and, when the answering process runs background processing, the scheduling state stored on the Scope's processing intent. Every such node gives the same answer, whichever node runs the work. `acknowledged` does not prove artifact creation. `pending_since` is a lower bound known only to the node that scans for pending work, and `running_seconds` is known only to the node that runs the Worker. `next_check_seconds` is a check estimate, not an execution guarantee. A process that does not run background processing reports scheduler state as unobserved; attempt history is not reconstructed. A Scope waiting to run reports the reason `waiting_dispatch`; `waiting_capacity` is not reported, because capacity belongs to the artifact type and its nodes, not to one Scope. A Scope with unprocessed content and no request reports the state `dirty`.
 
-Processing nodes show the latest failure cause separately from scheduling state. The table adds a suggested action, failure boundary, consecutive failure count, last failure time and next check. `last_error_code`, `last_error_stage` and `last_error_at` describe the selected Scope and binding's current local retry cycle. Codes identify bounded categories such as access denial, unavailable authorization, model configuration, timeout, invalid model output or worker failure; they contain no exception message. Stages name an observation boundary, not an internal domain operation. The timestamp is when the supervisor observed the failure in UTC. A retry retains the previous failure while queued or running; verified acknowledgement clears it. Restart and retry-cache eviction can remove the observation. Older Servers show an unobserved cause instead of a guessed diagnosis. Suggested actions are guidance and do not grant permissions or change retry behavior.
+Processing nodes show the latest failure cause separately from scheduling state. The table adds a suggested action, failure boundary, consecutive failure count, last failure time and next check. `last_error_code`, `last_error_stage` and `last_error_at` describe the latest failure stored on the selected Scope and binding's processing intent. Codes identify bounded categories such as access denial, unavailable authorization, model configuration, timeout, invalid model output or worker failure; they contain no exception message. Stages name an observation boundary, not an internal domain operation. The timestamp is the database time at which the failure was reported, in UTC. A retry retains the previous failure while queued, blocked or running; verified acknowledgement clears it. It survives restarts and leadership changes. Older Servers show an unobserved cause instead of a guessed diagnosis. Suggested actions are guidance and do not grant permissions or change retry behavior.
 
 Retrieval metrics cover dispatched `search_memory`, `search_atomic_memory`, `search_topic_memory`, `search_artifacts`, `prepare_context` and queried `list_managed_skills`. Empty results count as successful execution. Library browsing without a query is excluded. The shared service rates are not attributed to the selected Scope; Scope detail comes from content-free logs. Relevance and adoption remain unverified without labels or host feedback. Experience feedback counters are lifetime observations, not causal effectiveness. Skill usage requests are not deduplicated invocation counts.
 

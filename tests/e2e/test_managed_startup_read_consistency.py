@@ -15,15 +15,12 @@
 """Concurrent publication remains valid across actual backend startup boundaries."""
 
 import asyncio
-from contextlib import contextmanager
-from contextvars import ContextVar
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.dialects import mysql
-from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from powercontext.builtin.persistence.migrations import connections
@@ -58,24 +55,29 @@ def _read_committed_engine(*args, **kwargs):
     return engine
 
 
-@contextmanager
-def _nonlocking_reads():
-    checking_record = ContextVar("checking_record", default=False)
-
+def _nonlocking_reads(verify):
     def reject_locking_read(_connection, statement, _multiparams, _params, _options):
-        if checking_record.get():
-            # SQLite omits locking clauses. Check the native SQL contract
-            # as well so local runs catch locks before native concurrency CI.
-            sql = str(statement.compile(dialect=mysql.dialect())).upper()
-            assert "FOR UPDATE" not in sql and "LOCK IN SHARE MODE" not in sql
+        # SQLite omits locking clauses. Check the native SQL contract
+        # as well so local runs catch locks before native concurrency CI.
+        sql = str(statement.compile(dialect=mysql.dialect())).upper()
+        assert "FOR UPDATE" not in sql and "LOCK IN SHARE MODE" not in sql
 
-    token = checking_record.set(True)
-    event.listen(Engine, "before_execute", reject_locking_read)
-    try:
-        yield
-    finally:
-        event.remove(Engine, "before_execute", reject_locking_read)
-        checking_record.reset(token)
+    async def checked(connection, *args, **kwargs):
+        validator = await connection.run_sync(lambda sync: sync)
+        event.listen(validator, "before_execute", reject_locking_read)
+        try:
+            return await verify(connection, *args, **kwargs)
+        finally:
+            event.remove(validator, "before_execute", reject_locking_read)
+
+    return checked
+
+
+async def _check_session_isolation(connection):
+    # A one-transaction snapshot must leave the session default unchanged.
+    if connection.dialect.name == "mysql":
+        isolation = (await connection.exec_driver_sql("SELECT @@session.tx_isolation")).scalar_one()
+        assert str(isolation).replace("-", " ").upper() == "READ COMMITTED"
 
 
 @pytest.mark.parametrize("entry,vector", [("server", False), ("sdk", True), ("background", False)])
@@ -109,37 +111,31 @@ def test_concurrent_publication_does_not_reject_managed_startup(migration_backen
         artifact = remembered.json()["records"][0]["artifact"]
         path = f"/v1/scopes/{scope}/artifacts/atomic-memory/{artifact['artifact_id']}"
         etag = client.get(path).headers["ETag"]
-        original = atomic_memory_rebuild._record
+        original = atomic_memory_rebuild._verification_pages
         updated = False
 
-        async def interleaved_record(*args, **kwargs):
+        async def interleaved_pages(*args, **kwargs):
             nonlocal updated
-            with _nonlocking_reads():
-                record = await original(*args, **kwargs)
-            if not updated:
-                updated = True
-                connection = args[0]
-                if connection.dialect.name == "mysql":
-                    # A one-transaction snapshot must leave ordinary business
-                    # transactions at the configured session default.
-                    isolation = (await connection.exec_driver_sql("SELECT @@session.tx_isolation")).scalar_one()
-                    assert str(isolation).replace("-", " ").upper() == "READ COMMITTED"
-                replacement = client.put(
-                    path,
-                    headers={"If-Match": etag},
-                    json={"content": {"kind": "fact", "text": "After concurrent revision."}},
-                )
-                assert replacement.status_code == 200, replacement.text
-            return record
+            async for page in original(*args, **kwargs):
+                if not updated:
+                    updated = True
+                    await _check_session_isolation(args[0])
+                    replacement = client.put(
+                        path,
+                        headers={"If-Match": etag},
+                        json={"content": {"kind": "fact", "text": "After concurrent revision."}},
+                    )
+                    assert replacement.status_code == 200, replacement.text
+                yield page
 
         async def start_sdk():
-            async with open_builtin_contexts(
-                BuiltinConfig(database=settings.database, runtime=settings.runtime), embedding_model=embedding
-            ) as contexts:
-                if settings.database.kind != "sqlite":
-                    async with contexts.database.transaction() as connection:
-                        isolation = (await connection.exec_driver_sql("SELECT @@session.tx_isolation")).scalar_one()
-                        assert str(isolation).replace("-", " ").upper() == "READ COMMITTED"
+            async with (
+                open_builtin_contexts(
+                    BuiltinConfig(database=settings.database, runtime=settings.runtime), embedding_model=embedding
+                ) as contexts,
+                contexts.database.transaction() as connection,
+            ):
+                await _check_session_isolation(connection)
 
         async def serve_metrics(application, _settings, stopped):
             async with httpx.AsyncClient(
@@ -150,14 +146,19 @@ def test_concurrent_publication_does_not_reject_managed_startup(migration_backen
                 assert 'powercontext_server_readiness_state{state="ready"} 1.0' in response.text
             stopped.set()
 
-        monkeypatch.setattr(atomic_memory_rebuild, "_record", interleaved_record)
+        monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", interleaved_pages)
+        monkeypatch.setattr(
+            atomic_memory_rebuild,
+            "verify_atomic_memory_current",
+            _nonlocking_reads(atomic_memory_rebuild.verify_atomic_memory_current),
+        )
         try:
             if entry == "sdk":
                 asyncio.run(start_sdk())
             elif entry == "background":
                 # Exercise the full background runtime and readiness; replace
                 # only the listener lifetime so this test does not need signals.
-                monkeypatch.setattr(cli, "serve_background_metrics", serve_metrics)
+                monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", serve_metrics)
                 asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))
             else:
                 with TestClient(
@@ -168,7 +169,7 @@ def test_concurrent_publication_does_not_reject_managed_startup(migration_backen
                 ) as second:
                     assert second.get("/health/ready").status_code == 200
         finally:
-            monkeypatch.setattr(atomic_memory_rebuild, "_record", original)
+            monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", original)
         assert updated
         assert client.get(path).json()["content"]["text"] == "After concurrent revision."
         runner = deployment_runner(

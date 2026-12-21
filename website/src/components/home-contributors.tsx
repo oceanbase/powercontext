@@ -75,8 +75,6 @@ export function HomeContributors({ contributors, url, label }: {
     </span>
     <a
       href={url}
-      target="_blank"
-      rel="noopener noreferrer"
       aria-label={label}
       className="flex size-7 items-center justify-center rounded-full border-2 border-[var(--home-hero-background)] bg-fd-muted text-fd-muted-foreground hover:bg-fd-accent hover:text-fd-foreground focus-visible:outline-2 focus-visible:outline-fd-primary"
     >

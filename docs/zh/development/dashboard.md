@@ -5,7 +5,7 @@ description: "Dashboard 在已保存内容的阅读、Scope 边界呈现和版�
 
 # Dashboard 设计原则
 
-Dashboard 是 PowerContext 中供个人使用和演示的内容查看器，默认关闭，与 Server 共用访问模式：本地可免认证访问，启用认证时要求静态 token。这份文档供开发和评审人员判断页面该展示什么、如何组织阅读，以及一次改动是否保留了用户需要的行为。接口能力以 `openapi/powercontext.yaml` 和服务实现为依据。
+Dashboard 默认关闭，沿用 Server 的访问模式。启用内置认证后，组织成员可以用自己的账号令牌登录。这份文档供开发和评审人员判断页面该展示什么、如何组织阅读，以及一次改动是否保留了用户需要的行为。接口能力以 `openapi/powercontext.yaml` 和服务实现为依据。
 
 ## Dashboard 帮助用户完成什么
 
@@ -33,9 +33,9 @@ Dashboard 是 PowerContext 中供个人使用和演示的内容查看器，默�
 
 ### 范围决定正在看什么
 
-范围（Scope）是内容归属和阅读选择的单位。未指定范围的入口使用服务端已配置的默认范围。用户在下拉栏选择另一范围，只改变这次浏览的位置，不改变默认保存位置或工具绑定。
+范围（Scope）决定读者正在查看的内容。组织成员打开首页或内置内容页时，若未指定范围，页面会打开个人范围。Dashboard 的范围切换只改变浏览位置，默认保存位置和工具绑定保持不变。
 
-名称相近的范围要能区分。选择器显示范围自身名称和已有的祖先关系，父子关系以服务端记录为准。父级内容不会自动进入子级目录；准备上下文时对其他范围的显式引用，也不等于父子归属。
+个人、团队和项目范围都是受管根。只有独立范围可以组成树。切换窗口显示连续可读的路径，遇到不可读的祖先时截断。如果父级不可读，可读的子级会出现在可见树的根部。子级目录不会自动包含父级内容。准备上下文时使用的显式引用与目录层级相互独立。
 
 内容目录和用量均读取当前范围，切换范围时一同更新。父范围的用量不自动包含子范围。例如，一个空子范围可以没有记忆，而父范围仍有记忆；这不构成数据缺失，也不能用父范围的内容填满子范围页面。
 
@@ -214,7 +214,7 @@ UTF-8 字节预算不是字符数。
 
 ## 范围、权限与读取结果
 
-未显式选择范围时，页面使用默认 Scope；本次读取确定范围后，默认绑定的切换只影响后续请求。查看其他范围不会修改默认绑定。选择默认 Scope 需要 `server.observe`，读取范围内容仍需相应内容权限；Observer 权限本身不授予内容访问。
+内置内容页优先使用链接指定的范围。显式传入 `?scope=` 会保留空选状态。省略参数时，组织成员使用个人范围，其他身份沿用部署默认范围。运行状态和云原生监控不选择范围。读取部署默认范围需要 `server.observe`，读取内容仍需相应的内容权限。切换浏览范围不会修改默认绑定。
 
 有 Scope 读取权限时，可以浏览该范围的目录与用量。只有单项 Artifact 读取权限时，只能打开获准记录的精确版本及其引用，页面不显示 Scope 标题、相邻记录或范围用量。有效 grant 不因缺少 owner relation 而失效；owner 自身的权限仍须有真实 relation。撤销的权限不会因页面重试而恢复，详见 [Artifact ownership](../rfcs/1396_handoff_access_control.md#artifact-ownership)。
 
@@ -274,9 +274,9 @@ Source 消费、调用意图、执行观察、阻塞和 Dream 记录是独立证
 | Handoff | 不适用 | `refresh_handoff` |
 | Prompt | 不适用 | `revise_prompt` |
 
-本地调度器记录了失败类别和时间时，抽屉会展示当前 Scope 和 binding 最近一次失败的尝试，并在阶段已知时显示阶段。后续尝试成功确认后，这条观察会清除。
+处理意图上记录了失败类别和时间时，抽屉会展示当前 Scope 和 binding 最近一次失败的尝试，并在阶段已知时显示阶段。后续尝试成功确认后，这条记录会清除。
 
-各页也会展示以该产物类型为目标的 `revise_tags` 记录。调用计数来自当前 Scope 的处理意图，执行状态来自本进程对相应 binding 的调度观察。
+各页也会展示以该产物类型为目标的 `revise_tags` 记录。调用计数和执行状态都来自当前 Scope 的处理意图：执行状态由其上的登记和最近一次失败或阻塞报告决定。
 
 详情抽屉展示安全诊断原因，以及各维度的来源和时间，不披露原始异常、私有输入或 worker 标识。预算推导的阻塞与已保存阻塞记录分别说明。执行观察仅适用于本进程、当前 Scope 和共享 binding，不能归因到具体 Dream run，也不代表其他进程的活动。执行快照经过 30 秒后在本地标记过期，不自动轮询。
 
@@ -286,7 +286,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 
 ## 启用与访问
 
-通过 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 启用 Dashboard。本地 `ACCESS_MODE=disabled` 时直接访问，无需 token；`ACCESS_MODE=enforced` 时要求 `AUTH_TOKEN`，使用内置静态 Bearer 身份，所有 token 持有者共享同一权限。注入认证或授权 Provider 的团队部署必须关闭它。页面遵循服务的访问模式和当前权限，不提供成员或角色管理。个人启用步骤见[安装和运行](../docs/get-started/install-and-run.md)。
+通过 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 启用 Dashboard。本地 `ACCESS_MODE=disabled` 时可直接访问。`ACCESS_MODE=enforced` 要求部署配置 `AUTH_TOKEN`。持有该令牌的人共享同一管理员身份。组织成员应使用各自的账号令牌，页面按当前身份检查权限。注入自定义认证或授权提供方时必须关闭 Dashboard。页面不提供成员或角色管理。使用说明见[安装和运行](../docs/get-started/install-and-run.md)和[团队使用入口](../docs/workflows/scopes-and-access.md#团队使用入口)。
 
 ## 可见行为验收
 
@@ -307,7 +307,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 
 | 页面能力 | 接口 | 需要保留的边界 |
 | --- | --- | --- |
-| 范围选择 | `GET /v1/scopes`、`GET /v1/scopes/default`、`GET /v1/scopes/{scope_id}` | 默认值、显式选择、父子关系和可读范围分别处理 |
+| 范围选择 | `GET /dashboard/scope-options`、`GET /v1/my/org-session`、`GET /v1/scopes`、`GET /v1/scopes/default`、`GET /v1/scopes/{scope_id}` | 默认值、显式选择、父子关系和可读范围分别处理 |
 | 记忆目录与正文 | `POST /v1/atomic-memory/list`、`POST /v1/memory/search`、Atomic Memory 精确版本与状态读取 | 保留独立制品身份、生命周期筛选、搜索模式与命中依据；最多 50 条匹配结果 |
 | 交接目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/handoff` 及精确版本读取 | 保留游标；列表顺序不解释为时间顺序 |
 | 经验目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/experience`、`POST /v1/experience/get`、`POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard 提供分页浏览与 Family 相关性搜索；搜索只覆盖 approved 且 active 的当前版本，最多返回 200 条，达到上限时提示缩小查询 |
@@ -344,7 +344,7 @@ Dashboard 使用当前凭据调用已有 Generate 接口，并要求请求同源
 | 画像策略与待审核状态 | 按 Scope 定位的 `pc_profile_policies` | 显示是否启用来源窗口生成、激活策略，以及是否存在待审核候选指针。缺失策略不启用生成。区块不暴露候选正文或身份。 |
 | 已配置处理能力 | 组装 Runtime 的能力声明、注册处理器与注入的生成流水线 | 声明不代表存在活跃工作进程。API-only 组装可声明由外部执行的能力。未提供此声明的注入 Runtime 显示配置不可用。关闭自动调度本身不关闭显式调用或已接受请求的恢复。 |
 | 当前执行、调度原因、运行秒数、距下次检查秒数、重试失败次数 | 对选定 Scope 调用 `observe_scope()`，筛选精确调度 Family 与 binding | 仅接受五秒内采样的调度观察。独立显示其观察时间与本地来源。缺失、过期、失败或外部观察保持不可用。本地准入受阻不是持久恢复记录。 |
-| 持久证据观察时间 | 被动检查层捕获的时间 | 游标、高水位、意图、策略与 Scope 授权共享一致读取快照。时间表示本次检查，不是计数变化的历史时间。本地调度独立采样。 |
+| 持久证据观察时间 | 被动检查层捕获的时间 | 游标、高水位、意图、策略与 Scope 授权共享一致读取快照。时间表示本次检查，不是计数变化的历史时间。调度状态来自同一快照中的处理意图。 |
 | 独立目标 / flush 计数 | 不适用 | Topic Memory 的待处理水位与 flush 代次不控制这三条来源消费路径。不从意图代次伪造这些值。 |
 | 发布 / 明确无变化结果 | 无法从这些记录确认 | 已保存制品列表、游标推进、调用确认或候选创建，均不能证明当前调用的发布或无变化结果。 |
 

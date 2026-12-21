@@ -16,7 +16,10 @@
 
 import { afterEach, expect, test, vi } from "vitest";
 import {
+  act,
   cleanup,
+  fireEvent,
+  getConfig,
   render,
   screen,
   waitFor,
@@ -33,8 +36,15 @@ import {
 } from "../src/app/preview-data";
 import { buildServiceAgentWorkspaceModel } from "../src/app/service-agent-model";
 import { desktopApi } from "../src/shared/ipc";
+import { opsApi } from "../src/shared/ops";
+import { pasteInto } from "./paste";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const state: DesktopState = {
   generation: 1,
@@ -46,13 +56,11 @@ const state: DesktopState = {
       endpoint: "https://context.example.com",
       authentication: "bearer",
       caPem: null,
-      compatibility: null,
       credentialState: "stored",
     },
   ],
   reports: [],
   active: null,
-  compatibilityProfiles: [],
   pendingCredentialCleanup: 0,
   lastWrite: null,
 };
@@ -98,7 +106,7 @@ test("requires the new address credential and keeps it in the session for a save
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const address = within(dialog).getByLabelText("Service address");
   await user.clear(address);
-  await user.type(address, "http://127.0.0.1:9000");
+  await pasteInto(user, address, "http://127.0.0.1:9000");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   expect(
     within(dialog).getByText(
@@ -106,7 +114,8 @@ test("requires the new address credential and keeps it in the session for a save
     ),
   ).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
-  await user.type(
+  await pasteInto(
+    user,
     within(dialog).getByLabelText("Credential"),
     "new-fixture-token",
   );
@@ -314,7 +323,7 @@ test("identifies the service and Agent when capture is enabled", async () => {
   ).toBeTruthy();
 }, 20_000);
 
-test("edits only a remote connection name and credential", async () => {
+test("edits a remote connection name, address and credential", async () => {
   const user = userEvent.setup();
   render(
     <ServiceAgentWorkspace
@@ -340,7 +349,7 @@ test("edits only a remote connection name and credential", async () => {
   const name = within(dialog).getByLabelText("连接名称");
   const address = within(dialog).getByLabelText("服务地址");
   const credential = within(dialog).getByLabelText("凭据");
-  expect(address.getAttribute("readonly")).not.toBeNull();
+  expect(address).toHaveProperty("readOnly", false);
   expect(address.matches(":disabled")).toBe(false);
   expect(address.getAttribute("value")).toBe(
     "https://powercontext.example.com",
@@ -348,16 +357,19 @@ test("edits only a remote connection name and credential", async () => {
   expect(credential.getAttribute("type")).toBe("password");
   expect(within(dialog).getByText("留空将继续使用当前凭据")).toBeTruthy();
 
-  await user.type(credential, "updated-secret");
+  await pasteInto(user, credential, "updated-secret");
   await user.click(within(dialog).getByRole("button", { name: "显示凭据" }));
   expect(credential.getAttribute("type")).toBe("text");
   expect((credential as HTMLInputElement).value).toBe("updated-secret");
 
   await user.clear(name);
-  await user.type(name, "新的远程服务名称");
+  await pasteInto(user, name, "新的远程服务名称");
+  await user.clear(address);
+  await pasteInto(user, address, "https://replacement.example.com/api");
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
   expect(screen.queryByRole("dialog", { name: "编辑连接" })).toBeNull();
   expect(screen.getByText("新的远程服务名称")).toBeTruthy();
+  expect(screen.getByText("https://replacement.example.com/api")).toBeTruthy();
   expect(screen.queryByText("团队远程服务")).toBeNull();
 });
 
@@ -410,12 +422,23 @@ test("adds edit and status checks before restart in the local service menu", asy
       name: "更多操作",
     }),
   );
-  await user.click(screen.getByRole("menuitem", { name: "检查连接状态" }));
+  // Hold the simulated check open until we have observed its pending state.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  fireEvent.click(screen.getByRole("menuitem", { name: "检查连接状态" }));
   const checkDialog = screen.getByRole("dialog", { name: "检查连接状态" });
   expect(
     within(checkDialog).getByText("正在检查本机服务连接状态…"),
   ).toBeTruthy();
-  expect(await within(checkDialog).findByText("连接状态正常")).toBeTruthy();
+  expect(within(checkDialog).queryByText("连接状态正常")).toBeNull();
+
+  // Keep the same completion window as findByText, measured on the test clock.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(getConfig().asyncUtilTimeout);
+  });
+  expect(within(checkDialog).getByText("连接状态正常")).toBeTruthy();
+  expect(
+    within(checkDialog).queryByText("正在检查本机服务连接状态…"),
+  ).toBeNull();
   expect(within(checkDialog).getByText(/尚未探测就绪状态/)).toBeTruthy();
   expect(within(checkDialog).queryByText(/远程服务/)).toBeNull();
 });
@@ -490,7 +513,7 @@ test("locks the local connection name while allowing address and credential upda
   expect(credential).not.toHaveProperty("readOnly", true);
 
   await user.clear(address);
-  await user.type(address, "http://127.0.0.1:9000");
+  await pasteInto(user, address, "http://127.0.0.1:9000");
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
 
   expect(screen.queryByRole("dialog", { name: "编辑连接" })).toBeNull();
@@ -652,8 +675,12 @@ test(
     expect(within(embeddingDialog).getByText("请输入服务地址")).toBeTruthy();
     expect(within(embeddingDialog).getByText("请输入 API Key")).toBeTruthy();
     expect(within(embeddingDialog).queryByText("连通性校验失败")).toBeNull();
-    await user.type(embeddingEndpoint, "https://embeddings.example.com/v1");
-    await user.type(embeddingApiKey, "secret");
+    await pasteInto(
+      user,
+      embeddingEndpoint,
+      "https://embeddings.example.com/v1",
+    );
+    await pasteInto(user, embeddingApiKey, "secret");
     await user.click(
       within(embeddingDialog).getByRole("button", { name: "保存并应用" }),
     );
@@ -680,8 +707,9 @@ test(
     expect(within(generationDialog).getByText("请输入 API Key")).toBeTruthy();
     expect(within(generationDialog).queryByText("连通性校验失败")).toBeNull();
 
-    await user.type(endpoint, "https://api.example.com/v1");
-    await user.type(
+    await pasteInto(user, endpoint, "https://api.example.com/v1");
+    await pasteInto(
+      user,
       within(generationDialog).getByLabelText("API Key（仅保存在 Desktop）"),
       "secret",
     );
@@ -697,7 +725,7 @@ test(
     ).not.toHaveProperty("disabled", true);
     const editedModelName = within(generationDialog).getByLabelText("生成模型");
     await user.clear(editedModelName);
-    await user.type(editedModelName, "invalid-model");
+    await pasteInto(user, editedModelName, "invalid-model");
     await user.click(
       within(generationDialog).getByRole("button", { name: "保存并应用" }),
     );
@@ -706,7 +734,6 @@ test(
         "该模型当前不可用，请检查名称或选择其他模型",
       ),
     ).toBeTruthy();
-    vi.unstubAllGlobals();
   },
 );
 
@@ -743,14 +770,12 @@ test("offers a manual model configuration form", async () => {
     within(dialog).getByRole("button", { name: "保存并应用" }),
   ).not.toHaveProperty("disabled", true);
 
-  await user.type(
-    within(dialog).getByLabelText("服务地址"),
-    "https://api.example.com/v1",
-  );
-  await user.type(
+  await user.click(within(dialog).getByLabelText("服务地址"));
+  await user.paste("https://api.example.com/v1");
+  await user.click(
     within(dialog).getByLabelText("API Key（仅保存在 Desktop）"),
-    "secret",
   );
+  await user.paste("secret");
   await user.click(within(dialog).getByRole("button", { name: "保存并应用" }));
   expect(within(dialog).getByText("请先校验 API Key 的连通性")).toBeTruthy();
   await user.click(within(dialog).getByRole("button", { name: "校验连通性" }));
@@ -767,7 +792,7 @@ test("offers a manual model configuration form", async () => {
   });
   expect(modelName).toHaveProperty("value", "qwen-max");
   await user.clear(modelName);
-  await user.type(modelName, "unavailable-model");
+  await user.paste("unavailable-model");
   await user.click(within(dialog).getByRole("button", { name: "保存并应用" }));
   expect(
     await within(dialog).findByText(
@@ -775,7 +800,7 @@ test("offers a manual model configuration form", async () => {
     ),
   ).toBeTruthy();
   await user.clear(modelName);
-  await user.type(modelName, "custom-generation-model");
+  await user.paste("custom-generation-model");
   await user.click(within(dialog).getByRole("button", { name: "保存并应用" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "配置生成模型" })).toBeNull(),
@@ -788,7 +813,6 @@ test("offers a manual model configuration form", async () => {
   expect(screen.queryByRole("button", { name: "配置生成模型" })).toBeNull();
   expect(screen.getByRole("button", { name: "修改生成模型" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "配置嵌入模型" })).toBeTruthy();
-  vi.unstubAllGlobals();
 });
 
 test("shows disabled model selectors and validates credentials before connectivity", async () => {
@@ -828,8 +852,9 @@ test("shows disabled model selectors and validates credentials before connectivi
   expect(within(dialog).getByText("请输入 API Key")).toBeTruthy();
   expect(within(dialog).queryByRole("alert")).toBeNull();
 
-  await user.type(within(dialog).getByLabelText("服务地址"), "invalid");
-  await user.type(
+  await pasteInto(user, within(dialog).getByLabelText("服务地址"), "invalid");
+  await pasteInto(
+    user,
     within(dialog).getByLabelText("API Key（仅保存在 Desktop）"),
     "secret",
   );
@@ -843,5 +868,564 @@ test("shows disabled model selectors and validates credentials before connectivi
   const generationError = within(dialog).getByRole("alert");
   expect(within(generationError).getByText("配置校验失败")).toBeTruthy();
   expect(within(generationError).getByText(/无法连接到模型服务/)).toBeTruthy();
-  vi.unstubAllGlobals();
 });
+
+test("permits restart on login changes and shows the service state after apply", async () => {
+  const components = {
+    support: "supported",
+    registration: "installed",
+    definition: "current",
+    managerOwnership: "owned",
+    endpoint: "http://127.0.0.1:8000",
+  } as const;
+  vi.spyOn(opsApi, "inspect")
+    .mockResolvedValueOnce({
+      outcome: "succeeded",
+      components: { ...components, manager: "active", liveness: "live" },
+    })
+    .mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        ...components,
+        manager: "inactive",
+        liveness: "unreachable",
+      },
+    });
+  vi.spyOn(opsApi, "references").mockResolvedValue({
+    bindingAvailable: true,
+    loginStartChoice: true,
+    operations: [],
+  });
+  vi.spyOn(opsApi, "localModelStatus").mockResolvedValue({
+    outcome: "succeeded",
+  });
+  const preflight = vi
+    .spyOn(opsApi, "preflight")
+    .mockImplementation(async ({ operation, options }) => ({
+      outcome: "succeeded",
+      approval: {
+        approvalId: "approval",
+        planId: "plan",
+        operation,
+        options,
+        effects: { mayStart: true, preservesData: true },
+        target: {
+          targetId: "local",
+          pythonExecutable: "python",
+          packageVersion: "1",
+          envFile: "env",
+          startOnLogin: false,
+        },
+      },
+    }));
+  vi.spyOn(opsApi, "apply").mockResolvedValue({
+    operationId: "toggle",
+    outcome: "failed",
+  });
+  render(
+    <ServiceAgentWorkspace
+      state={state}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+    />,
+  );
+  await screen.findByText("Running");
+  const toggle = screen.getByRole("switch", { name: "Start automatically" });
+  const enabled = toggle.getAttribute("aria-checked") !== "true";
+  await userEvent.click(toggle);
+  expect(preflight).toHaveBeenCalledWith({
+    operation: "config_apply",
+    options: { startOnLogin: enabled, restart: true },
+  });
+  expect(await screen.findByText("Stopped")).toBeTruthy();
+});
+
+test("reads back persisted local models in real mode and deduplicates managed local profile", async () => {
+  vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      support: "supported",
+      registration: "installed",
+      definition: "current",
+      managerOwnership: "owned",
+      manager: "active",
+      liveness: "live",
+      readiness: "verified_during_operation",
+      endpoint: "http://127.0.0.1:8000",
+    },
+  });
+  vi.spyOn(opsApi, "references").mockResolvedValue({
+    bindingAvailable: true,
+    loginStartChoice: false,
+    operations: [],
+  });
+  vi.spyOn(opsApi, "localModelStatus").mockResolvedValue({
+    outcome: "succeeded",
+    generation: {
+      configured: true,
+      protocol: "openai_chat",
+      model: "qwen-plus",
+      modelId: "openai-chat:qwen-plus",
+      endpoint: "https://gen.example.com/v1",
+      hasEnvCredential: true,
+      credentialState: "vault_stored",
+    },
+    embedding: {
+      configured: false,
+      hasEnvCredential: false,
+      credentialState: "missing",
+    },
+    revision: "rev-initial",
+  });
+
+  const localState: DesktopState = {
+    ...state,
+    profiles: [
+      {
+        id: "local-profile-1",
+        revision: 1,
+        name: "Local PowerContext",
+        endpoint: "http://localhost:8000/",
+        authentication: "unauthenticated_loopback",
+        caPem: null,
+        credentialState: "not_required",
+      },
+      ...state.profiles,
+    ],
+  };
+
+  render(
+    <ServiceAgentWorkspace
+      state={localState}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+    />,
+  );
+
+  expect(await screen.findByText("qwen-plus")).toBeTruthy();
+  expect(screen.getAllByText("http://127.0.0.1:8000")).toHaveLength(1);
+  expect(
+    screen.getByRole("button", { name: "Edit generation model" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Configure embedding model" }),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("switch", { name: "Start automatically" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+});
+
+test(
+  "verifies, handles #2618 activation failure without losing inputs, and applies local model config in real mode",
+  { timeout: 15_000 },
+  async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const user = userEvent.setup();
+    const unconfiguredStatus = {
+      outcome: "succeeded" as const,
+      generation: {
+        configured: false,
+        hasEnvCredential: false,
+        credentialState: "missing" as const,
+      },
+      embedding: {
+        configured: false,
+        hasEnvCredential: false,
+        credentialState: "missing" as const,
+      },
+      revision: "rev-0",
+      staging: { path: "/tmp/agent-model-staging.json" },
+    };
+    const configuredStatus = {
+      outcome: "succeeded" as const,
+      generation: {
+        configured: true,
+        protocol: "openai_chat" as const,
+        model: "qwen-max",
+        modelId: "openai-chat:qwen-max",
+        endpoint: "https://provider.example/v1",
+        hasEnvCredential: true,
+        credentialState: "vault_stored" as const,
+      },
+      embedding: unconfiguredStatus.embedding,
+      revision: "rev-1",
+      staging: unconfiguredStatus.staging,
+    };
+
+    vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        support: "supported",
+        registration: "installed",
+        managerOwnership: "owned",
+        manager: "active",
+        liveness: "live",
+        endpoint: "http://127.0.0.1:8000",
+      },
+    });
+    vi.spyOn(opsApi, "references").mockResolvedValue({
+      bindingAvailable: true,
+      loginStartChoice: true,
+      operations: [],
+    });
+    vi.spyOn(opsApi, "localModelStatus").mockResolvedValue(unconfiguredStatus);
+    const checkLocalModel = vi
+      .spyOn(opsApi, "checkLocalModel")
+      .mockResolvedValueOnce({
+        outcome: "rejected",
+        availableModels: [],
+        modelsListingSupported: false,
+        modelValidated: false,
+        error: "credential_rejected",
+      })
+      .mockResolvedValueOnce({
+        outcome: "succeeded",
+        availableModels: ["qwen-plus", "qwen-max"],
+        modelsListingSupported: true,
+        modelValidated: false,
+      });
+    const saveLocalModel = vi
+      .spyOn(opsApi, "saveLocalModelConfig")
+      .mockResolvedValueOnce({
+        outcome: "failed",
+        modelStatus: unconfiguredStatus,
+        operation: {
+          operationId: "op-1",
+          outcome: "failed",
+          error: "database_processing_migration_required",
+        },
+        error: "database_processing_migration_required",
+      })
+      .mockResolvedValueOnce({
+        outcome: "succeeded",
+        modelStatus: configuredStatus,
+        operation: {
+          operationId: "op-2",
+          outcome: "succeeded",
+        },
+      });
+
+    render(
+      <ServiceAgentWorkspace
+        state={state}
+        language="en"
+        onState={vi.fn()}
+        onOpenExistingServer={vi.fn()}
+      />,
+    );
+
+    const configureGen = await screen.findByRole("button", {
+      name: "Configure generation model",
+    });
+    await user.click(configureGen);
+    const dialog = screen.getByRole("dialog", {
+      name: "Configure generation model",
+    });
+    await user.click(within(dialog).getByRole("tab", { name: "Manual" }));
+
+    const endpointInput = within(dialog).getByLabelText("Endpoint");
+    const keyInput = within(dialog).getByLabelText(
+      "API key (stored only in Desktop)",
+    );
+    await pasteInto(user, endpointInput, "https://provider.example/v1");
+    await pasteInto(user, keyInput, "bad-key");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Check connection" }),
+    );
+
+    expect(
+      await within(dialog).findByText(/API key was rejected/),
+    ).toBeTruthy();
+    expect((endpointInput as HTMLInputElement).value).toBe(
+      "https://provider.example/v1",
+    );
+    expect((keyInput as HTMLInputElement).value).toBe("bad-key");
+
+    await user.clear(keyInput);
+    await pasteInto(user, keyInput, "sk-valid");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Check connection" }),
+    );
+    expect(
+      await within(dialog).findByText("Available models loaded"),
+    ).toBeTruthy();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Show available models" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "qwen-max" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save and apply" }),
+    );
+
+    expect(await within(dialog).findByText(/processing-migrate/)).toBeTruthy();
+    expect(screen.getAllByText("Not configured")).toHaveLength(2);
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save and apply" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Configure generation model" }),
+      ).toBeNull(),
+    );
+
+    expect(checkLocalModel).toHaveBeenCalledTimes(2);
+    expect(saveLocalModel).toHaveBeenLastCalledWith({
+      capability: "generation",
+      protocol: "openai_chat",
+      endpoint: "https://provider.example/v1",
+      model: "qwen-max",
+      dimension: undefined,
+      apiKey: "sk-valid",
+      useStoredCredential: false,
+      storage: "persistent",
+      restart: true,
+    });
+    expect(screen.getByText("qwen-max")).toBeTruthy();
+  },
+);
+
+test(
+  "enforces endpoint-scoped credentials in Edit dialog and handles all Agent readback outcomes in real mode",
+  { timeout: 15_000 },
+  async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const user = userEvent.setup();
+    const initialStatus = {
+      outcome: "succeeded" as const,
+      generation: {
+        configured: true,
+        protocol: "openai_chat" as const,
+        model: "qwen-plus",
+        modelId: "openai-chat:qwen-plus",
+        endpoint: "https://gen.example.com/v1",
+        hasEnvCredential: true,
+        credentialState: "vault_stored" as const,
+      },
+      embedding: {
+        configured: false,
+        hasEnvCredential: false,
+        credentialState: "missing" as const,
+      },
+      revision: "rev-agent-0",
+      staging: { path: "/tmp/agent-model-staging.json" },
+    };
+    const embeddingAppliedStatus = {
+      ...initialStatus,
+      embedding: {
+        configured: true,
+        protocol: "openai_chat" as const,
+        model: "text-embedding-3-small",
+        modelId: "openai:text-embedding-3-small",
+        endpoint: "https://emb.example.com/v1",
+        hasEnvCredential: true,
+        credentialState: "env_stored" as const,
+        dimension: 1536,
+        profileId: "vec-1",
+      },
+      revision: "rev-agent-1",
+    };
+
+    vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        support: "supported",
+        registration: "installed",
+        managerOwnership: "owned",
+        manager: "active",
+        liveness: "live",
+        endpoint: "http://127.0.0.1:8000",
+      },
+    });
+    vi.spyOn(opsApi, "references").mockResolvedValue({
+      bindingAvailable: true,
+      loginStartChoice: false,
+      operations: [],
+    });
+    vi.spyOn(opsApi, "localModelStatus").mockResolvedValue(initialStatus);
+    vi.spyOn(opsApi, "checkAgentModelConfig")
+      .mockResolvedValueOnce({
+        status: "unchanged",
+        modelStatus: initialStatus,
+      })
+      .mockResolvedValueOnce({
+        status: "rejected",
+        error: "credential_exposed_in_staging",
+        modelStatus: initialStatus,
+      })
+      .mockResolvedValueOnce({
+        status: "staged_needs_credential",
+        modelStatus: initialStatus,
+        staged: {
+          protocol: "openai_chat",
+          endpoint: "https://staged.example.com/v1",
+          model: "text-embedding-3-small",
+          dimension: 1536,
+        },
+      })
+      .mockResolvedValueOnce({
+        status: "applied",
+        modelStatus: embeddingAppliedStatus,
+      });
+
+    render(
+      <ServiceAgentWorkspace
+        state={state}
+        language="en"
+        onState={vi.fn()}
+        onOpenExistingServer={vi.fn()}
+      />,
+    );
+
+    // 1. Edit dialog keeps saved credential only while endpoint is unchanged.
+    await user.click(
+      await screen.findByRole("button", { name: "Edit generation model" }),
+    );
+    const editDialog = screen.getByRole("dialog", {
+      name: "Edit generation model",
+    });
+    expect(
+      within(editDialog).getByText("Saved in system credential store"),
+    ).toBeTruthy();
+    const editEndpoint = within(editDialog).getByLabelText("Endpoint");
+    await user.clear(editEndpoint);
+    await pasteInto(user, editEndpoint, "https://other.example.com/v1");
+    await user.click(
+      within(editDialog).getByRole("button", { name: "Save and apply" }),
+    );
+    expect(
+      within(editDialog).getByText("Enter an API key for the updated endpoint"),
+    ).toBeTruthy();
+    await user.click(
+      within(editDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    // 2. Agent-assisted embedding: unchanged -> rejected -> staged_needs_credential -> applied.
+    await user.click(
+      screen.getByRole("button", { name: "Configure embedding model" }),
+    );
+    const configDialog = screen.getByRole("dialog", {
+      name: "Configure embedding model",
+    });
+    expect(
+      within(configDialog).getByText(
+        /No local Agent is registered with Desktop yet/,
+      ),
+    ).toBeTruthy();
+    expect(within(configDialog).queryByLabelText("Target Agent")).toBeNull();
+    const checkBtn = within(configDialog).getByRole("button", {
+      name: "Agent finished, check configuration",
+    });
+
+    await user.click(checkBtn);
+    expect(
+      await within(configDialog).findByText(
+        /No configuration change was detected/,
+      ),
+    ).toBeTruthy();
+
+    await user.click(checkBtn);
+    expect(
+      await within(configDialog).findByText(/contained a credential field/),
+    ).toBeTruthy();
+
+    await user.click(checkBtn);
+    expect(
+      await within(configDialog).findByText(/Loaded staged configuration/),
+    ).toBeTruthy();
+    expect(
+      (within(configDialog).getByLabelText("Endpoint") as HTMLInputElement)
+        .value,
+    ).toBe("https://staged.example.com/v1");
+    expect(
+      (
+        within(configDialog).getByLabelText(
+          "Embedding model",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("text-embedding-3-small");
+
+    // Switch back to Agent tab and simulate applied readback.
+    await user.click(
+      within(configDialog).getByRole("tab", { name: "Agent-assisted" }),
+    );
+    await user.click(
+      within(configDialog).getByRole("button", {
+        name: "Agent finished, check configuration",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Configure embedding model" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByText("text-embedding-3-small")).toBeTruthy();
+
+    // 3. Edit embedding model: changing model clears previous dimension unless edited, and string bridge error is formatted.
+    await user.click(
+      screen.getByRole("button", { name: "Edit embedding model" }),
+    );
+    const embEditDialog = screen.getByRole("dialog", {
+      name: "Edit embedding model",
+    });
+    const dimField = within(embEditDialog).getByLabelText(
+      "Embedding dimension (optional)",
+    ) as HTMLInputElement;
+    expect(dimField.value).toBe("1536");
+    const embModelField =
+      within(embEditDialog).getByLabelText("Embedding model");
+    await user.clear(embModelField);
+    await pasteInto(user, embModelField, "bge-m3");
+    expect(dimField.value).toBe("");
+
+    vi.spyOn(opsApi, "checkLocalModel").mockRejectedValueOnce("storage");
+    await user.click(
+      within(embEditDialog).getByRole("button", { name: "Check connection" }),
+    );
+    expect(
+      await within(embEditDialog).findByText(
+        /Failed to access system credential storage/,
+      ),
+    ).toBeTruthy();
+
+    // Failed post-apply readback must keep Edit dialog open with error rather than claiming success.
+    vi.spyOn(opsApi, "saveLocalModelConfig").mockResolvedValueOnce({
+      outcome: "succeeded",
+      modelStatus: { outcome: "rejected", error: "configuration_invalid" },
+      operation: { operationId: "op-edit-fail", outcome: "succeeded" },
+    });
+    const apiKeyInput = within(embEditDialog).getByLabelText(
+      "API key (stored only in Desktop)",
+    );
+    await pasteInto(user, apiKeyInput, "sk-edit-retry");
+    await user.click(
+      within(embEditDialog).getByRole("button", { name: "Save and apply" }),
+    );
+    expect(
+      await within(embEditDialog).findByText(/Model configuration is invalid/),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("dialog", { name: "Edit embedding model" }),
+    ).toBeTruthy();
+  },
+);

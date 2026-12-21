@@ -63,6 +63,11 @@ output_schema:
       $ref: '#/definitions/Result'
       type: object
       properties:
+        auto_approved_by:
+          $ref: '#/definitions/Result/properties/auto_approved_by'
+          type: string
+          description: Identity that automatically approved this version under its
+            Scope and family configuration.
         audit:
           $ref: '#/definitions/Result/properties/audit'
           type: object
@@ -257,6 +262,12 @@ output_schema:
       type: object
       additionalProperties: false
       properties:
+        auto_approved_by:
+          anyOf:
+          - type: string
+            description: Identity that automatically approved this version under its
+              Scope and family configuration.
+          - type: 'null'
         audit:
           anyOf:
           - type: object

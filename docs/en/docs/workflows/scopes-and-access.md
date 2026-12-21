@@ -54,12 +54,28 @@ target's tags follows that target's write permission. Use [Tags](manage-artifact
 
 ## Team access
 
-Teams use the API, MCP, or host integrations with their own identities and permissions. To use the browser workflow,
-enable `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` with enforced Access. Members can browse their team, readable
-projects, and readable Scopes. Organization administrators can manage invitations, change team assignments,
-remove members, and manage project grants. When creating a project, the creator can select their own memory access
-and grant access to an existing member. On a project page, members with read access can copy the project
-Scope ID to use with a connected Agent.
+Members use their own identities through the API, MCP, or host integrations. Deployments with built-in authentication
+and the Dashboard enabled (`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` with enforced Access) also accept each member's
+organization account token for sign-in. Never distribute the deployment administrator token to members. Keep
+`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` with custom authentication or access control providers.
+
+In the Dashboard, members can browse their team, readable projects, and readable Scopes. Organization administrators
+can manage invitations, change team assignments, remove members, and manage project grants. When creating a project,
+the creator can select their own memory access and grant access to an existing member. On a project page, members
+with read access can copy the project Scope ID to use with a connected Agent.
+
+When a link omits the Scope, the home page and built-in content pages open the member's personal Scope. Click the current Scope in the top bar
+or press Ctrl+K (⌘K on macOS) to open the Scope switcher.
+Choose your personal or team Scope directly, page through projects, or expand independent Scopes.
+Search by name or visible path. For results with the same name, locate an independent Scope in the tree to check its
+parent before switching. Expanding or locating a Scope keeps the current page open. Choosing a Scope opens the same
+feature in that Scope. Runtime state and Cloud-native monitoring display deployment-wide data. Choosing a Scope
+from either page opens its overview.
+
+Click the star to pin a Scope. The sidebar shows the three most recent pins. Choose **All pinned scopes** to see the rest.
+Pins and recent visits store only Scope IDs in the current browser, separately for each deployment and account. The
+Server resolves names and paths using current permissions on each load. Pinning leaves the Server default and permissions
+unchanged.
 
 ## Onboard an organization
 
@@ -92,6 +108,14 @@ Use the returned `personal_scope_id` as the explicit Scope for the first session
 Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can supply
 an Authentication Provider with an account directory for users provisioned outside PowerContext.
 
+Each member, team, and project gets a dedicated root Scope. Use the Scope API to organize independent
+Scopes into trees. Creating or moving an independent Scope under a managed root returns `422`.
+
+Before removing or demoting an administrator, grant another active organization administrator `scope.admin`
+on each team and project they alone manage. A change that would leave a managed team or project without
+an administrator returns `409 scope_admin_handoff_required`. This also applies to revoking or replacing
+the last management binding. Reading memory requires a separate grant.
+
 To run background processing on a managed Scope, grant `scope.contributor` on that Scope to the service identity
 configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker checks the current Access grant and
 Scope ownership when it runs. Direct HTTP requests from the same service identity still follow the usual organization
@@ -113,6 +137,9 @@ recovery = app.state.owner_recovery
 if recovery is not None:
     pending = await recovery.pending(scope_id=scope_id, limit=100)
     for operation in pending:
+        if operation.reason == "payload_invalid":
+            # Investigate the damaged intent by its operation_id; replay rejects it.
+            continue
         await recovery.replay(operation.operation_id)
 
     after = None
@@ -124,7 +151,10 @@ if recovery is not None:
             break
 ```
 
-`pending` also accepts an `after` operation ID for pagination. Use `kind="candidate"` to inventory proposed-owner
+`pending` also accepts an `after` operation ID for pagination. An intent whose stored payload cannot be decoded or
+does not match its stored row identity is listed with `reason="payload_invalid"`, its `operation_id` and `scope_id`,
+and no payload fields; replaying it fails with `owner_recovery_payload_invalid`. Use `kind="candidate"` to inventory
+proposed-owner
 attestations. Inventory returns identity metadata, never Artifact or Candidate bodies. Its `after` cursor follows
 scanned identities, so an empty `items` page may still have a continuation. `unknown` means no trusted intent exists;
 `delivered_relation_missing` means a completed receipt no longer has its relation; `legacy_selector_required` means a

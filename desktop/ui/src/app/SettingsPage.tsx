@@ -22,9 +22,16 @@
  */
 
 import { ArrowUpRight } from "lucide-react";
-import { useState, type MouseEvent } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { Button } from "../components/ui/button";
 import {
   Select,
   SelectContent,
@@ -34,23 +41,33 @@ import {
 } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { PageFeedback } from "../components/ui/feedback";
+import { connectionErrorCode } from "./connection-messages";
 import {
   desktopZoomLevels,
+  supportsNativeDesktopPreferences,
+  type useServiceNotifications,
   type DesktopPreferences,
 } from "./desktop-preferences";
+import { messages } from "./messages";
 
 const docs = {
   zh: "https://github.com/oceanbase/powercontext/blob/master/desktop/README.zh.md",
   en: "https://github.com/oceanbase/powercontext/blob/master/desktop/README.md",
 };
 
+function desktopLogin(enabled: boolean | null = null) {
+  return invoke<boolean>("desktop_login", { enabled });
+}
+
 export function SettingsPage({
   preferences,
   onPreferenceChange,
+  systemNotifications,
   zoomFailed = false,
   preview = false,
 }: {
   preferences: DesktopPreferences;
+  systemNotifications?: ReturnType<typeof useServiceNotifications>;
   zoomFailed?: boolean;
   preview?: boolean;
   onPreferenceChange: <Key extends keyof DesktopPreferences>(
@@ -64,6 +81,86 @@ export function SettingsPage({
   const unavailable = zh ? "当前版本暂不可用" : "Unavailable in this build";
   const zoomLabel = zh ? "界面缩放" : "Interface zoom";
   const [supportLinkFailed, setSupportLinkFailed] = useState(false);
+  const nativeSettings = !preview && supportsNativeDesktopPreferences();
+  const [nativeLogin, setNativeLogin] = useState<boolean | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState<
+    "verification" | "approval" | null
+  >(null);
+  const mountedRef = useRef(true);
+  const loginRequestRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const runLoginRequest = useCallback(
+    async (
+      request: () => Promise<boolean>,
+      onSuccess: (actual: boolean) => void,
+      { showBusy = true }: { showBusy?: boolean } = {},
+    ) => {
+      const requestId = ++loginRequestRef.current;
+      if (showBusy) setLoginBusy(true);
+      setLoginError(null);
+      try {
+        const actual = await request();
+        if (!mountedRef.current || loginRequestRef.current !== requestId)
+          return;
+        onSuccess(actual);
+      } catch (error) {
+        if (!mountedRef.current || loginRequestRef.current !== requestId)
+          return;
+        setLoginError(
+          connectionErrorCode(error) === "forbidden"
+            ? "approval"
+            : "verification",
+        );
+      } finally {
+        if (
+          showBusy &&
+          mountedRef.current &&
+          loginRequestRef.current === requestId
+        ) {
+          setLoginBusy(false);
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!nativeSettings) return;
+    void runLoginRequest(
+      () => desktopLogin(),
+      (enabled) => setNativeLogin(enabled),
+      { showBusy: false },
+    );
+    return () => {
+      loginRequestRef.current += 1;
+    };
+  }, [nativeSettings, runLoginRequest]);
+
+  function retryLoginRead() {
+    if (loginBusy) return;
+    return runLoginRequest(
+      () => desktopLogin(),
+      (enabled) => setNativeLogin(enabled),
+    );
+  }
+
+  function updateLogin(enabled: boolean) {
+    return runLoginRequest(
+      () => desktopLogin(enabled),
+      (actual) => {
+        setNativeLogin(actual);
+        setLoginError(actual === enabled ? null : "verification");
+      },
+    );
+  }
 
   function openSupportLink(event: MouseEvent<HTMLAnchorElement>) {
     if (!isTauri()) return;
@@ -183,19 +280,25 @@ export function SettingsPage({
             <span>
               <strong>{zh ? "系统通知" : "System notifications"}</strong>
               <small>
-                {!preview
-                  ? unavailable
-                  : zh
-                    ? "服务异常、Agent 接入异常或 Desktop 有新版本时提醒你"
-                    : "Get notified about service issues, Agent connection issues, and Desktop updates"}
+                {preview || nativeSettings
+                  ? zh
+                    ? "Desktop 运行期间，连接的服务失联时通过系统通知提醒你。"
+                    : "Receive a system notification when the connected service is lost while Desktop is running."
+                  : unavailable}
               </small>
             </span>
             <Switch
-              checked={preview && notificationsEnabled}
-              disabled={!preview}
-              onCheckedChange={(checked) =>
-                onPreferenceChange("notificationsEnabled", checked)
+              checked={
+                preview
+                  ? notificationsEnabled
+                  : systemNotifications?.enabled === true
               }
+              disabled={!preview && (!nativeSettings || !systemNotifications)}
+              onCheckedChange={(checked) => {
+                if (preview)
+                  onPreferenceChange("notificationsEnabled", checked);
+                else systemNotifications?.updateEnabled(checked);
+              }}
               aria-label={zh ? "系统通知" : "System notifications"}
             />
           </div>
@@ -205,7 +308,7 @@ export function SettingsPage({
                 {zh ? "登录时打开 Desktop" : "Open Desktop at login"}
               </strong>
               <small>
-                {!preview
+                {!preview && !nativeSettings
                   ? unavailable
                   : zh
                     ? "登录电脑后自动打开 Desktop，不会启动 PowerContext 服务"
@@ -213,15 +316,57 @@ export function SettingsPage({
               </small>
             </span>
             <Switch
-              checked={preview && openDesktopAtLogin}
-              disabled={!preview}
-              onCheckedChange={(checked) =>
-                onPreferenceChange("openDesktopAtLogin", checked)
-              }
+              checked={preview ? openDesktopAtLogin : nativeLogin === true}
+              disabled={!preview && (nativeLogin === null || loginBusy)}
+              onCheckedChange={(checked) => {
+                if (preview) onPreferenceChange("openDesktopAtLogin", checked);
+                else void updateLogin(checked);
+              }}
               aria-label={zh ? "登录时打开 Desktop" : "Open Desktop at login"}
             />
           </div>
         </div>
+        {loginError === "approval" && (
+          <PageFeedback
+            compact
+            kind="error"
+            title={
+              zh
+                ? "需要在系统设置中允许登录启动"
+                : "Allow login startup in System Settings"
+            }
+          >
+            <p>
+              {zh
+                ? "请在“系统设置 → 通用 → 登录项与扩展”中允许 PowerContext Desktop。"
+                : "Enable PowerContext Desktop in System Settings → General → Login Items & Extensions."}
+            </p>
+          </PageFeedback>
+        )}
+        {loginError === "verification" && (
+          <PageFeedback
+            compact
+            kind="error"
+            title={
+              zh
+                ? "无法核对系统的登录启动设置"
+                : "Could not verify the system login setting"
+            }
+            action={
+              nativeLogin === null ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loginBusy}
+                  onClick={() => void retryLoginRead()}
+                >
+                  {messages[language].retryRead}
+                </Button>
+              ) : undefined
+            }
+          />
+        )}
       </section>
 
       <section className="settings-section" aria-labelledby="support-settings">

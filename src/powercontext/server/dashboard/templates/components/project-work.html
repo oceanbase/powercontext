@@ -30,7 +30,6 @@ limitations under the License.
     <p>{{ (t.project_agent_contribute if project_access == 'scope.contributor' else t.project_agent_view).format(project=project.name) }}</p>
     {{ copy_field('project-scope-id', t.project_scope_id, project.scope_id, t.project_copy_scope, t.project_scope_copied, t.project_scope_manual) }}
   </div>
-  <div class="card-footer"><a href="{{ link('scopes', branch=project.scope_id, from_page='notes') }}">{{ t.scope_children }}</a></div>
 </section>
 {% if project_changes is defined %}
 <section class="card">

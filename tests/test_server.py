@@ -13,12 +13,16 @@
 # limitations under the License.
 
 import asyncio
+import gc
 import logging
 import os
 import re
 import shlex
+import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import NoReturn
 
 import httpx
 import httpx2
@@ -34,12 +38,19 @@ import powercontext.builtin.runtime.composition as runtime_composition
 from powercontext.builtin.artifacts.experience import ExperienceCandidateInput
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.authz import AccessControlService
-from powercontext.builtin.inference import EmbeddingResult, InferenceConfigurationError
+from powercontext.builtin.inference import EmbeddingResult, InferenceConfigurationError, InferenceUsage
+from powercontext.builtin.inference.errors import InvalidInferenceOutputError
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyMode
 from powercontext.builtin.inference.pydantic_ai import PydanticAIConfigurationError
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.processing_diagnostics import (
+    ProcessingDiagnostics,
+    ProcessingFailureReason,
+    attach_diagnostics,
+)
 from powercontext.builtin.runtime import (
     InferenceConfig,
     MemoryExtractionProfile,
@@ -650,6 +661,22 @@ def test_scalar_reference_embeds_the_canonical_openapi_contract() -> None:
     assert client.get("/scalar").status_code == 404
 
 
+@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
+def test_gateway_independence_requires_explicitly_disabled_checks(mode: PrivacyMode) -> None:
+    settings = ServerSettings(
+        database=SQLiteConfig(),
+        mcp=McpConfig(enabled=False),
+        inference=InferenceConfig(protection=InferenceProtectionConfig(mode=mode)),
+    )
+    with TestClient(create_server_app(settings=settings)) as client:
+        response = client.get("/v1/capabilities")
+        assert response.status_code == 200
+        protection = Capabilities.model_validate(response.json()).context_protection
+        assert protection is not None
+        assert "powercontext.context-check.v1" in protection.check_versions
+        assert ("powercontext.gateway-independent.v1" in protection.check_versions) == (mode == "disabled")
+
+
 def test_server_factory_optionally_requires_bearer_authentication() -> None:
     app = create_server_app(
         settings=ServerSettings(
@@ -682,6 +709,7 @@ def test_server_factory_optionally_requires_bearer_authentication() -> None:
     }
     assert invalid.status_code == 401
     assert accepted.status_code == 200
+    assert "powercontext.gateway-independent.v1" not in accepted.json()["context_protection"]["check_versions"]
     assert protected_server_info.status_code == 401
     assert accepted_server_info.status_code == 200
     assert protected_metrics.status_code == 401
@@ -1340,6 +1368,57 @@ def test_application_failure_log_uses_operation_context(caplog) -> None:
     assert record.exc_info is not None
 
 
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        ("/v1/memory/flush", ProcessingFailureReason.SCHEMA_INVALID),
+        ("/v1/memory/flush", ProcessingFailureReason.OUTPUT_TRUNCATED),
+        ("/v1/handoff/prepare", None),
+    ],
+)
+def test_invalid_inference_output_returns_redacted_503(
+    caplog, path: str, reason: ProcessingFailureReason | None
+) -> None:
+    async def fail(*args, **kwargs) -> NoReturn:
+        error = InvalidInferenceOutputError("generation", "private-inference-output")
+        if reason is None:
+            raise error
+        error.usage = InferenceUsage(requests=1, target_model="private-inference-model")
+        diagnostics = ProcessingDiagnostics(
+            reason=reason,
+            provider_request_id="private-inference-provider-id",
+            finish_reason="private-inference-finish-reason",
+        )
+        raise attach_diagnostics(error, diagnostics) from RuntimeError("private-inference-cause")
+
+    scoped = SimpleNamespace(flush=fail, prepare=fail)
+    family = SimpleNamespace(for_scope=lambda _scope_id: scoped)
+    app = create_app(application=SimpleNamespace(atomic_memory=family, handoff=family))
+    payload: dict[str, object] = {"scope_id": "scope-a"}
+    if path == "/v1/handoff/prepare":
+        payload.update(
+            objective="Continue the work",
+            evidence=[{"kind": "source", "source_ref": {"name": "content", "source_id": "source-a"}}],
+        )
+
+    with caplog.at_level(logging.ERROR, logger="powercontext.server.app"), TestClient(app) as client:
+        response = client.post(path, json=payload)
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {"code": "invalid_model_output", "message": "Model output failed validation.", "details": None}
+    }
+    assert response.headers["X-PowerContext-Request-ID"]
+    record = next(
+        record for record in caplog.records if getattr(record, "event", None) == "application.operation.completed"
+    )
+    assert record.outcome == "failure"
+    assert record.error_code == "invalid_model_output"
+    assert record.exc_info is None
+    assert "private-inference-" not in caplog.text
+    assert "private-inference-" not in str(vars(record))
+
+
 def test_logging_failure_does_not_change_the_response(monkeypatch) -> None:
     def fail() -> Capabilities:
         raise RuntimeError("boom")
@@ -1374,3 +1453,35 @@ def test_server_settings_default_oceanbase_database(monkeypatch) -> None:
     settings = ServerSettings()
     assert isinstance(settings.database, OceanBaseConfig)
     assert "/powercontext?charset=utf8mb4" in settings.database.url.get_secret_value()
+
+
+def test_rejected_domain_requests_do_not_retain_closed_applications(tmp_path, caplog):
+    def reject_request(index):
+        app = create_server_app(
+            settings=ServerSettings(
+                database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'rejected-{index}.db'}"),
+                mcp=McpConfig(enabled=False),
+            )
+        )
+        with TestClient(app) as client:
+            runtime = app.state.application
+            references = (weakref.ref(app), weakref.ref(runtime), weakref.ref(runtime.primary_database))
+            response = client.post(
+                "/v1/scopes",
+                json={
+                    "title": "Rejected scope",
+                    "summary": "Duplicate context references",
+                    "idempotency_key": "rejected-scope",
+                    "context_references": ["scope-one", "scope-one"],
+                },
+            )
+            assert response.status_code == 422, response.text
+            assert response.json()["error"]["code"] == "invalid_request"
+        return references
+
+    # Pytest's captured exception records deliberately retain their tracebacks.
+    # Exercise request ownership independently of that diagnostic retention.
+    with caplog.at_level(logging.CRITICAL, logger="powercontext.server.app"):
+        references = [reference for index in range(3) for reference in reject_request(index)]
+    gc.collect()
+    assert all(reference() is None for reference in references)

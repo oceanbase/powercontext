@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -23,10 +24,10 @@ from secrets import compare_digest
 from typing import Any, Protocol
 
 from powercontext.builtin.authz import GroupRef, PrincipalRef
-from powercontext.builtin.organization.identity import (
+from powercontext.server.organization.accounts import (
+    AccountBearerStore,
     OrganizationAccount,
     OrganizationDirectoryUnavailableError,
-    RelationalOrganizationAccounts,
 )
 
 _MAX_AUTHENTICATED_GROUPS = 100
@@ -154,6 +155,7 @@ class MultiBearerAuthenticationProvider:
         from pathlib import Path
 
         self.path = Path(path)
+        self._readiness_read: asyncio.Future[ProviderReadiness] | None = None
         self._identities()
 
     def _identities(self) -> list[dict[str, Any]]:
@@ -243,6 +245,12 @@ class MultiBearerAuthenticationProvider:
         return AuthenticationResult(subject=PrincipalRef(**matched["subject"]), credential_id=matched["credential_id"])
 
     async def readiness(self) -> ProviderReadiness:
+        # A timed-out waiter cannot stop a filesystem read already running in a thread.
+        if self._readiness_read is None or self._readiness_read.done():
+            self._readiness_read = asyncio.get_running_loop().run_in_executor(None, self._check_identity_file)
+        return await asyncio.shield(self._readiness_read)
+
+    def _check_identity_file(self) -> ProviderReadiness:
         try:
             self._identities()
         except (OSError, ValueError, KeyError, TypeError):
@@ -261,9 +269,7 @@ def bearer_token_digest(headers: Mapping[str, str]) -> str | None:
 class OrganizationBearerAuthenticationProvider:
     """Authenticate shared-database accounts through the existing Bearer boundary."""
 
-    def __init__(
-        self, accounts: Callable[[], RelationalOrganizationAccounts | None], fallback: AuthenticationProvider
-    ) -> None:
+    def __init__(self, accounts: Callable[[], AccountBearerStore | None], fallback: AuthenticationProvider) -> None:
         self._accounts = accounts
         self._fallback = fallback
 
@@ -275,7 +281,7 @@ class OrganizationBearerAuthenticationProvider:
             digest = bearer_token_digest(request.headers)
             if accounts is None or digest is None:
                 raise
-            account_id = await accounts.authenticate(digest)
+            account_id = await accounts.account_id_for_token(digest)
             if account_id is None:
                 raise
         return AuthenticationResult(PrincipalRef(type="user", id=account_id), credential_id=account_id)

@@ -49,8 +49,12 @@ interface ResolvedConfig {
   scopeId: string | undefined;
   authorization: string | undefined;
   promptRecall: boolean;
+  /** The OpenCode provider that routes model requests through the gateway; only it receives the Scope header. */
+  gatewayProvider: string | undefined;
   capturePrompts: boolean;
   requestTimeoutMs: number;
+  /** Generation calls run a Server-side model and need a longer bound than ordinary operations. */
+  generationTimeoutMs: number;
   httpBudgetMs: number;
   maxBytes: number;
   flushOnCapture: boolean;

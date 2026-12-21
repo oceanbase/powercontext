@@ -55,6 +55,7 @@ async fn send(body: String, content_type: Option<&str>) -> SendOutcome {
     let result = ReqwestTransport::default()
         .with_subscription_responses_sse(true)
         .send(AdmittedSend {
+            live: None,
             binding: "admission".into(),
             payload: bytes::Bytes::from_static(b"{}"),
             target_url: format!("http://{address}/responses"),
@@ -83,6 +84,11 @@ async fn buffered_terminal_response_contains_tools_reasoning_and_usage_for_relea
             response
         );
         assert_eq!(raw.content_type, "application/json");
+        let upstream = raw
+            .upstream_payload
+            .expect("original SSE for Core release check");
+        assert_eq!(upstream.content_type, "text/event-stream");
+        assert_eq!(upstream.body, body);
         assert_eq!(
             raw.usage,
             Some(json!({"input_tokens":10,"output_tokens":3}))
@@ -94,6 +100,8 @@ async fn buffered_terminal_response_contains_tools_reasoning_and_usage_for_relea
 async fn missing_or_conflicting_terminal_response_is_indeterminate() {
     for body in [
         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".into(),
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n".into(),
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"output\":[]}}\n\n".into(),
         "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\ndata: {\"type\":\"error\",\"message\":\"late error\"}\n\n".into(),
     ] {
         assert!(matches!(send(body, Some("text/event-stream")).await,SendOutcome::IncompleteResponse { .. }));

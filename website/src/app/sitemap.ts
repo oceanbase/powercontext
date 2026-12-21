@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { contributors } from '@/lib/contributors';
+import { profilePath } from '@/lib/contributor-types';
 import type { MetadataRoute } from 'next';
 import { blog, blogRoutes } from '@/lib/blog';
 import { languages } from '@/lib/i18n';
@@ -37,6 +39,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
   for (const lang of languages) {
     add(`/${lang}/`);
     add(`/${lang}/benchmarks/`);
+    add(`/${lang}/contributor/`);
+    for (const p of contributors) add(profilePath(lang, p.login), p.latest[0].date);
     add(`/${lang}/docs/changelog/`, releases[0]?.date);
     add(`/${lang}/modules/`);
     for (const page of source.getPages(lang)) add(page.url);

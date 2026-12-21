@@ -29,12 +29,42 @@ development, reviews, and releases.
 | Role        | Responsibilities and permissions                                                                                                          |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | Contributor | Contributes code, documentation, and tests; reports issues; and participates in discussions, reviews, and community support.              |
-| Reviewer    | Regularly reviews changes in their assigned area and may approve them. Maintainers merge approved changes.                                |
+| Reviewer    | Regularly reviews changes in their assigned area and may approve them. Only authorized Maintainers merge approved changes.                                |
+| Committer | Reviews changes in an appointed scope; this role does not grant merge authority. |
+| Active Committer | Serves as a module owner, coordinating issues, reviews, tests, documentation and release assistance. |
 | Maintainer  | Maintains the project or assigned modules, manages issues, merges pull requests, coordinates releases, and appoints or removes Reviewers. |
 | PMC         | Sets project direction, reviews governance policies, resolves major disputes, and appoints or removes Maintainers.                        |
 
-Anyone may participate in reviews. Approving and merging changes require the appropriate permissions, with their scope
-documented in the appointment record.
+### Committer and Active Committer
+
+A Committer is a contributor appointed to review changes within a recorded scope. Only Maintainers may merge PRs;
+a Committer or Active Committer must also hold a Maintainer appointment to merge. A module owner is an **Active Committer** who additionally accepts ongoing issue discussion, technical
+coordination, review follow-through, tests, documentation and release assistance. Active is a maintenance responsibility,
+not a count of commits or a requirement to be continuously online. These roles do not automatically grant repository
+administration, branch-protection changes or release permissions. Existing Reviewer and Maintainer appointments remain
+valid; a Maintainer may also serve as an Active Committer.
+
+Each staffed module has owners serving as equal Active Committers. They share authority and responsibility for
+requirements, technical decisions and review. Name one owner to lead each issue or PR; other owners support the work.
+The module team provides a substantive response to requirement issues on GitHub within 72 elapsed hours through the
+lead owner or a recorded delegate. OceanBase community contacts separately coordinate coverage and fallback; that
+responsibility grants no additional technical decision authority. The team remains responsible for response coverage. See the [module register](MAINTAINERS.md) and
+[issue and PR policy](docs/en/development/issue-pr-policy.md) ([中文](docs/zh/development/issue-pr-policy.md)) for boundaries,
+response targets, escalation and delivery responsibilities. Issues must be sufficiently discussed and accepted before
+setting an Assignee or assigning implementation work. Before that, name a discussion contact in a comment or description.
+Empty roster entries confer no appointment or permissions.
+
+### Review committee
+
+The PMC designates the review committee's members and coordination scope in a public appointment record linked from
+the module register. It coordinates cross-module reviews, backlog escalation and disputed review requirements, and
+advises on appointments. It does not replace the PMC's governance authority or grant merge/release permissions. Until
+such a committee is designated, Maintainers perform coordination and refer unresolved matters to the PMC. Members
+involved in a dispute recuse themselves from deciding the appeal.
+
+Anyone may participate in reviews. Only an owner of an affected module may submit or cancel a blocking review,
+with reasons recorded publicly. Other reviewers provide comments or approvals and ask the owner to assess potential
+blockers. Only Maintainers may merge; approval and merge permissions are documented in the appointment record.
 
 ### PMC responsibilities
 
@@ -46,7 +76,7 @@ The PMC consists of core contributors with a sustained record of involvement in 
 - Support contributor growth and collaboration with other projects and organizations.
 
 The PMC makes decisions collectively through discussion. PMC members may also serve as Maintainers. Permissions to merge
-code and publish releases are granted separately according to each Maintainer's scope of responsibility.
+code and publish releases are granted separately according to each appointed role's scope of responsibility.
 
 ### Maintainer responsibilities
 
@@ -65,8 +95,9 @@ behavior across modules, or governance follow the project's standard processes.
 ### Routine changes
 
 Bug fixes, documentation updates, and improvements with a clear scope use the pull request process. Before merging,
-changes must pass the required checks and receive approval from at least one Reviewer or Maintainer responsible for the
-relevant area. Authors cannot approve their own changes. A Maintainer with the appropriate permissions merges the change.
+changes must pass the required checks and receive approval from at least one authorized Reviewer, Committer or Maintainer
+responsible for the relevant area. Authors cannot approve their own changes. Only a Maintainer with explicit
+merge permission for the scope merges the change.
 
 Maintainers may require review by contributors with expertise in each affected area for changes that span modules,
 affect compatibility, or carry greater risk. They should explain their reasons for declining suggestions or closing
@@ -85,6 +116,25 @@ to the PMC for a decision before the RFC is merged.
 A merged RFC records an accepted design. Implementation plans, priority, and release timing are determined separately.
 
 ## Contributor roles and appointments
+
+### Becoming a Committer or Active Committer
+
+A module owner may nominate a contributor for Committer permissions. Contributors may also nominate themselves with
+an existing Maintainer sponsoring the proposal. Record the candidate's consent, contributions, review and collaboration
+evidence, proposed scope, requested permissions and willingness to maintain tests and documentation in a public issue
+or discussion. Submission counts alone are insufficient. The review committee recommends a disposition; the PMC
+collectively approves or declines the appointment with reasons. Without a designated committee, Maintainers prepare
+the recommendation for the PMC.
+
+An Active Committer appointment additionally records the module owner position, availability, fallback and handoff
+arrangements. A Committer appointment alone does not assign module ownership. Following approval, a repository
+administrator grants only the approved permissions, and Maintainers update `MAINTAINERS.md` and applicable
+`.github/CODEOWNERS` paths. Nomination is not unilateral permission to grant access.
+
+Owners may take leave, reduce scope or step down without explaining private circumstances. Record a consenting delegate
+or transition plan. Maintainers arrange coverage for unexpected absence. Sustained response gaps prompt a capacity
+review, not sanctions based on activity counts. The PMC confirms permanent appointment or permission changes, and an
+administrator applies them. An owner may step down immediately; coverage does not depend on postponing their departure.
 
 ### Becoming a Reviewer
 
@@ -152,16 +202,25 @@ their use of AI as required by the
 
 | GitHub account                       | Organization                              |
 | ------------------------------------ | ----------------------------------------- |
-| [@Teingi](https://github.com/Teingi) | [OceanBase](https://github.com/oceanbase) |
+| [@hidb4ai](https://github.com/hidb4ai) | [OceanBase](https://github.com/oceanbase) |
 | [@PsiACE](https://github.com/PsiACE) | [OceanBase](https://github.com/oceanbase) |
 
 ### Maintaining the roster and this document
 
-When a Reviewer appointment is approved, a Maintainer updates the roster to record the member's GitHub account, role,
-scope of responsibility, and active status.
+Merging [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) into `master` constitutes approval of these
+governance rules and the module appointments in `MAINTAINERS.md`. That roster requires no separate appointment decision.
+Subsequent appointments and changes follow the processes in this document.
+
+When a Reviewer, Committer or Active Committer appointment is approved, a Maintainer updates the roster to record the
+member's GitHub account, role, scope of responsibility, and handoff arrangements.
 
 Role appointments follow the processes described above. The PMC confirms the scope of authority for each role.
 Maintainers keep the roster and access permissions up to date following approved appointments or role changes.
 
 Changes to this document are proposed through pull requests that explain their rationale and impact. The PMC reviews
 and approves each change before it is merged. Discussions and decisions are recorded on GitHub.
+
+Module owner appointments, handoff arrangements, backup contacts and their decision links are recorded in
+[MAINTAINERS.md](MAINTAINERS.md). This document remains authoritative for roles and permissions; the
+[English](docs/en/development/issue-pr-policy.md) and [Chinese](docs/zh/development/issue-pr-policy.md) operational policy
+must stay aligned. Changes to that policy's governance obligations also require PMC approval.

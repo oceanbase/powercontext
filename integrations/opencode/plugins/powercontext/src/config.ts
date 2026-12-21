@@ -23,8 +23,12 @@ export interface ResolvedConfig {
   scopeId: string | undefined
   authorization: string | undefined
   promptRecall: boolean
+  /** The OpenCode provider that routes model requests through the gateway; only it receives the Scope header. */
+  gatewayProvider: string | undefined
   capturePrompts: boolean
   requestTimeoutMs: number
+  /** Generation calls run a Server-side model and need a longer bound than ordinary operations. */
+  generationTimeoutMs: number
   httpBudgetMs: number
   maxBytes: number
   flushOnCapture: boolean
@@ -37,8 +41,10 @@ const DEFAULTS: ResolvedConfig = {
   scopeId: undefined,
   authorization: undefined,
   promptRecall: true,
+  gatewayProvider: undefined,
   capturePrompts: true,
   requestTimeoutMs: 3000,
+  generationTimeoutMs: 60_000,
   httpBudgetMs: 6000,
   maxBytes: 8000,
   flushOnCapture: false,
@@ -91,6 +97,13 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     50,
     30_000,
   )
+  const generationTimeoutMs = envInteger(
+    env,
+    'POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS',
+    DEFAULTS.generationTimeoutMs,
+    1000,
+    300_000,
+  )
   const httpBudgetMs = envInteger(
     env,
     'POWERCONTEXT_OPENCODE_HTTP_BUDGET_MS',
@@ -109,8 +122,10 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     authorization: envString(env, 'POWERCONTEXT_OPENCODE_AUTHORIZATION')
       ?? storedAuthorization('opencode', env, transport.baseUrl!),
     promptRecall: envBoolean(env, 'POWERCONTEXT_OPENCODE_PROMPT_RECALL') ?? DEFAULTS.promptRecall,
+    gatewayProvider: envString(env, 'POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER'),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS') ?? DEFAULTS.capturePrompts,
     requestTimeoutMs,
+    generationTimeoutMs,
     httpBudgetMs,
     maxBytes: envInteger(env, 'POWERCONTEXT_OPENCODE_MAX_BYTES', DEFAULTS.maxBytes, 512, 32_768),
     flushOnCapture: envBoolean(env, 'POWERCONTEXT_OPENCODE_FLUSH_ON_CAPTURE') ?? DEFAULTS.flushOnCapture,

@@ -34,7 +34,7 @@ from powercontext.builtin.artifacts.profile.generation import (
     PROFILE_INSTRUCTIONS_VERSION,
 )
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
-from powercontext.builtin.artifacts.prompt import PROMPT_KEYS, PromptDemonstration, PromptRegistry
+from powercontext.builtin.artifacts.prompt import PROMPT_KEYS, PromptDemonstration, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -165,12 +165,14 @@ def _set_prompt_registry(
     supported: frozenset[str] = frozenset(),
     injected: frozenset[str] = frozenset(),
     disabled: frozenset[str] = frozenset(),
+    system_prompts: dict[str, SystemPromptEntry] | None = None,
 ) -> PromptRegistry:
     registry = PromptRegistry(
         builtin_prompt_definitions(),
         supported=supported,
         injected=injected,
         disabled=disabled,
+        system_prompts=system_prompts,
     )
     app = cast(FastAPI, client.app)
     runtime = app.state.application
@@ -244,6 +246,41 @@ def test_label_catalogs_have_identical_keys_and_non_empty_copy() -> None:
         assert isinstance(value, str) and value.strip(), f"Empty zh label for {key}"
     for key, value in en_labels.items():
         assert isinstance(value, str) and value.strip(), f"Empty en label for {key}"
+
+
+@pytest.mark.parametrize("language", ["en", "zh"])
+def test_prompts_dashboard_explains_scope_guidance_with_and_without_assignment(
+    dashboard: TestClient, language: str
+) -> None:
+    private_guidance = "Private deployment rules for this test."
+    _set_prompt_registry(
+        dashboard,
+        supported=frozenset(PROMPT_KEYS),
+        system_prompts={"team": SystemPromptEntry(version=2, keys={"profile.generate": private_guidance})},
+    )
+    scope = create_scope(dashboard, f"Deployment prompt {language}")["scope_id"]
+    assigned = dashboard.put(f"/v1/scopes/{scope}/prompt-assignment", json={"entry_id": "team", "expected_revision": 0})
+    assert assigned.status_code == 200, assigned.text
+    page = dashboard.get(
+        "/dashboard/prompts", params={"scope": scope, "prompt_key": "profile.generate", "lang": language}
+    )
+    assert page.status_code == 200, page.text
+    labels = CATALOGS[language]
+    profile = _prompt_card(page.text, "profile.generate")
+    topic = _prompt_card(page.text, "topic_memory.probe")
+    assert labels["prompt_deployment_custom_help"] in profile
+    assert "<code>team</code> &middot; 2" in profile
+    assert labels["prompt_unassigned_custom_help"] in topic
+    assert private_guidance not in page.text
+
+    _set_prompt_registry(dashboard, supported=frozenset(PROMPT_KEYS))
+    page = dashboard.get(
+        "/dashboard/prompts", params={"scope": scope, "prompt_key": "profile.generate", "lang": language}
+    )
+    profile = _prompt_card(page.text, "profile.generate")
+    assert labels["prompt_deployment_missing_help"] in profile
+    assert labels["prompt_unassigned_custom_help"] not in profile
+    assert labels["prompt_builtin_default"] not in profile
 
 
 @pytest.mark.parametrize("language", ["en", "zh"])
@@ -670,12 +707,25 @@ def test_concurrent_creation_409_and_revision_412_preserve_draft_and_expose_late
     assert form_412.inputs.get("expected_etag") == '"revision:3"'
 
 
+@pytest.mark.parametrize("entry_removed", [False, True])
 def test_dashboard_preserves_existing_demonstrations_across_edits_and_clears_on_auto(
-    dashboard: TestClient,
+    dashboard: TestClient, entry_removed: bool
 ) -> None:
-    _set_prompt_registry(dashboard, supported=frozenset({"profile.generate"}))
+    supported = frozenset({"profile.generate"})
+    _set_prompt_registry(
+        dashboard,
+        supported=supported,
+        system_prompts={"team": SystemPromptEntry(version=1, keys={"profile.generate": "Team guidance."})},
+    )
     scope = create_scope(dashboard, "Preserve demonstrations")["scope_id"]
     demo = _profile_prompt_demonstration()
+    assert (
+        dashboard.put(
+            f"/v1/scopes/{scope}/prompt-assignment",
+            json={"entry_id": "team", "expected_revision": 0},
+        ).status_code
+        == 200
+    )
 
     created = dashboard.post(
         f"/v1/scopes/{scope}/artifacts",
@@ -698,6 +748,23 @@ def test_dashboard_preserves_existing_demonstrations_across_edits_and_clears_on_
     assert opened.status_code == 200, opened.text
     assert f"{CATALOGS['en']['prompt_demonstrations']} 1" in _prompt_card(opened.text, "profile.generate")
 
+    if entry_removed:
+        _set_prompt_registry(dashboard, supported=supported)
+        rejected = _post_profile_prompt(
+            dashboard,
+            scope=scope,
+            mode="custom",
+            instructions="An edit from an already open form.",
+            expected_etag='"revision:1"',
+        )
+        assert rejected.status_code == 422, rejected.text
+        retained = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
+        assert retained["revision"] == 1 and retained["content"]["demonstrations"] == [demo]
+        _set_prompt_registry(
+            dashboard,
+            supported=supported,
+            system_prompts={"team": SystemPromptEntry(version=1, keys={"profile.generate": "Team guidance."})},
+        )
     edited = _post_profile_prompt(
         dashboard,
         scope=scope,
@@ -1418,6 +1485,7 @@ def test_browser_back_forward_preserves_scope_specific_draft(dashboard: TestClie
 
             # 1. Open Home, follow the Prompts navigation link, expand Profile generation, edit Custom.
             page.goto(f"http://testserver/dashboard/home?scope={scope_a}&lang=en", wait_until="domcontentloaded")
+            page.locator('details:has(a[href*="/dashboard/prompts"]) > summary').click()
             page.locator('a[href*="/dashboard/prompts"]').first.click()
             page.wait_for_url("**/dashboard/prompts**")
             profile_group = page.locator("details.prompt-group", has_text="profile.generate").first
@@ -1681,6 +1749,7 @@ def test_browser_saved_revisit_and_rejected_save_preserve_draft_and_url(dashboar
 
             # 1. Start at Home, follow Prompts link, save revision 1, and verify stripped saved query params.
             page.goto(f"http://testserver/dashboard/home?scope={scope}&lang=en", wait_until="domcontentloaded")
+            page.locator('details:has(a[href*="/dashboard/prompts"]) > summary').click()
             page.locator('a[href*="/dashboard/prompts"]').first.click()
             page.wait_for_url("**/dashboard/prompts**")
             profile_group = page.locator("details.prompt-group", has_text="profile.generate").first

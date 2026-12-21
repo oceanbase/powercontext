@@ -82,7 +82,9 @@ class AuthenticationMiddleware:
             return
         guard = getattr(getattr(scope.get("app"), "state", None), "organization_access_guard", None)
         public = is_bodyless_public_request(scope, dashboard_enabled=self._dashboard_enabled)
-        if guard is not None and not public and await guard.access_required():
+        # Metrics use deployment authorization and collect from published snapshots.
+        metrics_scrape = scope["method"] == "GET" and path == "/metrics"
+        if guard is not None and not public and not metrics_scrape and await guard.access_required():
             await _error_response(
                 "organization_access_required",
                 "Organization storage requires enforced Server Access.",

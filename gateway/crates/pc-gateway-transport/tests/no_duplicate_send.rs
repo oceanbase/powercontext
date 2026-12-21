@@ -18,12 +18,48 @@
 //! 且结果归为 Indeterminate 而非可重试的 NotSent。
 
 use pc_gateway_transport::{
-    AdmittedSend, ReqwestTransport, SendIndeterminateReason, SendOutcome, Transport,
+    AdmittedSend, NotSentReason, ReqwestTransport, SendIndeterminateReason, SendOutcome, Transport,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
+
+#[tokio::test]
+async fn closing_during_tls_handshake_is_distinct_from_refusing_tcp() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let transport = ReqwestTransport::new(std::time::Duration::from_secs(5)).with_proxy(None);
+    let send = AdmittedSend {
+        live: None,
+        binding: String::new(),
+        payload: "{}".into(),
+        target_url: format!("https://{addr}/v1/chat/completions"),
+        headers: vec![],
+        stream: false,
+    };
+    let peer = async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut header = [0; 5];
+        socket.read_exact(&mut header).await.unwrap();
+        assert_eq!(header[0], 22); // TLS handshake record
+        let mut hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+        socket.read_exact(&mut hello).await.unwrap();
+        assert_eq!(hello[0], 1); // ClientHello
+    };
+    let (closed, ()) = tokio::join!(transport.send(send.clone()), peer);
+    assert!(
+        matches!(closed, SendOutcome::NotSent(NotSentReason::TlsHandshake)),
+        "{closed:?}"
+    );
+
+    // The listener is now gone. A positive TCP refusal must stay retryable.
+    let refused = transport.send(send).await;
+    assert!(
+        matches!(refused, SendOutcome::NotSent(NotSentReason::ConnectRefused)),
+        "{refused:?}"
+    );
+}
 
 #[tokio::test]
 async fn upstream_closing_after_full_body_is_indeterminate_and_not_resent() {
@@ -74,6 +110,7 @@ async fn upstream_closing_after_full_body_is_indeterminate_and_not_resent() {
 
     let transport = ReqwestTransport::default();
     let send = AdmittedSend {
+        live: None,
         binding: "b".into(),
         payload: bytes::Bytes::from_static(br#"{"model":"m","messages":[]}"#),
         target_url: format!("http://127.0.0.1:{port}/v1/chat/completions"),

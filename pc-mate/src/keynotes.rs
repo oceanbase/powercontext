@@ -22,7 +22,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
 use crate::config::{KeynotesConfig, Settings};
-use crate::state::atomic_write;
+use crate::runtime_state::atomic_write;
 
 #[derive(Debug, Clone)]
 pub struct LessonEntry {
@@ -214,7 +214,7 @@ impl KeynotesManager {
         why: &str,
         evidence: &str,
         section: &str,
-        ticket_id: Option<&str>,
+        work_item_id: Option<&str>,
     ) -> Result<RecordResult> {
         let today = Utc::now().date_naive().to_string();
         let title = ensure_period(rule);
@@ -265,7 +265,7 @@ impl KeynotesManager {
                 "action": "bumped",
                 "rule": rule,
                 "seen": seen,
-                "ticketId": ticket_id,
+                "workItemId": work_item_id,
             }))?;
             return Ok(RecordResult {
                 action: "bumped".into(),
@@ -324,7 +324,7 @@ impl KeynotesManager {
             "action": "added",
             "rule": title,
             "seen": 1,
-            "ticketId": ticket_id,
+            "workItemId": work_item_id,
         }))?;
         Ok(RecordResult {
             action: "added".into(),
@@ -334,11 +334,11 @@ impl KeynotesManager {
         })
     }
 
-    pub fn record_no_lesson(&self, ticket_id: &str, reason: &str) -> Result<()> {
+    pub fn record_no_lesson(&self, work_item_id: &str, reason: &str) -> Result<()> {
         self.history(&serde_json::json!({
             "at": Utc::now().to_rfc3339(),
             "action": "no_lesson",
-            "ticketId": ticket_id,
+            "workItemId": work_item_id,
             "reason": reason,
         }))
     }
@@ -572,7 +572,7 @@ impl KeynotesManager {
         let existing = match std::fs::read_to_string(&self.promote_path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                "# Repository Rules\n".to_string()
+                "# Storage Rules\n".to_string()
             }
             Err(error) => {
                 return Err(error).with_context(|| format!("read {}", self.promote_path.display()))
@@ -1116,9 +1116,9 @@ mod tests {
             .record(
                 "Run the focused test first.",
                 "same trap again",
-                "ticket-1",
+                "work_item-1",
                 "",
-                Some("ticket-1"),
+                Some("work_item-1"),
             )
             .unwrap();
         assert_eq!(second.action, "bumped");

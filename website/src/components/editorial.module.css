@@ -18,9 +18,10 @@
  * The editorial pages: the blog and the changelog. A display-serif heading
  * with a lead, a featured entry given a magazine lead's room, then entries as
  * rows with their date in a side column. An article is one reading grid:
- * running text sits in a ~65 character column, and figures, tables and code
- * may break out wider. Everything is flat on the page ground; tokens come
- * from src/app/sunbeam.css, so light and dark need no rules here.
+ * running text, figures, tables and code stay aligned in the reading column
+ * unless an element opts into `[data-wide]`. Everything is flat on the page
+ * ground; tokens come from src/app/sunbeam.css, so light and dark need no
+ * rules here.
  */
 
 .main {
@@ -740,8 +741,8 @@ html:lang(zh) .prose > :is(h2, h3, h4) {
   font-size: 0.86em;
 }
 
-/* Figures, code and tables take the wide column; images never upscale. */
-.prose > :is(figure, pre, div:has(> table), div:has(> figure.shiki), [data-wide]) {
+/* Keep figures, code, and tables aligned with the reading column unless opted in. */
+.prose > [data-wide] {
   grid-column: wide;
 }
 

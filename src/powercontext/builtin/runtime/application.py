@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from hashlib import sha256
 from time import perf_counter
@@ -143,7 +143,12 @@ from powercontext.builtin.code.models import CodeConfig, CodeQueryRequest, CodeQ
 from powercontext.builtin.code.service import CodeService
 from powercontext.builtin.context import BuiltinArtifacts, BuiltinSources
 from powercontext.builtin.dream.application import DreamApplication
-from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer, DreamService
+from powercontext.builtin.dream.service import (
+    CandidateAttester,
+    DreamAuthorizer,
+    DreamBackgroundAuthorizer,
+    DreamService,
+)
 from powercontext.builtin.evidence.resolver import (
     AuthorizationContext,
     ScopedEvidenceAuthorizer,
@@ -545,7 +550,7 @@ PackageSnapshotResolver = Callable[[str, SkillPackageRef], Awaitable[SkillPackag
 SkillPackageUploader = Callable[[str, bytes, str | None, ArtifactRef | None], Awaitable[SkillCandidate]]
 SkillUsageRecorder = Callable[[str, SkillUsageCapture], Awaitable[SourceReceipt]]
 StatisticsServiceFactory = Callable[[str], RelationalScopedStatistics]
-RecallTokenEstimator = Callable[[str, PreparedContextBuild], Awaitable[RecallTokenMeasurement | None]]
+RecallTokenOffer = Callable[[str, PreparedContextBuild, date], None]
 RecallEffortSink = Callable[[RecallEffort], Awaitable[None]]
 Clock = Callable[[], datetime]
 _MEMORY_SEARCH_ATTEMPTS = 3
@@ -970,6 +975,22 @@ class ScopedPromptApplication:
     async def read_configuration(self, key: str, /) -> PromptConfiguration:
         return (await self.read_configurations((key,)))[0]
 
+    async def read_assignment(self) -> tuple[str | None, int]:
+        async with self._runtime._scope_operation(self.scope_id):
+            service = self._runtime._prompt_service
+            if service is None:
+                raise PromptError("prompt_customization_unavailable")
+            assignment = await service.read_assignment(self.scope_id)
+            return (None, 0) if assignment is None else (assignment.content.entry_id, assignment.revision)
+
+    async def write_assignment(self, entry_id: str | None, expected_revision: int, /) -> tuple[str | None, int]:
+        async with self._runtime._scope_operation(self.scope_id):
+            service = self._runtime._prompt_service
+            if service is None:
+                raise PromptError("prompt_customization_unavailable")
+            assignment = await service.write_assignment(self.scope_id, entry_id, expected_revision)
+            return (None, 0) if assignment is None else (assignment.content.entry_id, assignment.revision)
+
     async def read_configurations(self, keys: tuple[str, ...], /) -> tuple[PromptConfiguration, ...]:
         async with self._runtime._scope_operation(self.scope_id):
             service = self._runtime._prompt_service
@@ -1313,27 +1334,23 @@ class ScopedContextApplication:
                         "error_type": type(error).__name__,
                     },
                 )
-        if self._runtime._recall_token_estimator is not None:
+        result = await self._prepared_result(request, build, binding_identity, evidence)
+        if self._runtime._offer_recall_tokens is not None:
             try:
-                measurement = await self._runtime._recall_token_estimator(self.scope_id, build)
-            except InferencePrivacyError:
-                raise
+                self._runtime._offer_recall_tokens(self.scope_id, build, self._runtime._clock().astimezone(UTC).date())
             except Exception as error:
                 log_safely(
                     logger,
-                    logging.ERROR,
-                    "Recall token estimation failed",
-                    exc_info=error,
+                    logging.WARNING,
+                    "Recall token record could not be queued",
                     extra={
-                        "event": "statistics.recall_tokens.estimation_failed",
+                        "event": "statistics.recall_tokens.failed",
                         "outcome": "failure",
                         "unit": "statistics",
+                        "exception_type": type(error).__name__,
                     },
                 )
-            else:
-                if measurement is not None:
-                    await self._runtime.statistics.for_scope(self.scope_id).record_recall(measurement)
-        return await self._prepared_result(request, build, binding_identity, evidence)
+        return result
 
     async def _prepared_result(
         self,
@@ -2192,17 +2209,18 @@ class ScopedContextApplication:
                 dropped = sum(len(group.hits) for group in before) - sum(len(group.hits) for group in after)
                 evidence.omitted[(family, "family_limit")] += dropped
         atomic = self._runtime.atomic_memory
+        query = request.query.strip()
         topic_embedding = topic_reuse.get(self.scope_id)
         if (
             self.scope_id not in topic_reuse
             and atomic is not None
             and self._runtime._topic_memory_embedding_model is atomic._application.embedding_model
-            and bounded_topic_memory_query(request.query.strip()) == request.query
+            and bounded_topic_memory_query(query) == query
         ):
             topic_embedding = shared_embedding
         topic_outcome = (
             await self._topic_memory_hits(
-                request.query.strip(),
+                query,
                 builder.topic_memory_candidate_limit,
                 admission=admission,
                 reuse=topic_embedding,
@@ -2260,7 +2278,7 @@ class ScopedContextApplication:
                     policy = self._runtime.recall_sufficiency_policy
                     try:
                         result = await atomic.for_scope(scope_id).search(
-                            request.query,
+                            request.query.strip(),
                             limit=memory_limit,
                             mode="auto",
                             admission=admission,
@@ -3960,7 +3978,7 @@ class ScopedReviewApplication:
                     )
                 else:
                     versions = await self._runtime._review(self.scope_id).history_summary(
-                        request.candidate_id,
+                        candidate,
                         connection=connection,
                     )
             return candidate, versions
@@ -4488,12 +4506,13 @@ class BuiltinRuntime:
         atomic_memory_application=None,
         artifact_merge_application: ArtifactMergeApplication | None = None,
         prompt_service: PromptService | None = None,
-        recall_token_estimator: RecallTokenEstimator | None = None,
+        offer_recall_tokens: RecallTokenOffer | None = None,
         recall_effort_sink: RecallEffortSink | None = None,
         decision_model: DecisionModel | None = None,
         publication_application: ArtifactPublicationApplication | None = None,
         scope_application: ScopeApplication | None = None,
         readiness: RuntimeReadinessChecks | None = None,
+        supervisor_required: bool = False,
         clock: Clock | None = None,
         tracing: RuntimeTracing | None = None,
         remote_ingestion: RemoteIngestion | None = None,
@@ -4581,7 +4600,7 @@ class BuiltinRuntime:
             else ArtifactMergeRuntimeApplication(self, artifact_merge_application)
         )
         self._prompt_service = prompt_service
-        self._recall_token_estimator = recall_token_estimator
+        self._offer_recall_tokens = offer_recall_tokens
         self._recall_effort_sink = recall_effort_sink
         # Public read-only seam for the cross-family decision role; deterministic Runtime callers
         # (and tests) read it directly, and it is always fail-open wrapped before it gets here.
@@ -4589,6 +4608,7 @@ class BuiltinRuntime:
         self.publications = publication_application
         self.scopes = scope_application
         self._scope_operations: dict[tuple[asyncio.Task[Any] | None, str], ScopeDescriptor] = {}
+        self._supervisor_required = supervisor_required
         self._readiness = RuntimeReadinessChecks() if readiness is None else readiness
         self._clock = _utc_now if clock is None else clock
         self._tracing = tracing
@@ -4664,7 +4684,7 @@ class BuiltinRuntime:
             with self._scope_cache.lease(scope), log_context({"scope": scope}):
                 statistics = self._statistics(scope)
                 if flush_usage:
-                    await statistics.flush_model_usage()
+                    await statistics.flush_accounting()
                 async with self.primary_database.transaction(consistent_snapshot=True) as connection:
                     yield ScopeReadSnapshot(
                         connection,
@@ -4695,16 +4715,21 @@ class BuiltinRuntime:
         """Read dependency observations without probing storage or inference providers."""
 
         snapshot = self._readiness.snapshot()
-        if (
-            self._closing
-            or self._closed
-            or (
-                self.artifact_processing_supervisor is not None
-                and self.artifact_processing_supervisor.status.value == "degraded"
-            )
-        ):
+        if self._closing or self._closed:
             return replace(snapshot, status=RuntimeReadinessStatus.NOT_READY)
+        supervisor = self.artifact_processing_supervisor
+        if supervisor is not None and supervisor.status.value == "degraded":
+            status = self._supervisor_fault_status(snapshot.status)
+            if status is not None:
+                return replace(snapshot, status=status)
         return snapshot
+
+    def _supervisor_fault_status(self, dependency_status: str) -> RuntimeReadinessStatus | None:
+        if self._supervisor_required:
+            return RuntimeReadinessStatus.NOT_READY
+        if dependency_status == RuntimeReadinessStatus.READY:
+            return RuntimeReadinessStatus.DEGRADED
+        return None
 
     async def readiness(self) -> RuntimeReadiness:
         """Check whether the Runtime and its assembled dependencies can accept work."""
@@ -4718,7 +4743,7 @@ class BuiltinRuntime:
         )
         status = dependencies.status
         if supervisor_status == "degraded":
-            status = RuntimeReadinessStatus.NOT_READY
+            status = self._supervisor_fault_status(status) or status
         return RuntimeReadiness(
             status=status,
             checks={
@@ -4740,6 +4765,7 @@ class BuiltinRuntime:
         self,
         *,
         dream: DreamAuthorizer,
+        dream_background: DreamBackgroundAuthorizer | None = None,
         review: ScopedEvidenceAuthorizer,
         context: AuthorizationContext,
         attest_candidate: CandidateAttester,
@@ -4750,6 +4776,19 @@ class BuiltinRuntime:
     ) -> None:
         """Bind a trusted Server adapter's current authorization policy."""
 
+        from powercontext.builtin.runtime.relational import RelationalContexts
+
+        if isinstance(self._provider, RelationalContexts):
+            # Existing worker specs (including in-flight workers) cannot adopt a new authorization policy.
+            if (
+                self.artifact_processing_supervisor is not None
+                and self._provider.unsecured_experience_worker_auto_approval
+            ):
+                message = "Reopen the runtime with Experience worker security before binding enforced access."
+                raise ValueError(message)
+            if self._provider.approval_security is None:
+                self._provider.experience_auto_approve_scopes = ()
+                self._provider.skill_auto_approve_scopes = ()
         self._review_action_authorizer = review_action
         self._catalog_action_authorizer = catalog_action
         self._review_evidence_authorizer = review
@@ -4757,6 +4796,7 @@ class BuiltinRuntime:
         self._review_authorization_context = context
         if self._dream_service is not None:
             self._dream_service.authorize = dream
+            self._dream_service.authorize_background = dream_background
             self._dream_service.authorization_context = context
             self._dream_service.attest_candidate = attest_candidate
             self._dream_service.authorize_candidate = authorize_candidate

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from time import monotonic
+from typing import cast
 
 import httpx
 import pytest
@@ -26,6 +27,7 @@ from powercontext.builtin.artifacts.experience import (
     ExperienceCandidateInput,
     ExperienceContent,
 )
+from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.worker import open_worker_security
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -49,13 +51,15 @@ from powercontext.builtin.sources import ContentSource
 from powercontext.client import PowerContextClient
 from powercontext.http import (
     CandidateFamily,
+    CandidateStatus,
     CaptureContentSourceRequest,
     ListCandidatesRequest,
     PrepareContextRequest,
 )
 from powercontext.http._generated.models import PreparedContext
+from powercontext.server.app import ServerApplication, create_app
 from powercontext.server.factory import create_server_app
-from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext.server.settings import DashboardConfig, McpConfig, ServerSettings
 from powercontext.sources import Source, SourceRef
 from tests.e2e.atomic_memory_migration_backend import MigrationBackend
 
@@ -131,6 +135,25 @@ def test_source_batch_incubation_review_and_artifact_readback(migration_backend:
     asyncio.run(scenario())
 
 
+def test_enforced_binding_rejects_unsecured_experience_auto_approval_worker(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'standalone.db'}")
+        config = BuiltinConfig(
+            database=database,
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(
+                experience_schedule_seconds=60,
+                artifact_processing_families=("experience",),
+                experience_auto_approve_scopes=("team",),
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime, open_builtin_access_control(database) as access:
+            with pytest.raises(ValueError, match="Experience worker"):
+                create_app(application=cast(ServerApplication, runtime), access_control=access, access_mode="enforced")
+
+    asyncio.run(scenario())
+
+
 def _experience_worker(spec, assignment):
     async def run():
         async with (
@@ -142,24 +165,30 @@ def _experience_worker(spec, assignment):
     return asyncio.run(run())
 
 
-def _app(database: Path):
+def _app(database: Path, *, auto_scopes: tuple[str, ...] = ()):
     return create_server_app(
         settings=ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"),
-            runtime=RuntimeConfig(experience_schedule_seconds=0.02, artifact_processing_families=("experience",)),
+            runtime=RuntimeConfig(
+                experience_schedule_seconds=0.02,
+                artifact_processing_families=("experience",),
+                experience_auto_approve_scopes=auto_scopes,
+            ),
             inference=InferenceConfig(generation_model="test"),
+            dashboard=DashboardConfig(enabled=True),
             mcp=McpConfig(enabled=False),
         ),
     )
 
 
-async def _pending_experience(client: PowerContextClient, scope_id: str):
+async def _scheduled_experience(client: PowerContextClient, scope_id: str, status: CandidateStatus):
     deadline = monotonic() + 30
     while monotonic() < deadline:
         page = await client.list_candidates(
             ListCandidatesRequest(
                 scope_id=scope_id,
                 family=CandidateFamily.EXPERIENCE,
+                status=status,
             )
         )
         if page.candidates:
@@ -187,8 +216,9 @@ async def _wait_for_handled(app, scope_id: str, minimum_generation: int) -> int:
             await asyncio.sleep(0.02)
 
 
+@pytest.mark.parametrize("auto_approve", [False, True])
 def test_scheduler_incubates_task_outcome_once_and_preserves_review_gating(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_approve: bool
 ) -> None:
     # The deterministic adapter is rebuilt in the spawned child. Discovery,
     # the Scope invocation transaction, durable acknowledgement and Inbox are real.
@@ -196,7 +226,10 @@ def test_scheduler_incubates_task_outcome_once_and_preserves_review_gating(
 
     async def scenario() -> None:
         database = tmp_path / "powercontext.db"
-        app = _app(database)
+        initial = _app(database)
+        async with initial.router.lifespan_context(initial):
+            scope = await initial.state.application.scopes.default_scope_id()
+        app = _app(database, auto_scopes=(scope,) if auto_approve else ())
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
@@ -214,7 +247,9 @@ def test_scheduler_incubates_task_outcome_once_and_preserves_review_gating(
                     metadata={"kind": "task-outcome"},
                 )
             )
-            candidates = await _pending_experience(client, scope_id)
+            candidates = await _scheduled_experience(
+                client, scope_id, CandidateStatus.APPROVED if auto_approve else CandidateStatus.PENDING
+            )
             handled_generation = await _wait_for_handled(app, scope_id, 1)
             prepared = await client.prepare_context(
                 PrepareContextRequest(
@@ -226,8 +261,14 @@ def test_scheduler_incubates_task_outcome_once_and_preserves_review_gating(
 
             assert len(candidates) == 1
             assert candidates[0].source_refs == [captured.source]
-            assert candidates[0].result_artifact is None
-            assert prepared.status == "empty"
+            assert (candidates[0].result_artifact is not None) == auto_approve
+            assert candidates[0].auto_approved_by == ("runtime" if auto_approve else None)
+            assert (prepared.status != "empty") == auto_approve
+            params = {"scope": scope_id, "candidate_id": candidates[0].candidate_id, "view": "history", "lang": "en"}
+            for path in ("/dashboard/review", "/dashboard/review/inspect"):
+                page = await transport.get(path, params=params)
+                assert page.status_code == 200, page.text
+                assert ("Automatically approved by runtime" in page.text) == auto_approve
 
         restored = _app(database)
         async with (
@@ -246,7 +287,9 @@ def test_scheduler_incubates_task_outcome_once_and_preserves_review_gating(
                 )
             )
             await _wait_for_handled(restored, scope_id, handled_generation + 1)
-            candidates = await _pending_experience(client, scope_id)
+            candidates = await _scheduled_experience(
+                client, scope_id, CandidateStatus.APPROVED if auto_approve else CandidateStatus.PENDING
+            )
             assert len(candidates) == 1
 
     asyncio.run(scenario())

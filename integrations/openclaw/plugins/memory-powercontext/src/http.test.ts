@@ -14,9 +14,49 @@
  * limitations under the License.
  */
 
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { build } from "tsdown";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolvePowerContextConfig } from "./config.js";
 import { createPowerContextClient } from "./http.js";
+
+const loopbackCaFile = fileURLToPath(
+  new URL("../../../../../tests/fixtures/loopback_test_ca.pem", import.meta.url),
+);
+const localhostOnlyCaFile = fileURLToPath(
+  new URL("../../../../../tests/fixtures/loopback_localhost_test_ca.pem", import.meta.url),
+);
+
+function serverCredentials(caFile: string): { cert: string; key: string } {
+  const pem = readFileSync(caFile, "utf8");
+  const match = /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.exec(pem);
+  if (!match) throw new Error(`test CA fixture ${caFile} has no private key`);
+  return { cert: pem.slice(0, match.index).trim(), key: pem.slice(match.index).trim() };
+}
+
+async function startLoopbackServer(
+  caFile: string,
+  handler: (request: IncomingMessage, response: ServerResponse) => void,
+): Promise<{ port: number; close: () => Promise<void> }> {
+  const server = createHttpsServer(serverCredentials(caFile), handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("loopback HTTPS server did not bind a port");
+  return {
+    port: address.port,
+    close: () => new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    }),
+  };
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -94,5 +134,145 @@ describe("PowerContext HTTP errors", () => {
       status: 409,
       code: "source_conflict",
     });
+  });
+});
+
+describe("PowerContext HTTPS CA trust", () => {
+  it("keeps startup CA roots when caFile is set, including the Node 20 fallback", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "powercontext-ca-"));
+    const { port, close } = await startLoopbackServer(loopbackCaFile, (_request, response) => {
+      response.end(JSON.stringify({ trusted: true }));
+    });
+    try {
+      await build({
+        config: false,
+        entry: { client: fileURLToPath(new URL("./http.ts", import.meta.url)) },
+        outDir: directory,
+        format: ["esm"],
+        fixedExtension: true,
+        target: "node20",
+        logLevel: "error",
+      });
+      const moduleUrl = pathToFileURL(join(directory, "client.mjs")).href;
+      for (const mode of ["default", "fallback"]) {
+        await promisify(execFile)(process.execPath, [
+          "--input-type=module", "-e", `
+            import assert from "node:assert/strict";
+            import tls from "node:tls";
+            import { syncBuiltinESMExports } from "node:module";
+            const [moduleUrl, endpoint, caFile, mode] = process.argv.slice(1);
+            if (mode === "fallback") {
+              tls.getCACertificates = undefined;
+              syncBuiltinESMExports();
+            }
+            const { createPowerContextClient } = await import(moduleUrl);
+            const settings = { endpoint, timeoutMs: 3000, tokenEnv: "POWERCONTEXT_EXTRA_CA_TEST_TOKEN" };
+            for (const config of [settings, { ...settings, caFile }]) {
+              const result = await createPowerContextClient(() => config).get("/health/ready");
+              assert.deepEqual(result, { trusted: true });
+            }
+          `, moduleUrl, `https://127.0.0.1:${port}`, localhostOnlyCaFile, mode,
+        ], { env: { ...process.env, NODE_EXTRA_CA_CERTS: loopbackCaFile }, timeout: 9000 });
+      }
+    } finally {
+      await close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it("trusts the configured CA file only for its own PowerContext requests", async () => {
+    const tokenEnv = "POWERCONTEXT_OPENCLAW_CA_TEST_TOKEN";
+    process.env[tokenEnv] = "integration-token";
+    let authorization: string | undefined;
+    const requests: Array<string | undefined> = [];
+    const { port, close } = await startLoopbackServer(loopbackCaFile, (request, response) => {
+      requests.push(request.method);
+      authorization = request.headers.authorization;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ items: [] }));
+    });
+    try {
+      const endpoint = `https://127.0.0.1:${port}`;
+      const trusted = resolvePowerContextConfig(undefined, {
+        endpoint,
+        caFile: loopbackCaFile,
+        tokenEnv,
+      });
+      await expect(createPowerContextClient(() => trusted).post("/v1/scopes", { title: "Probe" }))
+        .resolves.toEqual({ items: [] });
+      expect(authorization).toBe("Bearer integration-token");
+
+      const defaultTrust = resolvePowerContextConfig(undefined, { endpoint, tokenEnv });
+      await expect(createPowerContextClient(() => defaultTrust).get("/v1/scopes"))
+        .rejects.toThrow(/fetch failed/i);
+      expect(requests).toEqual(["POST"]);
+    } finally {
+      delete process.env[tokenEnv];
+      await close();
+    }
+  });
+
+  it("rejects a certificate that the configured CA did not sign", async () => {
+    const { port, close } = await startLoopbackServer(loopbackCaFile, (_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+    });
+    try {
+      const config = resolvePowerContextConfig(undefined, {
+        endpoint: `https://127.0.0.1:${port}`,
+        caFile: localhostOnlyCaFile,
+      });
+      await expect(createPowerContextClient(() => config).get("/v1/scopes"))
+        .rejects.toThrow(/certificate/i);
+    } finally {
+      await close();
+    }
+  });
+
+  it("rejects a trusted certificate whose hostname does not match the endpoint", async () => {
+    const { port, close } = await startLoopbackServer(localhostOnlyCaFile, (_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+    });
+    try {
+      const config = resolvePowerContextConfig(undefined, {
+        endpoint: `https://127.0.0.1:${port}`,
+        caFile: localhostOnlyCaFile,
+      });
+      await expect(createPowerContextClient(() => config).get("/v1/scopes"))
+        .rejects.toThrow(/does not match certificate's altnames/i);
+    } finally {
+      await close();
+    }
+  });
+
+  it("reports an unreadable CA file instead of falling back to default trust", async () => {
+    const config = resolvePowerContextConfig(undefined, {
+      endpoint: "https://powercontext.test",
+      caFile: join(tmpdir(), "powercontext-missing-ca.pem"),
+    });
+
+    await expect(createPowerContextClient(() => config).get("/v1/scopes"))
+      .rejects.toThrow(/unable to read PowerContext CA file .*powercontext-missing-ca\.pem/);
+  });
+
+  it("keeps redirects manual while using the configured CA", async () => {
+    let requests = 0;
+    const { port, close } = await startLoopbackServer(loopbackCaFile, (_request, response) => {
+      requests += 1;
+      response.writeHead(302, { location: "https://another.test" });
+      response.end();
+    });
+    try {
+      const config = resolvePowerContextConfig(undefined, {
+        endpoint: `https://127.0.0.1:${port}`,
+        caFile: loopbackCaFile,
+      });
+      await expect(createPowerContextClient(() => config).get("/v1/scopes"))
+        .rejects.toMatchObject({ status: 302 });
+      expect(requests).toBe(1);
+    } finally {
+      await close();
+    }
   });
 });
