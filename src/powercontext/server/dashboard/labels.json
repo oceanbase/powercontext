@@ -1228,7 +1228,7 @@
   "my-projects": "我的项目",
   "my_team_label": "所属团队",
   "organization_projects_empty": "还没有可访问的项目",
-  "organization_projects_empty_hint": "你已加入{organization}。组织管理员授予项目访问权限后，项目会显示在这里。",
+  "organization_projects_empty_hint": "获得项目记忆的读取权限后，项目会显示在这里。",
   "organization_open_personal": "打开个人记忆",
   "organization_memory_unavailable": "无法打开这条记忆",
   "organization_project_unavailable": "无法打开这个项目",
@@ -1248,11 +1248,7 @@
   "organization_no_read": "未获读取权限",
   "project_create": "创建项目",
   "project_name": "项目名称",
-  "project_own_access": "我在项目里的访问权限",
-  "project_manage_only": "仅管理授权",
-  "project_manage_view": "可查看并管理授权",
-  "project_manage_contribute": "可贡献并管理授权",
-  "project_own_access_hint": "你可以管理项目授权。读取和写入项目记忆的权限由这里的选择决定。",
+  "project_own_access_hint": "创建后，你可以读写项目记忆并管理项目授权。",
   "project_initial_member": "添加成员（可选）",
   "project_skip_member": "稍后选择",
   "project_create_open": "创建并打开项目",
@@ -1300,5 +1296,5 @@
   "organization_grant": "授予权限",
   "organization_scope.viewer": "可查看",
   "organization_scope.contributor": "可贡献",
-  "organization_scope.admin": "管理授权"
+  "organization_scope.admin": "项目 Scope 管理员"
 }

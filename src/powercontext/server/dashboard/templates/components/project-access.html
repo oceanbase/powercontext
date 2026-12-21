@@ -22,7 +22,7 @@ limitations under the License.
       {% set name = member_names.get(item.subject.id) or item.subject.id %}
       {% set role_text = t.get('organization_' ~ item.role, item.role) %}
       <td>{{ name }}</td><td>{{ role_text }}</td>
-      <td>{% if item.role in ['scope.viewer', 'scope.contributor'] %}
+      <td>{% if item.role in project_roles %}
         <form method="post" hx-boost="false" action="{{ link(project=project.project_id, binding_cursor=request.query_params.get('binding_cursor')) }}">
           <input type="hidden" name="selected_project" value="{{ project.project_id }}"><input type="hidden" name="binding" value="{{ item.binding_id }}">
           <input type="hidden" name="version" value="{{ item.version }}"><input type="hidden" name="request_id" value="{{ generation_idempotency_key }}:{{ item.binding_id }}">
@@ -37,7 +37,9 @@ limitations under the License.
     <input type="hidden" name="selected_project" value="{{ project.project_id }}"><input type="hidden" name="request_id" value="{{ generation_idempotency_key }}">
     <div class="col-sm"><label class="form-label" for="project-account">{{ t['organization-members'] }}</label><select id="project-account" class="form-select" name="account" required>
       {% for member in members %}<option value="{{ member.account_id }}">{{ member.account_name or member.account_email }}</option>{% endfor %}</select></div>
-    <div class="col-sm"><label class="form-label" for="project-role">{{ t.organization_role }}</label><select id="project-role" class="form-select" name="role"><option value="scope.viewer">{{ t['organization_scope.viewer'] }}</option><option value="scope.contributor">{{ t['organization_scope.contributor'] }}</option></select></div>
+    <div class="col-sm"><label class="form-label" for="project-role">{{ t.organization_role }}</label><select id="project-role" class="form-select" name="role">
+      {% for role in project_roles %}<option value="{{ role }}">{{ t['organization_' ~ role] }}</option>{% endfor %}
+    </select></div>
     <div class="col-auto"><button class="btn btn-primary" name="action" value="grant">{{ t.organization_grant }}</button></div>
   </form></div>{% endif %}
 </div>

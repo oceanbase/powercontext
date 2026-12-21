@@ -34,7 +34,6 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.authz.models import AccessAction, AccessResourceType, AccessRole, PrincipalRef, ResourceRef
-from powercontext.builtin.authz.scope_eligibility import require_scope_administrators
 from powercontext.builtin.authz.service import (
     AccessAuditContext,
     AccessControlService,
@@ -266,31 +265,22 @@ class OrganizationApplication:
         await connection.execute(
             insert(SCOPE_OWNERS).values(scope_id=scope.scope_id, org_id=org_id, owner_kind=kind, owner_id=owner_id)
         )
-        if kind == "personal":
+        # A new team has no members. Its organizer manages assignments through the organization.
+        if kind in {"personal", "project"}:
             await self.access.grant_new_scope(
                 connection,
                 principal,
                 scope.scope_id,
                 role=AccessRole.SCOPE_CONTRIBUTOR,
                 context=context,
-                operation="organization",
+                operation="organization-contribute",
                 reason="Organization scope allocation",
             )
             await self.access.grant_new_scope(
                 connection,
                 principal,
                 scope.scope_id,
-                role=AccessRole.SCOPE_REVIEWER,
-                context=context,
-                operation="organization-review",
-                reason="Organization personal scope review allocation",
-            )
-        else:
-            await self.access.grant_new_scope(
-                connection,
-                principal,
-                scope.scope_id,
-                role=AccessRole.SCOPE_ADMIN,
+                role=AccessRole.SCOPE_REVIEWER if kind == "personal" else AccessRole.SCOPE_ADMIN,
                 context=context,
                 operation="organization",
                 reason="Organization scope allocation",
@@ -851,8 +841,6 @@ class OrganizationApplication:
             target_id = member["member_id"]
             if target_id == caller["member_id"]:
                 raise AccessDeniedError
-            if member["kind"] == "admin" and kind != "admin":
-                await require_scope_administrators(connection, departing_member=target_id)
             await connection.execute(
                 update(MEMBERS).where(MEMBERS.c.member_id == target_id).values(kind=kind, updated_at=_now())
             )
@@ -880,8 +868,6 @@ class OrganizationApplication:
             if target_id == caller["member_id"]:
                 raise AccessDeniedError
             if member["account_id"] is not None:
-                if member["kind"] == "admin":
-                    await require_scope_administrators(connection, departing_member=target_id)
                 await self.access.revoke_scope_bindings(
                     connection,
                     principal,
@@ -898,7 +884,9 @@ class OrganizationApplication:
                 )
             await connection.execute(delete(MEMBERS).where(MEMBERS.c.member_id == target_id))
 
-    async def assign_team(self, slug: str, principal: PrincipalRef, member_id: str, team_id: str | None) -> None:
+    async def assign_team(
+        self, slug: str, principal: PrincipalRef, member_id: str, team_id: str | None, *, context: AccessAuditContext
+    ) -> None:
         async with self._write() as connection:
             org, _ = await self._require_membership(connection, slug, principal, admin=True)
             member = await self._target(connection, org["org_id"], member_id)
@@ -911,6 +899,19 @@ class OrganizationApplication:
                 )
                 if team["team_id"] != team_id:
                     raise _not_found()
+            if member["team_id"] == team_id:
+                return
+            if member["team_id"] is not None:
+                await self.access.revoke_scope_bindings(
+                    connection,
+                    principal,
+                    PrincipalRef(type="user", id=member["account_id"]),
+                    select(TEAMS.c.scope_id).where(
+                        TEAMS.c.org_id == org["org_id"], TEAMS.c.team_id == member["team_id"]
+                    ),
+                    context=context,
+                    idempotency_prefix="team-departure",
+                )
             await connection.execute(
                 update(MEMBERS).where(MEMBERS.c.member_id == target_id).values(team_id=team_id, updated_at=_now())
             )

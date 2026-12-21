@@ -21,13 +21,7 @@ limitations under the License.
       <label class="form-label required" for="project-name">{{ t.project_name }}</label>
       <input class="form-control" id="project-name" name="name" maxlength="255" required>
     </div>
-    <label class="form-label" for="creator-access">{{ t.project_own_access }}</label>
-    <select class="form-select" id="creator-access" name="own_role" aria-describedby="creator-access-help">
-      <option value="">{{ t.project_manage_only }}</option>
-      <option value="scope.viewer">{{ t.project_manage_view }}</option>
-      <option value="scope.contributor">{{ t.project_manage_contribute }}</option>
-    </select>
-    <p class="form-hint mb-0" id="creator-access-help">{{ t.project_own_access_hint }}</p>
+    <p class="form-hint mb-0">{{ t.project_own_access_hint }}</p>
     {% if members %}
     <fieldset class="mt-4">
       <legend class="section-title mb-2">{{ t.project_initial_member }}</legend>

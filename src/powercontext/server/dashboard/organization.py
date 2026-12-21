@@ -28,6 +28,7 @@ from powercontext.server.dashboard.session import same_origin
 
 SETTINGS = ("organization-members", "organization-invitations", "organization-teams", "organization-projects")
 PAGES = {*SETTINGS, "my-organization", "my-team", "my-projects"}
+PROJECT_ROLES = ("scope.viewer", "scope.contributor", "scope.admin")
 
 
 async def load_identity(api: DashboardAPI, context) -> None:
@@ -169,7 +170,8 @@ async def _load_projects(api, context, base):
                 for item in changes
                 if not item["unreadable"]
             ]
-    if managing and await _allowed_scopes(api, [scope], AccessAction.SCOPE_ADMIN):
+    # The bindings API also authorizes organization admins without a direct Scope role.
+    if managing:
         context["members"] = [row for row in await api.read_list(base + "/members") if row["state"] == "active"]
         management = {"type": "scope", "scope_id": scope}
         cursor = context["request"].query_params.get("binding_cursor")
@@ -182,6 +184,7 @@ async def _load_projects(api, context, base):
             },
         )
         context.update(
+            project_roles=PROJECT_ROLES,
             project_bindings=[
                 binding
                 for binding in result["items"]
@@ -286,10 +289,7 @@ async def _create_project(api, context, form):
     from powercontext.server.app import _access_audit_context
 
     member = context["membership"]
-    own_role = form.get("own_role", "")
     access = {}
-    if own_role:
-        access[member["account_id"]] = own_role
     if account := form.get("account"):
         if account == member["account_id"]:
             raise ReadError(422, "invalid_request")
@@ -306,7 +306,7 @@ async def _create_project(api, context, form):
     except Exception as error:
         raise ReadError.from_exception(error) from error
     return context["link"](
-        "my-projects" if own_role else "organization-projects",
+        "my-projects",
         project=project["project_id"],
         view=None,
         lang=context["language"],
@@ -321,7 +321,7 @@ async def _change_project_access(api, context, form, action):
     request_id = form.get("request_id")
     if action == "grant":
         role = form.get("role")
-        if role not in {"scope.viewer", "scope.contributor"}:
+        if role not in PROJECT_ROLES:
             raise ReadError(422, "invalid_request")
         await api.request_json(
             "POST",
@@ -335,7 +335,7 @@ async def _change_project_access(api, context, form, action):
         )
     else:
         selected = next((item for item in bindings if item["binding_id"] == form.get("binding")), None)
-        if selected is None or selected["role"] not in {"scope.viewer", "scope.contributor"}:
+        if selected is None or selected["role"] not in PROJECT_ROLES:
             raise ReadError(403, "access_denied")
         try:
             version = int(form.get("version", ""))

@@ -125,7 +125,7 @@ limitations under the License.
       {% if project_bindings is not none %}{% include 'components/project-access.html' %}{% endif %}
     {% else %}{% include 'components/project-work.html' %}{% endif %}
   {% elif not organization_settings and not projects %}
-    {% call page_notice('info', t.organization_projects_empty, t.organization_projects_empty_hint.format(organization=membership.org_name)) %}
+    {% call page_notice('info', t.organization_projects_empty, t.organization_projects_empty_hint) %}
       <a class="btn" href="{{ link('notes', scope=none) }}">{{ t.organization_open_personal }}</a>
     {% endcall %}
   {% else %}

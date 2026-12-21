@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""One processing node for the multi-node check: a Supervisor on the database-table queue.
+"""One processing node for the multi-node check: a Supervisor on the database-table or the Redis queue.
 
 Started as a separate process by ``test_processing_nodes_oceanbase.py``; not
 collected by pytest. The Worker is a stand-in that only acknowledges its
-request; the Supervisor, the Lease, the queue table and the claims are real.
+request; the Supervisor, the Lease, the queue and the claims are real.
 """
 
 from __future__ import annotations
@@ -35,15 +35,15 @@ from powercontext.builtin.persistence.processing_intents import ArtifactProcessi
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkerCompletion
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue
 
 BINDING = "node-check-binding"
 FAMILY = "memory"
 
 
 class _Launcher:
-    def __init__(self, database, node: str, events: Path, hold_scope: str, hold_while: Path) -> None:
-        self.database, self.node, self.events = database, node, events
-        self.hold_scope, self.hold_while = hold_scope, hold_while
+    def __init__(self, database, node: str, events: Path, holds: list[tuple[str, Path]]) -> None:
+        self.database, self.node, self.events, self.holds = database, node, events, holds
 
     def record(self, event: str, scope: str | None = None) -> None:
         line = json.dumps({"node": self.node, "event": event, "scope": scope}) + "\n"
@@ -65,9 +65,9 @@ class _Handle:
     async def wait(self):
         launcher, work = self.launcher, self.assignment
         launcher.record("started", work.scope_id)
-        if work.scope_id == launcher.hold_scope and launcher.hold_while.exists():
-            # Never finishes: the test kills this process while it holds the claim.
-            await asyncio.Event().wait()
+        # A held Scope runs until the test removes its marker, unless the test kills this process first.
+        while any(marker.exists() for prefix, marker in launcher.holds if work.scope_id.startswith(prefix)):  # noqa: ASYNC110 - the test process removes the file
+            await asyncio.sleep(0.1)
         # Long enough for the other node to pop the Scopes this node has no free slot for.
         await asyncio.sleep(0.3)
         async with launcher.database.transaction() as connection:
@@ -93,9 +93,13 @@ async def _run(arguments: argparse.Namespace) -> None:
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     config = OceanBaseConfig(url=SecretStr(arguments.url))
     async with OceanBaseProfile.open(config, tables=()) as profile:
-        launcher = _Launcher(
-            profile.database, arguments.node, arguments.events, arguments.hold_scope, arguments.hold_while
-        )
+        holds = [(prefix, Path(marker)) for prefix, marker in arguments.hold]
+        launcher = _Launcher(profile.database, arguments.node, arguments.events, holds)
+        queue: ArtifactProcessingQueue = DatabaseArtifactProcessingQueue(profile.database)
+        if arguments.redis_url is not None:
+            from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
+
+            queue = RedisArtifactProcessingQueue(arguments.redis_url, key_prefix=arguments.redis_prefix)
         async with ArtifactProcessingSupervisor(
             database=profile.database,
             bindings=(ArtifactProcessingBinding(BINDING, FAMILY, launcher, max_workers=2),),
@@ -104,7 +108,7 @@ async def _run(arguments: argparse.Namespace) -> None:
             oceanbase_tick_seconds=0.5,
             scan_interval_seconds=0.2,
             pop_interval_seconds=0.2,
-            queue=DatabaseArtifactProcessingQueue(profile.database),
+            queue=queue,
         ):
             launcher.record("ready")
             await stop.wait()
@@ -116,6 +120,14 @@ if __name__ == "__main__":
     parser.add_argument("--url", required=True)
     parser.add_argument("--node", required=True)
     parser.add_argument("--events", type=Path, required=True)
-    parser.add_argument("--hold-scope", required=True)
-    parser.add_argument("--hold-while", type=Path, required=True)
+    parser.add_argument(
+        "--hold",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("SCOPE_PREFIX", "MARKER"),
+        help="Scopes whose ID starts with SCOPE_PREFIX run until MARKER is removed",
+    )
+    parser.add_argument("--redis-url")
+    parser.add_argument("--redis-prefix")
     asyncio.run(_run(parser.parse_args()))

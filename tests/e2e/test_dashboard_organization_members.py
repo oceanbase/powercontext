@@ -109,8 +109,7 @@ async def test_project_work_follows_explicit_memory_grants(organization_browser)
     await admin.get_by_label("Project memory access", exact=True).select_option(label="Can contribute")
     await admin.get_by_role("button", name="Create and open project").click()
     await expect(admin.get_by_role("heading", name="Search")).to_be_visible()
-    management = admin.url
-    await expect(admin.get_by_role("link", name="Open memory", exact=True)).to_have_count(0)
+    await expect(admin.get_by_role("link", name="Open project memory")).to_be_visible()
 
     collaborator = await signed_in_page(browser, server.base_url, member)
     await collaborator.goto("/dashboard/my-projects?lang=en")
@@ -133,8 +132,10 @@ async def test_project_work_follows_explicit_memory_grants(organization_browser)
     await expect(collaborator.get_by_text("Search uses a fixed query set.", exact=True).first).to_be_visible()
 
     await admin.goto("/dashboard/my-projects?lang=en")
-    await expect(admin.get_by_role("link", name="Search", exact=True)).to_have_count(0)
-    await admin.goto(management)
+    await expect(admin.get_by_role("link", name="Search", exact=True)).to_be_visible()
+    await admin.goto("/dashboard/organization-projects?lang=en")
+    await admin.get_by_role("link", name="Search", exact=True).click()
+    await expect(admin.get_by_role("link", name="Open memory", exact=True)).to_be_visible()
     await admin.get_by_role("button", name="Revoke Taylor's Can contribute permission").click()
     for url, status in ((project_url, 404), (f"/dashboard/notes?scope={scope}&lang=en", 403)):
         denied = await collaborator.goto(url)
@@ -153,7 +154,6 @@ async def test_project_work_follows_explicit_memory_grants(organization_browser)
         form={
             "action": "create",
             "name": "Incomplete",
-            "own_role": "scope.contributor",
             "account": "unknown",
             "role": "scope.viewer",
         },
@@ -163,7 +163,59 @@ async def test_project_work_follows_explicit_memory_grants(organization_browser)
     await expect(admin.get_by_role("link", name="Incomplete")).to_have_count(0)
     await admin.get_by_role("link", name="Create project").click()
     await admin.get_by_label("Project name", exact=True).fill("Index")
-    await admin.get_by_label("My access in this project").select_option(label="Contribute and manage access")
     await admin.get_by_role("button", name="Create and open project").click()
     await expect(admin.get_by_role("heading", name="Index")).to_be_visible()
     await expect(admin.get_by_role("link", name="Open project memory")).to_be_visible()
+
+
+@pytest.mark.anyio
+async def test_promoted_admin_can_manage_project_grants_without_memory_access(organization_browser):
+    expect = pytest.importorskip("playwright.async_api").expect
+
+    server, browser, owner, member = organization_browser
+    headers = {"Authorization": f"Bearer {owner}"}
+    project = await server.post("/v1/orgs/example/projects", headers=headers, json={"name": "Roadmap"})
+    project.raise_for_status()
+    (membership,) = (await server.get("/v1/my/orgs", headers={"Authorization": f"Bearer {member}"})).json()
+    edit = f"/v1/orgs/example/members/{membership['id']}/edit"
+    promoted = await server.post(edit, headers=headers, json={"member_kind": "admin"})
+    promoted.raise_for_status()
+
+    page = await signed_in_page(browser, server.base_url, member)
+    await page.goto("/dashboard/my-projects?lang=en")
+    await expect(page.get_by_role("link", name="Roadmap")).to_have_count(0)
+    await page.goto("/dashboard/organization-projects?lang=en")
+    await page.get_by_role("link", name="Roadmap").click()
+    await expect(page.get_by_role("heading", name="Roadmap")).to_be_visible()
+    await expect(page.get_by_role("link", name="Open memory", exact=True)).to_have_count(0)
+    await expect(page.get_by_role("button", name="Grant access")).to_be_visible()
+    await page.get_by_label("Members", exact=True).select_option(label="Taylor")
+    await page.get_by_label("Role", exact=True).select_option(value="scope.viewer")
+    await page.get_by_role("button", name="Grant access").click()
+    await expect(page.get_by_role("link", name="Open memory", exact=True)).to_be_visible()
+    await page.get_by_role("button", name="Revoke Taylor's Can view permission").click()
+    await expect(page.get_by_role("link", name="Open memory", exact=True)).to_have_count(0)
+    await expect(page.get_by_role("button", name="Grant access")).to_be_visible()
+
+    # A direct Scope role survives demotion, but does not confer organization or memory access.
+    await page.get_by_label("Members", exact=True).select_option(label="Taylor")
+    await page.get_by_label("Role", exact=True).select_option(value="scope.admin")
+    await page.get_by_role("button", name="Grant access").click()
+    await expect(
+        page.get_by_role("button", name="Revoke Taylor's Project Scope administrator permission")
+    ).to_be_visible()
+    demoted = await server.post(edit, headers=headers, json={"member_kind": "collaborator"})
+    demoted.raise_for_status()
+    response = await page.reload()
+    assert response.status == 403
+    await expect(page.get_by_role("button", name="Grant access")).to_have_count(0)
+
+    scope = project.json()["scope_id"]
+    delegated = {"Authorization": f"Bearer {member}"}
+    bindings = await server.post(
+        "/v1/access/bindings/list",
+        headers=delegated,
+        json={"management_resource": {"type": "scope", "scope_id": scope}},
+    )
+    assert bindings.status_code == 200, bindings.text
+    assert (await server.get(f"/v1/scopes/{scope}", headers=delegated)).status_code == 403

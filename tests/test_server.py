@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shlex
+import sys
 import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -52,6 +53,7 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
 )
 from powercontext.builtin.runtime import (
+    BuiltinConfigurationError,
     InferenceConfig,
     MemoryExtractionProfile,
     RuntimeConfig,
@@ -566,6 +568,28 @@ def test_supervisor_uses_primary_database_without_scheduler_sidecar(tmp_path, mo
     with TestClient(app):
         assert (data_dir / "powercontext.db").is_file()
         assert not (data_dir / "scheduler.db").exists()
+
+
+def test_a_server_without_built_in_processing_names_the_missing_redis_extra_at_startup(tmp_path, monkeypatch) -> None:
+    # Only plugins would process here, and a plugin opens the first Supervisor when it is activated.
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "powercontext-data"))
+    # As in an installation without powercontext[redis].
+    for name in ["redis", *(name for name in sys.modules if name.startswith("redis."))]:
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "powercontext.builtin.runtime.processing_redis_queue", raising=False)
+    app = create_server_app(
+        settings=ServerSettings(
+            runtime=RuntimeConfig(
+                artifact_processing_families=(),
+                artifact_processing_queue="redis",
+                artifact_processing_queue_redis_url=SecretStr("redis://queue.test"),
+            ),
+            mcp=McpConfig(enabled=False),
+        ),
+    )
+
+    with pytest.raises(BuiltinConfigurationError, match=r"powercontext\[redis\]"), TestClient(app):
+        pass
 
 
 def test_server_app_ignores_deprecated_scheduler_path(tmp_path, monkeypatch) -> None:
