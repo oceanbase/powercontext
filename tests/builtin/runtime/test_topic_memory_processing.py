@@ -1114,6 +1114,23 @@ def test_candidate_only_reconciliation_rejects_swapped_updates_but_allows_reorde
             TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
 
 
+@pytest.mark.parametrize("routing", [{"proposal_id": "p1"}, {"candidate_id": "c1"}])
+def test_duplicate_creates_cannot_replace_an_inferred_update(routing: dict[str, str]) -> None:
+    bound = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("first"), evidence_ids=("e1",))
+    create = TopicMemoryProposal(proposal_id="p2", content=_content("second"), evidence_ids=("e2", "e3"))
+    duplicate = create.model_copy(update={"proposal_id": "p3", "evidence_ids": ("e3", "e2")})
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(bound, create, duplicate))
+    result = TopicMemoryProposal(content=create.content, evidence_ids=create.evidence_ids, **routing)
+    output = TopicMemoryReconcileOutput(proposals=(result,))
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        output.normalized_proposals(group)
+
+    # A duplicate of the bound draft itself can be consolidated into the update.
+    same = bound.model_copy(update={"content": create.content, "evidence_ids": create.evidence_ids})
+    matching = group.model_copy(update={"proposals": (same, create, duplicate)})
+    assert output.normalized_proposals(matching) == (same,)
+
+
 def test_reconciliation_can_restore_only_unambiguous_unchanged_evidence() -> None:
     first = TopicMemoryProposal(proposal_id="p1", content=_content("first"), evidence_ids=("e1",))
     second = TopicMemoryProposal(proposal_id="p2", content=_content("second"), evidence_ids=("e2",))

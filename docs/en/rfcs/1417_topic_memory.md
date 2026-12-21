@@ -401,11 +401,14 @@ CREATE, the second retrieval and reconciliation are skipped.
 
 Reconcile is instructed to consolidate new drafts that agree on subject, action, conditions and outcome,
 citing the union of their evidence IDs, and to keep distinct matters separate. The server keeps temporary
-IDs of unbound creates for validation and omits them from the model input. A group cannot return more
-results than it received. Each bound update must survive exactly once, identified by its proposal ID or historical
-target ID. When supplied together, both must match the original binding. Reconciliation can direct new drafts to
-unbound historical Topics in the group. When either ID of a bound update is omitted, the server rejects
-the update if its content and evidence set uniquely match a different draft, including a new draft.
+IDs of unbound creates for validation and omits them from the Reconcile request and its token estimate.
+Generated Prompt demonstrations retain these IDs so unchanged outputs can inherit their drafts' citations.
+A group cannot return more results than it received. Each bound update must survive exactly once,
+identified by its proposal ID or historical target ID. When supplied together, both must match the original binding.
+Reconciliation can direct new drafts to unbound historical Topics in the group.
+When either ID of a bound update is omitted, the server compares
+its content and evidence set with those of all input drafts, including new drafts. If there are exact
+matches but none is the bound draft, the server rejects the update.
 Reordering results or citations does not change these bindings.
 
 Multi-source reconciliation has one exception. When citations are absent or empty and the title, summary

@@ -26,6 +26,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    FieldSerializationInfo,
     JsonValue,
     SerializerFunctionWrapHandler,
     StrictInt,
@@ -470,11 +471,16 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
     historical: tuple[TopicMemoryHistoricalSlot, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
 
     @field_serializer("proposals", mode="wrap", when_used="json")
-    def serialize_drafts(self, proposals: tuple[TopicMemoryProposal, ...], serialize: SerializerFunctionWrapHandler):
-        """Only bound updates need a routing ID in the model request. Keep all IDs for validation."""
+    def serialize_drafts(
+        self,
+        proposals: tuple[TopicMemoryProposal, ...],
+        serialize: SerializerFunctionWrapHandler,
+        info: FieldSerializationInfo,
+    ):
+        """Only bound updates need routing IDs in requests. Exported examples need every binding."""
         drafts = serialize(proposals)
         for draft in drafts:
-            if draft.get("candidate_id") is None:
+            if draft.get("candidate_id") is None and (not info.round_trip or draft.get("proposal_id") is None):
                 draft.pop("proposal_id", None)
         return drafts
 
@@ -496,10 +502,12 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
         if reference is None or (result.proposal_id is not None and result.candidate_id is not None):
             return
         evidence = set(result.evidence_ids)
-        matches = [
-            draft for draft in self.proposals if draft.content == result.content and set(draft.evidence_ids) == evidence
-        ]
-        if len(matches) == 1 and matches[0].proposal_id != reference:
+        matching_ids = {
+            draft.proposal_id
+            for draft in self.proposals
+            if draft.content == result.content and set(draft.evidence_ids) == evidence
+        }
+        if matching_ids and reference not in matching_ids:
             raise TopicMemoryGenerationError("identity_merge")
 
     def bind_result_evidence(

@@ -544,6 +544,32 @@ def test_custom_prompts_retain_stage_operation_contracts(key: str, contract: str
     assert contract in definition.invariant_instructions
 
 
+def test_generated_reconcile_demonstration_preserves_draft_ids_for_inherited_evidence() -> None:
+    first = dict(_case("topic_memory.reconcile")["input"]["proposals"][0], proposal_id="a")
+    second = {
+        "proposal_id": "b",
+        "content": {"title": "Builds", "summary": "Builds pass.", "detail": "Release builds pass."},
+        "evidence_ids": ["e2"],
+    }
+    example = {
+        "input": {"component_id": "group", "proposals": [first, second]},
+        "expected_output": {
+            "proposals": [{"proposal_id": p["proposal_id"], "content": p["content"]} for p in (second, first)]
+        },
+    }
+
+    async def respond(messages, info) -> ModelResponse:
+        return ModelResponse(parts=[TextPart(json.dumps({"demonstrations": [example]}))])
+
+    definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.reconcile")
+    generator = PromptDemonstrationGenerator(FunctionModel(respond), limits=InferenceLimits(), model_settings=None)
+    request = GeneratePromptDemonstrations(instructions="Keep distinct topics separate.", demonstration_count=1)
+    result = asyncio.run(generator(definition, request))
+    exported = result.demonstrations[0].model_dump(mode="json")
+    definition.validate(_content(exported))
+    assert [p["proposal_id"] for p in exported["input"]["proposals"]] == ["a", "b"]
+
+
 def test_generated_demonstrations_retry_invalid_references_within_request_budget() -> None:
     observed = []
 
