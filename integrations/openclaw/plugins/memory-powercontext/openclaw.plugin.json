@@ -101,6 +101,16 @@
         "type": "boolean",
         "default": true
       },
+      "persistAssistantReplies": {
+        "type": "boolean",
+        "default": false,
+        "description": "Capture the latest user question and assistant reply together as one Source after a completed turn."
+      },
+      "persist_assistant_replies": {
+        "type": "boolean",
+        "default": false,
+        "description": "Alias for persistAssistantReplies."
+      },
       "captureMaxChars": {
         "type": "integer",
         "minimum": 128,
@@ -154,6 +164,10 @@
     "flushMaxCalls": {
       "label": "Lifecycle flush calls",
       "help": "Bound the synchronous flush attempts made at one lifecycle boundary."
+    },
+    "persistAssistantReplies": {
+      "label": "Persist assistant replies",
+      "help": "Store the latest user question and assistant reply together as one Source after a completed turn."
     }
   },
   "skills": [

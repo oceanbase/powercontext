@@ -20,11 +20,12 @@ import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/rout
 import type { PowerContextConfig } from "./config.js";
 import { opaqueSessionId } from "./config.js";
 import {
-  captureTranscript,
   deterministicSourceId,
   escapePowerContextBoundary,
-  lifecycleEventIdentity,
+  formatCaptureTurn,
+  latestCaptureTurn,
   latestUserText,
+  lifecycleEventIdentity,
   truncateUtf8,
 } from "./content.js";
 import type { PowerContextClient } from "./http.js";
@@ -114,6 +115,12 @@ export function sharedLifecycleState(): LifecycleState {
 function agentIdFromSessionKey(sessionKey: string | undefined): string | undefined {
   const agentId = sessionKey ? parseAgentSessionKey(sessionKey)?.agentId : undefined;
   return agentId ? normalizeAgentId(agentId) : undefined;
+}
+
+const OPERATIONAL_TRIGGERS = new Set(["heartbeat", "cron", "budget", "memory", "diagnostics"]);
+
+function isOperationalTrigger(trigger: string | undefined): boolean {
+  return trigger !== undefined && OPERATIONAL_TRIGGERS.has(trigger.trim().toLowerCase());
 }
 
 function sourcePosition(value: unknown): number {
@@ -378,6 +385,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     sessionKey?: string;
     activeProjectKeys?: readonly string[];
     channel?: string;
+    trigger?: string;
     messages: unknown[];
     eventIdentity: string;
     signal?: AbortSignal;
@@ -386,16 +394,24 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     if (
       !config.endpoint ||
       !config.autoCapture ||
+      isOperationalTrigger(params.trigger) ||
       !deps.isPrivateSession(params.agentId, params.sessionKey)
     ) {
       return;
     }
-    // Check the whole latest user text, because truncation can shorten a credential below a recognizable shape.
-    const text = latestUserText(params.messages);
-    if (!text || containsSecret(text, serverToken(config))) {
+    const turn = latestCaptureTurn(params.messages, config.persistAssistantReplies);
+    if (!turn) {
       return;
     }
-    const content = captureTranscript(params.messages, config.captureMaxChars);
+    const token = serverToken(config);
+    const capturedTexts = [
+      turn.user,
+      ...(turn.assistant === undefined ? [] : [turn.assistant]),
+    ];
+    if (capturedTexts.some((text) => containsSecret(text, token))) {
+      return;
+    }
+    const content = formatCaptureTurn(turn, config.captureMaxChars, config.persistAssistantReplies);
     if (!content) {
       return;
     }
@@ -495,6 +511,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
       !config.endpoint ||
       !config.autoRecall ||
       !agentId ||
+      isOperationalTrigger(ctx.trigger) ||
       !deps.isPrivateSession(agentId, ctx.sessionKey)
     ) {
       return undefined;
@@ -554,6 +571,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
         sessionKey: ctx.sessionKey,
         activeProjectKeys: ctx.activeProjectKeys ?? runProjects,
         channel: ctx.channel ?? ctx.messageProvider,
+        trigger: ctx.trigger,
         messages: event.messages,
         eventIdentity: lifecycleEventIdentity(event.messages, { runId: event.runId }),
       });
@@ -591,6 +609,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
           sessionKey: ctx.sessionKey,
           activeProjectKeys,
           channel: ctx.channel ?? ctx.messageProvider,
+          trigger: ctx.trigger,
           messages: event.messages,
           eventIdentity: lifecycleEventIdentity(event.messages, {
             messageCount: event.messageCount,

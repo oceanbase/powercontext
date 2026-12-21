@@ -24,4 +24,17 @@ describe("PowerContext config", () => {
 
     expect(config.scopeId).toBe("scp_existing");
   });
+
+  it("keeps assistant reply persistence disabled by default and accepts both option spellings", () => {
+    expect(resolvePowerContextConfig(undefined, {}).persistAssistantReplies).toBe(false);
+    expect(
+      resolvePowerContextConfig(undefined, { persistAssistantReplies: true }).persistAssistantReplies,
+    ).toBe(true);
+    expect(
+      resolvePowerContextConfig(undefined, { persist_assistant_replies: true }).persistAssistantReplies,
+    ).toBe(true);
+    expect(
+      resolvePowerContextConfig(undefined, { persistAssistantReplies: false }).persistAssistantReplies,
+    ).toBe(false);
+  });
 });

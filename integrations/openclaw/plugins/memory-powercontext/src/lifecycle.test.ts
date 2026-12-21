@@ -66,6 +66,8 @@ function createLifecycleHarness() {
   const flushScopes: string[] = [];
   const capturedScopes: string[] = [];
   const capturedSourceIds: string[] = [];
+  const capturedContents: string[] = [];
+  const capturedMetadata: Array<Record<string, unknown>> = [];
   const contextQueries: string[] = [];
   const scopeResolutionRequests: Array<Record<string, unknown>> = [];
   let memoryExtraction = true;
@@ -140,6 +142,8 @@ function createLifecycleHarness() {
       if (path === "/v1/sources/content") {
         capturedScopes.push(String(body.scope_id));
         capturedSourceIds.push(String(body.source_id));
+        capturedContents.push(String(body.content));
+        capturedMetadata.push({ ...(body.metadata as Record<string, unknown>) });
         if (captureError !== undefined) {
           throw captureError;
         }
@@ -202,6 +206,8 @@ function createLifecycleHarness() {
   return {
     capturedScopes,
     capturedSourceIds,
+    capturedContents,
+    capturedMetadata,
     config,
     contextQueries,
     prepareRequests,
@@ -342,6 +348,113 @@ describe("PowerContext lifecycle", () => {
     // The Gateway's closing flush runs before the run's queued checkpoint and leaves that checkpoint nothing to do.
     expect(harness.flushScopes).toEqual(["scp_project_b", "scp_project_a", "scp_default"]);
     expect(harness.warnings).toEqual([]);
+  });
+
+  it("persists assistant replies only when configured", async () => {
+    const harness = createLifecycleHarness();
+    const agentEnd = harness.hooks.get("agent_end")!;
+    const context = {
+      agentId: "main",
+      sessionId: "session-assistant-disabled",
+      sessionKey: "agent:main:telegram:direct:user-1",
+    };
+    const messages = [
+      { role: "system", content: "System instructions are not captured" },
+      { role: "user", content: "When is the best time to drink coffee?" },
+      { role: "assistant", content: "It is recommended to drink coffee before 2 PM." },
+    ];
+
+    await agentEnd({ success: true, runId: "run-disabled", messages }, context);
+    expect(harness.capturedContents).toEqual(["User: When is the best time to drink coffee?"]);
+
+    Object.assign(harness.config, { persistAssistantReplies: true });
+    await agentEnd(
+      { success: true, runId: "run-enabled", messages },
+      { ...context, sessionId: "session-assistant-enabled" },
+    );
+
+    expect(harness.capturedContents[1]).toBe(
+      "User question: When is the best time to drink coffee?\n" +
+      "Assistant reply: It is recommended to drink coffee before 2 PM.",
+    );
+    expect(harness.capturedMetadata[1]).toEqual({
+      origin: "openclaw",
+      agent_id: "main",
+      opaque_session_id: expect.any(String),
+      privacy_class: "private",
+    });
+    expect(harness.warnings).toEqual([]);
+  });
+
+  it("filters operational messages and triggers from persisted replies", async () => {
+    const harness = createLifecycleHarness();
+    Object.assign(harness.config, { persistAssistantReplies: true });
+    const agentEnd = harness.hooks.get("agent_end")!;
+    const context = {
+      agentId: "main",
+      sessionId: "session-assistant-filtered",
+      sessionKey: "agent:main:telegram:direct:user-1",
+    };
+
+    await agentEnd(
+      {
+        success: true,
+        runId: "run-filtered",
+        messages: [
+          { role: "system", content: "system instructions" },
+          { role: "user", content: "Earlier question" },
+          { role: "assistant", content: "Earlier answer" },
+          { role: "user", content: "System: [cron:daily] scheduled task" },
+          { role: "user", content: "[cron:daily] run the report" },
+          { role: "user", content: "When is the best time to drink coffee?" },
+          { role: "tool", content: "tool output" },
+          { role: "user", content: "[OpenClaw heartbeat poll]" },
+          { role: "assistant", content: "HEARTBEAT_OK" },
+          { role: "assistant", content: "It is recommended to drink coffee before 2 PM." },
+        ],
+      },
+      context,
+    );
+    await agentEnd(
+      {
+        success: true,
+        runId: "run-heartbeat",
+        messages: [
+          { role: "user", content: "Look like a real question" },
+          { role: "assistant", content: "Look like a real answer" },
+        ],
+      },
+      { ...context, sessionId: "session-heartbeat", trigger: "heartbeat" },
+    );
+
+    expect(harness.capturedContents).toEqual([
+      "User question: When is the best time to drink coffee?\n" +
+      "Assistant reply: It is recommended to drink coffee before 2 PM.",
+    ]);
+    expect(harness.warnings).toEqual([]);
+  });
+
+  it("does not persist an assistant reply containing a recognized credential", async () => {
+    const harness = createLifecycleHarness();
+    Object.assign(harness.config, { persistAssistantReplies: true });
+    await harness.hooks.get("agent_end")!(
+      {
+        success: true,
+        runId: "run-assistant-secret",
+        messages: [
+          { role: "user", content: "How do I configure the client?" },
+          { role: "assistant", content: "Use api_key=synthetic-value-2084 in the request." },
+        ],
+      },
+      {
+        agentId: "main",
+        sessionId: "session-assistant-secret",
+        sessionKey: "agent:main:telegram:direct:user-1",
+      },
+    );
+
+    expect(harness.capturedContents).toEqual([]);
+    expect(JSON.stringify(harness.capturedContents)).not.toContain("synthetic-value-2084");
   });
 
   it("does not leave a replayed acknowledged Source pending at closing", async () => {

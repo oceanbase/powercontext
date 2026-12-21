@@ -31,6 +31,7 @@ export type PowerContextConfig = {
   contextAssembly?: Record<string, unknown>;
   autoRecall: boolean;
   autoCapture: boolean;
+  persistAssistantReplies: boolean;
   captureMaxChars: number;
   flushMaxCalls: number;
 };
@@ -42,6 +43,7 @@ const DEFAULT_CONFIG: PowerContextConfig = {
   prepareMaxBytes: 8000,
   autoRecall: true,
   autoCapture: true,
+  persistAssistantReplies: false,
   captureMaxChars: 4000,
   flushMaxCalls: 4,
 };
@@ -89,6 +91,10 @@ export function resolvePowerContextConfig(
     prepareMaxBytes: boundedInteger(raw.prepareMaxBytes, DEFAULT_CONFIG.prepareMaxBytes, 512, 32768),
     autoRecall: raw.autoRecall !== false,
     autoCapture: raw.autoCapture !== false,
+    persistAssistantReplies:
+      typeof raw.persistAssistantReplies === "boolean"
+        ? raw.persistAssistantReplies
+        : raw.persist_assistant_replies === true,
     captureMaxChars: boundedInteger(raw.captureMaxChars, DEFAULT_CONFIG.captureMaxChars, 128, 20000),
     flushMaxCalls: boundedInteger(raw.flushMaxCalls, DEFAULT_CONFIG.flushMaxCalls, 1, 16),
   };
