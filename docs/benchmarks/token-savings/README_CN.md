@@ -1,18 +1,5 @@
 # Token 节省：证据与统计口径
 
-## SWE-bench Pro 同一批 24 题的对照结果
-
-两组在 24 题中解出了相同的 16 题。下表汇总全部 24 题。两组均使用 Codex CLI、GPT-5.6 Sol 和 medium 推理强度，均通过网关运行。Gateway OFF 关闭记忆、CodeGraph 和工作指导，MCS 开启这三项。
-
-| 指标 | Gateway OFF | MCS | 降幅 |
-| --- | ---: | ---: | ---: |
-| 网关收到响应的主模型请求数 | 761 | 502 | **34.03%** |
-| 解题与记忆生成合计 Token | 26,410,221 | 17,808,978 | **32.57%** |
-
-请求数只统计解题主模型。MCS 的 Token 总量包含记忆生成消耗的 2,041,992 Token。结果仅适用于这批选定的 SWE-bench Pro 任务，不能据此推算实际耗时降幅。
-
-[逐题网关计数](mcs-gateway-counts.csv) · [Token 数据和解题结果](results.json) · [主模型请求的统计方法](#主模型请求的统计方法) · [离线核算](#离线核算) · [English](README.md)
-
 ## 计入记忆生成后的成本估算
 
 同一批 24 题的单题最高降幅均来自第 456 题，两组均通过：Token 2,301,174 → 840,186（减少 **63.49%**）；估算成本 33.52836 → 16.09925 点（减少 **51.98%**）。Token 与成本均含记忆生成，成本沿用下述缓存外推假设。
@@ -86,15 +73,13 @@
 
 ## 离线核算
 
-在当前版本的仓库根目录用 Python 3 执行以下命令。
+仓库根目录下，使用Python 3：
 
 ```bash
 python3 docs/benchmarks/token-savings/verify.py
 ```
 
-也可以将当前版本的 [verify.py](verify.py)、[results.json](results.json)、[cost-estimate.json](cost-estimate.json)、[mcs-gateway-counts.csv](mcs-gateway-counts.csv) 和 [request-counts-24.json](request-counts-24.json) 保存到同一目录，在该目录下运行 `python3 verify.py`。
-
-脚本离线核对题目是否对应、计算过程、条件选择和公开总量，不调用 API、不启动 Agent、不重新评分。主模型用量来自 CLI 的 `turn.completed` 事件。总量等于输入与输出之和，输入已包含缓存，输出已包含推理 Token。
+脚本使用[results.json](results.json)检查题目对齐、用量算术、条件选择和公开总量，不调用API、不启动Agent、不运行评分。主模型用量来自CLI `turn.completed`：总量=输入+输出，缓存已含于输入，reasoning已含于输出。
 
 导出只包含这 24 个题号：`initial_and_merged_24` 保留五组原始记录，以及 S/CS/Gateway 的复跑选中记录与追加尝试；`mcs_common24` 保留冻结的 MCS 记录及对应的 Gateway OFF 记录。来源报告提供outcome摘要的记录保留该摘要。完整prompt、原始轨迹、凭据、本机路径未打包进来。来源hash用于定位证据，不等于原始轨迹已经公开；数值核算不等于独立复现评分。
 
@@ -133,10 +118,4 @@ python3 docs/benchmarks/token-savings/verify.py
 
 按上述固定费率核算，仅解题的模型成本减少 23.51%，小于 Token 降幅 40.30%。原因是减少的主要是单价较低的缓存输入，而单价较高的非缓存输入有所增加。这是根据记录用量和固定费率计算的结果，不是实际账单。
 
-## 主模型请求的统计方法
-
-我们按题号、分组和结果文件的 SHA-256，将 48 条选中记录逐一对应到 [results.json](results.json) 的 `mcs_common24`。[逐题 CSV](mcs-gateway-counts.csv) 汇总了网关中满足 `operation=check` 和 `purpose=primary` 的事件。每次运行都按 `before_release` 的次数计数。日志中没有逐请求 ID，我们按事件顺序核对，确认每次获准发送的 `before_send` 和 `before_release` 交替出现。
-
-每行的 `release_allowed + release_withheld` 均等于 `send_allowed`。MCS 在第 308 和 406 题各有一次响应已到达网关但未发给客户端，均计入请求数。发送前拦下的 7 次 MCS 请求、辅助调用和服务商内部重试均不计入。总降幅为 `(761 − 502) / 761 = 34.03%`。MCS 有 21 题请求更少、2 题持平、1 题更多。
-
-[verify.py](verify.py) 可核对导出的计数、对应的解题结果和计算过程。导出数据不含原始事件。请求数无法反映模型内部的推理步数，也无法确定 Token 降幅中有多少来自请求减少。[OFF/MS 对照](request-counts_CN.md) 来自另一轮实验，配置也不同。
+逐次模型响应记录不完整，本次不展示推理轮次的降幅，也不据此断言节省主要来自轮次减少。
