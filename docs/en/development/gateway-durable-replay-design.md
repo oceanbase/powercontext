@@ -5,13 +5,13 @@ description: Define SQL-backed replay, provider cache measurement, usage forward
 
 # Gateway Durable Replay and Harness Compaction Design
 
-When a harness sends its original conversation history on the next turn, it typically omits Recall that Gateway injected earlier. Gateway reads those injections from the Server database and restores their exact bytes and positions in verified history. A harness that compacts history can also use an explicit handoff to include the relevant Recall in its summary input and continue from a new epoch.
+When a harness sends its original conversation history on the next turn, it typically omits Recall that Gateway injected earlier. Gateway reads those injections from the Server database and restores their exact bytes and positions in verified history. A harness can explicitly read all historical Recall in the active epoch and continue from a new epoch after reporting summary adoption.
 
 This design follows the exact replay, two-phase checks, shared Server database, and opt-in behavior defined in RFC 2199. Verify durable replay and measure a real-provider cache baseline first, then integrate harness usage and compaction. Both phases share the same session and state contract. [RFC 2199](../rfcs/2199-powercontext-gateway.md)
 
 | Component | Responsibility |
 | --- | --- |
-| Harness | Own original history, return trusted conversation association, choose when and what to compact, and report the adopted history. |
+| Harness | Own original history, return trusted conversation association, choose when to compact, fetch all historical Recall in the active epoch, and report the adopted history. |
 | Gateway | Verify history extensions, restore exact positions, build the final model request, enforce Core verdicts, and forward model responses and usage. |
 | Server | Persist epochs, Recall, and execution state in the existing database. Expose bounded state operations through private UDS. |
 | Core | Check actual sends and releases against current authorization, dependencies, privacy, and retention rules. |
@@ -28,7 +28,7 @@ Gateway computes a versioned linear HMAC chain over original history, including 
 
 ### Request classification and history association
 
-Ordinary conversation and compaction are request modes. Durable replay is enabled separately at deployment level. An eligible protocol path must expose complete inspectable history, stable association, and supported native insertion positions. When the host owns injection, preserve its ownership and inherit no Gateway blocks. Client-supplied conversation IDs, model aliases, and arbitrary metadata can contribute to association or routing only.
+Durable replay is enabled at deployment level. Compaction coordination uses the host control path, not a model request mode. An eligible protocol path must expose complete inspectable history, stable association, and supported native insertion positions. When the host owns injection, preserve its ownership and inherit no Gateway blocks. Client-supplied conversation IDs, model aliases, and arbitrary metadata can contribute to association or routing only.
 
 | Request or state | Enhancement behavior |
 | --- | --- |
@@ -37,7 +37,7 @@ Ordinary conversation and compaction are request modes. Durable replay is enable
 | No trusted association or host-owned injection | Inherit no old blocks. Apply the deployment's existing behavior for `check_only` and ordinary traffic without durable replay. |
 | Existing enhancement association missing, expired, or carrying an invalid handle | Return an explicit boundary conflict. The host establishes a new epoch explicitly instead of treating unknown old state as a first preparation. |
 | Edited, shortened, branched, or opaque history, or unconfirmed compaction | Stop replay for the old epoch. Establish a new boundary explicitly and prevent sends where the complete wire payload cannot be checked. |
-| Titles and internal auxiliary requests | Keep existing classification. A request enters compaction mode only through verification by a host compaction adapter. |
+| Titles and internal auxiliary requests | Keep existing classification. Internal requests neither read Recall for compaction nor establish a handoff. |
 
 Conversations are isolated even under the same principal and Scope. A change of Scope, principal, or deployment requires a fresh association. Cross-restart support requires evidence that a real host can return the handle and tests for impersonation, cross-conversation handles, expiry, and rotation.
 
@@ -74,7 +74,7 @@ Negotiate a complete-request budget covering block count, serialized bytes, depe
 
 ### From readback to the actual send
 
-1. Verify the active epoch, original history prefix, reply association, and actual model target. Batch-read verified anchors and restore historical Recall in message order. Prepare and persist the result for a new user anchor. Tool continuations reuse the existing result.
+1. Verify the active epoch, original history prefix, reply association, and actual model target. Batch-read verified anchors and restore historical Recall in message order. For a new user anchor, apply the current-turn Recall budget before committing the selected result. Tool continuations reuse the existing result.
 2. Use the existing protocol renderer to restore each block to its native position in the corresponding user message. Compute byte ranges from the final request and submit the complete replay manifest. Core `before_send` verifies current eligibility. If any required block fails verification, stop this replay and return an explicit boundary outcome to the host.
 3. Executor allows one active execution per Session. Contenders conflict before a model send. After admission, commit the sending state with a version check before handing off to the provider. `before_release` uses the binding returned for that send and the bound replay manifest. The confirmed reply anchor lets later requests verify their history.
 4. After restart, recover from confirmed history. Remaining `Sending` or unconfirmed `ReleaseAuthorized` state becomes `Unknown`. The host reconciles the outcome and explicitly establishes a new boundary. An uncertain model call is never automatically resent.
@@ -120,7 +120,7 @@ Compare cost using the provider's disjoint billing categories, including applica
 
 ## Phase two · Usage forwarding and harness compaction
 
-After replay correctness passes acceptance and the cache baseline is recorded, verify the whole `usage` path from provider to each target harness, then integrate compaction mode.
+After replay correctness passes acceptance and the cache baseline is recorded, verify the whole `usage` path from provider to each target harness, then integrate the host-controlled Recall read and adoption flow.
 
 | Usage approach | When to use it |
 | --- | --- |
@@ -132,50 +132,23 @@ For the same conversation, verify the usage received by the harness, the window 
 
 For JSON, compare the client-visible usage object. For SSE and WebSocket, verify cumulative or terminal usage events, missing fields, and explicit zero according to the protocol, and confirm that the consumer counts a cumulative value once. The strict release path emits protected responses and usage only after approval. Usage from truncated, cancelled, or denied releases can feed existing internal observations. The host receives no fabricated terminal usage. Verify whether usage triggers compaction through real harness behavior.
 
-### Compaction handoff
+### Context-window overflow
 
-Default mode follows the ordinary conversation path and uses durable replay when configured. A trusted host explicitly identifies compaction mode and binds it to the active epoch, source history range, and handoff identifier. Server pins the source snapshot revision, the selected range, and a digest of the selected blocks. Gateway prefers adding the covered Recall to the host's existing summary request, preserving its trust level and applying both checks. Compaction uses the same Executor single-writer and uncertain-send rules.
+Previous provider usage gives Harness a window signal, not a guarantee that the next request fits. A per-turn Core limit on new Recall does not cap cumulative historical replay. Where the target window is known reliably, budget for the rendered host input, historical Recall, protocol overhead, and any required output allowance before preparing new Recall.
 
-The source snapshot revision tracks changes to the ordinary history boundary, reply association, committed preparations, and replay-affecting invalidations. Executor continues to use its own version checks for ownership and execution writes. Summary execution writes, including `Sending` and `ReleaseAuthorized`, do not advance ordinary history or the source snapshot revision. Before releasing a summary, Gateway persists its attempt identity and a content digest of the released summary under the handoff ID, linked to the successful `before_release` verdict. The adapter derives the digest from the approved output in its versioned representation and verifies that the summary adopted into new history matches that identity. The record contains the digest and no response body. Failed, unapproved, or unresolved summary attempts cannot authorize adoption.
+If only uncommitted new Recall would cause overflow, reduce its preparation budget or omit the whole new block before commit. If the request proceeds without new Recall, persist an explicit empty result. Do not truncate a prepared block or alter committed historical blocks. Recheck the final render against known window limits. If it still cannot fit, return a client-recognizable context-window error without a provider call or fabricated usage. Preserve the provider's error semantics when the provider detects the overflow. Gateway neither resends unchanged input nor compacts it. Harness decides whether to compact, retry with changed history, or report the error. A host that ignores both usage and overflow signals has no automatic recovery guarantee.
 
-For a harness that can fetch context before compaction, evaluate explicit retrieval against the same fixed snapshot. Both approaches use the same handoff contract. Compare actual model call counts, input and cache usage, latency, retention of essential facts, and successful adoption. Harnesses without a trusted range or adoption signal continue in default mode.
+### Harness-initiated Recall read and full compaction handoff
 
-Both full and partial compaction create a new epoch after verified adoption. The host submits verifiable adoption evidence and the new history. Partial compaction carries forward only blocks with a verified mapping into the retained suffix and Core approval for use in the new boundary. If either check fails, report an explicit handoff failure so the host can reconcile a new boundary. Close the old epoch, create the new epoch, and carry forward retained blocks in the same transaction. Apply retention cleanup to covered blocks afterward.
+The compaction handoff covers the entire active epoch. Message-range handoffs are not supported. Before summarizing, Harness uses an authenticated host control operation to read all committed historical Recall blocks in that epoch, with their exact bytes and native positions. Server pins the source epoch and snapshot revision and returns a handoff ID. Reading does not close the epoch, modify conversation history, or trigger a model call.
 
-The handoff commit is idempotent by identifier. The host can query the durable outcome after a lost reply. Under the same Session execution fence, the commit verifies the current source snapshot revision and the exact released summary and new history. A changed source snapshot or a conflicting or unresolved execution rejects the commit. Summary generation, failure, cancellation, unconfirmed adoption, and handoff expiry all leave old records intact. If the host has adopted the summary while the commit is pending, subsequent requests resolve the handoff before continuing the new history. Verify compaction input, adoption, retained suffix, conflicting writes, and restart recovery with a real harness.
+If the trusted snapshot identifies the committed blocks but some are missing, the handoff read returns the available blocks and a structured `recall_incomplete` warning with the missing block count. A known empty result does not count as missing. The handoff ID binds this read result, and Harness can complete compaction with its original history and the available Recall. If the source epoch cannot be verified or the expected blocks cannot be determined, return an error and establish no handoff. Harness can still compact on its own, but cannot switch epochs through that handoff. This fallback applies only to compaction handoff reads; ordinary requests retain the exact replay rules.
 
-Select the summary coverage by verified original prefix and explicit endpoints. Exclude duplicate blocks and records outside the epoch. The summary call keeps host instructions and tool associations and skips ordinary Recall preparation. An explicit host retrieval design that delivers Recall to the host must establish current authorization and complete checks for that delivery and show that the host supplies the same snapshot to the same summary call.
+Harness adds the returned Recall to its own summary input. Gateway does not identify compaction from model requests, generate summaries, or decide which summary to adopt. Hosts without trusted read and adoption integration retain ordinary behavior. Usage forwarding alone does not put Recall in their summaries.
 
-| Handoff boundary | Outcome |
-| --- | --- |
-| Compaction has not been sent or fails partway | Retain the active epoch and blocks. Cancel the handoff when failure is confirmed. Unknown sends follow Executor's unknown-outcome rules. |
-| Summary was released and the host has yet to adopt it | The old epoch remains authoritative. Release and local delivery only establish a candidate summary. |
-| Host adopted and Server commit is unconfirmed | Read or retry the original commit with the same handoff identifier. Adoption evidence binds the source snapshot revision, selected range, handoff ID, released summary identity, and new history. A success callback alone cannot commit an arbitrary summary. |
-| Intervening write, duplicate, or late notification | An intervening change to the source snapshot causes a version conflict. Same-value commits return the durable outcome. Divergent or stale handoffs cannot overwrite an already established successor epoch. |
-| Partial compaction retains a suffix | Build a one-to-one mapping from old anchors to new anchors using verifiable original messages and tool associations. Carry forward only exact bytes at compatible native positions with current Core approval. Gateway never rebinds an old binding itself. |
+Only after completing compaction and adopting the summary does Harness submit authenticated evidence bound to the handoff ID, source epoch and snapshot revision, adopted summary identity, and new history. If the read returned a missing-block warning, Harness can still explicitly confirm adoption of the summary for that handoff. Server verifies the evidence and the new history without relying on a Gateway-observed summary release. A stale snapshot, mismatched evidence, execution conflict, or unresolved outcome prevents commit. A read or completed summary alone does not advance the epoch.
 
-Ordinary requests use the new handle after commit. The host can look up the original handoff using the old handle and current authorization. A closed epoch remains closed to model execution. A request that already contains a summary must resolve the trusted handoff or explicitly establish another boundary before enhancement resumes.
-
-### Rust interface boundary
-
-Model the request mode as an enum. The trait interprets host-specific compaction ranges and adoption evidence. Authentication and capability negotiation happen before calling the adapter. Shared execution validates state, selects blocks, renders through `WireRenderer`, and delegates checks and sending to Executor. Protocol adapters continue to map usage.
-
-```rust
-pub enum RequestMode {
-    Default,
-    Compaction(CompactionRequest),
-}
-
-pub trait HarnessCompactionAdapter: Send + Sync {
-    fn request_mode(&self, request: &TrustedHostRequest<'_>)
-        -> Result<RequestMode, CompactionError>;
-
-    fn adoption(&self, event: &TrustedHostEvent<'_>)
-        -> Result<Option<CompactionAdoption>, CompactionError>;
-}
-```
-
-An adapter extracts candidate facts from an authenticated request or event. Executor and Server still verify current identity, association, source version, range, summary, and adoption evidence. The protocol adapter owns usage projection for native streaming requests. Unmarked requests stay in default mode. Explicit compaction requests that fail verification stop before the send.
+After adoption commits, Server atomically closes the old epoch and opens a new one with the adopted history as its baseline. All Recall from the old epoch stops replaying, and no old blocks carry forward, even if the summary omits some details. Old records are cleaned up according to the retention policy; switching epochs does not immediately delete them. Failure or non-adoption leaves the original epoch and blocks intact. Query or retry the same handoff and evidence if its acknowledgement is lost; do not rerun the summary. Ordinary requests carrying adopted history must first resolve any pending handoff.
 
 ## Product scenario acceptance
 
@@ -202,7 +175,8 @@ Start each scenario from independent setup. For a confirmed turn, verify reply a
 | The `Q1` preparation transaction committed but its state acknowledgement was lost | Read back the exact result using the original operation identity. Separately try a different value at the same anchor | Commit the original `R1` and progress once. Reject the different value | Continue with one send after confirming the original commit. An unconfirmed control sends zero requests. Neither case creates a second preparation record. |
 | Provider accepted the `E1` request and the full reply was not delivered | Stop Gateway before response completion. Restart and submit the same request | Resolve the remaining execution to `Unknown`. Create no new send record | Reentry returns `409` and `outcome_unknown`. Including the request before the fault, provider sees one call in total. |
 | Sending was recorded but the connection failed with proof of no hand-off | Restore connectivity within the same Executor retry budget | Reuse committed preparation and record a new attempt after fresh admission | Provider receives only the recovered request. Each actual write has current admission. |
-| The complete restored request exceeds the admission budget | Submit a continuation with valid history and all required Recall | Retain existing blocks and commit no sending state for this turn | Return a budget outcome. Provider receives zero calls, including any trimmed request that drops blocks. |
+| Only uncommitted new Recall would exceed the context window | Reduce its preparation budget or omit the new block before committing | Store the reduced preparation or explicit empty result. Keep old blocks unchanged | The final request fits and restores all historical blocks. Harness receives actual provider usage with no synthetic adjustment. |
+| Restored history exceeds the context window without new Recall | Submit an otherwise valid continuation with all its historical blocks; include a host that ignores both usage and overflow signals | Keep existing blocks. Do not commit a sending state or an empty preparation for the rejected request | Return a recognizable context-window error. Provider receives zero calls. An unchanged retry does not recover, and Gateway neither trims history nor retries automatically. |
 | An old block is missing or invalid and Harness receives a boundary conflict | Explicitly open a new boundary in the same chat, keeping `[Q1, A1]` and submitting `Q2` | Close `E1` and create `E2`. Commit `R2` for the new anchor. Carry no old block forward | Harness receives a new handle and retains chat history. Provider sees `[Q1, A1, Q2 + R2]` once, without `R1`. |
 | The previous execution in `E1` is `Unknown` | Open a new boundary first, then decide separately whether to execute the previous turn again | Create a single `E2` and retain the unknown execution fact in `E1`. The boundary transition commits no new sending state | Provider receives zero calls during the transition. Only a separately initiated, valid model request can make another provider call. |
 | `E1` has 16 nonempty blocks with independently verifiable bytes and valid hard retention | Wait past five minutes, restart Gateway, and submit turn 17 within all negotiated budgets | Retain the 16 original blocks and commit one new preparation | Both checks cover 17 blocks. Provider receives them once each at their original positions. No old anchor prepares again. |
@@ -214,21 +188,27 @@ Start each scenario from independent setup. For a confirmed turn, verify reply a
 
 ### Phase two · Usage and compaction handoff
 
-For compaction scenarios, seed confirmed `[Q1, A1, Q2, A2]` with `R1` and `R2` in `E1`. Let `S12` denote the summary of both turns and `S1` the summary of the first turn. The controlled provider captures summary input. Use two distinct factual markers to verify which Recall the model receives.
+Seed confirmed `[Q1, A1, Q2, A2]` with `R1` and `R2` in `E1`. Let `S12` denote a summary of both turns. Capture actual summary input at the real Harness's provider boundary and use distinct factual markers to verify what the summary model receives.
+
+Start with a Codex smoke test: verify that both a complete read and a read with a missing-block warning switch epochs only after adoption is confirmed. Then run acceptance in three groups:
+
+1. Codex, Claude Code, and OpenCode.
+2. DSH and ZCode.
+3. Kimi Code.
 
 | Scenario and setup | Trigger or failure | Expected durable state | Observable acceptance |
 | --- | --- | --- | --- |
-| Release is approved in default mode | Return complete usage, explicit zero, and missing fields across ordinary JSON or streaming requests | Record the call and existing observations. Create no compaction handoff | Harness receives actual representable values, distinguishes zero from missing, and counts cumulative values once. Verify mapping semantics on cross-protocol paths. |
-| Provider returns a complete result and Core denies release | Deny `before_release` for a response with usage | Record a known failure and create no automatic new attempt | Harness receives no protected body or usage. Provider sees one call in total. |
-| Harness relies on local window estimation | Run the same conversation with native usage and then with a negotiated independent window signal | Usage and the window signal retain their own semantics | Observe which value triggers compaction in a real Harness and verify the estimate never enters provider usage. |
-| Host adopts full compaction and only the summary writes execution state | Declare both turns, receive release-authorized `S12`, and submit adoption evidence and `[S12]` | Keep the source snapshot revision stable through summary execution. Verify the handoff-bound release before atomically closing `E1` and creating `E2`. Covered blocks enter retention cleanup | Summary input contains `R1` and `R2` with no new prepare. Sending `[S12, Q3]` with the new handle restores neither old block. |
-| Partial compaction retains the second turn and Core still authorizes `R2` | Declare only the first turn, then submit adoption evidence for `S1` and `[S1, Q2, A2]` with verifiable retained messages and tool associations | Atomically close `E1` and create `E2`. Carry `R2` into the new anchor at its native position and schedule `R1` for cleanup | Summary input includes only `R1` as Recall. With the new handle, `[S1, Q2, A2, Q3]` restores `R2` once on retained `Q2`. |
-| The summary was delivered and Harness continues using old history | Withhold adoption evidence and submit `[Q1, A1, Q2, A2, Q3]` with the original handle | Keep `E1` active, retain `R1` and `R2`, and advance the ordinary turn | Default mode continues and both historical blocks replay in place. New history with a summary alone requires handoff reconciliation first. |
-| Host submitted adoption evidence and Server stopped before committing | First read back after recovery, then resubmit the same evidence with the original handoff ID | Only `E1` exists after the interruption. Resubmission commits closure, successor, and any retained blocks together | First readback has no `E2`. Successful resubmission returns a new handle without another summary call. |
-| Server committed compaction and lost the acknowledgement | Restart and query the original handoff or resubmit with the same ID | Closed `E1`, the single `E2`, and any retained blocks can be read together | Exact resubmission returns the same new handle with no extra summary call. Resubmission with a different value conflicts. |
-| A new ordinary turn advances the source snapshot in `E1` after summary release | Submit the original adoption evidence against that stale revision | Preserve new progress in `E1`. Create no successor and clean up no old blocks | Return a version conflict. Harness can reconcile from the current active boundary. |
-| The source snapshot is unchanged but adoption cites a different summary or a different handoff | Submit adoption with the mismatched evidence | Preserve the active epoch and original blocks. Create no successor | Harness receives a handoff conflict even though the source revision matches. |
-| The retained suffix in a partial compaction cannot be mapped | Submit new history with altered or reordered tool associations in its adoption evidence | Preserve `E1` and old blocks. Carry no blocks forward and create no `E2` | Return a history conflict. The submission yields no new handle. |
-| Host cannot declare trusted coverage or adoption | Send an ordinary internal request and an explicitly declared, unverifiable compaction request separately | Neither request establishes a handoff | Ordinary internal traffic keeps its existing classification. Explicit invalid compaction fails before model send. |
+| Ordinary response is approved | Return complete usage, explicit zero, and missing fields across JSON and supported streaming responses | Record the call. Create no handoff | Harness receives actual representable values, distinguishes zero from missing, and counts cumulative values once. Verify cross-protocol usage mapping. |
+| Provider returns usage but Core denies release | Deny `before_release` for a complete response | Record a known failure. Do not start another attempt | Harness receives no protected body or usage. Provider sees one call. |
+| Harness tracks its window or receives an overflow error | Run a long conversation with actual usage, and separately trigger local and provider context-window errors | Estimates and usage retain separate meanings. Errors create no fabricated usage | Observe whether a real Harness consumes usage and whether it compacts, retries with changed history, or reports the error. Verify any negotiated signal separately for a host using local estimation. |
+| Host adopts full compaction | Read both turns' Recall, summarize, then submit adoption of `[S12]` | Atomically close `E1` and create `E2` without carrying forward any old blocks | Summary input contains `R1` and `R2`. The next request `[S12, Q3]` restores neither block, even if the summary omits a fact. |
+| Source snapshot is verifiable but `R2` is missing | Read all historical Recall in `E1`, summarize with the available blocks, then explicitly confirm adoption | Keep `E1` through the read and summary generation. Create `E2` only after adoption commits, without carrying forward any old blocks | Harness receives `R1` and a `recall_incomplete` warning for one missing block. Actual summary input contains `R1`; neither `R1` nor `R2` replays after the switch. |
+| Host requests a handoff for only the first turn | Request a range handoff limited to the first turn | Keep `E1` and its blocks. Establish neither a handoff nor a successor | Explicitly reject the range handoff without returning a partial Recall set. |
+| Summary is generated but not adopted | Do not submit adoption; send the old history with the existing handle | Keep `E1`, `R1`, and `R2` active | Both old blocks replay in place. An unconfirmed summary cannot advance the replay boundary. |
+| Adoption is interrupted before commit | After recovery, query the handoff and resubmit the same evidence | Only `E1` exists before resubmission. Resubmission atomically closes `E1` and creates `E2` | Resubmission returns the new handle without rerunning the summary. |
+| Adoption commit succeeds but its acknowledgement is lost | Restart and query the handoff or resubmit the same evidence | The closed `E1` and the single `E2` can be read together. `E2` has no old blocks | Exact resubmission returns the same handle. Different evidence under the same ID conflicts. |
+| An ordinary turn advances the source snapshot after the read | Submit adoption against the stale snapshot | Keep new `E1` progress and all records. Create no successor | Return a version conflict so the host can reconcile from the active boundary. |
+| Adoption refers to the wrong handoff or summary | Submit evidence that does not match the handoff or adopted history | Keep `E1` and its blocks. Create no successor | Return a handoff conflict even if the source snapshot is unchanged. |
+| Title request or Recall read without a verifiable snapshot | Send an ordinary `internal` title request. Separately test unauthorized reads, reads without a trusted epoch association, and storage outages that make the snapshot unverifiable | None establishes a handoff or opens a new epoch | Title traffic keeps its internal behavior. The handoff read explicitly fails, and a summary generated by Harness on its own does not trigger an epoch switch. |
 
-Phase one uses a controlled provider to verify payloads and failures, and a real provider to measure cache behavior. SQLite, SeekDB, and OceanBase supply separate migration, concurrency, exact readback, and retention cleanup evidence. Phase two verifies usage consumption and compaction adoption with a real Harness and compares request enrichment against explicit prefetch on the same snapshot for actual cost and retention of facts.
+Phase one uses a controlled provider to verify payloads and failures, and a real provider to measure cache behavior. SQLite, SeekDB, and OceanBase supply separate migration, concurrency, exact readback, and retention cleanup evidence. Phase two verifies usage consumption, overflow recovery, actual summary input, and adoption on a real Harness. Gateway-owned summarization is outside both phases.
