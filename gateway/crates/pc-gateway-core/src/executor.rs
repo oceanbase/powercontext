@@ -565,6 +565,19 @@ where
                 reason_codes: vec!["request_payload_too_large".into()],
             };
         }
+        // A sibling can finish while this input is being scanned. Keep the turn
+        // active without locking preparation or reading recall until after the scan.
+        let mut branch = turn.map(|(id, anchor)| {
+            self.replays.branch(
+                &call.scope_id,
+                id,
+                anchor,
+                (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
+                call.live
+                    .as_ref()
+                    .map(|live| (live.progress(), execution.lifecycle().observation())),
+            )
+        });
         if self.protection_mode != ProtectionMode::Disabled {
             let body = match String::from_utf8(payload.bytes.to_vec()) {
                 Ok(body) => body,
@@ -626,17 +639,6 @@ where
                 && !call.internal)
                 .then_some(evidence),
         };
-        let mut branch = turn.map(|(id, anchor)| {
-            self.replays.branch(
-                &call.scope_id,
-                id,
-                anchor,
-                (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
-                call.live
-                    .as_ref()
-                    .map(|live| (live.progress(), execution.lifecycle().observation())),
-            )
-        });
         let list_key = renderer.message_list_key();
 
         let enrich = StageTimer::new(evidence, CallStage::Enrich);
