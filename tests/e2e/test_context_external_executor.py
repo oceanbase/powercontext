@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
+import threading
 
 import pytest
 
@@ -136,13 +136,15 @@ def test_external_executor_preserves_bytes_and_withholds_blocked_input_and_outpu
 
 
 def test_external_executor_timeout_does_not_retry_model(tmp_path, monkeypatch):
-    original_post = RecordingHandler.do_POST
+    release = threading.Event()
+    payload = _payload("safe")
 
-    def delayed_response(handler):
-        time.sleep(0.3)
-        original_post(handler)
+    def hold_response(handler):
+        # Record the handoff before withholding the response until the client times out.
+        handler.server.received.append(handler.rfile.read(int(handler.headers["Content-Length"])))
+        release.wait()
 
-    monkeypatch.setattr(RecordingHandler, "do_POST", delayed_response)
+    monkeypatch.setattr(RecordingHandler, "do_POST", hold_response)
 
     async def scenario(server):
         async with _server(tmp_path, inference=_inference("disabled")) as (_, http, _):
@@ -152,12 +154,16 @@ def test_external_executor_timeout_does_not_retry_model(tmp_path, monkeypatch):
                 protocol="openai-chat",
                 privacy_mode="disabled",
                 endpoint=f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
-                timeout_seconds=0.1,
+                # This budget includes transport setup, not just the response wait.
+                timeout_seconds=5,
             )
-            with pytest.raises(ExecutionRefused, match="execution_unavailable_or_uncertain"):
-                await execute_checked_json(powercontext=client, target=target, scope_id=scope, payload=_payload("safe"))
-            await asyncio.sleep(0.4)
-            assert len(server.received) == 1
+            try:
+                async with asyncio.timeout(15):
+                    with pytest.raises(ExecutionRefused, match="execution_unavailable_or_uncertain"):
+                        await execute_checked_json(powercontext=client, target=target, scope_id=scope, payload=payload)
+            finally:
+                release.set()
+            assert server.received == [payload.body.encode()]
 
     with upstream(_response("safe")) as server:
         asyncio.run(scenario(server))
