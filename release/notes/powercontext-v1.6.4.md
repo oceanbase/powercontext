@@ -42,11 +42,11 @@ PowerContext v1.6.4 introduces distributed background processing for OceanBase d
 
 ### Upgrading
 
-- Upgrade Server, Gateway, SDK, CLI and integrations together. The managed schema advances from v1_6_3 to v1_6_4 on SQLite, seekDB and OceanBase. It adds claim_token, claim_expires_at, last_report and report_generation to pc_artifact_processing_intents and creates the empty pc_artifact_processing_queue table for the optional database queue. Rebuild development databases and plans created with the unpublished 000 revision. ([#3268](https://github.com/oceanbase/powercontext/pull/3268), [#3374](https://github.com/oceanbase/powercontext/pull/3374))
+- Upgrade Server, Gateway, SDK, CLI and integrations together. On SQLite, seekDB and OceanBase, the managed database schema advances from v1_6_3 to v1_6_4 to support distributed task processing. Existing databases require this migration even if you use the in-memory queue or Redis. ([#3268](https://github.com/oceanbase/powercontext/pull/3268), [#3374](https://github.com/oceanbase/powercontext/pull/3374))
+
+- Before upgrading, check that your current version, database backend and configuration support an in-place upgrade. Databases with legacy Artifact plugin registrations or data, or Source write plugin registrations, cannot be upgraded in place.
 
 - For eligible existing databases, stop all writers and back up the database and its maintenance evidence directory together. For SQLite, save the adjacent .pc-migration-state directory or your configured --evidence-dir separately because --backup auto omits it. Run powercontext server db-migrate offline in plan, apply and verify order before restarting. To roll back, restore both backups together and verify with the previous Server. Knowledge-base deployments should also back up the plugin database and snapshot directory.
-
-- Upgrade support applies only to source versions, installed artifacts, backends and configurations that pass full Server acceptance. The twelve release cases start from 1.3.0 and do not certify every intervening release. Databases retaining legacy Artifact plugin registrations or data, or Source write plugin registrations, still have no supported in-place upgrade path.
 
 ```bash
 uv tool install --force "powercontext[cli,server]==1.6.4"
@@ -54,7 +54,7 @@ uv tool install --force "powercontext[cli,server]==1.6.4"
 
 ### Contributors
 
-Thank you to the 26 authors and co-authors of commits and merged pull requests between v1.6.3 and `f6c83f73`.
+Thank you to the 26 contributors to PowerContext v1.6.4.
 
 [@Aias00](https://github.com/Aias00), [@AsperforMias](https://github.com/AsperforMias), [@beatenevo](https://github.com/beatenevo), [@CAICAIIs](https://github.com/CAICAIIs), [@CX33071](https://github.com/CX33071), [@egg666rafa](https://github.com/egg666rafa), [@Fengzdadi](https://github.com/Fengzdadi), [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@hidb4ai](https://github.com/hidb4ai), [@hireview001](https://github.com/hireview001), [@jasondeng1997](https://github.com/jasondeng1997), [@jasper-yl](https://github.com/jasper-yl), [@Jking798](https://github.com/Jking798), [@Junkrat77](https://github.com/Junkrat77), [@knqiufan](https://github.com/knqiufan), [@Linux2010](https://github.com/Linux2010), [@lizining1231](https://github.com/lizining1231), [@Lumea-art](https://github.com/Lumea-art), [@sunlight798](https://github.com/sunlight798), [@wycocoyu](https://github.com/wycocoyu), [@xixi-box](https://github.com/xixi-box), [@xxs588](https://github.com/xxs588), [@zhanghuidinah](https://github.com/zhanghuidinah), [@Zxf-xufeng](https://github.com/Zxf-xufeng), [@zzstar101](https://github.com/zzstar101).
 
@@ -102,11 +102,11 @@ PowerContext v1.6.4 支持分布式后台处理。在 OceanBase 部署中，多�
 
 ### 升级说明
 
-- 请协调升级 Server、Gateway、SDK、CLI 和集成。SQLite、seekDB 和 OceanBase 的托管数据库版本从 v1_6_3 升至 v1_6_4。迁移为 pc_artifact_processing_intents 新增 claim_token、claim_expires_at、last_report 和 report_generation 四列，并为可选的数据库队列创建空表 pc_artifact_processing_queue。使用未发布的 000 版本创建的开发数据库和维护计划需重建。 ([#3268](https://github.com/oceanbase/powercontext/pull/3268), [#3374](https://github.com/oceanbase/powercontext/pull/3374))
+- 请一并升级 Server、Gateway、SDK、CLI 和集成。本次升级将 SQLite、seekDB 和 OceanBase 的受管数据库结构从 v1_6_3 升至 v1_6_4，以支持分布式任务处理。即使使用内存队列或 Redis，已有受管数据库也需要执行此次迁移。 ([#3268](https://github.com/oceanbase/powercontext/pull/3268), [#3374](https://github.com/oceanbase/powercontext/pull/3374))
+
+- 升级前，请确认当前版本、数据库后端和配置支持原地升级。如果数据库中仍有旧版 Artifact 插件的注册记录或数据，或有 Source 写入插件的注册记录，则无法原地升级。
 
 - 对于符合升级条件的已有数据库，请停止所有写入，同时备份数据库和维护证据目录。SQLite 的 --backup auto 不包含维护证据，请单独保存数据库文件旁以 .pc-migration-state 结尾的目录或指定的 --evidence-dir。离线依次执行 powercontext server db-migrate 的 plan、apply 和 verify，验证通过后再重启。回滚时需成对恢复数据库与升级前的证据目录，再使用旧版 Server 验证。使用知识库时还需备份插件数据库和快照目录。
-
-- 升级支持仅限通过完整 Server 验收的源版本、安装产物、后端和配置组合。发布验收的十二种组合均从 1.3.0 出发，无法据此确认所有中间版本的升级路径。仍保留旧版 Artifact 插件登记或数据、Source 写入插件登记的数据库，依然不支持原地升级。
 
 ```bash
 uv tool install --force "powercontext[cli,server]==1.6.4"
@@ -114,7 +114,7 @@ uv tool install --force "powercontext[cli,server]==1.6.4"
 
 ### 贡献者
 
-感谢从 v1.6.3 到 `f6c83f73` 期间的 26 位贡献者，包括提交记录的作者、共同作者及已合并 PR 的作者。
+感谢为 PowerContext v1.6.4 作出贡献的 26 位社区成员。
 
 [@Aias00](https://github.com/Aias00), [@AsperforMias](https://github.com/AsperforMias), [@beatenevo](https://github.com/beatenevo), [@CAICAIIs](https://github.com/CAICAIIs), [@CX33071](https://github.com/CX33071), [@egg666rafa](https://github.com/egg666rafa), [@Fengzdadi](https://github.com/Fengzdadi), [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@hidb4ai](https://github.com/hidb4ai), [@hireview001](https://github.com/hireview001), [@jasondeng1997](https://github.com/jasondeng1997), [@jasper-yl](https://github.com/jasper-yl), [@Jking798](https://github.com/Jking798), [@Junkrat77](https://github.com/Junkrat77), [@knqiufan](https://github.com/knqiufan), [@Linux2010](https://github.com/Linux2010), [@lizining1231](https://github.com/lizining1231), [@Lumea-art](https://github.com/Lumea-art), [@sunlight798](https://github.com/sunlight798), [@wycocoyu](https://github.com/wycocoyu), [@xixi-box](https://github.com/xixi-box), [@xxs588](https://github.com/xxs588), [@zhanghuidinah](https://github.com/zhanghuidinah), [@Zxf-xufeng](https://github.com/Zxf-xufeng), [@zzstar101](https://github.com/zzstar101)。
 
