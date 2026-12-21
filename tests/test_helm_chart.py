@@ -26,6 +26,16 @@ from powercontext.server.settings import ServerSettings
 
 CHART = Path(__file__).resolve().parents[1] / "deploy/helm/powercontext"
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="Helm is required")
+SECRETS = {
+    "database-url": "mysql+aoceanbase://test:test@localhost:2881/test?charset=utf8mb4",
+    "bearer-token": "helm-test-token",
+    "cursor-signing-secret": "x" * 32,
+    "redis-url": "redis://:helm-test-password@redis.example.com:6379/0",
+}
+QUEUE_SETTINGS = {
+    "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE",
+    "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL",
+}
 
 
 def render(*overrides, release="test", values=None):
@@ -48,6 +58,22 @@ def render(*overrides, release="test", values=None):
     return subprocess.run(command, text=True, capture_output=True, check=False)
 
 
+def container_settings(monkeypatch, container):
+    """The Server settings that a rendered container's environment produces, with the test Secret's values."""
+
+    for key in os.environ:
+        if key.startswith("POWERCONTEXT_SERVER_"):
+            monkeypatch.delenv(key)
+    for entry in container["env"]:
+        value = entry.get("value")
+        if value is None:
+            ref = entry["valueFrom"]["secretKeyRef"]
+            assert ref["name"] == "credentials"
+            value = SECRETS[ref["key"]]
+        monkeypatch.setenv(entry["name"], value)
+    return ServerSettings()
+
+
 def test_role_configuration_and_service_isolation(monkeypatch):
     result = render("api.replicas=2", "background.replicas=2")
     assert result.returncode == 0, result.stderr
@@ -57,32 +83,17 @@ def test_role_configuration_and_service_isolation(monkeypatch):
     assert len(deployments) == 2
     service = next(item for item in documents if item["kind"] == "Service")
     assert service["spec"]["selector"]["app.kubernetes.io/component"] == "api"
-    for key in os.environ:
-        if key.startswith("POWERCONTEXT_SERVER_"):
-            monkeypatch.delenv(key)
-    secrets = {
-        "database-url": "mysql+aoceanbase://test:test@localhost:2881/test?charset=utf8mb4",
-        "bearer-token": "helm-test-token",
-        "cursor-signing-secret": "x" * 32,
-    }
     for deployment in deployments:
         role = deployment["metadata"]["labels"]["app.kubernetes.io/component"]
         spec = deployment["spec"]["template"]["spec"]
         container = spec["containers"][0]
-        for entry in container["env"]:
-            value = entry.get("value")
-            if value is None:
-                ref = entry["valueFrom"]["secretKeyRef"]
-                assert ref["name"] == "credentials"
-                value = secrets[ref["key"]]
-            monkeypatch.setenv(entry["name"], value)
-        settings = ServerSettings()
+        settings = container_settings(monkeypatch, container)
         assert settings.database.kind == "oceanbase"
         assert settings.runtime.artifact_processing_role == role
         assert settings.access.mode == "enforced"
         assert settings.auth.enabled
         assert settings.cursor_signing_secret is not None
-        assert settings.cursor_signing_secret.get_secret_value() == secrets["cursor-signing-secret"]
+        assert settings.cursor_signing_secret.get_secret_value() == SECRETS["cursor-signing-secret"]
         assert settings.external_skills.targets == ()
         assert spec["automountServiceAccountToken"] is False
         assert spec["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
@@ -94,6 +105,26 @@ def test_role_configuration_and_service_isolation(monkeypatch):
             assert "readinessProbe" not in container
 
 
+@pytest.mark.parametrize("queue", ["memory", "database", "redis"])
+def test_only_background_pods_get_the_processing_queue(monkeypatch, queue):
+    result = render(f"background.queue={queue}")
+    assert result.returncode == 0, result.stderr
+    documents = [item for item in yaml.safe_load_all(result.stdout) if item]
+    for deployment in (item for item in documents if item["kind"] == "Deployment"):
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        settings = container_settings(monkeypatch, container)
+        names = {entry["name"] for entry in container["env"]}
+        if deployment["metadata"]["labels"]["app.kubernetes.io/component"] == "api":
+            # API Pods run no processing, and the Redis URL stays out of them.
+            assert names.isdisjoint(QUEUE_SETTINGS)
+            continue
+        assert settings.runtime.artifact_processing_queue == queue
+        url = settings.runtime.artifact_processing_queue_redis_url
+        assert (url.get_secret_value() if url is not None else None) == (
+            SECRETS["redis-url"] if queue == "redis" else None
+        )
+
+
 @pytest.mark.parametrize(
     "override",
     [
@@ -103,6 +134,8 @@ def test_role_configuration_and_service_isolation(monkeypatch):
         "database.kind=sqlite",
         "api.replicas=-1",
         "background.maxWorkers=0",
+        "background.queue=kafka",
+        "secretKeys.redisUrl=",
         "ingress.enabled=true",
         "inference.POWERCONTEXT_SERVER_DATABASE_KIND=sqlite",
     ],

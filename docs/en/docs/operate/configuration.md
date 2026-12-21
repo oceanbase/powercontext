@@ -634,6 +634,8 @@ one process at a time.
 - **All background processes use the same value.** To switch the queue implementation, stop every `all` and
   `background` process and start them with the new setting. Queue contents need no migration: the Leader puts the
   pending Scopes again from their processing intents.
+- **Kubernetes.** The Helm chart sets the queue of its background Pods from `background.queue`; see
+  [Deploy on Kubernetes](kubernetes.md).
 - **Worker quotas are per process.** `*_MAX_WORKERS` limits each process, and the deployment runs the sum. Lower the
   quota by the number of background processes when the model provider limits your request rate.
 - **Takeover after a crash.** The claim of a crashed process expires after the Worker timeout plus 60 seconds, and
@@ -656,9 +658,12 @@ The Redis queue:
   server need different database numbers in the URL.
 - **No persistence needed.** Messages lost to a Redis restart, a flush, or an eviction are put again by the Leader from
   the processing intents, so Redis can run without AOF or RDB.
-- **Outages.** While Redis cannot be reached, running Workers continue, and new work waits until Redis is back. Each
-  call gives up after 2 seconds and is tried again at the next interval. Connection options such as `socket_timeout`
-  can be set in the URL's query string.
+- **Outages.** While Redis cannot be reached, running Workers continue, and new work waits until Redis is back.
+  Opening a connection and waiting for each reply time out separately, after 2 seconds each by default
+  (`socket_connect_timeout` and `socket_timeout`). These limits apply to each step, not to a whole call: on a new
+  connection, a call also waits for the connection setup before its command, so it can take longer than 2 seconds to
+  fail. A failed call is tried again at the next interval. Both options can be set in the URL's query string, for
+  example `?socket_timeout=1`.
 
 Tuning:
 

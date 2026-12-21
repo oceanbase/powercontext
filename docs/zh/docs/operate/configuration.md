@@ -308,6 +308,7 @@ powercontext server run
 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` 或 `redis` 让同一部署的每个 `all` 或 `background` 进程都运行 Worker。Leader 仍然只有一个，由它扫描待处理的 Scope 并放入队列，即数据库表 `pc_artifact_processing_queue`，或每个 binding 一个的 Redis 有序集合；每个后台进程按取出间隔从队列取出，在该 Scope 的处理 intent 上登记后启动 Worker。一个 Scope 同一时间只由一个进程处理。
 
 - **所有后台进程使用相同的取值**：切换队列实现时先停止全部 `all` 和 `background` 进程，再以新配置启动。队列内容不需要迁移，Leader 会从处理 intent 重新放入。
+- **Kubernetes**：Helm Chart 用 `background.queue` 设置后台 Pod 的队列，见[在 Kubernetes 上部署](kubernetes.md)。
 - **Worker 额度按进程计算**：`*_MAX_WORKERS` 是每个进程的上限，部署的总并发是各进程之和。模型服务有限流时按后台进程数下调。
 - **进程崩溃后的接手**：崩溃进程留下的登记在 Worker 超时加 60 秒后到期，之后由其他进程接手。正常停止的进程会立即释放登记。
 - **单进程部署**：SQLite 和嵌入式 seekDB 也可以选择 `database`，但只有一个进程，没有收益；进程崩溃重启后要等登记到期才恢复被中断的 Scope，而 `memory` 在重启后立即恢复。
@@ -318,7 +319,7 @@ Redis 队列：
 - **安装**：安装 `redis` 可选依赖，例如 `uv tool install "powercontext[cli,server,redis]"`。Docker 镜像已包含。未安装时，以 `redis` 运行后台处理的进程启动失败，并在错误中指出缺少的可选依赖。
 - **键**：每个 binding 一个有序集合，键名为 `powercontext:processing-queue:<binding>`。多个部署共用一个 Redis 服务时，在地址中使用不同的数据库编号。
 - **不需要持久化**：Redis 重启、清空或淘汰导致丢失的消息，Leader 会根据处理 intent 重新放入，因此 Redis 不开启 AOF 或 RDB 也可以。
-- **Redis 不可用时**：正在运行的 Worker 继续执行，新任务等 Redis 恢复后再开始。每次调用最多等待 2 秒，失败后在下一个间隔重试。`socket_timeout` 等连接参数可以写在地址的查询字符串中。
+- **Redis 不可用时**：正在运行的 Worker 继续执行，新任务等 Redis 恢复后再开始。建立连接和等待每次回复分别计算超时，默认各 2 秒（`socket_connect_timeout` 和 `socket_timeout`）。这两个超时针对每一步，不是整次调用的上限：在新连接上，一次调用还要先等连接初始化完成才发送命令，因此失败前可能超过 2 秒。失败的调用在下一个间隔重试。这两个参数都可以写在地址的查询字符串中，例如 `?socket_timeout=1`。
 
 调优：
 

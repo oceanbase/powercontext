@@ -10,11 +10,17 @@ The [Helm chart](https://github.com/oceanbase/powercontext/tree/master/deploy/he
 API health probes, a ClusterIP Service, optional Ingress and configurable resources.
 
 The chart requires an explicitly pinned application image and existing Secrets. Background
-replicas use a single active supervisor with database lease election. The background runner has
+replicas elect one active supervisor through a database lease, and it scans for pending work.
+`background.queue` selects the processing queue. With the default `memory`, only that supervisor
+runs workers and the other replicas wait as candidates. With `database` or `redis`, every background
+replica runs workers from the shared queue; see
+[processing in several processes](configuration.md#processing-in-several-processes). `redis` reads
+its URL from the Secret key `redis-url`. The background runner has
 no HTTP health endpoint; Pod readiness alone does not establish processing health.
 `background.maxWorkers` controls the Topic Memory quota through a legacy alias, not the
-total process count. With `maxWorkers=2` and all seven built-in families enabled, their quotas
-sum to 11; the acceptance profile's `test` model enables four families with quotas totaling eight.
+total process count. Quotas apply to each replica that runs workers. With `maxWorkers=2` and all
+seven built-in families enabled, their quotas sum to 11 per such replica; the acceptance profile's
+`test` model enables four families with quotas totaling eight.
 Without a generation model, no families are enabled by default. Actual concurrency depends on
 enabled capabilities and scheduling. Size resources accordingly.
 
