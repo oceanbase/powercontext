@@ -1,8 +1,16 @@
 # SWE-bench Pro の 24 タスクにおける主モデルへのリクエスト数
 
-[プロジェクト README](../../../README_JP.md) · [English](request-counts.md) · [中文](request-counts_CN.md) · [OFF/MS のタスク別データ](request-counts-24.json) · [OFF/MCS のタスク別データ](mcs-gateway-counts.csv)
+[プロジェクト README](../../../README_JP.md) · [English](request-counts.md) · [中文](request-counts_CN.md) · [OFF/MCS のタスク別データ](mcs-gateway-counts.csv) · [OFF/MS のタスク別データ](request-counts-24.json)
 
-2 回の実験で同じ 24 件のタスク ID を使い、それぞれの実験の OFF 群と比較しました。OFF/MS では主モデルに送信したリクエストを、OFF/MCS ではゲートウェイが応答を受け取った主モデルへのリクエストを集計しました。
+2 回の実験で同じ 24 件のタスク ID を使い、それぞれの実験の OFF 群と比較しました。OFF/MCS ではゲートウェイが応答を受け取った主モデルへのリクエストを、OFF/MS では主モデルに送信したリクエストを集計しました。
+
+## OFF/MCS
+
+ゲートウェイが応答を受け取った主モデルへのリクエスト数は **OFF の 761 回から MCS の 502 回へ、34.03% 減少**しました。両群が解決したのは同じ 16 タスクです。同じ実行記録を使った[トークン評価](README.md)では、記憶の生成を含むトークン数が 32.57% 減少しました。
+
+MCS では Memory、CodeGraph、Steering を有効にしました。集計対象はタスクを解く主モデルへのリクエストのみで、記憶の生成などの補助呼び出しは除外しました。MCS で送信前に止めた 7 件は除外し、ゲートウェイが応答を受け取った後にクライアントへの転送を保留した 2 件（タスク 308 と 406 で各 1 件）は含めました。
+
+[タスク別 CSV](mcs-gateway-counts.csv) の各行を、タスク ID、群、結果ファイルの SHA-256 で [results.json](results.json) の `mcs_common24` と照合しました。ゲートウェイのログにはリクエストごとの ID がありません。`operation=check` かつ `purpose=primary` のイベントを抽出し、`before_release` の件数を集計しました。送信が許可された `before_send` と `before_release` が記録順に交互に現れることを確認しました。全行で `send_allowed = release_allowed + release_withheld` が成り立ちます。
 
 ## OFF/MS
 
@@ -29,14 +37,6 @@
 
 リクエスト数だけから実行時間の短縮や Memory または Steering 単独の効果は判断できません。解決結果はこの 24 タスクに限られます。
 
-## OFF/MCS
-
-ゲートウェイが応答を受け取った主モデルへのリクエスト数は **OFF の 761 回から MCS の 502 回へ、34.03% 減少**しました。両群が解決したのは同じ 16 タスクです。同じ実行記録を使った[トークン評価](README.md)では、記憶の生成を含むトークン数が 32.57% 減少しました。
-
-MCS では Memory、CodeGraph、Steering を有効にしました。集計対象はタスクを解く主モデルへのリクエストのみで、記憶の生成などの補助呼び出しは除外しました。MCS で送信前に止めた 7 件は除外し、ゲートウェイが応答を受け取った後にクライアントへの転送を保留した 2 件（タスク 308 と 406 で各 1 件）は含めました。
-
-[タスク別 CSV](mcs-gateway-counts.csv) の各行を、タスク ID、群、結果ファイルの SHA-256 で [results.json](results.json) の `mcs_common24` と照合しました。ゲートウェイのログにはリクエストごとの ID がありません。`operation=check` かつ `purpose=primary` のイベントを抽出し、`before_release` の件数を集計しました。送信が許可された `before_send` と `before_release` が記録順に交互に現れることを確認しました。全行で `send_allowed = release_allowed + release_withheld` が成り立ちます。
-
 ## 出典と検証
 
 OFF/MS の元の summary の生成時刻は `2026-11-22T21:56:44.214489+00:00`、SHA-256 は `98333adce1892a283e55fc551c321c6a3411a6e0eefd6cf7158579c17ead504e` です。どちらも JSON に記録しています。公開データには生のプロンプト、トレース、認証情報、非公開パスを含めていません。ハッシュは出典を識別するものであり、未公開の元レポートやトレースを独立に監査できるようにするものではありません。
@@ -47,4 +47,4 @@ OFF/MS の元の summary の生成時刻は `2026-11-22T21:56:44.214489+00:00`�
 python3 docs/benchmarks/token-savings/verify.py
 ```
 
-検証スクリプトは実験ごとにタスクの対応、解決したタスクの集合、リクエスト総数、減少率を照合します。OFF/MS では未完了の応答が 1 件であることを、OFF/MCS では結果のハッシュとゲートウェイの集計値を確認します。公開データのみを使い、モデル呼び出しや再採点は行いません。
+検証スクリプトは実験ごとにタスクの対応、解決したタスクの集合、リクエスト総数、減少率を照合します。OFF/MCS では結果のハッシュとゲートウェイの集計値を、OFF/MS では未完了の応答が 1 件であることを確認します。公開データのみを使い、モデル呼び出しや再採点は行いません。

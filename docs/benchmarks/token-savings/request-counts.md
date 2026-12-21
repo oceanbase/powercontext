@@ -1,8 +1,16 @@
 # Primary model requests on 24 SWE-bench Pro tasks
 
-[Project README](../../../README.md) · [中文](request-counts_CN.md) · [日本語](request-counts_JP.md) · [OFF/MS data by task](request-counts-24.json) · [OFF/MCS data by task](mcs-gateway-counts.csv)
+[Project README](../../../README.md) · [中文](request-counts_CN.md) · [日本語](request-counts_JP.md) · [OFF/MCS data by task](mcs-gateway-counts.csv) · [OFF/MS data by task](request-counts-24.json)
 
-The two runs used the same 24 task IDs. Each has its own OFF baseline. OFF/MS counts requests sent to the primary model. OFF/MCS counts primary model requests for which the gateway received a response.
+The two runs used the same 24 task IDs. Each has its own OFF baseline. OFF/MCS counts primary model requests for which the gateway received a response. OFF/MS counts requests sent to the primary model.
+
+## OFF/MCS
+
+The gateway received responses to **761 primary model requests with OFF and 502 with MCS**, a **34.03% reduction**. Both arms solved the same 16 tasks. The [token benchmark](README.md) used these same records and found a 32.57% reduction in tokens including memory generation.
+
+MCS enabled Memory, CodeGraph and Steering. Request counts cover the primary solving model only, excluding auxiliary calls such as memory generation. The count excludes seven MCS requests blocked before sending. It includes two responses the gateway received but withheld from the client, one each on tasks 308 and 406.
+
+Each [CSV row](mcs-gateway-counts.csv) matches a record in `mcs_common24` in [results.json](results.json) by task ID, arm and outcome SHA-256. The gateway logs lacked per-request IDs. We filtered for `operation=check` and `purpose=primary`, counted `before_release` events and checked that they alternated with allowed `before_send` events in recorded order. Each row satisfies `send_allowed = release_allowed + release_withheld`.
 
 ## OFF/MS
 
@@ -29,14 +37,6 @@ Each arm/task uses its single state-selected `r1` record, without selecting by s
 
 The request counts alone cannot establish time savings or isolate the effect of Memory or Steering. The outcomes cover only these 24 tasks.
 
-## OFF/MCS
-
-The gateway received responses to **761 primary model requests with OFF and 502 with MCS**, a **34.03% reduction**. Both arms solved the same 16 tasks. The [token benchmark](README.md) used these same records and found a 32.57% reduction in tokens including memory generation.
-
-MCS enabled Memory, CodeGraph and Steering. Request counts cover the primary solving model only, excluding auxiliary calls such as memory generation. The count excludes seven MCS requests blocked before sending. It includes two responses the gateway received but withheld from the client, one each on tasks 308 and 406.
-
-Each [CSV row](mcs-gateway-counts.csv) matches a record in `mcs_common24` in [results.json](results.json) by task ID, arm and outcome SHA-256. The gateway logs lacked per-request IDs. We filtered for `operation=check` and `purpose=primary`, counted `before_release` events and checked that they alternated with allowed `before_send` events in recorded order. Each row satisfies `send_allowed = release_allowed + release_withheld`.
-
 ## Provenance and verification
 
 The OFF/MS source summary was generated at `2026-11-22T21:56:44.214489+00:00`. Its SHA-256 is `98333adce1892a283e55fc551c321c6a3411a6e0eefd6cf7158579c17ead504e`, also recorded in the JSON. The export contains no raw prompts, traces, credentials, or private paths. Hashes identify the source records; they do not make the unbundled source report or traces independently auditable.
@@ -47,4 +47,4 @@ From the repository root:
 python3 docs/benchmarks/token-savings/verify.py
 ```
 
-The verifier checks the task pairs, solved sets, request totals and reductions separately for each run. It also checks the one incomplete OFF/MS response and the OFF/MCS outcome digests and gateway counts. It uses the exported data without calling models or rerunning graders.
+The verifier checks the task pairs, solved sets, request totals and reductions separately for each run. It also checks the OFF/MCS outcome digests and gateway counts and the one incomplete OFF/MS response. It uses the exported data without calling models or rerunning graders.

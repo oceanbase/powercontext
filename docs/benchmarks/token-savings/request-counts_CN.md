@@ -1,8 +1,16 @@
 # SWE-bench Pro 24 题的主模型请求次数
 
-[项目 README](../../../README_CN.md) · [English](request-counts.md) · [日本語](request-counts_JP.md) · [OFF/MS 逐题数据](request-counts-24.json) · [OFF/MCS 逐题数据](mcs-gateway-counts.csv)
+[项目 README](../../../README_CN.md) · [English](request-counts.md) · [日本語](request-counts_JP.md) · [OFF/MCS 逐题数据](mcs-gateway-counts.csv) · [OFF/MS 逐题数据](request-counts-24.json)
 
-两轮实验使用相同的 24 道题，分别以各自的 OFF 组为基线。OFF/MS 统计发出的主模型请求，OFF/MCS 统计网关收到响应的主模型请求。
+两轮实验使用相同的 24 道题，分别以各自的 OFF 组为基线。OFF/MCS 统计网关收到响应的主模型请求，OFF/MS 统计发出的主模型请求。
+
+## OFF/MCS
+
+网关收到响应的主模型请求从 OFF 的 **761 次**降至 MCS 的 **502 次**，减少 **34.03%**。两组解出了相同的 16 题。这批记录与 [Token 评测](README_CN.md)相同，计入记忆生成后 Token 总量减少了 32.57%。
+
+MCS 开启记忆、CodeGraph 和工作指导。请求数只统计解题主模型，排除记忆生成等辅助调用。网关在发送前拦下的 7 次请求不计入。第 308 和 406 题各有一次响应已到达网关但未交给客户端，均计入。
+
+[逐题 CSV](mcs-gateway-counts.csv) 按题号、组别和结果文件的 SHA-256 对应到 [results.json](results.json) 中的 `mcs_common24`。网关日志没有逐请求 ID。我们筛选同时满足 `operation=check` 和 `purpose=primary` 的事件，按 `before_release` 次数计数，并核对每次获准发送的 `before_send` 与 `before_release` 交替出现。每行均满足 `send_allowed = release_allowed + release_withheld`。
 
 ## OFF/MS
 
@@ -29,14 +37,6 @@
 
 请求次数的差异无法直接换算为耗时差异，也无法单独归因于记忆或工作指导。解题结果只覆盖这 24 题。
 
-## OFF/MCS
-
-网关收到响应的主模型请求从 OFF 的 **761 次**降至 MCS 的 **502 次**，减少 **34.03%**。两组解出了相同的 16 题。这批记录与 [Token 评测](README_CN.md)相同，计入记忆生成后 Token 总量减少了 32.57%。
-
-MCS 开启记忆、CodeGraph 和工作指导。请求数只统计解题主模型，排除记忆生成等辅助调用。网关在发送前拦下的 7 次请求不计入。第 308 和 406 题各有一次响应已到达网关但未交给客户端，均计入。
-
-[逐题 CSV](mcs-gateway-counts.csv) 按题号、组别和结果文件的 SHA-256 对应到 [results.json](results.json) 中的 `mcs_common24`。网关日志没有逐请求 ID。我们筛选同时满足 `operation=check` 和 `purpose=primary` 的事件，按 `before_release` 次数计数，并核对每次获准发送的 `before_send` 与 `before_release` 交替出现。每行均满足 `send_allowed = release_allowed + release_withheld`。
-
 ## 来源与验证
 
 OFF/MS 原始汇总文件生成于 `2026-11-22T21:56:44.214489+00:00`，SHA-256 为 `98333adce1892a283e55fc551c321c6a3411a6e0eefd6cf7158579c17ead504e`，两者也记录在 JSON 中。导出数据不包含原始提示词、轨迹、凭据或私有路径。哈希用于标识来源；未公开的源报告和轨迹无法仅凭哈希独立审计。
@@ -47,4 +47,4 @@ OFF/MS 原始汇总文件生成于 `2026-11-22T21:56:44.214489+00:00`，SHA-256 
 python3 docs/benchmarks/token-savings/verify.py
 ```
 
-脚本分别核对两轮的逐题配对、解题结果、请求总数和降幅。OFF/MS 还核对唯一一次未完成响应，OFF/MCS 还核对结果摘要和网关计数。脚本仅使用导出数据，不调用模型或重新评分。
+脚本分别核对两轮的逐题配对、解题结果、请求总数和降幅。OFF/MCS 还核对结果摘要和网关计数，OFF/MS 还核对唯一一次未完成响应。脚本仅使用导出数据，不调用模型或重新评分。
