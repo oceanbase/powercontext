@@ -5423,6 +5423,60 @@ async fn managed_tool_branches_keep_a_late_release_after_identical_renewal() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn constrained_renewal_keeps_tools_released_after_the_old_proof_expires() {
+    use pc_gateway_protocol::OpenAiChatRenderer;
+
+    let (executor, _, transport, gate) = harness(
+        allow_runs(3),
+        vec![
+            tool_response("call_0", false),
+            tool_response("call_1", false),
+            raw_response(),
+        ],
+        2,
+    );
+    let executor = executor.with_input_limit(2048);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("same-memory")),
+        Ok(renewed_recall("same-memory")),
+    ]);
+    let run = |ids: &[usize]| {
+        let call = tool_branch_call("hello", ids.iter().copied(), false);
+        executor.run(
+            request_control(),
+            call,
+            &OpenAiChatRenderer,
+            &NoopEvidenceSink,
+        )
+    };
+    assert!(matches!(run(&[]).await, ManagedOutcome::Released { .. }));
+    tokio::time::advance(std::time::Duration::from_secs(299)).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    transport
+        .send_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let (result, ()) = tokio::join!(biased; run(&[0]), async {
+        assert_eq!(transport.sends.lock().unwrap().len(), 2);
+        tokio::time::advance(std::time::Duration::from_secs(2)).await;
+        hold.notify_one();
+    });
+    assert!(matches!(result, ManagedOutcome::Released { .. }));
+    assert!(matches!(
+        run(&[0, 1]).await,
+        ManagedOutcome::Released { .. }
+    ));
+    let limits = gate.prepare_limits.lock().unwrap();
+    assert_eq!(limits.len(), 2);
+    assert!(limits[1] < limits[0]);
+    for (body, contexts) in &sends(&gate)[1..] {
+        assert!(body.contains("same-memory"));
+        assert_eq!(contexts[0].binding, "renewed-proof");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn recovery_after_dropping_tools_respects_the_original_preparation_budget() {
     use pc_gateway_protocol::OpenAiChatRenderer;
 
@@ -5453,6 +5507,99 @@ async fn recovery_after_dropping_tools_respects_the_original_preparation_budget(
     assert!(sends(&gate)[1..]
         .iter()
         .all(|(body, _)| body.contains("recovered-memory") && !body.contains("old-memory")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn constrained_recovery_keeps_the_released_tool_separate_from_a_roomier_sibling() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        for refresh in [false, true] {
+            let mut checks = allow_runs(8);
+            if refresh {
+                checks.insert(6, refresh_required());
+            }
+            let (executor, _, transport, gate) = harness(
+                checks,
+                vec![
+                    tool_response("call_0", responses),
+                    tool_response("call_1", responses),
+                    tool_response("call_2", responses),
+                    tool_response("call_3", responses),
+                    tool_response("call_4", responses),
+                    raw_response(),
+                    raw_response(),
+                    raw_response(),
+                ],
+                2,
+            );
+            let executor = executor.with_input_limit(12_000);
+            gate.prepare_queue.lock().unwrap().extend([
+                Ok(reuse_result("old-memory")),
+                Ok(renewed_recall("partial-a")),
+                Ok(renewed_recall("partial-b")),
+                Ok(reuse_result("complete-block")),
+            ]);
+            // Equally large outputs leave the same budget but recover different
+            // blocks. Continue both branches after the full result is back.
+            for ids in [&[][..], &[], &[], &[0], &[1], &[2], &[0, 3], &[1, 4]] {
+                let mut call = tool_branch_call("hello", ids.iter().copied(), responses);
+                if matches!(ids.first(), Some(0 | 1)) {
+                    let output = &mut call.request.messages[2].content[0];
+                    let large = serde_json::json!("t".repeat(10_000));
+                    if responses {
+                        output["output"] = large;
+                    } else {
+                        *output = large;
+                    }
+                }
+                if ids == [0] && !refresh {
+                    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+                }
+                let outcome = executor
+                    .run(request_control(), call, &renderer, &NoopEvidenceSink)
+                    .await;
+                assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+            }
+            let limits = gate.prepare_limits.lock().unwrap();
+            assert_eq!(limits.len(), 4);
+            assert!(limits[1] < limits[0]);
+            assert_eq!(limits[2], limits[1]);
+            assert_eq!(limits[3], limits[0]);
+            let checked = sends(&gate);
+            let sent = transport.sends.lock().unwrap();
+            assert_eq!(sent.len(), 8);
+            assert_eq!(checked.len(), 8 + usize::from(refresh));
+            assert_eq!(gate.seen.lock().unwrap().len(), checked.len() + sent.len());
+            let expected = [
+                "partial-a",
+                "partial-b",
+                "complete-block",
+                "partial-a",
+                "partial-b",
+            ];
+            for (i, (body, contexts)) in
+                checked[checked.len() - expected.len()..].iter().enumerate()
+            {
+                let block = expected[i];
+                let binding = if block == "complete-block" {
+                    "opaque-binding"
+                } else {
+                    "renewed-proof"
+                };
+                assert_eq!(sent[i + 3], body.as_bytes());
+                assert!(!body.contains("old-memory"));
+                assert!(
+                    body.contains(block),
+                    "Responses={responses}, refresh={refresh}, send={i}"
+                );
+                assert_eq!(contexts[0].binding, binding);
+            }
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

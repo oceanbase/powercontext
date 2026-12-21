@@ -26,7 +26,7 @@ use pc_gateway_transport::LiveProgress;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{watch, Mutex as AsyncMutex};
@@ -206,11 +206,35 @@ pub(crate) struct PreparedBlock {
     pub rewritten_query: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ManagedKey {
+    user: u64,
+    pub budget: u32,
+    pub anchor: u64,
+}
+
+impl ManagedKey {
+    pub fn initial(user: u64, budget: u32) -> Self {
+        Self {
+            user,
+            budget,
+            anchor: fingerprint((user, budget)),
+        }
+    }
+}
+
+// Publish a narrower recovery only if its response actually releases tools.
+pub(crate) struct ConstrainedRecovery {
+    pub prepared: PreparedBlock,
+    pub budget: u32,
+    pub expires_ms: u64,
+    pub stored_at: Instant,
+}
+
 // Bind tool continuations to the released preparation, including an empty
 // result. Keep only bounded call fingerprints alongside the turn cache entry.
 struct ManagedRelease {
-    user: u64,
-    budget: u32,
+    key: ManagedKey,
     tools: VecDeque<u64>,
 }
 
@@ -412,30 +436,55 @@ impl ReplayCache {
         &self,
         scope: &str,
         id: &str,
-        key: (u64, u32),
+        mut key: ManagedKey,
         sent_block: Option<&Arc<str>>,
+        recovery: Option<ConstrainedRecovery>,
         tools: Vec<Option<u64>>,
     ) {
         let mut entries = lock(&self.entries);
-        let Some(entry) = Self::lookup(
-            &mut entries,
-            scope,
-            id,
-            fingerprint(key),
-            crate::executor::now_ms(),
-        ) else {
+        let now_ms = crate::executor::now_ms();
+        let Some(entry) = Self::lookup(&mut entries, scope, id, key.anchor, now_ms) else {
             return;
         };
         // A sibling may have renewed the proof while the provider was running.
         // Match the actual injection, never a replacement after invalidation.
-        match (&entry.prepared, sent_block) {
-            (Some(current), Some(sent)) if Arc::ptr_eq(&current.block, sent) => {}
-            (None, None) if !entry.recovery_marker() => {}
-            _ => return,
-        }
+        let entry = if let Some(recovery) = recovery {
+            if !tools.iter().any(Option::is_some)
+                || !sent_block.is_some_and(|sent| Arc::ptr_eq(sent, &recovery.prepared.block))
+                || recovery.expires_ms <= now_ms
+                || recovery.stored_at.elapsed() >= Duration::from_millis(MAX_REPLAY_MS)
+            {
+                return;
+            }
+            // A user request or a different recovery with exactly this budget
+            // may already have its own result. Only these tools own this one.
+            static NEXT_BRANCH: AtomicU64 = AtomicU64::new(0);
+            key.budget = recovery.budget;
+            key.anchor = fingerprint((
+                key.anchor,
+                key.budget,
+                NEXT_BRANCH.fetch_add(1, Ordering::Relaxed),
+            ));
+            let branch = Self::entry(
+                &mut entries,
+                scope,
+                id,
+                key.anchor,
+                Some(recovery.prepared),
+                recovery.expires_ms,
+            );
+            branch.stored_at = recovery.stored_at;
+            branch.recoverable = true;
+            branch
+        } else {
+            match (&entry.prepared, sent_block) {
+                (Some(current), Some(sent)) if Arc::ptr_eq(&current.block, sent) => entry,
+                (None, None) if !entry.recovery_marker() => entry,
+                _ => return,
+            }
+        };
         let released = entry.managed.get_or_insert_with(|| ManagedRelease {
-            user: key.0,
-            budget: key.1,
+            key,
             tools: VecDeque::new(),
         });
         for tool in tools.into_iter().flatten() {
@@ -449,13 +498,13 @@ impl ReplayCache {
         }
     }
 
-    pub(crate) fn continuation_budget(
+    pub(crate) fn continuation_key(
         &self,
         scope: &str,
         id: &str,
         user: u64,
         parent: Option<u64>,
-    ) -> Option<u32> {
+    ) -> Option<ManagedKey> {
         let mut entries = lock(&self.entries);
         let now = Instant::now();
         let now_ms = crate::executor::now_ms();
@@ -464,20 +513,20 @@ impl ReplayCache {
             .iter()
             .filter(|e| e.scope_id == scope && e.conversation_id == id)
             .filter_map(|e| e.managed.as_ref())
-            .filter(|r| r.user == user);
-        // When several budgets were released, only the actual tool call
+            .filter(|r| r.key.user == user);
+        // When several results were released, only the actual tool call
         // identifies the right one. Never guess from today's available bytes.
         if let Some(tool) = parent {
             let mut matched = candidates.clone().filter(|r| r.tools.contains(&tool));
             if let Some(release) = matched.next() {
-                return matched.next().is_none().then_some(release.budget);
+                return matched.next().is_none().then_some(release.key);
             }
         }
         // Some protocols omit tool IDs. Fall back to a unique result only
         // if neither side can contradict that association.
         let only = candidates.next()?;
         (candidates.next().is_none() && (parent.is_none() || only.tools.is_empty()))
-            .then_some(only.budget)
+            .then_some(only.key)
     }
 
     pub(crate) async fn managed_prepare(

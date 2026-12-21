@@ -26,7 +26,8 @@ use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
 use crate::replay_cache::{
-    fingerprint, message_anchor, ManagedPrepare, PreparedBlock, ReplayCache, MAX_REPLAY_MS,
+    fingerprint, message_anchor, ConstrainedRecovery, ManagedKey, ManagedPrepare, PreparedBlock,
+    ReplayCache, MAX_REPLAY_MS,
 };
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
@@ -173,6 +174,7 @@ struct RecallPolicy<'a> {
     // Reuse the original rendering if preparation is skipped or yields no context.
     original: Option<Result<RenderedPayload, RenderError>>,
     turn_budget: u32,
+    constrained: Option<ConstrainedRecovery>,
     kind: TurnKind,
     reprepare: bool,
     rewritten_query: Option<String>,
@@ -695,7 +697,6 @@ where
         });
         let independent = self.independent();
         let mut original = None;
-        let mut turn_budget = 8192;
         let mut managed_key = None;
         let replay = turn
             .filter(|_| call.inject_context)
@@ -704,24 +705,23 @@ where
                     return Some((id, anchor));
                 }
                 let user = fingerprint((anchor, call.include_code, conversation.is_some()));
-                turn_budget = if kind == TurnKind::UserTurn {
+                let key = if kind == TurnKind::UserTurn {
                     // Only initial requests share by rendered budget. A tool result can
                     // legitimately change or omit the original tool definitions.
                     let rendered = renderer.render(&call.request, None);
                     let budget = rendered.as_ref().map_or(0, |p| self.prepare_budget(p));
                     original = Some(rendered);
-                    budget
+                    ManagedKey::initial(user, budget)
                 } else {
-                    self.replays.continuation_budget(
+                    self.replays.continuation_key(
                         &call.scope_id,
                         id,
                         user,
                         crate::transcript::parent_tool(&pristine_request),
                     )?
                 };
-                let key = (user, turn_budget);
                 managed_key = Some((id, key));
-                Some((id, fingerprint(key)))
+                Some((id, key.anchor))
             });
         let mut refreshed = false;
         let optional_recall =
@@ -730,7 +730,8 @@ where
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
             original,
-            turn_budget,
+            turn_budget: managed_key.map_or(8192, |(_, key)| key.budget),
+            constrained: None,
             kind,
             reprepare: false,
             rewritten_query: None,
@@ -757,6 +758,7 @@ where
                 return stop;
             }
             let enrich = StageTimer::new(evidence, CallStage::Enrich);
+            recall.constrained = None;
             let mut injected_block = None;
             if without_recall {
                 // A new candidate always starts with the complete client request,
@@ -983,6 +985,7 @@ where
             break (payload, Some((admission, model_payload)), injected_block);
         };
         // The original rendering is only needed until one candidate is admitted.
+        let constrained = recall.constrained.take();
         drop(recall);
 
         // P1-4：发送阶段。每次尝试前验有效期；确定性失败后重新走 check 拿新准入。
@@ -1377,6 +1380,7 @@ where
                                 id,
                                 key,
                                 sent_block.as_ref(),
+                                constrained,
                                 tools,
                             );
                         }
@@ -1508,7 +1512,7 @@ where
                         return None;
                     };
                     // A wider continuation must not publish a larger result under
-                    // the original budget. A smaller result stays request-local.
+                    // the original budget. A smaller result belongs to its own branch.
                     max_bytes = self.prepare_budget(base).min(policy.turn_budget);
                     if max_bytes < 512 {
                         // The minimum applies only to a fresh prepare. A live block
@@ -1544,6 +1548,7 @@ where
                 if execution.checkpoint().is_err() {
                     return None;
                 }
+                let mut renewed = false;
                 let (prepared, expires_at) = match decision {
                     Some(RecallDecision::Skip) => {
                         policy.record_query(RecallQueryPath::Skip);
@@ -1592,6 +1597,7 @@ where
                                         // Preserve the identity of in-flight tool calls
                                         // while replacing only the proof and its expiry.
                                         new.block = old.block;
+                                        renewed = true;
                                     }
                                     (Some(_), None) => {} // Recovery after expiry.
                                     (_, previous) => {
@@ -1607,11 +1613,6 @@ where
                         (prepared, expires_at)
                     }
                 };
-                // A large tool result can constrain recovery more than the
-                // original turn. Do not publish that result to roomier siblings.
-                if max_bytes < policy.turn_budget {
-                    return prepared;
-                }
                 match replay {
                     Some((conversation, anchor)) => {
                         let now = now_ms();
@@ -1622,6 +1623,19 @@ where
                         } else {
                             expires_at.map_or(now + MAX_REPLAY_MS, |at| at.min(now + MAX_REPLAY_MS))
                         };
+                        // Only byte-identical renewals can update the original
+                        // proof on a tighter budget. Keep fresh results private
+                        // until their tool calls are released.
+                        if max_bytes < policy.turn_budget && !renewed {
+                            policy.constrained =
+                                prepared.as_ref().map(|block| ConstrainedRecovery {
+                                    prepared: block.clone(),
+                                    budget: max_bytes,
+                                    expires_ms: expires,
+                                    stored_at: tokio::time::Instant::now(),
+                                });
+                            return prepared;
+                        }
                         self.replays.put_if_absent(
                             &call.scope_id,
                             conversation,

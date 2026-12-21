@@ -225,9 +225,11 @@ For recall queries over 8,192 Unicode characters, the Gateway keeps the first 4,
 
 On managed routes, concurrent user requests in one Gateway process share a single context preparation when the Scope, conversation identity, history through the last user message, code injection setting and preparation budget (`max_bytes`) match. For example, a large tool definition can leave less room for recall. The Gateway prepares a separate result for a request with a larger recall budget. Each request still has its own Core checks before sending and releasing, and its own model call. If initial preparation fails, waiting requests proceed to the checks without injection and a later request can try again.
 
-A client can shorten or omit `tools` when it sends a tool result. The Gateway uses the tool call ID to find the original preparation budget and its current result, including an empty result. It checks the full continuation against its current limits. If several budgets were used for the same turn and the call ID cannot identify a single result, the Gateway skips replay. Core still enforces required memory.
+A client can shorten or omit `tools` when it sends a tool result. The Gateway uses the tool call ID to find the preparation budget and current result for that branch, including an empty result. It checks the full continuation against its current limits. If the turn has several results and the call ID cannot identify a single one, the Gateway skips replay. Core still enforces required memory.
 
-For example, two requests for the same turn and budget can return tool calls A and B. If Core requires a refresh on A, the Gateway discards the rejected block. B can use the refreshed result after its own checks. If B renews the same bytes while A is still running, A’s tool call remains eligible once Core releases it.
+For example, two requests for the same turn and budget can return tool calls A and B. If Core requires a refresh on A, the Gateway discards the rejected block. If the budget stays the same, B can use the refreshed result after its own checks. If B renews the same bytes while A is still running, A’s tool call remains eligible once Core releases it.
+
+If the block expires or Core rejects it, a large tool output from A may leave less room to prepare memory again. If Core releases a response that used this smaller budget and returned tool call C, the Gateway associates C with that result and budget. C can reuse the smaller block while B can still prepare with the original budget. Each continuation must pass the input size limit and both Core checks.
 
 The gateway identifies the conversation from the first of these request headers with a valid value:
 
