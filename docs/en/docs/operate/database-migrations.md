@@ -184,7 +184,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_5_0_006` | 1.5.0 | 6 | `v1_5_0_006` | Source collection runner and target tables; remove the write plugin registry |
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
-| `000` | Unpublished | Draft | `000` | Explicit Source collection completion confirmation |
+| `000` | Unpublished | Draft | `000` | Processing claim and report fields, database-backed Processing queue, and explicit Source collection completion confirmation |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing

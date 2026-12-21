@@ -80,6 +80,11 @@ seekdb = [
     "powercontext[builtin]",
     "pylibseekdb==1.4.0.post2; sys_platform == 'linux' or sys_platform == 'darwin'",
 ]
+# The Redis processing queue (runtime.artifact_processing_queue=redis).
+redis = [
+    "powercontext[builtin]",
+    "redis>=7.4,<9",
+]
 client = [
     "httpx[socks]>=0.28,<1",
     "opentelemetry-api>=1.30,<2",
@@ -208,6 +213,9 @@ dev = [
     "powercontext[code]",
     "datamodel-code-generator==0.64.0",
     "powercontext[cli,server]",
+    "powercontext[redis]",
+    # Runs the Redis queue contract without a Redis server; a real server is used when one is configured.
+    "fakeredis>=2.38,<3",
     "powercontext-langchain",
     "powercontext-langgraph",
     "powercontext-deepagents",

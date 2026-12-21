@@ -117,7 +117,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_5_0_006` | 1.5.0 | 第六步 | `v1_5_0_006` | Source 采集的 runner 与目标表，移除 write 插件登记表 |
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
-| `000` | 未发布 | 草稿 | `000` | Source 采集的显式完成确认 |
+| `000` | 未发布 | 草稿 | `000` | Processing 领取与报告字段、数据库 Processing 队列，以及 Source 采集的显式完成确认 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。对于处在 `v1_6_0` 的受管数据库，请停止所有写入，[备份数据库及其维护证据](#备份选择)，再执行完整的 Server 迁移。验证通过后再启动服务。
 
