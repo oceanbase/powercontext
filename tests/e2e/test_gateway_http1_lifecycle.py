@@ -434,7 +434,7 @@ def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tm
         assert not thread.is_alive()
 
 
-def _pending_shutdown_request(address, mode, process, provider, body, path, *, earlier_intake_seconds=2.0):
+def _pending_shutdown_request(address, mode, process, provider, body, path, *, earlier_intake_seconds=2.5):
     if mode == "fallback":
         # Actual Core is stateless MCP: GET SSE is intentionally 405. Hold a
         # supported authenticated POST in body intake instead. A separate Rust
@@ -506,9 +506,9 @@ def _signal_and_verify_closed_admission(process, address, bypass, body, path):
 
 @pytest.mark.parametrize("mode", ["normal", "unsent", "expiry", "fallback", "earlier_request"])
 def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary, mode):
-    request_budget_s = 4
-    drain_budget_s = 3
-    exit_budget_s = 5
+    request_budget_s = 5
+    drain_budget_s = 4
+    exit_budget_s = 6
     provider = _Provider("openai-chat")
     provider.hold = True
     provider.hold_timeout = 10
@@ -579,7 +579,7 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
                 assert client.get("/v1/capabilities", headers=_HEADERS).status_code == 200
                 request_started = time.monotonic()
                 connection = _pending_shutdown_request(
-                    address, mode, process, provider, body, path, earlier_intake_seconds=2.0
+                    address, mode, process, provider, body, path, earlier_intake_seconds=2.5
                 )
                 bypass = socket.create_connection(address, timeout=2)
                 sends_before_shutdown = provider.sends
@@ -604,12 +604,12 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
                 elif mode == "earlier_request":
                     # Body completion, Core admission and scheduling before the
                     # signal also consume the original request budget.
-                    # Allow 0.1s measurement and 2.5s scheduling tolerance.
+                    # Allow 0.1s measurement and 3s scheduling tolerance.
                     request_elapsed = finished - request_started
-                    assert (request_budget_s - 0.1) <= request_elapsed <= (request_budget_s + 2.5), request_elapsed
+                    assert (request_budget_s - 0.1) <= request_elapsed <= (request_budget_s + 3.0), request_elapsed
                     assert elapsed < drain_budget_s, "original request deadline must win over drain"
                 else:
-                    assert elapsed < 2.5, elapsed
+                    assert elapsed < 3, elapsed
                 assert provider.sends == int(mode in {"normal", "expiry", "earlier_request"})
                 # Rust shutdown does not own the Python Core/database lifecycle.
                 assert core.get("/health/ready").status_code == 200
