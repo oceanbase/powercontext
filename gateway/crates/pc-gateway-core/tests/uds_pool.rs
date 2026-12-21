@@ -33,6 +33,7 @@ fn result_json(decision: &str) -> String {
 
 fn check_request() -> ContextCheckRequest {
     ContextCheckRequest::BeforeSend {
+        target_variant: None,
         scope_id: "s".into(),
         target_profile: "p".into(),
         payload: ModelJsonPayload::new(BTreeMap::new(), "{}".into()),

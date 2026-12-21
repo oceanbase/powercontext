@@ -1,12 +1,12 @@
 # PowerContext Rust Gateway
 
-The optional Rust Gateway adds PowerContext recall and conversation capture to OpenAI-compatible model traffic. Core authorizes local execution at startup or checks each send and release. See [RFC 2199](../docs/en/rfcs/2199-powercontext-gateway.md) for the design.
+The optional Rust Gateway adds PowerContext recall and conversation capture to OpenAI-compatible and Anthropic Messages model traffic. Core authorizes local execution at startup or checks each send and release. See [RFC 2199](../docs/en/rfcs/2199-powercontext-gateway.md) for the design.
 
 The Gateway is a stable optional component in PowerContext 1.6.0. Its opt-in prefix extraction can reduce uncached input cost for memory generation by reusing the Agent conversation cache. Actual savings depend on provider cache hits and the size of the retained prefix; see the [release notes](../release/notes/powercontext-v1.6.0.md) for configuration and compatibility.
 
 ## Model traffic
 
-The Gateway serves `/gateway/v1/chat/completions` and `/gateway/v1/responses`. At startup it reads `/v1/capabilities`. With both Core access control and inference protection disabled, Core advertises `powercontext.gateway-independent.v1` in `context_protection.check_versions`. A compatible Gateway with a local upstream then forwards model traffic directly. A false `enforcing` flag alone is insufficient. Required target binding, protected deployments and older Core versions keep the two-phase contract.
+The Gateway serves `/gateway/v1/chat/completions`, `/gateway/v1/responses` and opt-in `/gateway/v1/messages`. At startup it reads `/v1/capabilities`. With both Core access control and inference protection disabled, Core advertises `powercontext.gateway-independent.v1` in `context_protection.check_versions`. A compatible Gateway with a local upstream then forwards eligible Chat and Responses traffic directly. Messages always keeps both Core checks. A false `enforcing` flag alone is insufficient. Required target binding, protected deployments and older Core versions keep the two-phase contract.
 
 `GET /gateway/v1/models`, `/v1/models` and `/models` provide the same OpenAI-compatible model list. All three require the Gateway API key when configured. For a single API-key upstream with an explicit Chat or Responses URL and compatible target binding, the Gateway proxies the provider's `/models` using its credential and preserves the status, body and Content-Type. For subscriptions, set `PC_GATEWAY_SUBSCRIPTION_MODELS` or a named subscription channel's `models` to [advertise configured IDs](SUBSCRIPTIONS.md#model-discovery). Without a proxy or a routable configured list, the Gateway returns `{"object":"list","data":[]}`.
 
@@ -20,10 +20,10 @@ If startup discovery fails, model requests return 503 while discovery retries. I
 
 Requests with uncertain delivery are not automatically resent. On managed routes when Core is unreachable, the default is to pause model traffic. `PC_GATEWAY_DEGRADE=passthrough` allows marked passthrough only in deployments where Core protection permits it.
 
-The default upstream uses the same API format as the client. [Subscription adapters](SUBSCRIPTIONS.md) provide channel-specific conversions. The Gateway does not serve the Anthropic Messages API.
+The default upstream uses the same API format as the client. [Subscription adapters](SUBSCRIPTIONS.md) provide channel-specific conversions.
 
 Blocked calls return HTTP 403. Withheld calls return HTTP 400 unless the executor marks them retryable, in which case they return HTTP 409. Currently, only a nonempty reason list containing exclusively `context-refresh-required` is retryable. Admission expiry also returns HTTP 409. A retry after upstream generation may spend provider quota again.
-A Core check rejection with HTTP 400 or 422, its error envelope and a request-level reason code returns HTTP 400 with `{"decision":"gate_rejected","code":...,"reason_codes":[...]}` and is not retryable. Authentication failures (401/403), timeouts (408), throttling (429), conflicts (409), capacity rejections (413), a rejected body that stalls past 2 seconds or exceeds 8 KiB (status-only), 5xx, an unreachable Core and a malformed verdict stay on the retryable HTTP 503 `gate_paused` path. A 401/403 carrying Core's envelope still records its status and code in the call's `core_*` fields and emits one log line.
+A Core check rejection with HTTP 400 or 422, its error envelope and a request-level reason code returns HTTP 400 with `{"decision":"gate_rejected","code":...,"reason_codes":[...]}` and is not retryable. Authentication failures (401/403), timeouts (408), throttling (429), conflicts (409), capacity rejections (413), a rejected body that stalls past 2 seconds or exceeds 8 KiB (status-only), 5xx, an unreachable Core and a malformed verdict stay on the retryable HTTP 503 `gate_paused` path. For native Anthropic Messages, a pause at the release check adds `x-should-retry: false`: the response is still withheld, but the provider already received the request. Pre-send pauses do not get this header. A 401/403 carrying Core's envelope still records its status and code in the call's `core_*` fields and emits one log line.
 
 ## Observability
 
@@ -32,15 +32,40 @@ and configure the OTLP/HTTP endpoint to export sampled model-call traces. The re
 includes a Gateway scrape job and Grafana dashboard when configured with a Model Gateway target.
 See the [reference stack setup](../docs/en/docs/operate/reference-observability-stack.md#observe-an-existing-model-gateway).
 
+### Anthropic Messages
+
+The route is off by default and is available in the legacy API-key layout only. It is not a
+named channel, and is disabled with `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`.
+Set `PC_GATEWAY_UPSTREAM_URL_MESSAGES` to the deployment's
+complete Anthropic-compatible Messages endpoint, `PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES` to
+its dedicated upstream key, and `PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES` to the matching Core
+profile name. With required target binding, Core must approve that same endpoint before the
+Gateway can use the dedicated key. Messages never uses subscription credentials or skips the two Core checks.
+In Claude Code, point `ANTHROPIC_BASE_URL` at the
+Gateway URL ending in `/gateway` and set `ANTHROPIC_API_KEY` to the Gateway's
+`PC_GATEWAY_API_KEY`. The Messages route also accepts that key as a Bearer token.
+
+This route uses the API-key upstream channel. It preserves Anthropic version and
+beta headers and forwards the exact optional `?beta=true` query. In required
+target-binding mode, Core must approve the resulting beta URL before the Gateway
+sends it. Other query strings are rejected. The Gateway replays an approved
+JSON Message as Anthropic SSE when the client requests streaming. If the approved reply cannot be encoded as a stream, the Gateway
+returns an explicit post-send error without asking the SDK to retry and does not
+save the undelivered reply as a completed turn. Anthropic token counting is optional
+for Claude Code.
+Messages uses standard memory extraction from captured Sources. See
+[deployment settings](../docs/en/docs/operate/deploy-server.md#gateway-anthropic-messages)
+for details.
+
 ## Memory
 
 In a combined UDS deployment, recall injection is enabled by default for requests with a conversation ID. The Gateway prepares context once per new user message and reuses it for tool continuations in that turn. On managed routes, Core verifies the injected text and its binding. Empty or failed preparation leaves the request uninjected.
 
-Use `X-PowerContext-Conversation-ID` to identify a conversation. The Gateway also recognizes client session headers from OpenCode, Codex and translated Claude Code traffic. A host that sends non-conversation model requests, such as a compaction or branch summary, can mark one with `X-PowerContext-Turn: internal`; the gateway then skips preparation, injection, replay, steering and capture for that request while retaining the before-send check on managed routes, and does not forward the header upstream. Only a single, case-insensitive `internal` is accepted; an empty, repeated or other value is rejected with `400 invalid_turn_header`. Without a conversation header, eligible full-history requests get a process-local identity from their opening messages. It groups preparation replay and orders independent captures even when injection is off. Prefix extraction still requires an explicit conversation identity. See [context injection settings](../docs/en/docs/operate/deploy-server.md#gateway-context-injection) for header precedence and fallback behavior. Standalone deployments inject only when `PC_GATEWAY_INJECTION` is set: `on` injects into every eligible request, and `conversations` limits injection to requests with a conversation ID, matching the combined default. `off` disables injection in either deployment. Values are matched exactly; any other value disables injection and logs a warning.
+Use `X-PowerContext-Conversation-ID` to identify a conversation. The Gateway also recognizes client session headers from OpenCode, Codex, and both native and translated Claude Code traffic. A host that sends non-conversation model requests, such as a compaction or branch summary, can mark one with `X-PowerContext-Turn: internal`; the gateway then skips preparation, injection, replay, steering and capture for that request while retaining the before-send check on managed routes, and does not forward the header upstream. Only a single, case-insensitive `internal` is accepted; an empty, repeated or other value is rejected with `400 invalid_turn_header`. Without a conversation header, eligible full-history requests get a process-local identity from their opening messages. It groups preparation replay and orders independent captures even when injection is off. Prefix extraction still requires an explicit conversation identity. See [context injection settings](../docs/en/docs/operate/deploy-server.md#gateway-context-injection) for header precedence and fallback behavior. Standalone deployments inject only when `PC_GATEWAY_INJECTION` is set: `on` injects into every eligible request, and `conversations` limits injection to requests with a conversation ID, matching the combined default. `off` disables injection in either deployment. Values are matched exactly; any other value disables injection and logs a warning.
 
 The Gateway classifies each request tail as `user_turn`, `tool_continuation`, `assistant_only` or `empty`, and records it in call evidence and debug logs. Responses items are classified by their own role and type rather than the verbatim carrier. Every kind other than `user_turn` reuses the turn's prepared block when a replay entry exists and otherwise skips preparation and replay. On independent routes, the next turn can prepare fresh context as soon as the client has received the terminal answer and no sibling tool branch remains. It need not wait for the provider to close the HTTP response.
 
-Send `X-PowerContext-Scope-ID` on Chat or Responses requests to select the Scope for recall, both Core checks on managed routes, and capture. Requests without the header use `PC_GATEWAY_DEFAULT_SCOPE`. Core applies its access rules using the Gateway's Core credentials. See [request Scope settings](../docs/en/docs/operate/deploy-server.md#gateway-request-scope).
+Send `X-PowerContext-Scope-ID` on Chat, Responses or Messages requests to select the Scope for recall, both Core checks on managed routes, and capture. Requests without the header use `PC_GATEWAY_DEFAULT_SCOPE`. Core applies its access rules using the Gateway's Core credentials. See [request Scope settings](../docs/en/docs/operate/deploy-server.md#gateway-request-scope).
 
 Set `PC_GATEWAY_SEDIMENT=on` to capture completed user turns as Sources for later extraction. Capture excludes injected context and provider reasoning ciphertext. Tool continuations remain open until the final response. Long turns are split into Sources, and Core stores all parts in one batch. Independent submission uses one stable terminal call identity across retries. On managed routes with a trusted conversation ID, captures share a turn digest and include a digest of the ordered normalized Source parts in their Source IDs. Distinct terminal records are stored independently; identical normalized parts are idempotent even when provider response IDs or usage change. Existing Sources remain unchanged, and a repeated capture under the former turn-only ID creates a new Source. Capture requires a Core that supports batch capture. Capture failure does not prevent response delivery. Blocked and degraded turns are not captured.
 
@@ -52,11 +77,11 @@ The Gateway recognizes LF, CRLF and CR delimiters when tracking delivery of the 
 
 For supported Chat and Responses upstreams, prefix extraction is enabled by default. Independent Chat streams need one completely reconstructed assistant text choice with a `stop` finish reason. Set `PC_GATEWAY_PREFIX_EXTRACTION=off` to disable it. With a subscription this applies to `codex` only, on a Core confirmed as non-enforcing; the extraction requests use the subscription account. Traffic of the other subscriptions uses normal extraction. Capture remains opt-in. Core also needs its gateway callback URL and generation model configured. With that URL configured, the Server defaults to `one_pass` unless a processing mode was explicitly supplied; `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate` retains the previous mode. Both processing modes can reuse an eligible agent prefix when estimated cheaper, with normal extraction as the fallback. See [prefix extraction settings](../docs/en/docs/operate/deploy-server.md#memory-extraction-over-the-cached-prefix).
 
-Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` to enable one auxiliary model call before context preparation on eligible new user turns. It can skip recall or supply a self-contained query from the request history. The option defaults to off and applies to API upstreams on both model routes. See [follow-up recall settings](../docs/en/docs/operate/deploy-server.md#gateway-recall-for-follow-up-requests).
+Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` to enable one auxiliary model call before context preparation on eligible new user turns. It can skip recall or supply a self-contained query from the request history. The option defaults to off and applies to API upstreams on Chat and Responses. See [follow-up recall settings](../docs/en/docs/operate/deploy-server.md#gateway-recall-for-follow-up-requests).
 
 ## Steering
 
-Chat and Responses requests include the [built-in cost guidance](crates/pc-gateway-app/src/default_steering.txt) by default, except requests marked `X-PowerContext-Turn: internal`. When a tool result forces the Gateway to omit guidance to fit the request size limit, guidance stays omitted until all branches of that turn finish, even with memory injection off. Set `PC_GATEWAY_STEERING_FILE` to replace the guidance, or `PC_GATEWAY_STEERING=off` to disable steering even when a file is configured. On Chat, the gateway appends guidance to the first system message or inserts a system message before the first user message. Both `PC_GATEWAY_STEERING` and `PC_GATEWAY_PREFIX_EXTRACTION` accept only `on` or `off` when set. See [instruction settings](../docs/en/docs/operate/deploy-server.md#gateway-instruction).
+Chat, Responses and Messages requests include the [built-in cost guidance](crates/pc-gateway-app/src/default_steering.txt) by default, except requests marked `X-PowerContext-Turn: internal`. When a tool result forces the Gateway to omit guidance to fit the request size limit, guidance stays omitted until all branches of that turn finish, even with memory injection off. Set `PC_GATEWAY_STEERING_FILE` to replace the guidance, or `PC_GATEWAY_STEERING=off` to disable steering even when a file is configured. On Chat, the gateway appends guidance to the first system message or inserts a system message before the first user message. Messages steering appends a separate system text block and retains the original order. Both `PC_GATEWAY_STEERING` and `PC_GATEWAY_PREFIX_EXTRACTION` accept only `on` or `off` when set. See [instruction settings](../docs/en/docs/operate/deploy-server.md#gateway-instruction).
 
 ### Replay epoch correlation module
 
@@ -96,13 +121,13 @@ PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 
 The Rust process owns the public listener and forwards other routes to Core over UDS. For a standalone Gateway, set `PC_GATEWAY_CORE_BASE` to the Core HTTP URL instead; standalone mode does not reverse-proxy Core routes.
 
-`PC_GATEWAY_API_KEY` authenticates Chat, Responses and model discovery (including its aliases) and is required on a non-loopback listener. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
+`PC_GATEWAY_API_KEY` authenticates Chat, Responses, Messages and model discovery (including its aliases) and is required on a non-loopback listener. Messages requires the key even on loopback. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
 
 Request size, response buffering and concurrency have separate limits. Independent routes share a memory budget across requests, responses and background work. They respect an explicit deployment input limit. Managed input remains bounded by the Core and parser ceilings. See [byte capacity](../docs/en/docs/operate/deploy-server.md#gateway-byte-capacity) for limits and failure statuses. Operational JSONL omits request and response bodies; its configuration is in [Gateway evidence](../docs/en/docs/operate/gateway-evidence.md).
 
 ## Target binding and compatibility
 
-Default `PC_GATEWAY_TARGET_BINDING=compatible` preserves existing URL/profile configuration and permitted memory-free degradation, with a startup warning that sends are not Core-bound. Core upgrades never automatically migrate the mode. Opt in with `PC_GATEWAY_TARGET_BINDING=required`: startup requires target capability and an enforced service identity; every send and retry needs Core's endpoint and matching protocol, with no local URL fallback or degraded sends. Configure separate Chat/Responses profiles when their protocols differ. Claude CLI supports only compatible, non-enforcing deployments.
+Default `PC_GATEWAY_TARGET_BINDING=compatible` preserves existing URL/profile configuration and permitted memory-free degradation, with a startup warning that sends are not Core-bound. Core upgrades never automatically migrate the mode. Opt in with `PC_GATEWAY_TARGET_BINDING=required`: startup requires target capability and an enforced service identity; every send and retry needs Core's endpoint and matching protocol, with no local URL fallback or degraded sends. Configure separate profiles for upstreams whose protocols differ. Claude CLI supports only compatible, non-enforcing deployments.
 
 Model HTTP traffic retains environment proxy support; `PC_GATEWAY_UPSTREAM_PROXY=direct` disables it, or a proxy URL names a trusted hop. Proxy configuration and unauthenticated loopback model access produce fixed startup warnings without exposing configuration values. Explicitly empty API keys and invalid binding/proxy settings fail before listening. These are operational warnings, not per-call binding evidence. See [optional target binding](../docs/en/docs/operate/install-gateway.md#optional-core-target-binding) for role requirements, migration and proxy trust limits.
 

@@ -27,6 +27,8 @@
 //!
 //! 默认 compatible 保留现有配置。只有显式设置 TARGET_BINDING=required 才请求
 //! Core 解析目标并验证 enforced service 身份；任何探测失败都会拒绝启动。
+//! Messages: PC_GATEWAY_UPSTREAM_URL_MESSAGES、PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES、
+//! PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES。
 
 mod authentication;
 mod capacity;
@@ -60,11 +62,68 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+struct MessagesUpstream {
+    target_url: String,
+    profile: String,
+    api_key: String,
+}
+
+impl MessagesUpstream {
+    fn configure(
+        endpoint: Option<&str>,
+        profile: Option<&str>,
+        key: Option<&str>,
+        client_key_configured: bool,
+    ) -> Result<Option<Self>, &'static str> {
+        let Some(endpoint) = endpoint.filter(|value| !value.is_empty()) else {
+            return Ok(None);
+        };
+        let url = reqwest::Url::parse(endpoint).map_err(|_| "invalid Messages upstream URL")?;
+        let local_http = url.scheme() == "http"
+            && url.host_str().is_some_and(|host| {
+                host.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+            });
+        if !(url.scheme() == "https" || local_http)
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port() == Some(0)
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("Messages upstream must be HTTPS or loopback HTTP, without credentials, query, or fragment");
+        }
+        let profile = profile
+            .filter(|value| !value.trim().is_empty() && value.len() <= 128)
+            .ok_or("PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES is required for Messages")?;
+        let key = key
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic()))
+            .ok_or("PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES is required for Messages")?;
+        if !client_key_configured {
+            return Err("PC_GATEWAY_API_KEY is required for Messages");
+        }
+        Ok(Some(Self {
+            target_url: url.into(),
+            profile: profile.into(),
+            api_key: key.into(),
+        }))
+    }
+}
+
+struct ManagedMessages {
+    upstream: MessagesUpstream,
+    executor: channels::ChannelExecutor,
+    max_body_bytes: usize,
+}
+
 /// Published as one immutable snapshot, once per process. A failed discovery
 /// leaves non-model routes available without guessing any capability.
 struct ModelRoutes {
     channels: ChannelRegistry,
     independent: bool,
+    messages: Option<ManagedMessages>,
     max_body_bytes: usize,
     budget: Option<capacity::MemoryBudget>,
     degradation_allowed: bool,
@@ -75,6 +134,7 @@ impl ModelRoutes {
     fn for_test(channels: ChannelRegistry) -> Self {
         Self {
             channels,
+            messages: None,
             independent: false,
             max_body_bytes: 1024 * 1024,
             budget: None,
@@ -99,7 +159,7 @@ pub struct AppState {
     pub inject_code: bool,
     /// Capture complete turns, asynchronously on independent routes (default off).
     pub sediment: bool,
-    /// 默认内置固定指令，插入 Responses 和 Chat 请求；文件可覆盖，`PC_GATEWAY_STEERING=off` 可关闭。
+    /// 默认内置固定指令，插入 Responses、Chat 和 Messages 请求；文件可覆盖，`PC_GATEWAY_STEERING=off` 可关闭。
     pub steering: Option<String>,
     /// 默认 Scope（启动时读一次，避免热路径读环境变量）。
     pub default_scope: String,
@@ -291,6 +351,23 @@ async fn main() {
         eprintln!("Claude CLI has unobservable internal sends and cannot use PC_GATEWAY_TARGET_BINDING=required");
         std::process::exit(2);
     }
+    let messages_upstream = if configured_channels.is_none() && legacy_subscription_kind.is_none() {
+        let configured_endpoint = std::env::var("PC_GATEWAY_UPSTREAM_URL_MESSAGES").ok();
+        let configured_profile = std::env::var("PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES").ok();
+        let configured_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES").ok();
+        MessagesUpstream::configure(
+            configured_endpoint.as_deref(),
+            configured_profile.as_deref(),
+            configured_key.as_deref(),
+            api_key.is_some(),
+        )
+        .unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        })
+    } else {
+        None
+    };
     let (legacy_default_chat, legacy_default_responses) = legacy_subscription_kind
         .map(pc_gateway_auth::Subscription::default_targets)
         .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
@@ -619,6 +696,29 @@ async fn main() {
                 tracing::warn!("PC_GATEWAY_DEGRADE=passthrough permits memory-free fallback only when Core is unavailable; explicit Core denials remain blocked");
             }
         }
+        // The legacy Messages route has its own managed executor; it is not a named-channel destination.
+        let messages = messages_upstream.map(|upstream| {
+            let max_body_bytes = caps.input_payload_limit().unwrap_or(0).min(max_body_bytes);
+            let transport = channel_transport(None, upstream_proxy.clone(), false);
+            let executor = Executor::new(
+                core_link.clone(),
+                channels::native_transport(transport),
+                NonZeroU32::new(max_attempts).unwrap_or(NonZeroU32::MIN),
+            )
+            .with_model_admission(admission.clone())
+            .with_target_binding(target_binding_required)
+            .with_core_enforcement(caps.enforcing)
+            .with_input_limit(max_body_bytes)
+            .with_source_token_limit(pc_gateway_core::source_token_limit(
+                caps.limits.atomic_memory_input_tokens,
+            ))
+            .with_capture_batch_limit(capture_batch);
+            ManagedMessages {
+                upstream,
+                executor,
+                max_body_bytes,
+            }
+        });
 
         let managed_prefixes = pc_gateway_core::PrefixBudget::default();
         let mut channels = Vec::new();
@@ -741,6 +841,7 @@ async fn main() {
         ModelRoutes {
             channels: registry,
             independent,
+            messages,
             max_body_bytes: model_body_bytes,
             budget,
             degradation_allowed,
@@ -815,7 +916,11 @@ async fn main() {
         },
     );
     if let Some(routes) = state.models.get() {
-        let executors = routes.channels.iter().map(|c| &c.executor);
+        let executors = routes
+            .channels
+            .iter()
+            .map(|c| c.executor.as_ref())
+            .chain(routes.messages.iter().map(|m| &m.executor));
         let totals = executors.fold(
             pc_gateway_core::TurnCounterSnapshot::default(),
             |total, executor| {
@@ -1068,6 +1173,7 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
             post(ingress::chat_completions),
         )
         .route("/gateway/v1/responses", post(ingress::responses))
+        .route("/gateway/v1/messages", post(ingress::messages))
         .route("/gateway/v1/extract", post(ingress::extract))
         .route("/gateway/v1/models", get(models::list))
         .route("/v1/models", get(models::list))
@@ -1254,6 +1360,40 @@ mod injection_default_tests {
     }
 }
 
+#[cfg(test)]
+mod messages_upstream_tests {
+    use super::MessagesUpstream;
+
+    #[test]
+    fn messages_requires_an_explicit_protected_upstream() {
+        let configure =
+            |url| MessagesUpstream::configure(url, Some("messages"), Some("provider-key"), true);
+        assert!(configure(None).unwrap().is_none());
+        for url in [
+            "https://provider.example/v1/messages",
+            "http://127.0.0.1:9000/v1/messages",
+            "http://[::1]:9000/v1/messages",
+        ] {
+            let upstream = configure(Some(url)).unwrap().unwrap();
+            assert_eq!(upstream.target_url, url);
+            assert_eq!(upstream.profile, "messages");
+        }
+        for url in [
+            "http://provider.example/v1/messages",
+            "ftp://provider.example/v1/messages",
+            "https://user@provider.example/v1/messages",
+            "https://provider.example/v1/messages?key=x",
+            "https://provider.example/v1/messages#fragment",
+            "https://provider.example:0/v1/messages",
+        ] {
+            assert!(configure(Some(url)).is_err(), "{url}");
+        }
+        let url = Some("https://provider.example/v1/messages");
+        assert!(MessagesUpstream::configure(url, None, Some("key"), true).is_err());
+        assert!(MessagesUpstream::configure(url, Some("messages"), None, true).is_err());
+        assert!(MessagesUpstream::configure(url, Some("messages"), Some("key"), false).is_err());
+    }
+}
 #[cfg(test)]
 mod target_binding_tests {
     use super::{classify_access_probe, TargetBinding};

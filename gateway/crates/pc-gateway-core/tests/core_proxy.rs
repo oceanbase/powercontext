@@ -100,6 +100,7 @@ fn proxy_probe_child() {
         let client = HttpGateClient::with_token(core_url, Some("core-service-token".into()));
         let checked = client
             .check(ContextCheckRequest::BeforeSend {
+                target_variant: None,
                 scope_id: "test".into(),
                 target_profile: "test".into(),
                 payload: ModelJsonPayload::new(BTreeMap::new(), r#"{"model":"test"}"#.into()),

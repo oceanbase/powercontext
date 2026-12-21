@@ -311,6 +311,7 @@ mod target_security_tests {
 
     fn before_send() -> ContextCheckRequest {
         ContextCheckRequest::BeforeSend {
+            target_variant: None,
             scope_id: "test".into(),
             target_profile: "test".into(),
             payload: ModelJsonPayload::new(

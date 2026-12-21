@@ -146,9 +146,29 @@ asyncio.run(main())
 
 | 凭据 / 边界 | 保护范围 | 行为说明 |
 | --- | --- | --- |
-| `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses` 及模型列表接口 `/gateway/v1/models`、`/v1/models`、`/models` | 监听非环回地址时必须设为非空值；仅校验模型入口，不授予 Core 权限。 |
+| `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses`、`/gateway/v1/messages` 及模型列表接口 `/gateway/v1/models`、`/v1/models`、`/models` | 监听非环回地址时必须设为非空值，Messages 入口在环回地址也要求配置；仅校验模型入口，不授予 Core 权限。 |
 | `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 反向代理转发客户端请求至 Core 时保留客户端自身凭据，不会用此令牌替换。 |
 | Core 认证（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署对外开放前必须启用 Core 鉴权并配置有效令牌。 |
+
+### 网关 Anthropic Messages
+
+Messages 入口默认关闭，仅支持旧版 API Key 配置。设置 `PC_GATEWAY_CHANNELS` 或
+`PC_GATEWAY_CHANNELS_FILE` 时，Messages 入口不可用。将 `PC_GATEWAY_UPSTREAM_URL_MESSAGES` 设置为
+服务商完整的 Messages 端点，例如 `https://api.anthropic.com/v1/messages`，并将服务商 key 设置在
+`PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES` 中。除 IP 字面量形式的 loopback HTTP 地址外，必须使用 HTTPS。
+URL 不得包含凭据、查询参数或片段。兼容模式下，Gateway 使用配置的 URL。若启用强制目标绑定，
+Core 必须批准同一端点，Gateway 才会使用专用 key。在 Core 配置匹配的目标 Profile，
+指定 `anthropic-messages` 协议、端点和模型，并将其名称设为 `PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES`。
+在强制目标绑定模式下，向由 `PC_GATEWAY_CORE_TOKEN` 认证的 Core 服务主体授予 Server 上的 `server.observe`，以及每个请求 Scope 上的 `gateway.invoke` 和 `scope.read`；沉淀还需要该 Scope 上的 `scope.contribute`。
+发送及放行前都必须完成 Core 检查；Core 不可用时，即使设置了 `PC_GATEWAY_DEGRADE=passthrough`，此入口也会暂停。
+
+在 Claude Code 中，将 `ANTHROPIC_BASE_URL` 设置为以 `/gateway` 结尾的网关 URL，例如
+`http://127.0.0.1:8787/gateway`。将 `ANTHROPIC_API_KEY` 设置为网关的 `PC_GATEWAY_API_KEY`。
+Messages 也接受以 Bearer token 提供的网关 key。Core 检查实际发出的 JSON 和完整的上游响应。
+请求 SSE 的客户端在放行后收到 Anthropic 事件，因此耗时较长的生成可能超过客户端的空闲超时。
+可选的 Anthropic token 计数端点不属于此路由。开启沉淀后，Messages 回合使用普通记忆抽取。
+Messages 入口不支持缓存前缀抽取。采集保留 Claude Code 用户文本中混入的行内提醒，无法将其与用户原文区分。
+部分原生 Claude Code 请求使用 `context_management`，当前启用强制隐私检查的 Core 会拒绝该字段；此入口不会放宽检查。
 
 ### 网关 OAuth 订阅
 
@@ -210,6 +230,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 | `PC_GATEWAY_INJECTION=off` | 关闭注入 | 全局禁用上下文注入。 |
 | `PC_GATEWAY_INJECTION_RESPONSES=off` | 仅关 Responses | 仅关闭 Responses 入口的上下文注入。 |
 
+客户端在父代理与子代理之间共享的头不用于确定会话，例如 Codex 的 `session-id` 和 `prompt_cache_key`，以及 OpenCode 的 `x-opencode-session` 和 `x-session-affinity`。Claude Code 可以直接在 Messages 入口发送这些会话头。
 仅用户回合会向 Core 查询上下文，非用户尾部直接透传或复用重放；判定规则见[Gateway 调用证据](gateway-evidence.md#回合类型)。
 
 网关按以下优先级识别会话标识：
@@ -221,7 +242,7 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 | `x-opencode-session-id` | OpenCode | 会话（子会话独立） |
 | `thread-id`（仅 Responses 入口） | Codex | 线程（子代理使用独立线程 ID） |
 
-- **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 使用 Anthropic Messages API，需前端代理先转换为 Chat/Responses 并转发上述头才生效。缺少请求头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
+- **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 可以在 Messages 入口直接传入专用会话头。Chat/Responses 缺少会话头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
 - **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；准备为空或失败时直接放行）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
 - **代码证据注入**：设置 `PC_GATEWAY_INJECTION_CODE=on`（默认关闭）后，在 Scope 已配置代码仓库的前提下附带代码证据；若重放时因引用文件变更导致校验失败，网关自动丢弃旧重放并重新准备一次，不直接向客户端返回 `withhold`。
 
@@ -233,10 +254,12 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 
 ### 网关固定指令
 
-网关默认向 Chat 与 Responses 请求注入内置成本指导指令（S）（`X-PowerContext-Turn: internal` 除外），提示模型定向检索、合并读取与针对性验证。设置 `PC_GATEWAY_STEERING=off` 关闭（仅接受 `on`/`off`）。
+网关默认向 Chat、Responses 与 Messages 请求注入内置成本指导指令（S）（`X-PowerContext-Turn: internal` 除外），提示模型定向检索、合并读取与针对性验证。设置 `PC_GATEWAY_STEERING=off` 关闭（仅接受 `on`/`off`）。
 
 - **自定义指令文件**：通过 `PC_GATEWAY_STEERING_FILE` 在启动时加载，要求 UTF-8 编码、去空白后非空、不超过 4096 字节且不含 `BEGIN_POWERCONTEXT_` 保留标记，校验失败直接退出（`PC_GATEWAY_STEERING=off` 时忽略）。
 - **插入位置与检查**：Responses 入口插在首条 `developer` 消息后（无则插在首条用户消息前）；Chat 入口追加至首条 `system` 消息（无则插在首条用户消息前）。指令文本作为缓存前缀的一部分在受管路由经 Core 检查，与上下文注入相互独立。
+
+Messages 入口在系统提示词末尾追加独立的文本块，并保留原有系统块顺序。受管路由仍由 Core 检查最终请求。
 
 ### 流式回复
 
@@ -250,7 +273,7 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 
 - **适用条件**：请求发到 `/gateway/v1/chat/completions` 且 `stream: true`，上游使用 API key，并以 HTTP 200 和 `text/event-stream` 应答。客户端收到的是上游的原始字节。
 - **事后记录**：Gateway 仍缓冲整段回复，用完整正文调用 `before_release`，并沉淀这个回合。这些步骤在客户端拿到回复之后进行，不再推迟回复。
-- **仍等完整回复**：`shadow`、`advisory`、`enforcing`，启动时发现 Core 为 enforcing 的 Gateway，Responses 路由，OAuth 订阅，以及上游返回错误或非流式回复。针对 enforcing Core 启动的 Gateway 在重启之前不采用这项许可。
+- **仍等完整回复**：`shadow`、`advisory`、`enforcing`，启动时发现 Core 为 enforcing 的 Gateway，Responses 和 Messages 路由，OAuth 订阅，以及上游返回错误或非流式回复。针对 enforcing Core 启动的 Gateway 在重启之前不采用这项许可。
 
 响应正文在上游正文结束时结束。
 

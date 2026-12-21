@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{CanonicalRequest, GatewayRenderer, RenderError, RenderedPayload, WireRenderer};
+use crate::{
+    CanonicalRequest, GatewayRenderer, OutputProtocol, RenderError, RenderedPayload, WireRenderer,
+};
 use serde_json::{json, Value};
 
 #[derive(Clone)]
@@ -32,12 +34,20 @@ pub struct SubscriptionRenderer {
 }
 
 impl WireRenderer for SubscriptionRenderer {
+    fn permits_turn_capture(&self, status: u16, content_type: &str, body: &[u8]) -> bool {
+        self.inner.permits_turn_capture(status, content_type, body)
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }
 
     fn message_list_key(&self) -> &'static str {
         self.inner.message_list_key()
+    }
+
+    fn output_protocol(&self) -> OutputProtocol {
+        self.inner.output_protocol()
     }
 
     fn render(

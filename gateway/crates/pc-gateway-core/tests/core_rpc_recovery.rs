@@ -63,6 +63,7 @@ async fn invoke(client: &impl GateClient, operation: &str) -> Result<Value, Gate
         "capabilities" => client.capabilities().await,
         "check" => client
             .check(ContextCheckRequest::BeforeSend {
+                target_variant: None,
                 scope_id: "scope".into(),
                 target_profile: "model".into(),
                 payload: ModelJsonPayload::new(Default::default(), "{}".into()),
