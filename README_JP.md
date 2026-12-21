@@ -235,7 +235,7 @@ supervisor がメッセージの受信と重複排除、会話が静まるまで
 
 ## 最新情報
 
-- **2026-12-21 · [v1.6.4](https://powercontext.oceanbase.io/en/changelog/v1.6.4/)** — Git ワークスペースを一度 Scope に紐づけると、対応するエージェントを切り替えても同じコンテキストを引き継げます。1 つの Gateway プロセスで複数の API とサブスクリプションにリクエストを振り分けられます。ナレッジベースは HTML の取り込みに対応し、Desktop では個々の原子記憶を編集・忘却できます。既存の管理対象データベースにはオフライン移行が必要です。
+- **2026-12-22 · [v1.6.4](https://powercontext.oceanbase.io/en/changelog/v1.6.4/)** — Git ワークスペースを一度 Scope に紐づけると、対応するエージェントを切り替えても同じコンテキストを引き継げます。1 つの Gateway プロセスで複数の API とサブスクリプションにリクエストを振り分けられます。ナレッジベースは HTML の取り込みに対応し、Desktop では個々の原子記憶を編集・忘却できます。既存の管理対象データベースにはオフライン移行が必要です。
 - **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/en/changelog/v1.6.3/)** — 同じ条件で負荷試験を行ったところ、PowerContext v1.6.3 では v1.6.2 と比べて Memory の処理スループットが **640%** 向上し、書き込みと想起の P95 レイテンシはいずれも **96% 以上** 短縮されました。Scope ごとに記憶の抽出とプロファイル生成用のプロンプトを設定でき、モデルの呼び出し前にリクエストの予算を確認できます。Gateway は条件を満たす Chat Completions の応答を受信しながら配信します。
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — 独立してデプロイするメンテナー Agent「PC-Mate」を導入。GitHub と Feishu の議論をリポジトリの作業につなげ、明示的に有効化すると PR を作成します。Gateway の検索、Desktop の使いやすさ、記憶処理の信頼性を改善し、Server Docker イメージと Agent のインストール手順では組み込み seekDB をデフォルトにしました。
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Atomic Memory の処理を改善し、Gateway と連携の信頼性、処理状況の可視化を改善。
