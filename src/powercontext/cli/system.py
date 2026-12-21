@@ -1871,24 +1871,33 @@ def _rollback_claude_install(
     marketplace_added: bool,
     saved_plugin_config: Any = None,
 ) -> None:
+    plugin_uninstalled = True
     if plugin_added:
         try:
             _run_claude("plugin", "uninstall", plugin_id, "--scope", "user", "--keep-data")
         except Exception as cleanup_error:
+            plugin_uninstalled = False
             error.add_note(f"Could not uninstall Claude Code plugin `{plugin_id}` during rollback: {cleanup_error}")
-        if saved_plugin_config is not None:
+    if marketplace_added:
+        if not plugin_uninstalled:
+            error.add_note(
+                f"Skipped removing Claude Code marketplace `{CLAUDE_MARKETPLACE_NAME}` during rollback because "
+                f"plugin `{plugin_id}` could not be uninstalled safely."
+            )
+        else:
             try:
-                _restore_claude_plugin_config(plugin_id, saved_plugin_config)
+                _run_claude("plugin", "marketplace", "remove", CLAUDE_MARKETPLACE_NAME)
             except Exception as cleanup_error:
                 error.add_note(
-                    f"Could not restore Claude Code plugin options for `{plugin_id}` during rollback: {cleanup_error}"
+                    f"Could not remove Claude Code marketplace `{CLAUDE_MARKETPLACE_NAME}` during rollback: "
+                    f"{cleanup_error}"
                 )
-    if marketplace_added:
+    if saved_plugin_config is not None and (plugin_added or marketplace_added):
         try:
-            _run_claude("plugin", "marketplace", "remove", CLAUDE_MARKETPLACE_NAME)
+            _restore_claude_plugin_config(plugin_id, saved_plugin_config)
         except Exception as cleanup_error:
             error.add_note(
-                f"Could not remove Claude Code marketplace `{CLAUDE_MARKETPLACE_NAME}` during rollback: {cleanup_error}"
+                f"Could not restore Claude Code plugin options for `{plugin_id}` during rollback: {cleanup_error}"
             )
 
 
