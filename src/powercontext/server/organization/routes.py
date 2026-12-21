@@ -194,7 +194,9 @@ async def list_teams(slug: str, organization: Organization):
 async def assign_team(
     slug: str, member_id: str, payload: models.AssignOrganizationTeamRequest, organization: Organization
 ):
-    await organization.assign_team(slug, _principal(), member_id, payload.team_id)
+    await organization.assign_team(
+        slug, _principal(), member_id, payload.team_id, context=_audit(operations.ASSIGN_ORGANIZATION_TEAM.operation_id)
+    )
     return _no_content()
 
 

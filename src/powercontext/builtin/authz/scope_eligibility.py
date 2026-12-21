@@ -23,11 +23,12 @@ from copy import copy
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, false, inspect, or_, select
+from sqlalchemy import and_, case, false, func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.builtin.authz.errors import AccessConflictError, AccessDeniedError
+from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.authz.models import (
+    ROLE_RESOURCE_TYPES,
     AccessAction,
     AccessBindingState,
     AccessResourceType,
@@ -49,39 +50,7 @@ from powercontext.builtin.persistence.scope_ownership import (
     managed_scope_query,
 )
 
-
-async def require_scope_administrators(
-    connection: AsyncConnection, *, scope_id: str | None = None, departing_member: str | None = None
-) -> None:
-    """Check the affected team/project Scopes under the organization writer lock."""
-    owner, grant, member = SCOPE_OWNERS.c, ACCESS_BINDINGS_TABLE.c, MEMBERS.c
-    now = datetime.now(UTC).isoformat(timespec="microseconds")
-    base_admin_grants = (
-        select(grant.scope_id)
-        .join(MEMBERS, member.account_id == grant.subject_id)
-        .where(
-            grant.scope_id == owner.scope_id,
-            grant.resource_type == AccessResourceType.SCOPE.value,
-            grant.role == AccessRole.SCOPE_ADMIN.value,
-            grant.subject_type == "user",
-            grant.state == AccessBindingState.ACTIVE.value,
-            member.org_id == owner.org_id,
-            member.state == "active",
-            member.kind == "admin",
-        )
-        .correlate(SCOPE_OWNERS)
-    )
-    current_grants = base_admin_grants.where(or_(grant.expires_at.is_(None), grant.expires_at > now))
-    # Require a non-expiring successor so a temporary grant cannot strand a team/project Scope.
-    permanent_grants = base_admin_grants.where(grant.expires_at.is_(None))
-    affected = select(owner.scope_id).where(owner.owner_kind.in_(("team", "project")))
-    if departing_member is not None:
-        affected = affected.where(current_grants.where(member.member_id == departing_member).exists())
-        permanent_grants = permanent_grants.where(member.member_id != departing_member)
-    else:
-        affected = affected.where(owner.scope_id == scope_id)
-    if await connection.scalar(affected.where(~permanent_grants.exists()).limit(1)) is not None:
-        raise AccessConflictError("scope_admin_handoff_required")
+_SCOPE_ROLES = tuple(role for role, kind in ROLE_RESOURCE_TYPES.items() if kind is AccessResourceType.SCOPE)
 
 
 class RelationalScopeEligibility:
@@ -174,8 +143,11 @@ class RelationalScopeEligibility:
                 batch = unique_ids[offset : offset + MANAGED_SCOPE_BATCH_SIZE]
                 managed = managed_scope_query(batch).subquery()
                 # Collect direct grants once for this bounded eligibility batch.
-                project_roles = (
-                    select(grant.scope_id)
+                direct_roles = (
+                    select(
+                        grant.scope_id,
+                        func.max(case((grant.role == AccessRole.SCOPE_ADMIN.value, 1), else_=0)).label("scope_admin"),
+                    )
                     .where(
                         grant.scope_id.in_(batch),
                         grant.resource_type == AccessResourceType.SCOPE.value,
@@ -184,7 +156,7 @@ class RelationalScopeEligibility:
                         grant.state == AccessBindingState.ACTIVE.value,
                         or_(grant.expires_at.is_(None), grant.expires_at > now),
                     )
-                    .distinct()
+                    .group_by(grant.scope_id)
                     .subquery()
                 )
                 relations = (
@@ -198,8 +170,8 @@ class RelationalScopeEligibility:
                         else false(),
                     )
                     .outerjoin(
-                        project_roles,
-                        and_(project_roles.c.scope_id == managed.c.scope_id, member.account_id.is_not(None)),
+                        direct_roles,
+                        and_(direct_roles.c.scope_id == managed.c.scope_id, member.account_id.is_not(None)),
                     )
                 )
                 statement = select(
@@ -212,7 +184,8 @@ class RelationalScopeEligibility:
                     member.personal_scope_id,
                     member.state.label("member_state"),
                     member.kind,
-                    project_roles.c.scope_id.is_not(None).label("project_role"),
+                    direct_roles.c.scope_id.is_not(None).label("project_role"),
+                    direct_roles.c.scope_admin,
                     project_owner.label("project_owner"),
                     team_owner.label("team_owner"),
                     owner.scope_id.label("owned_scope_id"),
@@ -244,31 +217,27 @@ class RelationalScopeEligibility:
             for action, resource in checks
         )
 
-    async def validate_admin_coverage(self, scope_id: str) -> None:
-        async with self.database.connection(self._connection) as connection:
-            await require_scope_administrators(connection, scope_id=scope_id)
-
-    async def allows_personal_background_service_management(
-        self,
-        actor: PrincipalRef,
-        subject: AccessSubjectRef | None,
-        resource: ResourceRef,
-        *,
-        role: AccessRole | None = None,
-    ) -> bool:
-        """Allow an organization admin or the personal Scope owner to manage only the background service grant."""
-        if (
-            resource.type is not AccessResourceType.SCOPE
-            or resource.scope_id is None
-            or subject is None
-            or not self._is_background_service(subject)
-            or (role is not None and role is not AccessRole.SCOPE_CONTRIBUTOR)
-        ):
-            return False
+    async def organization_binding_roles(
+        self, actor: PrincipalRef, subject: AccessSubjectRef | None, resource: ResourceRef
+    ) -> tuple[AccessRole, ...]:
+        """Extra authority over Scope bindings only. Content actions still require Access."""
+        if resource.type is not AccessResourceType.SCOPE or resource.scope_id is None:
+            return ()
         manager = (await self.membership(actor, (resource.scope_id,))).get(resource.scope_id)
-        if manager is None or manager["owner_kind"] != "personal" or not _active_scope(manager):
-            return False
-        return _active_admin(manager) or _eligible(manager)
+        if manager is None or not _active_scope(manager):
+            return ()
+        if manager["owner_kind"] == "personal":
+            if (
+                subject is not None
+                and self._is_background_service(subject)
+                and (_active_admin(manager) or _eligible(manager))
+            ):
+                return (AccessRole.SCOPE_CONTRIBUTOR,)
+            return ()
+        # A delegated Scope admin already has the full Access listing, including Artifact shares.
+        if _active_admin(manager) and not _eligible(manager, scope_management=True):
+            return _SCOPE_ROLES
+        return ()
 
     async def validate_grant(
         self,
@@ -285,30 +254,20 @@ class RelationalScopeEligibility:
         assignment = (await self.membership(recipient, scope_ids)).get(resource.scope_id)
         if assignment is None:
             return
-        manager = (await self.membership(actor, scope_ids)).get(resource.scope_id)
-        if resource.type is not AccessResourceType.SCOPE:
-            # Artifact-level shares (for example handoff.receiver) rely on Access delegation policy
-            # rather than organization-admin Scope administration, while still enforcing membership.
-            actor_allowed = _eligible(manager) or (assignment["owner_kind"] != "personal" and _active_admin(manager))
-            if not actor_allowed or not _eligible(assignment):
-                raise AccessDeniedError
-            return
-        if assignment["owner_kind"] == "personal":
-            if (
-                self._is_background_service(recipient)
-                and role is AccessRole.SCOPE_CONTRIBUTOR
-                and (_active_admin(manager) or _eligible(manager))
+        if resource.type is AccessResourceType.SCOPE:
+            if assignment["owner_kind"] == "personal":
+                if self._is_background_service(recipient) and role is AccessRole.SCOPE_CONTRIBUTOR:
+                    return
+            elif _eligible(assignment, granting=True) or (
+                self._is_background_service(recipient) and role is not AccessRole.SCOPE_ADMIN
             ):
                 return
             raise AccessDeniedError
-        if not _active_admin(manager) or not _eligible(manager, scope_management=True):
+
+        # Artifact shares use Access delegation and still require eligible participants.
+        manager = (await self.membership(actor, scope_ids)).get(resource.scope_id)
+        if not _eligible(manager) or not _eligible(assignment):
             raise AccessDeniedError
-        if self._is_background_service(recipient):
-            return
-        admin_handoff = role is AccessRole.SCOPE_ADMIN and assignment["kind"] == "admin"
-        if _eligible(assignment, scope_management=admin_handoff, granting=True):
-            return
-        raise AccessDeniedError
 
     def _is_background_service(self, recipient: AccessSubjectRef) -> bool:
         return recipient.type == "service" and recipient.id == self.background_principal_id
@@ -319,14 +278,15 @@ def _eligible(assignment, *, scope_management: bool = False, granting: bool = Fa
         return True
     if not _active_scope(assignment) or assignment["member_state"] != "active":
         return False
+    # Deployment roles cannot substitute for a direct management grant.
+    if scope_management and not assignment["scope_admin"]:
+        return False
     kind = assignment["owner_kind"]
     if kind == "personal":
         return (
             assignment["member_id"] == assignment["owner_id"]
             and assignment["personal_scope_id"] == assignment["scope_id"]
         )
-    if scope_management:
-        return assignment["kind"] == "admin"
     if kind == "team":
         return assignment["team_id"] == assignment["owner_id"]
     return granting or assignment["project_role"]
