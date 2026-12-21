@@ -367,16 +367,20 @@ def test_unrelated_config_preserved_and_region_does_not_override_index(installat
 GATEWAY_TARGET = f"{'aarch64' if platform.machine() in {'aarch64', 'arm64'} else 'x86_64'}-unknown-linux-gnu"
 
 
-def publish_gateway(index, directory: str, version: str, *, reported: str | None = None, corrupt: bool = False) -> None:
+def publish_gateway(
+    index, directory: str, version: str, *, reported: str | None = None, corrupt: bool = False, body: str | None = None
+) -> None:
     """Serve a release-shaped Gateway archive whose executable reports its identity."""
     line = reported or f"pc-gateway {version} ({'0' * 40}; {GATEWAY_TARGET})"
+    if body is None:
+        body = f"printf '%s\\n' '{line}'"
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as packaged:
         for name, content, mode in (
             ("LICENSE", b"license\n", 0o644),
             ("README.md", b"readme\n", 0o644),
             ("manifest.json", b"{}\n", 0o644),
-            ("pc-gateway", f"#!/bin/sh\nprintf '%s\\n' '{line}'\n".encode(), 0o755),
+            ("pc-gateway", f"#!/bin/sh\n{body}\n".encode(), 0o755),
         ):
             member = tarfile.TarInfo(name)
             member.size, member.mode = len(content), mode
@@ -405,6 +409,27 @@ def test_gateway_matches_the_installed_release(installation, directory, extra):
     gateway = Path(env["UV_TOOL_BIN_DIR"]) / "pc-gateway"
     assert subprocess.check_output([str(gateway), "--version"], text=True).startswith("pc-gateway 1.1.0 (")
     assert "Configure and start pc-gateway" in output
+
+
+@pytest.mark.parametrize(
+    ("body", "details"),
+    [
+        ("printf '%s\\n' 'dyld: missing library' >&2\nexit 7", ("exit status 7", "dyld: missing library")),
+        ("kill -KILL $$", ("signal 9", "status 137")),
+    ],
+    ids=["exit-status", "signal"],
+)
+def test_unrunnable_gateway_reports_child_status_and_details(installation, body, details):
+    install, version, index, env = installation
+    publish_gateway(index, "github/powercontext-v1.1.0", "1.1.0", body=body)
+
+    output = install("--region", "global", "--version", "1.1.0", "--gateway", success=False)
+
+    assert "Downloaded Gateway does not run on this system" in output
+    for detail in details:
+        assert detail in output
+    assert version() == "1.1.0"
+    assert not (Path(env["UV_TOOL_BIN_DIR"]) / "pc-gateway").exists()
 
 
 @pytest.mark.parametrize(
