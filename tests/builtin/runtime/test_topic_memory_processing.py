@@ -52,6 +52,7 @@ from powercontext.builtin.artifacts.topic_memory import (
 )
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
+    TOPIC_MEMORY_RECONCILE_INSTRUCTIONS,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
@@ -69,10 +70,11 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryProposal,
     TopicMemoryReconcileInput,
     TopicMemoryReconcileOutput,
+    TopicMemoryReconcileOverflowError,
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
     topic_memory_stage_fixed_prompt,
-    validate_evidence_presence,
+    validate_retryable_output,
 )
 from powercontext.builtin.inference import (
     EmbeddingModel,
@@ -1139,7 +1141,7 @@ def test_reconciliation_can_restore_only_unambiguous_unchanged_evidence() -> Non
     output = TopicMemoryReconcileOutput(
         proposals=(TopicMemoryProposal(proposal_id="p2", content=second.content), unchanged)
     )
-    validate_evidence_presence(group, output)
+    validate_retryable_output(group, output)
     assert [p.evidence_ids for p in output.normalized_proposals(group)] == [("e2",), ("e1",)]
 
     restored = TopicMemoryReconcileOutput.model_validate_json(output.model_dump_json())
@@ -1166,7 +1168,7 @@ def test_reconciliation_requires_evidence_when_an_unchanged_draft_gains_a_target
     result = TopicMemoryProposal(content=first.content, candidate_id="c1")
     output = TopicMemoryReconcileOutput(proposals=(result,))
     with pytest.raises(InvalidInferenceOutputError):
-        validate_evidence_presence(group, output)
+        validate_retryable_output(group, output)
     with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
         output.normalized_proposals(group)
 
@@ -1195,6 +1197,75 @@ def test_reconciliation_cannot_invent_proposals_or_cite_evidence_outside_its_gro
     ):
         with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
             TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
+
+
+def test_reconciliation_overflow_feedback_counts_drafts_and_preserves_bindings() -> None:
+    update = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("Port"), evidence_ids=("e1",))
+    create = TopicMemoryProposal(content=_content("Startup"), evidence_ids=("e2",))
+    history = TopicMemoryHistoricalSlot(candidate_id="c2", **_content("Cleanup").model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(update, create), historical=(history,))
+    echo = TopicMemoryProposal(candidate_id="c2", content=_content("Cleanup"))
+    overflow = TopicMemoryReconcileOutput(proposals=(update, create, echo))
+    with pytest.raises(TopicMemoryReconcileOverflowError, match="at most 2 proposals") as rejected:
+        validate_retryable_output(group, overflow)
+    assert "Omit unchanged history" in rejected.value.detail
+    assert "Cleanup" not in rejected.value.detail
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
+        overflow.normalized_proposals(group)
+
+    corrected = TopicMemoryReconcileOutput(proposals=(update, create))
+    validate_retryable_output(group, corrected)
+    assert corrected.normalized_proposals(group) == (update, create)
+
+    # A shorter response still cannot drop a bound update or move it to another supplied target.
+    wrong_target = update.model_copy(update={"candidate_id": history.candidate_id})
+    for correction in ((), (wrong_target, create)):
+        output = TopicMemoryReconcileOutput(proposals=correction)
+        validate_retryable_output(group, output)
+        with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+            output.normalized_proposals(group)
+
+    unbound = group.model_copy(update={"proposals": (create,)})
+    empty = TopicMemoryReconcileOutput()
+    validate_retryable_output(unbound, empty)
+    assert empty.normalized_proposals(unbound) == ()
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_reconciliation_retries_excess_history_within_the_stage_request_limit(corrected: bool) -> None:
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
+
+    draft = TopicMemoryProposal(content=_content("Startup"), evidence_ids=("e1",))
+    history = TopicMemoryHistoricalSlot(candidate_id="c1", **_content("Cleanup").model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(draft,), historical=(history,))
+    echo = TopicMemoryProposal(candidate_id="c1", content=_content("Cleanup"))
+    prompts: list[str] = []
+
+    async def respond(messages, info):
+        prompts.append(" ".join(str(part.content) for part in messages[-1].parts if isinstance(part, UserPromptPart)))
+        proposals = (draft,) if corrected and "at most 1 proposal" in prompts[-1] else (echo, draft)
+        return ModelResponse(parts=[TextPart(TopicMemoryReconcileOutput(proposals=proposals).model_dump_json())])
+
+    generator = PydanticAIStructuredGenerator(
+        model=FunctionModel(respond),
+        instructions=TOPIC_MEMORY_RECONCILE_INSTRUCTIONS,
+        input_type=TopicMemoryReconcileInput,
+        output_type=TopicMemoryReconcileOutput,
+        output_check=validate_retryable_output,
+        limits=InferenceLimits(max_requests=2),
+    )
+    if corrected:
+        result = asyncio.run(generator.generate(group))
+        assert result.usage.requests == 2
+        assert result.output.normalized_proposals(group) == (draft,)
+    else:
+        with pytest.raises(TopicMemoryReconcileOverflowError, match="at most 1 proposal"):
+            asyncio.run(generator.generate(group))
+    assert len(prompts) == 2
+    assert "at most 1 proposal" in prompts[-1]
 
 
 def test_history_selection_applies_threshold_floor_cap_and_stable_exact_binding() -> None:

@@ -403,8 +403,13 @@ Reconcile is instructed to consolidate new drafts that agree on subject, action,
 citing the union of their evidence IDs, and to keep distinct matters separate. The server keeps temporary
 IDs of unbound creates for validation and omits them from the Reconcile request and its token estimate.
 Generated Prompt demonstrations retain these IDs so unchanged outputs can inherit their drafts' citations.
-A group cannot return more results than it received. Each bound update must survive exactly once,
-identified by its proposal ID or historical target ID. When supplied together, both must match the original binding.
+The result count cannot exceed the group's input draft count. Historical candidates do not raise this limit.
+If a response passes schema validation but exceeds the limit, Reconcile tells the model the maximum count
+and asks it to omit unchanged history. This uses the existing structured-output retry budget. If retries
+run out, the Window fails without publishing or advancing the Cursor. The same checks apply to every response.
+
+Each bound update must survive exactly once, identified by its proposal ID or historical target ID.
+When supplied together, both must match the original binding.
 Reconciliation can direct new drafts to unbound historical Topics in the group.
 When either ID of a bound update is omitted, the server compares
 its content and evidence set with those of all input drafts, including new drafts. If there are exact

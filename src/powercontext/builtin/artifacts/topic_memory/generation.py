@@ -72,6 +72,17 @@ class TopicMemoryGenerationError(RuntimeError):
         super().__init__(f"Topic Memory generation failed: {code}")
 
 
+class TopicMemoryReconcileOverflowError(InvalidInferenceOutputError):
+    """Give the model the group limit without echoing any draft or historical content."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            "topic-memory",
+            f"Return at most {limit} {'proposal' if limit == 1 else 'proposals'}. Omit unchanged history. "
+            "Keep bound updates and citations. Create separate Topics for unrelated facts.",
+        )
+
+
 class _TopicMemoryStageModel(BaseModel):
     """Reject fields outside the server-issued stage contract."""
 
@@ -572,8 +583,8 @@ class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
         return tuple(normalized)
 
 
-def validate_evidence_presence(value: BaseModel, output: BaseModel) -> None:
-    """Keep missing multi-source citations in the existing structured-output retry budget."""
+def validate_retryable_output(value: BaseModel, output: BaseModel) -> None:
+    """Request corrections for excess proposals and missing citations within the stage's retry budget."""
     if isinstance(value, TopicMemoryProbeInput) and isinstance(output, TopicMemoryProbeOutput):
         missing = len(value.evidence) > 1 and any(not item.evidence_ids for item in output.probes)
     elif isinstance(value, (TopicMemoryGlobalInput, TopicMemoryTemporaryInput)) and isinstance(
@@ -585,6 +596,8 @@ def validate_evidence_presence(value: BaseModel, output: BaseModel) -> None:
             output.proposal is not None and not output.proposal.evidence_ids and len(value.available_evidence()) > 1
         )
     elif isinstance(value, TopicMemoryReconcileInput) and isinstance(output, TopicMemoryReconcileOutput):
+        if len(output.proposals) > len(value.proposals):
+            raise TopicMemoryReconcileOverflowError(len(value.proposals))
         evidence = {eid for item in value.proposals for eid in item.evidence_ids}
         missing = len(evidence) > 1 and any(
             not item.evidence_ids and value.unchanged_draft(item) is None for item in output.proposals
@@ -822,6 +835,7 @@ __all__ = [
     "TopicMemoryProposal",
     "TopicMemoryReconcileInput",
     "TopicMemoryReconcileOutput",
+    "TopicMemoryReconcileOverflowError",
     "TopicMemoryReductionInput",
     "TopicMemoryReductionOutput",
     "TopicMemoryStageBudget",
@@ -830,6 +844,6 @@ __all__ = [
     "bind_evidence",
     "topic_memory_stage_budget",
     "topic_memory_stage_fixed_prompt",
-    "validate_evidence_presence",
+    "validate_retryable_output",
     "validate_topic_memory_stage_capacity",
 ]

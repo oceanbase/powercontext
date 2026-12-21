@@ -70,13 +70,14 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryProposal,
     TopicMemoryReconcileInput,
     TopicMemoryReconcileOutput,
+    TopicMemoryReconcileOverflowError,
     TopicMemoryReductionInput,
     TopicMemoryReductionOutput,
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
     bind_evidence,
     topic_memory_stage_fixed_prompt,
-    validate_evidence_presence,
+    validate_retryable_output,
 )
 from powercontext.builtin.artifacts.topic_memory.relatedness import (
     topic_memory_lexical_signature,
@@ -1320,7 +1321,11 @@ class TopicMemoryProcessor:
                 raise self._input_budget_error(reconcile_input, "reconcile", input_item_count=len(members))
             known_ids.add(reconcile_input.component_id)
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                output = (await self._stages.reconciler.generate(reconcile_input)).output
+                try:
+                    output = (await self._stages.reconciler.generate(reconcile_input)).output
+                except TopicMemoryReconcileOverflowError as error:
+                    # Keep the Window's original failure code when structured retries run out.
+                    raise TopicMemoryGenerationError("invalid_reconciliation") from error
             known_ids.update(item.proposal_id for item in output.proposals if item.proposal_id is not None)
             for item in output.normalized_proposals(reconcile_input):
                 if item.proposal_id is None:
@@ -2033,7 +2038,7 @@ async def _topic_memory_processor(
                 budget=stage_allowance,
                 operation=prompt_key,
                 stage=stage_name,
-                output_check=validate_evidence_presence if stage_name not in ("planner", "reduce") else None,
+                output_check=validate_retryable_output if stage_name not in ("planner", "reduce") else None,
             )
             bounded = BudgetedTopicMemoryGenerator(
                 raw,
