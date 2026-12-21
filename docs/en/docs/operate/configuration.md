@@ -237,7 +237,8 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Memory Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Total Experience Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Total Profile Scope timeout |
-| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | Implementation of the processing queue. `memory`: the queue lives in the process that holds the Lease, and only that process runs Workers. `database`: the queue is a database table, and every background process pops from it and runs Workers (see [Processing in several processes](#processing-in-several-processes)) |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | Implementation of the processing queue. `memory`: the queue lives in the process that holds the Lease, and only that process runs Workers. `database`: the queue is a database table, and every background process pops from it and runs Workers. `redis`: the same, with the queue in Redis (see [Processing in several processes](#processing-in-several-processes)) |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL` | unset | Redis URL of the `redis` queue, such as `redis://:<password>@redis.internal:6379/0`, or `rediss://` for TLS. Required when the queue is `redis` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` | `1` | Seconds between two scans of the Leader for pending Scopes |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` | `1` | Seconds between two pops of a node from the processing queue; a node pops at once when one of its Workers ends |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_LIMIT` | `100` | Maximum length of each artifact's processing queue; the Leader stops putting at the limit and continues at the next scan |
@@ -624,10 +625,11 @@ finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sourc
 
 ### Processing in several processes
 
-`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` lets every `all` or `background` process of a
-deployment run Workers. There is still one Leader: it scans for pending Scopes and puts them into the database table
-`pc_artifact_processing_queue`. Every background process pops from the table at the pop interval, claims the Scope on
-its processing intent, and starts a Worker. One Scope is processed by one process at a time.
+`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` or `redis` lets every `all` or `background` process
+of a deployment run Workers. There is still one Leader: it scans for pending Scopes and puts them into the queue, the
+database table `pc_artifact_processing_queue` or one Redis sorted set per binding. Every background process pops from
+the queue at the pop interval, claims the Scope on its processing intent, and starts a Worker. One Scope is processed by
+one process at a time.
 
 - **All background processes use the same value.** To switch the queue implementation, stop every `all` and
   `background` process and start them with the new setting. Queue contents need no migration: the Leader puts the
@@ -639,6 +641,24 @@ its processing intent, and starts a Worker. One Scope is processed by one proces
 - **Single-process deployments.** SQLite and embedded seekdb accept `database` too, but with one process it brings
   nothing: after a crash and restart, an interrupted Scope resumes only when its claim expires, while `memory` resumes
   it at once.
+- **Database or Redis.** The database table needs no other service. A pop reads the oldest rows and then deletes them,
+  so processes that pop at the same moment compete for the same rows, and one of them can come away empty and pop
+  again at its next interval. Redis takes the queue traffic off the database, and a pop is one atomic command, so
+  processes never compete for a message. In Redis, a Scope whose processing state changes while it waits can be queued
+  twice; the older message is discarded when a process claims it.
+
+The Redis queue:
+
+- **Installation.** Install the `redis` extra, for example `uv tool install "powercontext[cli,server,redis]"`. The
+  Docker image includes it. Without the extra, a process that runs background processing on `redis` fails to start
+  and names the extra.
+- **Keys.** Each binding has one sorted set, `powercontext:processing-queue:<binding>`. Deployments that share a Redis
+  server need different database numbers in the URL.
+- **No persistence needed.** Messages lost to a Redis restart, a flush, or an eviction are put again by the Leader from
+  the processing intents, so Redis can run without AOF or RDB.
+- **Outages.** While Redis cannot be reached, running Workers continue, and new work waits until Redis is back. Each
+  call gives up after 2 seconds and is tried again at the next interval. Connection options such as `socket_timeout`
+  can be set in the URL's query string.
 
 Tuning:
 
@@ -646,7 +666,7 @@ Tuning:
 | --- | --- |
 | New work starts slowly while Workers are free | Lower `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` or `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`. While Workers are free, shorter intervals shorten the wait for the scan and the pop that pick accepted work up. A backlog, or several processes popping the same queue entries, can add further waiting. When every Worker is busy, queued work waits for a Worker to end, and lower intervals do not start it sooner |
 | The Leader's scan query takes a visible share of the database | Raise `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS`; the pop interval need not follow |
-| Many background processes access the queue table too often | Raise `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` |
+| Many background processes access the queue table too often | Raise `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`, or move the queue to Redis |
 | The model provider limits the request rate | Lower the `*_MAX_WORKERS` concerned by the number of background processes |
 | Work of a crashed process is taken over late | Lower the `*_WORKER_TIMEOUT_SECONDS` concerned; takeover waits for about that timeout plus 60 seconds |
 

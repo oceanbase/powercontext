@@ -33,6 +33,7 @@ RUN --mount=type=cache,id=powercontext-uv,target=/root/.cache/uv \
     --extra cli \
     --extra server \
     --extra seekdb \
+    --extra redis \
     --extra tracing-otlp \
     --refresh-package powercontext \
     && test "$(.venv/bin/python -c 'from importlib.metadata import version; print(version("powercontext"))')" \
