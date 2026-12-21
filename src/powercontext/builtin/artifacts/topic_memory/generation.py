@@ -622,6 +622,12 @@ TOPIC_MEMORY_MATCH_INSTRUCTIONS = (
     "Even for a correction or a single hit, leave unrelated history untouched and create a separate Topic "
     "without a candidate_id. Shared terms alone do not establish a match."
 )
+TOPIC_MEMORY_GLOBAL_TARGET_INSTRUCTIONS = """For EACH durable fact, first decide which existing record, if any, already tracks that exact fact, event or state.
+Default to {"candidate_id":null} for a new Topic, even if every probe lists IDs.
+A non-null candidate_id overwrites that record. Use it when you can identify a specific prior fact that this
+evidence directly revises, extends or confirms. Keep that record's subject and all unaffected facts.
+A new value for the same fact belongs in that record, even if the value differs. If the old record would have
+to change subjects, leave it untouched and set candidate_id to null. Apply this separately to incidental updates."""
 TOPIC_MEMORY_GLOBAL_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
     + f"""Evolve the whole Window into zero to 20 Topics.
@@ -632,6 +638,7 @@ Revise each supplied historical candidate_id at most once. An update replaces th
 Carry forward historical facts unless new evidence corrects or qualifies them.
 Return proposals=[] if there is no durable addition or correction. Return ambiguous=true when bounded work planning
 is needed. Never manufacture an investigation or conclusion from a request to inspect something.
+{TOPIC_MEMORY_GLOBAL_TARGET_INSTRUCTIONS}
 """
 )
 TOPIC_MEMORY_PLANNER_INSTRUCTIONS = (
