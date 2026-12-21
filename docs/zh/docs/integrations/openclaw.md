@@ -56,6 +56,7 @@ openclaw
 
 ### 捕获边界与隐私策略
 
+- **系统内容过滤**：捕获前移除 OpenClaw 运行性内容：`HEARTBEAT_OK` 与 `NO_REPLY` 标记、心跳和 cron 通知、当前时间与会话状态行、工具调用与工具输出、不可信元数据块、注入的记忆上下文，以及内部运行时或插件诊断；仅包含运行性内容的消息会整条跳过。
 - **会话与长度上限**：自动捕获排除 group、channel 和 incognito 会话。`captureMaxChars` 默认 `4000`（范围 `128`–`20000`）；加 `User: ` 前缀后的最新用户文本超限时按 JS 字符串长度截断，不上传完整 transcript。
 - **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获截断前检查全文，命中即整条跳过。
 - **完全静默**：如需阻止自动路径发送任何 prompt 文本，请同时关闭 `autoCapture=false` 与 `autoRecall=false`（显式工具仍独立可用）。
