@@ -9,7 +9,7 @@ For client address configuration and the `--allow-insecure-http` confirmation, s
 
 Windows support is `experimental`.
 
-`powercontext server run` is a foreground process. On a personal macOS, Linux, or Windows workstation, PowerContext can register that same Server runner with the native current-user service manager. Managed deployments should continue to use a container platform or an administrator-owned service manager.
+`powercontext server run` is a foreground process. On a personal macOS, Linux, or Windows workstation, PowerContext can register that same Server runner with the native current-user service manager. Managed deployments should continue to use a container platform or an administrator-owned service manager. To run several Server processes on one OceanBase database, see [Deployment layouts](configuration.md#deployment-layouts).
 
 ## Run a persistent personal Server
 
