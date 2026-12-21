@@ -64,6 +64,18 @@ response still delivers the original context without `receipt` and records a con
 Omitting `include_receipt`, setting it to `false`, or sending `null` keeps the four-field response
 that official host validators expect; automatic host recall never requests the receipt.
 
+## Interpret citations during concurrent writes
+
+Atomic Memory and Topic Memory read independent snapshots within a single `prepare` call. If writes commit
+between the reads, the evidence can reflect different points in time. For example, Topic Memory reads
+revision 1 of a rollback policy. A writer then publishes revision 2 and records an Atomic Memory stating
+that the new policy is in effect. If Atomic Memory reads after those commits, the same context can include
+both the new fact and revision 1 of the policy.
+
+Each citation identifies the revision used for that item's text. Revision numbers from different Artifacts
+do not establish chronology. If the evidence conflicts, use the citations to inspect the original text.
+If an action depends on the current policy, read its latest published revision before acting.
+
 ## Migrate from `explain` and `reason`
 
 This is a breaking change for callers upgrading from PowerContext 1.4.1: `explain` is no longer accepted in

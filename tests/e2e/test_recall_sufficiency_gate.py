@@ -2073,3 +2073,77 @@ def test_cancelled_preparation_preserves_memory_and_finishes_accounting_once(
             await _seed(runtime, scope_id, ["a later business write still works"])
 
     asyncio.run(scenario())
+
+
+def test_parallel_prepare_keeps_topic_citation_when_a_write_precedes_the_atomic_read(migration_backend, monkeypatch):
+    """Each family cites the revision it read, even if a writer committed between their snapshots."""
+
+    def policy(summary):
+        return ArtifactWrite(
+            content={"title": "alpha beta gamma rollback policy", "summary": summary, "detail": summary}
+        )
+
+    async def scenario():
+        config = BuiltinConfig(
+            database=migration_backend.config, runtime=RuntimeConfig(artifact_processing_families=())
+        )
+        async with open_builtin_runtime(config, embedding_model=_ParallelEmbedding()) as runtime:
+            scope = await _create_scope(runtime, "snapshots")
+            records = runtime.records.for_scope(scope)
+            topic = await records.create_artifact("topic-memory", policy("Ask the operator"))
+            context = runtime.context.for_scope(scope)
+            request = PrepareContextRequest.model_validate({
+                "query": _QUERY,
+                "include_receipt": True,
+                "assembly": {"sections": [{"family": "memory", "limit": 1}, {"family": "topic-memory", "limit": 1}]},
+            })
+            topic_read = asyncio.Event()
+            committed = asyncio.Event()
+            search_topic = TopicMemorySearcher.search_legacy
+            read_atomic = ScopedAtomicMemory._read
+
+            async def read_before_write(*args, **kwargs):
+                result = await search_topic(*args, **kwargs)
+                topic_read.set()
+                return result
+
+            @asynccontextmanager
+            async def read_after_write(*args, **kwargs):
+                await committed.wait()
+                async with read_atomic(*args, **kwargs) as connection:
+                    yield connection
+
+            with monkeypatch.context() as patch:
+                if isinstance(config.database, SQLiteConfig):
+                    # The events keep SQLite transactions disjoint while we exercise the pooled schedule.
+                    patch.setattr(context, "_pooled_recall", lambda: True)
+                patch.setattr(TopicMemorySearcher, "search_legacy", read_before_write)
+                patch.setattr(ScopedAtomicMemory, "_read", read_after_write)
+                async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
+                    pending = tasks.create_task(context.prepare(request))
+                    await topic_read.wait()
+                    await records.replace_artifact(
+                        "topic-memory", topic.artifact_id, '"revision:1"', policy("Roll back automatically")
+                    )
+                    fact = await records.create_artifact(
+                        "atomic-memory",
+                        ArtifactWrite(content={"kind": "fact", "text": "alpha beta gamma new policy is active"}),
+                    )
+                    committed.set()
+
+            for prepared, revision, expected, absent in (
+                (pending.result(), 1, "Ask the operator", "Roll back automatically"),
+                (await context.prepare(request), 2, "Roll back automatically", "Ask the operator"),
+            ):
+                assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+                assert "new policy is active" in prepared.content
+                assert f'family="atomic-memory", id="{fact.artifact_id}", revision=1' in prepared.content
+                assert expected in prepared.content and absent not in prepared.content
+                assert f'family="topic-memory", id="{topic.artifact_id}", revision={revision}' in prepared.content
+                assert [
+                    (address.scope_id, address.artifact.artifact_id, address.artifact.revision)
+                    for item in prepared.receipt.selected
+                    if item.kind == "topic-memory" and (address := item.artifact_address)
+                ] == [(scope, topic.artifact_id, revision)]
+
+    asyncio.run(scenario())
