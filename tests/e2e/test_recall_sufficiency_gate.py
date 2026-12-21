@@ -1108,6 +1108,65 @@ def test_prepare_overlaps_experience_and_scope_reads_in_authorized_order(migrati
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("atomic_failure", "experience_fails", "stage"),
+    [
+        ("reference", False, "atomic-memory.search"),
+        ("primary", False, "atomic-memory.search"),
+        ("reference", True, "experience.search"),
+    ],
+)
+def test_prepare_reports_the_propagated_scope_failure(tmp_path, monkeypatch, atomic_failure, experience_fails, stage):
+    """Another Scope can enter Experience after an Atomic failure but before the caller observes it."""
+
+    async def scenario():
+        other_ready = asyncio.Event()
+        atomic_failed = asyncio.Event()
+        records = []
+
+        async def capture(record):
+            records.append(record)
+
+        async with _runtime(tmp_path / "scope-failure.db") as runtime:
+            reference = await _create_scope(runtime, "reference")
+            primary = await _create_scope(runtime, "primary", references=(reference,))
+            failing_scope = reference if atomic_failure == "reference" else primary
+            search = ScopedAtomicMemory.search
+
+            async def atomic_read(self, *args, **kwargs):
+                if self.scope_id == failing_scope:
+                    await other_ready.wait()
+                    atomic_failed.set()
+                    raise RuntimeError("atomic")
+                result = await search(self, *args, **kwargs)
+                other_ready.set()
+                await atomic_failed.wait()
+                return result
+
+            async def experience_read(scope_id, *args, **kwargs):
+                if scope_id == primary and failing_scope == primary:
+                    # The primary failure must drain this pending sibling before propagating.
+                    await asyncio.Event().wait()
+                if experience_fails:
+                    await atomic_failed.wait()
+                    raise RuntimeError("experience")
+                return ExperienceSearchOutcome()
+
+            # Exercise the pooled schedule without overlapping SQLite transactions.
+            context = runtime.context.for_scope(primary)
+            monkeypatch.setattr(context, "_pooled_recall", lambda: True)
+            monkeypatch.setattr(ScopedAtomicMemory, "search", atomic_read)
+            monkeypatch.setattr(runtime, "_experience_recall", experience_read)
+            async with asyncio.timeout(10):
+                with pytest.raises(RuntimeError, match="experience" if experience_fails else "atomic"):
+                    await context.prepare(PrepareContextRequest(query=_QUERY), diagnostic_sink=capture)
+            (record,) = records
+            assert record["status"] == "failed"
+            assert record["diagnostics_payload"]["failed_stage"] == stage
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("experience_only", [False, True], ids=["default", "experience-only"])
 def test_cancelled_experience_read_reports_the_interrupted_stage(tmp_path, monkeypatch, experience_only):
     async def scenario():

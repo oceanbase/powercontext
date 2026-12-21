@@ -1172,6 +1172,17 @@ class _RecallTasks:
 
     def __init__(self) -> None:
         self._tasks: list[asyncio.Task[Any]] = []
+        self._failed_stages: list[tuple[Exception, str]] = []
+
+    async def read_scope(self, read: Awaitable[_ReadT]) -> _ReadT:
+        try:
+            return await read
+        except Exception as error:
+            # Other Scopes can advance the shared stage before the caller joins this read.
+            evidence = current_receipt_evidence()
+            if evidence is not None and evidence.diagnostics and evidence.active_stage is not None:
+                self._failed_stages.append((error, evidence.active_stage))
+            raise
 
     def start(self, read: Coroutine[Any, Any, _ReadT], *, context: Context | None = None) -> asyncio.Task[_ReadT]:
         task = asyncio.create_task(read, context=context)
@@ -1182,10 +1193,19 @@ class _RecallTasks:
         return self
 
     async def __aexit__(self, exc_type, exc, traceback) -> None:
-        if exc_type is not None and self._tasks:
+        if exc_type is None:
+            return
+        # Draining a sibling can let another Scope advance even after a primary failure.
+        evidence = current_receipt_evidence()
+        active = evidence.active_stage if evidence is not None else None
+        failed = next((stage for error, stage in self._failed_stages if error is exc), active)
+        self._failed_stages.clear()
+        if self._tasks:
             for task in self._tasks:
                 task.cancel()
             await asyncio.gather(*self._tasks, return_exceptions=True)
+        if evidence is not None:
+            evidence.active_stage = failed
 
 
 class ScopedContextApplication:
@@ -2364,7 +2384,7 @@ class ScopedContextApplication:
         shared = next((item for item in reuse.values() if item is not None), None)
 
         async def read(scope_id: str, *, position: int | None = None) -> _ScopeRecallOutcome:
-            return await self._recall_scope(
+            recall = self._recall_scope(
                 scope_id,
                 request,
                 memory_limit=(
@@ -2381,6 +2401,7 @@ class ScopedContextApplication:
                 embedding_budget=embedding_budget,
                 on_embedding=partial(resolved, position) if position is not None and shared is None else None,
             )
+            return await tasks.read_scope(recall)
 
         # Reranking can issue external calls. Preserve their order and stop on
         # failure before processing the next Scope.
