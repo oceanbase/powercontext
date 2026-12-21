@@ -17,6 +17,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { handlePcCommand } from '../src/commands.ts'
 import { PowerContextClient } from '../src/client.ts'
+import { resolveConfig } from '../src/config.ts'
 import type { PluginRuntime } from '../src/recall.ts'
 
 function runtime(fetch: typeof globalThis.fetch, resolveScope = async () => 'scope:demo'): PluginRuntime {
@@ -38,6 +39,7 @@ function runtime(fetch: typeof globalThis.fetch, resolveScope = async () => 'sco
       maxBytes: 8000,
       flushOnCapture: false,
       flushMaxCalls: 4,
+      confirmDurableWrites: true,
       diagnostics: 'off',
     },
     resolveScope,
@@ -110,6 +112,37 @@ describe('/pc command', () => {
       expect.objectContaining({ ok: false, code: 'confirmation_required' }),
     ])
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('skips per-write confirmation for trusted interactive /pc remember and /pc flush', async () => {
+    const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true })))
+    const runtimeWithConfig: PluginRuntime = {
+      ...runtime(fetch),
+      config: resolveConfig({
+        POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES: 'false',
+        POWERCONTEXT_PI_SCOPE_ID: 'scope:demo',
+      }),
+    }
+    const confirm = vi.fn(async () => false)
+    const context = {
+      cwd: '/workspace/repo',
+      hasUI: true,
+      ui: {
+        confirm,
+        notify: (message: string, level: 'info' | 'error') => notifications.push({ message, level }),
+      },
+    }
+
+    await handlePcCommand('remember keep API async', runtimeWithConfig, context)
+    await handlePcCommand('flush', runtimeWithConfig, context)
+
+    expect(confirm).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(notifications.map(({ message }) => JSON.parse(message))).toEqual([
+      expect.objectContaining({ ok: true }),
+      expect.objectContaining({ ok: true }),
+    ])
   })
 
   it('reports an unavailable command instead of throwing when scope resolution fails', async () => {

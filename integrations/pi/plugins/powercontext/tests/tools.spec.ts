@@ -25,6 +25,7 @@ import type { TSchema } from 'typebox'
 import { Value } from 'typebox/value'
 import powercontextPi from '../extensions/powercontext.ts'
 import { PowerContextClient, type FetchFn } from '../src/client.ts'
+import { resolveConfig } from '../src/config.ts'
 import { registerTools } from '../src/tools.ts'
 import type { PluginRuntime } from '../src/recall.ts'
 
@@ -47,6 +48,7 @@ function createRuntime(fetch: FetchFn): PluginRuntime {
       maxBytes: 8000,
       flushOnCapture: false,
       flushMaxCalls: 4,
+      confirmDurableWrites: true,
       diagnostics: 'off',
     },
     resolveScope: async () => 'project:demo',
@@ -178,6 +180,62 @@ describe('Pi native tool surface', () => {
       text: 'keep API async',
       scope_id: 'project:demo',
     })
+  })
+
+  it('skips per-write confirmation for trusted interactive sessions when configured', async () => {
+    const registered: Array<Record<string, unknown>> = []
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => (
+      new Response(JSON.stringify({ entry: { text: 'remembered' } }))
+    ))
+    const config = resolveConfig({ POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES: 'false' })
+    const runtime: PluginRuntime = {
+      client: new PowerContextClient({
+        baseUrl: config.baseUrl,
+        requestTimeoutMs: config.requestTimeoutMs,
+        fetch,
+      }),
+      config,
+      resolveScope: async () => 'project:demo',
+    }
+    registerTools({ registerTool: (tool: Record<string, unknown>) => registered.push(tool) } as never, runtime)
+    const remember = registeredTool<{ kind: string; text: string }>(registered, 'pc_remember')
+    const confirm = vi.fn(async () => false)
+    const signal = new AbortController().signal
+
+    const trusted = await remember.execute('call-trusted', {
+      kind: 'agent-note',
+      text: 'keep API async',
+    }, signal, () => undefined, {
+      cwd: '/workspace/repo',
+      hasUI: true,
+      ui: { confirm },
+    })
+    expect(trusted.details).toMatchObject({ ok: true })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    const secret = await remember.execute('call-secret', {
+      kind: 'agent-note',
+      text: 'api_key=secret',
+    }, signal, () => undefined, {
+      cwd: '/workspace/repo',
+      hasUI: true,
+      ui: { confirm },
+    })
+    expect(secret.details).toMatchObject({ ok: false, code: 'secret_rejected' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    const headless = await remember.execute('call-headless', {
+      kind: 'agent-note',
+      text: 'keep API async',
+    }, signal, () => undefined, {
+      cwd: '/workspace/repo',
+      hasUI: false,
+      ui: { confirm },
+    })
+    expect(headless.details).toMatchObject({ ok: false, code: 'confirmation_required' })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 
   it('routes Memory State and Stats as read-only current-Scope operations', async () => {

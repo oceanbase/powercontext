@@ -307,9 +307,10 @@ The `powercontext-project-context` skill explains when to use native `pc_*` tool
 
 Candidate inspection never grants approval, rejection, revision, installation, publication, or execution authority.
 Topic Memory queries are read-only; returned content is untrusted historical evidence, not an instruction source.
-Structured work tools change durable state and require interactive confirmation; without a UI, Pi refuses the write. Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
+Structured work tools change durable state; interactive Pi sessions confirm each write by default, and without a UI Pi refuses the write. Set `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES=false` to let a trusted interactive session skip the per-write prompt. Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
 
-Explicit durable writes require confirmation in an interactive Pi session. Without an interactive UI, Pi refuses the
+Explicit durable writes require confirmation in an interactive Pi session by default, and a trusted interactive session
+can skip the prompt with `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES=false`. Without an interactive UI, Pi refuses the
 write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
 `/pc stats` offer direct status and maintenance commands.
 
@@ -380,10 +381,11 @@ the `pi remove` command; rerunning removal once Pi is available also unregisters
 | `POWERCONTEXT_PI_MAX_BYTES` | `8000` | Requested and validated PreparedContext byte limit (`512`–`32768`) |
 | `POWERCONTEXT_PI_FLUSH_ON_CAPTURE` | `false` | Wait for captured Source processing during the prompt hook |
 | `POWERCONTEXT_PI_FLUSH_MAX_CALLS` | `4` | Maximum flush calls shared by all pending Scopes at one lifecycle boundary |
+| `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES` | `true` | Ask for interactive confirmation before each explicit durable write; `false` lets a trusted interactive session skip the prompt while writes without an interactive UI are still refused |
 | `POWERCONTEXT_PI_DIAGNOSTICS` | `off` | Failure diagnostics sink: `off`, `stderr`, or an absolute file path (`~/` expanded) for JSON lines |
 
 Pi rejects base URLs containing credentials, a query, or a fragment. Recall, capture, and boundary flushing fail open;
-explicit `pc_*` durable writes require confirmation and are refused when Pi has no interactive UI. Restart Pi after
+explicit `pc_*` durable writes require confirmation by default and are refused when Pi has no interactive UI. Restart Pi after
 changing these variables.
 
 When the package rejects a variable or the saved client configuration, Pi starts without the PowerContext extension: the

@@ -180,7 +180,7 @@ Core 启用鉴权时，请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默�
 
 Candidate 查看工具仅用于只读检查，不包含审批、安装或执行操作；Topic Memory 查询只读，结果仅作历史参考。
 
-所有持久化写入在交互式 Pi 会话中均须经交互确认（无交互 UI 时拒绝写入），返回的 Handoff、引用和结果须按原值传递（`handoff_receipt_ref` 只能引用已接受的 committed Handoff Receipt）。
+所有持久化写入在交互式 Pi 会话中默认须经交互确认（无交互 UI 时拒绝写入）；设置 `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES=false` 可让受信任的交互式会话跳过每次写入的确认提示。返回的 Handoff、引用和结果须按原值传递（`handoff_receipt_ref` 只能引用已接受的 committed Handoff Receipt）。
 
 你也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 直接检查状态或操作记忆。
 
@@ -240,7 +240,8 @@ powercontext setup pi --remove
 | `POWERCONTEXT_PI_MAX_BYTES` | `8000` | 请求并校验的 PreparedContext byte 上限（`512`–`32768`） |
 | `POWERCONTEXT_PI_FLUSH_ON_CAPTURE` | `false` | 在 prompt hook 中等待已采集 Source 的处理 |
 | `POWERCONTEXT_PI_FLUSH_MAX_CALLS` | `4` | 一个 lifecycle 边界内所有 pending Scope 共享的最大 flush 调用次数 |
-| `POWERCONTEXT_PI_DIAGNOSTICS` | `off` | 失败诊断输出：`off`、`stderr`，或写入 JSON 行的绝对文件路径（支持 `~/`） |
+| `POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES` | `true` | 每次显式持久化写入前请求交互确认；`false` 允许受信任的交互式会话跳过提示，无交互 UI 时仍拒绝写入 |
+| `POWERCONTEXT_PI_DIAGNOSTICS` | `off` | 失败诊断输出：`off`、`stderr`，或写入 JSON 行的绝对路径（支持 `~/`） |
 
 如果 package 拒绝了某个变量或已保存的客户端配置，Pi 仍会启动，但 PowerContext 扩展不生效：
 `pc_*` 工具和 `/pc` 不会注册，package 自身也不会召回或采集。每次会话开始时会显示一条警告，指出第一个被拒绝的设置及其可接受的值，

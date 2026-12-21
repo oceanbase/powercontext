@@ -57,6 +57,7 @@ export interface ScopedOperationRuntime {
 export async function confirmDurableWrite(
   context: DurableWriteConfirmationContext,
   operation: string,
+  confirmDurableWrites = true,
 ): Promise<ToolResult | undefined> {
   if (!context.hasUI) {
     return {
@@ -65,6 +66,7 @@ export async function confirmDurableWrite(
       message: 'PowerContext refuses explicit durable writes without interactive confirmation.',
     }
   }
+  if (!confirmDurableWrites) return undefined
   try {
     const approved = await context.ui.confirm(
       'Allow PowerContext change?',

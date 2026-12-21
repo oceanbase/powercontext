@@ -49,7 +49,7 @@ function report(context: CommandContext, message: string, isError = false): void
 
 async function handleRemember(runtime: PluginRuntime, context: CommandContext, text: string): Promise<ToolResult> {
   if (!text) return { ok: false, code: 'invalid_request', message: 'Usage: /pc remember <text>' }
-  const confirmation = await confirmDurableWrite(context, 'remember operation')
+  const confirmation = await confirmDurableWrite(context, 'remember operation', runtime.config.confirmDurableWrites)
   if (confirmation) return confirmation
   return invokeScopedOperation(runtime, context, 'remember_memory', { kind: 'agent-note', text })
 }
@@ -101,7 +101,7 @@ export async function handlePcCommand(
     return
   }
   if (command === 'flush') {
-    const confirmation = await confirmDurableWrite(context, 'flush operation')
+    const confirmation = await confirmDurableWrite(context, 'flush operation', runtime.config.confirmDurableWrites)
     const result = confirmation ?? await invokeScopedOperation(runtime, context, 'flush_memory', {})
     report(context, format(result), !result.ok)
     return

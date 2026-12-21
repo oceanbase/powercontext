@@ -35,6 +35,8 @@ export interface ResolvedConfig {
   maxBytes: number
   flushOnCapture: boolean
   flushMaxCalls: number
+  /** Ask for interactive confirmation before each explicit durable write. */
+  confirmDurableWrites: boolean
   /** Where failure diagnostics go: `off`, `stderr`, or a file path to append JSON lines to. */
   diagnostics: string
 }
@@ -53,6 +55,7 @@ const DEFAULTS: ResolvedConfig = {
   maxBytes: 8000,
   flushOnCapture: false,
   flushMaxCalls: 4,
+  confirmDurableWrites: true,
   diagnostics: 'off',
 }
 
@@ -124,6 +127,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     maxBytes: envInteger(env, 'POWERCONTEXT_PI_MAX_BYTES', DEFAULTS.maxBytes, 512, 32_768),
     flushOnCapture: envBoolean(env, 'POWERCONTEXT_PI_FLUSH_ON_CAPTURE') ?? DEFAULTS.flushOnCapture,
     flushMaxCalls: envInteger(env, 'POWERCONTEXT_PI_FLUSH_MAX_CALLS', DEFAULTS.flushMaxCalls, 1, 16),
+    confirmDurableWrites: envBoolean(env, 'POWERCONTEXT_PI_CONFIRM_DURABLE_WRITES') ?? DEFAULTS.confirmDurableWrites,
     diagnostics: diagnosticsSink(envString(env, 'POWERCONTEXT_PI_DIAGNOSTICS'), env),
   }
 }
