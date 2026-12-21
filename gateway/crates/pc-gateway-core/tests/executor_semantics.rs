@@ -2479,6 +2479,60 @@ async fn an_assistant_only_tail_reuses_the_turn_block() {
         .all(|body| body.contains("BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1")));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_pending_input_scan_keeps_the_turn_snapshot_until_both_answers_finish() {
+    for mode in [
+        ProtectionMode::Shadow,
+        ProtectionMode::Advisory,
+        ProtectionMode::Enforcing,
+    ] {
+        let mut scans = allow_runs(3);
+        scans.swap(1, 2); // Both input scans start before the first answer.
+        if mode != ProtectionMode::Enforcing {
+            scans.retain(|scan| scan.as_ref().unwrap().phase == CheckPhase::BeforeSend);
+        }
+        let responses = (0..3).map(|_| chat_final_response("done")).collect();
+        let (executor, renderer, transport, gate) = harness(scans, responses, 1);
+        let executor = executor.with_protection_mode(mode);
+        gate.prepare_queue
+            .lock()
+            .unwrap()
+            .extend([independent_memory("first"), independent_memory("fresh")]);
+        let hold = Arc::new(tokio::sync::Notify::new());
+        gate.check_holds
+            .lock()
+            .unwrap()
+            .push_back(Some(hold.clone()));
+        let run = || {
+            executor.run(
+                request_control(),
+                tool_loop_call("question", 0, false),
+                renderer.as_ref(),
+                &NoopEvidenceSink,
+            )
+        };
+
+        // Keep the first input scan pending until its sibling has delivered a final answer.
+        let (slow, fast) = tokio::join!(biased; run(), async {
+            assert!(gate.prepare_queries.lock().unwrap().is_empty());
+            let answer = run().await;
+            hold.notify_one();
+            answer
+        });
+        assert!(matches!(fast, ManagedOutcome::Released { .. }));
+        assert!(matches!(slow, ManagedOutcome::Released { .. }));
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1, "{mode:?}");
+
+        // The same input after both answers starts a new turn.
+        assert!(matches!(run().await, ManagedOutcome::Released { .. }));
+        let sent = sends(&transport);
+        assert_eq!(extract_user_text(&sent[0]), "first\n\nquestion");
+        assert_eq!(sent[0], sent[1]);
+        assert_eq!(extract_user_text(&sent[2]), "fresh\n\nquestion");
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    }
+}
+
 #[tokio::test]
 async fn concurrent_requests_of_a_turn_commit_one_prepared_value() {
     let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
