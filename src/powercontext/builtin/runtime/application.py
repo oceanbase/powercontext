@@ -1972,8 +1972,9 @@ class ScopedContextApplication:
     ]:
         """Run the bounded expansion loop and return the winning candidates plus the trace.
 
-        Candidates accumulate across rounds; only new identities are ever added, so an earlier
-        round's candidate is never removed. Any error returns the last committed candidates unchanged
+        The gate accumulates all distinct evidence across rounds. Delivery keeps the highest
+        admitted Topic Memory and Experience revision per Scope and Artifact.
+        Any error returns the last committed candidates unchanged
         and records ``expansion-failed`` — the gate can never turn a successful prepare into a
         failure. For a consistent signal basis, ``candidates_by_round`` counts the *un-truncated*
         accumulated pool (no family is clamped while the gate is consulting it); the Builder
@@ -2115,7 +2116,10 @@ class ScopedContextApplication:
                     memory_candidates,
                     builder.memory_candidate_limit,
                 )
-                staged_topic = _latest_round_order(accumulated_topic, topic_ranks, _topic_identity)[
+                # Keep exact revisions for gate scoring. For delivery, admit one revision per
+                # Artifact before applying family limits. Atomic Memory checks head stability above.
+                current_topics = _highest_retrieved_revisions(accumulated_topic)
+                staged_topic = _latest_round_order(current_topics, topic_ranks, _topic_identity)[
                     : builder.topic_memory_candidate_limit
                 ]
                 staged_experience = _limit_expanded_experience_candidates(
@@ -2123,7 +2127,7 @@ class ScopedContextApplication:
                         PreparedExperienceCandidates(
                             scope_id=scope_id,
                             hits=_latest_round_order(
-                                experience_hits_by_scope.get(scope_id, ()),
+                                _highest_retrieved_revisions(experience_hits_by_scope.get(scope_id, ())),
                                 experience_ranks,
                                 lambda hit, s=scope_id: _experience_identity(s, hit),
                             ),
@@ -2950,6 +2954,18 @@ def _experience_identity(scope_id: str, hit: ExperienceSearchHit) -> tuple[str, 
 
 def _topic_identity(hit: TopicMemorySearchHit) -> tuple[str, int]:
     return (hit.artifact_ref.artifact_id, hit.artifact_ref.revision)
+
+
+_RevisionHit = TypeVar("_RevisionHit", TopicMemorySearchHit, ExperienceSearchHit)
+
+
+def _highest_retrieved_revisions(hits: Sequence[_RevisionHit]) -> tuple[_RevisionHit, ...]:
+    """Keep the winning hits in their original order within one Scope and family."""
+    highest: dict[str, int] = {}
+    for hit in hits:
+        ref = hit.artifact_ref
+        highest[ref.artifact_id] = max(highest.get(ref.artifact_id, 0), ref.revision)
+    return tuple(hit for hit in hits if hit.artifact_ref.revision == highest[hit.artifact_ref.artifact_id])
 
 
 _HitT = TypeVar("_HitT")

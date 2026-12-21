@@ -2128,6 +2128,95 @@ def test_cancelled_preparation_preserves_memory_and_finishes_accounting_once(
     asyncio.run(scenario())
 
 
+def test_expansion_keeps_only_the_highest_retrieved_topic_revision(tmp_path, monkeypatch):
+    def policy(summary):
+        return ArtifactWrite(
+            content={"title": "alpha beta gamma rollback policy", "summary": summary, "detail": summary}
+        )
+
+    async def scenario():
+        async with _runtime(
+            tmp_path / "topic-revision.db",
+            RuntimeConfig(recall_gate_enabled=True, recall_gate_min_candidates=10),
+        ) as runtime:
+            scope = await _create_scope(runtime, "topic-revision")
+            await _seed(runtime, scope, ["alpha beta gamma evidence", "alpha solo marker"])
+            records = runtime.records.for_scope(scope)
+            topic = await records.create_artifact("topic-memory", policy("Ask the operator"))
+            search = TopicMemorySearcher.search_legacy
+
+            async def publish_between_rounds(*args, **kwargs):
+                result = await search(*args, **kwargs)
+                if kwargs.get("admission") is None:
+                    await records.replace_artifact(
+                        "topic-memory", topic.artifact_id, '"revision:1"', policy("Roll back automatically")
+                    )
+                return result
+
+            monkeypatch.setattr(TopicMemorySearcher, "search_legacy", publish_between_rounds)
+            prepared = await runtime.context.for_scope(scope).prepare(
+                PrepareContextRequest(query=_QUERY, include_receipt=True)
+            )
+            assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+            assert "Roll back automatically" in prepared.content
+            assert "Ask the operator" not in prepared.content
+            assert [
+                (address.scope_id, address.artifact.artifact_id, address.artifact.revision)
+                for item in prepared.receipt.selected
+                if item.kind == "topic-memory" and (address := item.artifact_address)
+            ] == [(scope, topic.artifact_id, 2)]
+            original = await records.get_artifact_revision("topic-memory", topic.artifact_id, 1)
+            assert original.content["summary"] == "Ask the operator"
+
+    asyncio.run(scenario())
+
+
+def test_expansion_keeps_only_the_highest_retrieved_experience_revision_in_a_referenced_scope(tmp_path, monkeypatch):
+    def incident(lesson):
+        return ArtifactWrite(
+            content={"situation": _QUERY, "action": "Check the logs", "outcome": "Verified", "lesson": lesson}
+        )
+
+    async def scenario():
+        async with _runtime(
+            tmp_path / "experience-revision.db",
+            RuntimeConfig(recall_gate_enabled=True, recall_gate_min_candidates=10),
+        ) as runtime:
+            shared = await _create_scope(runtime, "shared")
+            primary = await _create_scope(runtime, "primary", references=(shared,))
+            await _seed(runtime, primary, ["alpha beta gamma evidence", "alpha solo marker"])
+            records = runtime.records.for_scope(shared)
+            experience = await records.create_artifact("experience", incident("Retry the request"))
+            search = runtime._experience_recall
+            assert search is not None
+
+            async def publish_between_rounds(scope_id, *args, **kwargs):
+                result = await search(scope_id, *args, **kwargs)
+                if scope_id == shared and kwargs.get("admission") is None:
+                    await records.replace_artifact(
+                        "experience", experience.artifact_id, '"revision:1"', incident("Check the receipt first")
+                    )
+                return result
+
+            monkeypatch.setattr(runtime, "_experience_recall", publish_between_rounds)
+            request = _memory_request(
+                assembly={"sections": [{"family": "memory", "limit": 4}, {"family": "experience", "limit": 2}]}
+            )
+            prepared = await runtime.context.for_scope(primary).prepare(
+                request.model_copy(update={"include_receipt": True})
+            )
+            assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+            assert "Check the receipt first" in prepared.content
+            assert "Retry the request" not in prepared.content
+            assert [
+                (address.scope_id, address.artifact.artifact_id, address.artifact.revision)
+                for item in prepared.receipt.selected
+                if item.kind == "experience" and (address := item.artifact_address)
+            ] == [(shared, experience.artifact_id, 2)]
+
+    asyncio.run(scenario())
+
+
 def test_parallel_prepare_keeps_topic_citation_when_a_write_precedes_the_atomic_read(migration_backend, monkeypatch):
     """Each family cites the revision it read, even if a writer committed between their snapshots."""
 

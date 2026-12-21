@@ -72,6 +72,11 @@ revision 1 of a rollback policy. A writer then publishes revision 2 and records 
 that the new policy is in effect. If Atomic Memory reads after those commits, the same context can include
 both the new fact and revision 1 of the policy.
 
+When recall expands across rounds and admits several revisions of the same Topic Memory or Experience
+in one Scope, only the highest admitted revision competes for context space. Its text and citation stay
+together. This rule cannot recover a revision that no round retrieved. Explicit reads of a historical
+revision still return the requested version.
+
 Each citation identifies the revision used for that item's text. Revision numbers from different Artifacts
 do not establish chronology. If the evidence conflicts, use the citations to inspect the original text.
 If an action depends on the current policy, read its latest published revision before acting.
