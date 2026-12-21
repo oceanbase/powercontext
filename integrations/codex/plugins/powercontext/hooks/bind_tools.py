@@ -21,6 +21,7 @@ import json
 import sys
 from pathlib import Path
 from time import monotonic
+from urllib.error import URLError
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_PLUGIN_ROOT))
@@ -44,7 +45,12 @@ def _decide(decision: dict[str, object]) -> None:
 try:
     from codex_host import CODEX
     from powercontext_lifecycle.scope_binding import binding_keys, resolve_scope_id, session_binding_key
-    from powercontext_lifecycle.scope_binding_errors import ScopeBindingRejectedError, ScopeBindingStatusError
+    from powercontext_lifecycle.scope_binding_errors import (
+        ScopeBindingRejectedError,
+        ScopeBindingResponseError,
+        ScopeBindingStatusError,
+        ScopeBindingUnavailableError,
+    )
     from settings import CodexPluginSettings, host_bounded_http_budget
 except Exception:
     if __name__ != "__main__":
@@ -190,6 +196,7 @@ def main(settings: CodexPluginSettings | None = None) -> int:
             cwd,
             session_id=session_id,
             settings=settings.scope_binding_settings(),
+            retry_transient=True,
             deadline=monotonic() + host_bounded_http_budget(settings.http_budget_seconds),
         )
         updated = dict(tool_input)
@@ -207,14 +214,37 @@ def _allow(updated_input: dict[str, object]) -> None:
     _decide({"permissionDecision": "allow", "updatedInput": updated_input})
 
 
+def _unavailable_reason(error: ScopeBindingUnavailableError) -> str:
+    cause = error.__cause__
+    # An incomplete HTTP error body wraps the transport failure to preserve the status for retry decisions.
+    if isinstance(cause, ScopeBindingUnavailableError):
+        cause = cause.__cause__
+    if isinstance(cause, URLError):
+        cause = cause.reason
+    if isinstance(cause, TimeoutError):
+        return "PowerContext timed out while resolving the current Scope binding."
+    if error.status is None:
+        return "PowerContext is unavailable. Check the connection to the Server."
+    return f"PowerContext is unavailable (HTTP {error.status}) while resolving the current Scope binding."
+
+
 def _denial_reason(error: Exception) -> str:
     if isinstance(error, ScopeBindingRejectedError):
         return _AUTHENTICATION_FAILURE_REASON
+    if isinstance(error, ScopeBindingResponseError):
+        return "PowerContext returned an invalid response while resolving the current Scope binding."
+    if isinstance(error, ScopeBindingUnavailableError):
+        return _unavailable_reason(error)
     if isinstance(error, ScopeBindingStatusError):
         if error.status == 401:
             return _AUTHENTICATION_FAILURE_REASON
         if error.status == 403:
             return _AUTHORIZATION_DENIED_REASON
+        if error.status == 404 and error.code == "scope_not_found":
+            return "No Scope matched the current binding (HTTP 404). Check the configured Scope and bindings."
+        if error.status == 409 and error.code == "scope_binding_target_missing":
+            return "The saved binding points to a missing Scope (HTTP 409). Ask the operator to repair the binding."
+        return f"PowerContext could not resolve the current Scope binding (HTTP {error.status})."
     return _BINDING_FAILURE_REASON
 
 
