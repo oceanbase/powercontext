@@ -26,7 +26,9 @@ import logging
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
+import fakeredis
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import event
 
 from powercontext.builtin.persistence.errors import (
@@ -44,6 +46,7 @@ from powercontext.builtin.runtime.processing_contracts import (
 )
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue, QueuedScope
+from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
 from tests.builtin.runtime.test_processing_scheduler import (
     _elapse,
     _Handle,
@@ -156,9 +159,16 @@ def test_removing_a_binding_leaves_a_shared_queue_to_the_other_nodes(tmp_path, s
     asyncio.run(scenario())
 
 
-def test_nodes_sharing_the_database_queue_each_run_different_scopes(tmp_path):
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_nodes_sharing_a_queue_each_run_different_scopes(tmp_path, monkeypatch, kind):
+    # Each node has its own client of one fake Redis server.
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
     async def scenario():
-        async with _profile(tmp_path, "database-queue") as profile:
+        async with _profile(tmp_path, f"{kind}-queue") as profile:
             scopes = [f"scope-{index}" for index in range(6)]
             for scope in scopes:
                 await _request(profile.database, BINDING, scope)
@@ -170,7 +180,11 @@ def test_nodes_sharing_the_database_queue_each_run_different_scopes(tmp_path):
                     profile,
                     launcher,
                     lease_mode="oceanbase",
-                    queue=DatabaseArtifactProcessingQueue(profile.database),
+                    queue=(
+                        DatabaseArtifactProcessingQueue(profile.database)
+                        if kind == "database"
+                        else RedisArtifactProcessingQueue("redis://queue.test")
+                    ),
                     binding=ArtifactProcessingBinding(BINDING, "memory", launcher, max_workers=3),
                 )
 
@@ -189,6 +203,27 @@ def test_nodes_sharing_the_database_queue_each_run_different_scopes(tmp_path):
             for scope in scopes:
                 row = await _schedule(profile.database, BINDING, scope)
                 assert row.handled_generation == 1 and row.claim_token is None
+
+    asyncio.run(scenario())
+
+
+class _ClosableQueue(InMemoryArtifactProcessingQueue):
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def test_supervisor_closes_its_queue_when_it_stops(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "queue-close") as profile:
+            queue = _ClosableQueue()
+            async with _supervisor(profile, _Launcher(profile.database), queue=queue):
+                await asyncio.sleep(0.05)
+                assert not queue.closed
+            assert queue.closed
 
     asyncio.run(scenario())
 

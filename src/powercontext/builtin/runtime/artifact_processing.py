@@ -1174,6 +1174,9 @@ class ArtifactProcessingSupervisor:
             with suppress(asyncio.CancelledError):
                 await _complete_cleanup(self._task)
             self._task = None
+        # Its connections only; a shared queue keeps its messages for the other nodes.
+        with suppress(Exception):
+            await self._queue.close()
         unconfirmed = self._unconfirmed()
         if unconfirmed:
             raise _WorkerTerminationError(unconfirmed[0])
