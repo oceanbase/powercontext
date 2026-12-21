@@ -546,10 +546,18 @@ Clock = Callable[[], datetime]
 _MEMORY_SEARCH_ATTEMPTS = 3
 
 
-async def _concurrent_reads(first: Callable[[], Awaitable[Any]], *others: Callable[[], Awaitable[Any]]) -> list[Any]:
+async def _concurrent_reads(
+    first: Callable[[], Awaitable[Any]],
+    *others: Callable[[], Awaitable[Any]],
+    inline: bool = False,
+) -> list[Any]:
     """Keep the primary Scope lease on its owning task and drain siblings before returning or raising."""
     if not others:
         return [await first()]
+    if inline:
+        # Keep reads on the task that already owns a shared-connection transaction;
+        # child tasks would block on _shared_connection_lock held by the awaiting parent.
+        return [await operation() for operation in (first, *others)]
     slots = asyncio.Semaphore(2)
 
     async def read(operation: Callable[[], Awaitable[Any]]) -> Any:
@@ -1542,7 +1550,9 @@ class ScopedContextApplication:
             evidence.round = 0
         if request.include_code:
             code, memory_candidates = await _concurrent_reads(
-                partial(self._code_candidates, request), partial(self._available_atomic_candidates, memory_candidates)
+                partial(self._code_candidates, request),
+                partial(self._available_atomic_candidates, memory_candidates),
+                inline=self._owns_shared_transaction(),
             )
         else:
             memory_candidates = await self._available_atomic_candidates(memory_candidates)
@@ -2194,7 +2204,11 @@ class ScopedContextApplication:
         if read_profiles:
             reads.append(partial(self._prepare_profiles, scope_ids, evidence))
         try:
-            (topic_outcome, outcomes), *results = await _concurrent_reads(vector_reads, *reads)
+            (topic_outcome, outcomes), *results = await _concurrent_reads(
+                vector_reads,
+                *reads,
+                inline=self._owns_shared_transaction(),
+            )
         finally:
             if evidence is not None and evidence.diagnostics:
                 evidence.order_recall(scope_ids)
@@ -2329,8 +2343,16 @@ class ScopedContextApplication:
             shared_embedding = result.memory_query_embedding or shared_embedding
             if not needs_vector or shared_embedding is not None or embedding_budget.remaining <= 0:
                 break
-        topic_result, *rest = await _concurrent_reads(topic, *(partial(memory, scope_id) for scope_id in pending))
+        topic_result, *rest = await _concurrent_reads(
+            topic,
+            *(partial(memory, scope_id) for scope_id in pending),
+            inline=self._owns_shared_transaction(),
+        )
         return topic_result, outcomes + rest
+
+    def _owns_shared_transaction(self) -> bool:
+        database = self._runtime._primary_database
+        return database is not None and database.owns_shared_transaction()
 
     async def _recall_atomic(
         self,

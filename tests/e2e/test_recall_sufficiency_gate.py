@@ -906,6 +906,30 @@ def test_prepare_drains_referenced_scope_reads_during_close_while_rejecting_new_
     asyncio.run(scenario())
 
 
+def test_prepare_inside_in_memory_shared_transaction_does_not_deadlock() -> None:
+    async def scenario() -> None:
+        config = BuiltinConfig(
+            database=SQLiteConfig(url="sqlite+aiosqlite:///:memory:"),
+            runtime=RuntimeConfig(artifact_processing_families=()),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            shared = await _create_scope(runtime, "shared")
+            root = await _create_scope(runtime, "root", references=(shared,))
+            await _seed(runtime, root, ["alpha beta gamma primary"])
+            await _seed(runtime, shared, ["alpha beta gamma secondary"])
+            request = PrepareContextRequest(
+                query=_QUERY,
+                max_bytes=8000,
+                include_receipt=True,
+            )
+            async with runtime.primary_database.transaction():
+                prepared = await asyncio.wait_for(runtime.context.for_scope(root).prepare(request), timeout=5)
+            assert isinstance(prepared, PreparedContext)
+            assert prepared.content and "primary" in prepared.content and "secondary" in prepared.content
+
+    asyncio.run(scenario())
+
+
 def test_work_between_embedding_waits_does_not_spend_the_preparation_budget(tmp_path) -> None:
     """Only waiting for a query embedding is charged to ``recall_embedding_timeout_seconds``.
 
