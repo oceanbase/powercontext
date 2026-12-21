@@ -36,6 +36,7 @@ class PdfBuilder:
     width: float = 400
     height: float = 500
     to_unicode: bytes | None = None
+    inherited_boxes: bytes = b""
 
     def __post_init__(self) -> None:
         self.objects: list[bytes | None] = [None, None]
@@ -72,7 +73,9 @@ class PdfBuilder:
             if len(content_refs) == 1
             else b"[" + b" ".join(b"%d 0 R" % ref for ref in content_refs) + b"]"
         )
-        body = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %g %g] " % (self.width, self.height)
+        body = b"<< /Type /Page /Parent 2 0 R "
+        if not self.inherited_boxes:
+            body += b"/MediaBox [0 0 %g %g] " % (self.width, self.height)
         if cropbox is not None:
             body += b"/CropBox [%g %g %g %g] " % cropbox
         if unit is not None:
@@ -89,9 +92,10 @@ class PdfBuilder:
         self, *, root_extra: bytes = b"", trailer_extra: bytes = b"", compressed_page: int | None = None
     ) -> bytes:
         self.objects[0] = b"<< /Type /Catalog /Pages 2 0 R " + root_extra + b">>"
-        self.objects[1] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (
+        self.objects[1] = b"<< /Type /Pages /Count %d /Kids [%s] %s>>" % (
             len(self.pages),
             b" ".join(b"%d 0 R" % ref for ref in self.pages),
+            self.inherited_boxes,
         )
         object_stream = None
         if compressed_page is not None:

@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowle
 from pc_knowledge_base import content
 from pc_knowledge_base.parser_contract import (
     ContentError,
+    PageCheckpoint,
     PageLocator,
     ParsedDocument,
     read_parsed_document,
@@ -471,8 +472,10 @@ def test_progressive_render_accepts_only_done_and_always_closes(monkeypatch, sta
     assert closed == [True]
 
 
-def appearance_pdf(subtype="/Stamp", *, appearance=True, xfa=False, need_appearances=False):
-    builder = PdfBuilder()
+def appearance_pdf(
+    subtype="/Stamp", *, appearance=True, xfa=False, need_appearances=False, inherited_boxes=b"", cropbox=None
+):
+    builder = PdfBuilder(inherited_boxes=inherited_boxes)
     annotation = b"<< /Type /Annot /Subtype %s /Rect [30 200 370 300] /F 4 " % subtype.encode()
     if appearance:
         stream = builder.stream(
@@ -483,7 +486,7 @@ def appearance_pdf(subtype="/Stamp", *, appearance=True, xfa=False, need_appeara
     if subtype == "/Widget":
         annotation += b"/FT /Tx /T (static-field) /V (Appearance text) "
     ref = builder.add(annotation + b">>")
-    builder.page(annots=(ref,))
+    builder.page(annots=(ref,), cropbox=cropbox)
     catalog = b"/OpenAction << /S /JavaScript /JS (app.alert\\('must never execute'\\);) >> "
     if subtype == "/Widget" or xfa:
         form = b"<< /Fields [%d 0 R] /NeedAppearances %s " % (ref, b"true" if need_appearances else b"false")
@@ -502,6 +505,26 @@ def test_static_annotation_and_existing_form_appearance_are_visible_content(subt
     assert result.coverage.covered == 1
     assert result.pages[0].raster_size is not None
     assert result.pages[0].raster_size.width <= 2000
+
+
+@pytest.mark.parametrize("cropbox", [None, (20, 30, 300, 400)])
+def test_annotated_page_inherits_boxes_for_ocr_and_checkpoint_recovery(cropbox):
+    boxes = b"/MediaBox [0 0 400 500]"
+    if cropbox is not None:
+        boxes += b" /CropBox [%d %d %d %d]" % cropbox
+    source = appearance_pdf(inherited_boxes=boxes)
+    with closing(ADAPTER.open_session(source)) as session:
+        page = session.parse_page(0)
+        checkpoint = PageCheckpoint.from_page(page)
+        fresh = session.finalize([page])
+    saved = PageCheckpoint.model_validate_json(checkpoint.model_dump_json())
+    with closing(ADAPTER.open_session(source, restored_pages=(saved,))) as resumed:
+        assert resumed.finalize([resumed.parse_page(0)]) == fresh
+
+    explicit = parse_pdf(appearance_pdf(cropbox=cropbox))
+    assert fresh.pages[0].raster_size == explicit.pages[0].raster_size
+    assert fresh.blocks == explicit.blocks
+    assert [block.text for block in fresh.blocks] == ["Appearance text"]
 
 
 def test_visible_stamp_does_not_expose_noview_text_to_ocr():
@@ -576,6 +599,57 @@ def test_native_invisible_paint_cannot_be_published_as_visible_text(commands):
     assert caught.value.report is not None
     assert caught.value.report is not None
     assert caught.value.report.code == "pdf_no_content"
+
+
+def composited_pdf(commands, *, mask_paint=None):
+    builder = PdfBuilder()
+    state = b"/BM /Screen"
+    if mask_paint is not None:
+        mask = builder.stream(
+            mask_paint,
+            b"/Type /XObject /Subtype /Form /BBox [0 0 400 500] /Group << /S /Transparency /CS /DeviceGray >>",
+        )
+        state = b"/SMask << /S /Luminosity /G %d 0 R >>" % mask
+    builder.page(
+        commands,
+        resources=b"<< /Font << /F1 %d 0 R >> /ExtGState << /GS << %s >> >> >>" % (builder.font, state),
+    )
+    return builder.build()
+
+
+@pytest.mark.parametrize("mask_paint", [None, b"0 g 0 0 400 500 re f"], ids=["screen", "soft-mask"])
+def test_composited_text_invisible_on_white_cannot_supply_document_text(mask_paint):
+    source = composited_pdf("/GS gs " + text("Layer text", 30, 300, 20), mask_paint=mask_paint)
+    with (
+        closing(pdfium.PdfDocument(source)) as doc,
+        closing(doc[0]) as page,
+        closing(page.render(scale=2, force_bitmap_format=pdfium.raw.FPDFBitmap_BGRA)) as bitmap,
+    ):
+        assert bitmap.to_numpy().min() == 255
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(source)
+    assert caught.value.report is not None and caught.value.report.code == "pdf_no_content"
+
+
+def test_soft_mask_cannot_use_adjacent_ink_to_keep_a_hidden_suffix():
+    # The mask ends between X and I, inside the advance of I.
+    source = composited_pdf(
+        text("Visible heading", 30, 450, 20) + "/GS gs " + text("XI", 30, 300, 20),
+        mask_paint=b"0 g 0 0 400 500 re f 1 g 0 0 44 500 re f",
+    )
+    assert [block.text for block in parse_pdf(source).blocks] == ["Visible heading", "X"]
+
+
+def test_composited_text_keeps_only_visible_lines():
+    builder = PdfBuilder()
+    builder.page(
+        "/Dark gs " + text("Visible heading", 30, 450, 20) + "/Light gs " + text("Hidden line", 30, 300, 20),
+        resources=b"<< /Font << /F1 %d 0 R >> /ExtGState << /Dark << /BM /Multiply >> /Light << /BM /Screen >> >> >>"
+        % builder.font,
+    )
+    document = parse_pdf(builder.build())
+    assert [block.text for block in document.blocks] == ["Visible heading"]
+    assert document.coverage.covered == 1
 
 
 def test_underline_and_whitespace_page_preserve_native_content():

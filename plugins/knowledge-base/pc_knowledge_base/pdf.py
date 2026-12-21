@@ -444,7 +444,7 @@ def _text_stroke_padding(obj):
     return padding if math.isfinite(padding) and padding >= 0 else None
 
 
-def _cropped_glyph_ink_is_ambiguous(textpage, geometry, text_pixels, indices, cropped_boxes):
+def _glyph_ink_is_ambiguous(textpage, geometry, text_pixels, indices, boxes_to_verify):
     import numpy as np
     import pypdfium2.raw as raw
 
@@ -458,8 +458,8 @@ def _cropped_glyph_ink_is_ambiguous(textpage, geometry, text_pixels, indices, cr
     if padding is None:
         return True
 
-    # A cropped glyph needs some paint outside the projected bounds of its
-    # neighbors. Count those bounds along the displayed text baseline.
+    # Cropping or compositing can hide individual glyphs. Require paint
+    # outside the projected bounds of neighbors on the displayed baseline.
     height, width = text_pixels.shape
     axis = int(geometry.rotation in (90, 270))
     length = height if axis else width
@@ -473,10 +473,10 @@ def _cropped_glyph_ink_is_ambiguous(textpage, geometry, text_pixels, indices, cr
             start, end = max(0, raster[axis] - 1), min(length, raster[axis + 2] + 1)
             starts_and_ends[start] += 1
             starts_and_ends[end] -= 1
-            if index in cropped_boxes:
+            if index in boxes_to_verify:
                 projected_bounds[index] = (start, end)
     exclusive = starts_and_ends[:-1].cumsum() == 1
-    for index, (x1, y1, x2, y2) in cropped_boxes.items():
+    for index, (x1, y1, x2, y2) in boxes_to_verify.items():
         start, end = projected_bounds.get(index, (0, 0))
         if axis:
             y1, y2 = max(y1, start), min(y2, end)
@@ -505,9 +505,16 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                     polygon, width, height
                 )
     unverified = set()
+    composited = set()
     for ordinal, obj in enumerate(objects):
         if obj.type != raw.FPDF_PAGEOBJ_TEXT:
             continue
+        object_id = ctypes.cast(obj.raw, ctypes.c_void_p).value
+        # Blend modes and soft masks can hide text even with fully opaque paint.
+        if raw.FPDFPageObj_HasTransparency(obj):
+            if text_pixels is None:
+                raise NativeOcrRequired("Composited text requires visual verification")  # noqa: TRY003
+            composited.add(object_id)
         left, bottom, right, top = obj.get_bounds()
         # Form visibility may be inherited from its parent. Overlapping text
         # cannot borrow another object's pixels as evidence of its own paint.
@@ -527,10 +534,10 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
             and top > other.get_bounds()[1]
             for other_ordinal, other in enumerate(objects)
         ):
-            unverified.add(ctypes.cast(obj.raw, ctypes.c_void_p).value)
+            unverified.add(object_id)
     chars = []
     glyph_indices = defaultdict(list)
-    cropped_boxes = defaultdict(dict)
+    boxes_to_verify = defaultdict(dict)
     with closing(page.get_textpage()) as textpage:
         characters = tuple(_unicode_characters(textpage, allow_unreliable=allow_unreliable))
         # One damaged mapping invalidates its whole text object. Keeping the
@@ -603,13 +610,13 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 if shared_pixels or not painted:
                     unreliable.add(object_id)
                     continue
-                if partial_glyph:
-                    cropped_boxes[object_id][index] = (x1, y1, x2, y2)
+                if partial_glyph or object_id in composited:
+                    boxes_to_verify[object_id][index] = (x1, y1, x2, y2)
             chars.append((object_id, TextRegion(value, (left, -top, right, -bottom), polygon)))
         if text_pixels is not None:
-            for object_id in cropped_boxes.keys() - unreliable:
-                if _cropped_glyph_ink_is_ambiguous(
-                    textpage, geometry, text_pixels, glyph_indices[object_id], cropped_boxes[object_id]
+            for object_id in boxes_to_verify.keys() - unreliable:
+                if _glyph_ink_is_ambiguous(
+                    textpage, geometry, text_pixels, glyph_indices[object_id], boxes_to_verify[object_id]
                 ):
                     # Keeping a partial native line could suppress complete OCR.
                     unreliable.add(object_id)
@@ -888,12 +895,14 @@ class PdfSession:
                 geometry = self.geometry(page, index)
                 with closing(page.get_textpage()) as textpage:
                     native_count = textpage.count_chars()
-                annotations = self.annotations(page, index)
+                annotations = self.annotations(page, geometry, index)
                 if annotations:
                     # Flatten updates the document, while the loaded page retains its
                     # old object cache. Reopen this render view; never rewrite source bytes.
                     page.close()
                     page = resources.enter_context(closing(self.document[index]))
+                    if self.geometry(page, index) != geometry:
+                        raise self.fail("pdf_render_failed", "render", page=index)  # noqa: TRY301
                 text_bounds = [obj.get_bounds() for obj in page.get_objects(filter=[1])]
                 visual = (
                     any(_requires_visual(obj, text_bounds) for obj in page.get_objects())
@@ -951,7 +960,7 @@ class PdfSession:
         except Exception:
             raise self.fail("pdf_layout_ambiguous", "layout", page=index) from None
 
-    def annotations(self, page, index):
+    def annotations(self, page, geometry, index):
         import pypdfium2.raw as raw
 
         count = raw.FPDFPage_GetAnnotCount(page)
@@ -982,6 +991,10 @@ class PdfSession:
             finally:
                 raw.FPDFPage_CloseAnnot(annotation)
         if visible:
+            # Flatten reads only page-local boxes. Pin the effective visible
+            # bounds on the render copy so inherited boxes survive a reload.
+            page.set_mediabox(*geometry.bounds)
+            page.set_cropbox(*geometry.bounds)
             status = raw.FPDFPage_Flatten(page, raw.FLAT_NORMALDISPLAY)
             if status != raw.FLATTEN_SUCCESS:
                 raise self.fail("pdf_unsupported_form", "render", page=index)
@@ -1005,7 +1018,9 @@ class PdfSession:
             width, height = size.width, size.height
             pause = raw.IFSDK_PAUSE(version=1)
             pause.NeedToPauseNow = type(pause.NeedToPauseNow)(lambda _: 1)
-            with closing(pdfium.PdfBitmap.new_native(width, height, raw.FPDFBitmap_BGR)) as bitmap:
+            # PDFium needs an alpha channel to blend modes such as Screen against white.
+            pixel_format = raw.FPDFBitmap_BGRA if raw.FPDFPage_HasTransparency(page) else raw.FPDFBitmap_BGR
+            with closing(pdfium.PdfBitmap.new_native(width, height, pixel_format)) as bitmap:
                 bitmap.fill_rect((255, 255, 255, 255), 0, 0, width, height)
                 try:
                     status = raw.FPDF_RenderPageBitmap_Start(
@@ -1023,7 +1038,7 @@ class PdfSession:
                         status = raw.FPDF_RenderPage_Continue(page, ctypes.byref(pause))
                     if status != raw.FPDF_RENDER_DONE:
                         raise self.fail("pdf_render_failed", "render", page=index)
-                    image = bitmap.to_numpy().copy()
+                    image = bitmap.to_numpy()[:, :, :3].copy()
                     from pc_knowledge_base.pdf_ocr import check_raster
 
                     check_raster(image)
