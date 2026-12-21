@@ -469,10 +469,8 @@ mod tests {
         assert!(ShutdownBudgets::new(Duration::ZERO, Duration::from_secs(5)).is_err());
         assert!(ShutdownBudgets::new(Duration::from_secs(6), Duration::from_secs(5)).is_err());
         let budgets = ShutdownBudgets::new(Duration::from_secs(3), Duration::from_secs(5)).unwrap();
-        let signal = Shutdown::unarmed_with_budgets(
-            pc_gateway_core::ModelAdmission::default(),
-            budgets,
-        );
+        let signal =
+            Shutdown::unarmed_with_budgets(pc_gateway_core::ModelAdmission::default(), budgets);
         signal.record_signal();
         let deadlines = signal.deadlines().unwrap();
         let started = tokio::time::Instant::from_std(signal.started().unwrap());

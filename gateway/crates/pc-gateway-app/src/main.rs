@@ -593,8 +593,8 @@ async fn main() {
         eprintln!("{reason}");
         std::process::exit(2);
     });
-    let shutdown_budgets =
-        shutdown::ShutdownBudgets::new(shutdown_drain, shutdown_exit).unwrap_or_else(|reason| {
+    let shutdown_budgets = shutdown::ShutdownBudgets::new(shutdown_drain, shutdown_exit)
+        .unwrap_or_else(|reason| {
             eprintln!("{reason}");
             std::process::exit(2);
         });
@@ -841,9 +841,7 @@ async fn main() {
                 .exit()
                 .saturating_duration_since(tokio::time::Instant::now())
                 .saturating_sub(Duration::from_millis(250)),
-            None => shutdown_budgets
-                .exit
-                .saturating_sub(shutdown_budgets.drain),
+            None => shutdown_budgets.exit.saturating_sub(shutdown_budgets.drain),
         };
         available.clamp(Duration::from_millis(100), cap)
     };
