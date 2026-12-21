@@ -401,8 +401,19 @@ install_gateway() {
         return 1
     fi
     chmod 755 "$directory/pc-gateway"
-    if ! reported=$("$directory/pc-gateway" --version); then
-        printf '%s\n' 'Downloaded Gateway does not run on this system.' >&2
+    local status=0 diagnostic="$directory/gateway-version.stderr"
+    reported=$("$directory/pc-gateway" --version 2>"$diagnostic") || status=$?
+    if ((status != 0)); then
+        if ((status > 128)); then
+            printf 'Downloaded Gateway does not run on this system (signal %d, status %d).\n' \
+                "$((status - 128))" "$status" >&2
+        else
+            printf 'Downloaded Gateway does not run on this system (exit status %d).\n' "$status" >&2
+        fi
+        if [[ -s "$diagnostic" ]]; then
+            printf 'Gateway stderr:\n' >&2
+            cat "$diagnostic" >&2
+        fi
         return 1
     fi
     if [[ "$reported" != "pc-gateway $VERSION ("*"; $GATEWAY_TARGET)" ]]; then
