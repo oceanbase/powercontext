@@ -180,6 +180,8 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_DATABASE_URL` | user data SQLite file | SQLAlchemy async URL for SQLite or OceanBase; do not set for seekdb |
 | `POWERCONTEXT_SERVER_DATABASE_PATH` | user data `seekdb` directory | Embedded seekdb path; used only when `DATABASE_KIND=seekdb` |
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB database name; explicitly set `test` to retain legacy data |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | Maximum connections each OceanBase or seekDB engine keeps for reuse (positive integer) |
+| `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | Additional connections each engine may open when its pool is full (nonnegative integer) |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | Milliseconds a business connection waits for SQLite's single write lock before raising; it does not govern usage accounting, which has its own bounded budget |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Inactive scope compositions retained by the Runtime; in-flight scopes are never evicted |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
@@ -788,6 +790,22 @@ Choose a name without backticks, such as `team_context`.
 Full OceanBase Server deployments require a prepared database and explicit Server schema maintenance before startup;
 database auto-provisioning does not replace that admission contract.
 See [Install and run](../get-started/install-and-run.md) for custom names, permissions, and old seekDB data handling.
+
+### OceanBase and seekDB connection pools
+
+Parallel retrieval can use several connections per request. Each OceanBase or seekDB engine that PowerContext creates
+opens connections on demand, up to `pool_size + max_overflow` (32 by default). When sizing the deployment, add the
+limits of all engines across all processes, including background workers. SQLite and externally supplied engines keep
+their own pool settings.
+
+To use SQLAlchemy's standard pool limits of 5 reusable connections and up to 10 extra connections per engine, set
+these variables before starting the Server. In the Python SDK, set `pool_size=5` and `max_overflow=10` on
+`OceanBaseConfig` or `SeekDBConfig`.
+
+```bash
+export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=5
+export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=10
+```
 
 ### Embeddings and SQLite vector search
 

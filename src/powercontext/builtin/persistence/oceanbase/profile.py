@@ -143,6 +143,8 @@ class OceanBaseConfig(BaseModel):
     ]
     echo: bool = False
     pool_pre_ping: bool = True
+    pool_size: int = Field(default=32, ge=1, description="Maximum reusable connections per engine")
+    max_overflow: int = Field(default=0, ge=0, description="Extra temporary connections allowed per engine")
 
     @field_validator("url")
     @classmethod
@@ -264,6 +266,8 @@ def _create_engine(config: OceanBaseConfig, url: URL) -> AsyncEngine:
         echo=config.echo,
         hide_parameters=True,
         pool_pre_ping=config.pool_pre_ping,
+        pool_size=config.pool_size,
+        max_overflow=config.max_overflow,
     )
 
 

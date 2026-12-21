@@ -456,6 +456,7 @@ def test_server_settings_select_oceanbase(monkeypatch) -> None:
 
     assert isinstance(settings.database, OceanBaseConfig)
     assert settings.database.url.get_secret_value() == url
+    assert (settings.database.pool_size, settings.database.max_overflow) == (32, 0)
 
 
 def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
@@ -468,7 +469,35 @@ def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
     assert isinstance(settings.database, SeekDBConfig)
     assert settings.database.path == data_dir / "seekdb"
     assert settings.database.database == "powercontext"
+    assert (settings.database.pool_size, settings.database.max_overflow) == (32, 0)
     assert not data_dir.exists()
+
+
+@pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
+def test_server_database_pool_limits(monkeypatch, kind) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
+    if kind == "oceanbase":
+        monkeypatch.setenv(
+            "POWERCONTEXT_SERVER_DATABASE_URL", "mysql+aoceanbase://root@localhost:2881/db?charset=utf8mb4"
+        )
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_POOL_SIZE", "5")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW", "10")
+    database = ServerSettings().database
+    assert isinstance(database, (OceanBaseConfig, SeekDBConfig))
+    assert (database.pool_size, database.max_overflow) == (5, 10)
+
+
+@pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
+@pytest.mark.parametrize(("field", "value"), [("pool_size", "0"), ("max_overflow", "-1")])
+def test_server_rejects_unbounded_database_pools(monkeypatch, kind, field, value) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
+    if kind == "oceanbase":
+        monkeypatch.setenv(
+            "POWERCONTEXT_SERVER_DATABASE_URL", "mysql+aoceanbase://root@localhost:2881/db?charset=utf8mb4"
+        )
+    monkeypatch.setenv(f"POWERCONTEXT_SERVER_DATABASE_{field.upper()}", value)
+    with pytest.raises(ValidationError, match=field):
+        ServerSettings()
 
 
 @pytest.mark.parametrize("configured_path", ["", "   "])

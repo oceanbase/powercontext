@@ -53,6 +53,11 @@ from .oceanbase import oceanbase_migration_lock, pending_run
 _T = TypeVar("_T")
 
 
+def migration_database_config(config: SQLiteConfig | SeekDBConfig | OceanBaseConfig) -> dict[str, object]:
+    """Keep runtime pool limits out of existing migration plan fingerprints."""
+    return config.model_dump(mode="json", exclude={"url", "echo", "pool_size", "max_overflow"})
+
+
 @dataclass(frozen=True)
 class BackendIdentity:
     """Stable maintenance identity, independent of credentials and proxy routes."""

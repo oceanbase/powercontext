@@ -114,6 +114,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_DATABASE_URL` | 用户数据目录下的 SQLite 文件 | SQLite 或 OceanBase 的 SQLAlchemy 异步 URL（seekdb 不设） |
 | `POWERCONTEXT_SERVER_DATABASE_PATH` | 用户数据目录下的 `seekdb` 目录 | 嵌入式 seekdb 目录路径（仅 `POWERCONTEXT_SERVER_DATABASE_KIND=seekdb`） |
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB 数据库名；已有旧数据显式设为 `test` |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | 每个 OceanBase 或 seekDB 引擎可保留并复用的最大连接数（正整数） |
+| `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | 连接池满时，每个引擎可额外创建的最大连接数（非负整数） |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数（与用量记账预算独立） |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | 非活动 scope composition 缓存上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 单次处理的 Source 位置上限（Memory 超时自动缩窗） |
@@ -422,6 +424,17 @@ export POWERCONTEXT_SERVER_DATABASE_URL="$OCEANBASE_URL"
 - **长查询与停用词保护**：超过 256 个不同词的查询仅在 OceanBase 4.6+ 使用原生过滤（规避 CE 4.4.2.1 超词数忽略阈值的问题）；包含被 `SPACE` 分词器省略的词（如 `com`）时，检索、关联枚举与恢复探测均保留完整词覆盖检查。
 
 </details>
+
+### OceanBase 与 seekDB 连接池
+
+并行检索时，一次请求可能同时使用多个连接。PowerContext 创建的每个 OceanBase 或 seekDB 引擎都按需建立连接，上限为 `pool_size + max_overflow`（默认 32）。规划部署容量时，请将所有进程中各引擎的连接上限相加，包括后台工作进程。SQLite 和外部传入的引擎沿用各自的连接池设置。
+
+如需采用 SQLAlchemy 的默认连接池设置，让每个引擎保留最多 5 个连接、额外创建最多 10 个连接，可在启动 Server 前设置以下环境变量。使用 Python SDK 时，在 `OceanBaseConfig` 或 `SeekDBConfig` 中设置 `pool_size=5` 和 `max_overflow=10`。
+
+```bash
+export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=5
+export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=10
+```
 
 ### Embedding 与 SQLite 向量检索
 
