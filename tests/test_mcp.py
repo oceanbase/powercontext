@@ -461,3 +461,193 @@ def test_mcp_access_log_counts_the_logical_tool_call_without_the_bridge(caplog) 
     assert len(tool_calls) == 1
     assert tool_calls[0].transport == "mcp"
     assert not any(record.transport == "http" and record.operation == "list_memory_entries" for record in records)
+
+
+def test_mcp_record_task_outcome_accepts_compact_input_and_preserves_full_interface(tmp_path: Path) -> None:
+    from powercontext.builtin.persistence.sqlite import SQLiteConfig
+    from powercontext.server.factory import create_server_app
+    from powercontext.server.settings import ServerSettings
+
+    app = create_server_app(
+        settings=ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'outcomes.db'}"))
+    )
+
+    def create_http_client(
+        headers: dict[str, str] | None = None,
+        timeout: httpx.Timeout | None = None,
+        auth: httpx.Auth | None = None,
+        **_: object,
+    ) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers=headers,
+            timeout=timeout,
+            auth=auth,
+            follow_redirects=True,
+        )
+
+    async def read_outcome(http: httpx.AsyncClient, scope_id: str, source_id: str) -> dict[str, Any]:
+        response = await http.get(f"/v1/scopes/{scope_id}/sources/content/{source_id}")
+        assert response.status_code == 200, response.text
+        content = response.json()["content"]
+        return json.loads(content) if isinstance(content, str) else content
+
+    async def scenario() -> None:
+        transport = StreamableHttpTransport("http://testserver/mcp/", httpx_client_factory=create_http_client)
+        async with app.router.lifespan_context(app), create_http_client() as http, Client(transport) as client:
+            created = await client.call_tool(
+                "create_scope",
+                {"title": "MCP outcomes", "summary": "Compact task outcomes", "idempotency_key": "mcp-outcomes"},
+            )
+            scope_id = (created.structured_content or {})["scope_id"]
+
+            for status in ("succeeded", "partial", "failed", "blocked", "cancelled"):
+                compact_result = await client.call_tool(
+                    "record_task_outcome",
+                    {
+                        "scope_id": scope_id,
+                        "source_id": f"compact-{status}",
+                        "objective": "Check the example CSV",
+                        "status": status,
+                        "summary": "All three rows contain a numeric duration.",
+                        "observations": ["Three rows were parsed."],
+                        "checks": [{"name": "Validate durations", "status": "passed"}],
+                    },
+                    raise_on_error=False,
+                )
+                assert not compact_result.is_error
+                compact_content = await read_outcome(http, scope_id, f"compact-{status}")
+                assert compact_content["schema"] == "powercontext.task-outcome.v1"
+                assert compact_content["trust"] == "untrusted_observation"
+                assert compact_content["status"] == status
+                assert compact_content["observations"] == [
+                    {"text": "Three rows were parsed.", "basis": "declared", "evidence": []}
+                ]
+                assert compact_content["checks"] == [
+                    {
+                        "name": "Validate durations",
+                        "status": "passed",
+                        "details": None,
+                        "basis": "declared",
+                        "evidence": [],
+                    }
+                ]
+                assert compact_content["produced_artifacts"] == []
+                assert compact_content["remaining_work"] == []
+
+                full_result = await client.call_tool(
+                    "record_task_outcome",
+                    {
+                        "scope_id": scope_id,
+                        "source_id": f"full-{status}",
+                        "outcome": {
+                            "schema": "powercontext.task-outcome.v1",
+                            "trust": "untrusted_observation",
+                            "objective": "Check the example CSV",
+                            "status": status,
+                            "summary": "All three rows contain a numeric duration.",
+                            "observations": [{"text": "Three rows were parsed.", "basis": "declared", "evidence": []}],
+                            "checks": [
+                                {
+                                    "name": "Validate durations",
+                                    "status": "passed",
+                                    "basis": "declared",
+                                    "evidence": [],
+                                }
+                            ],
+                            "produced_artifacts": [],
+                            "remaining_work": [],
+                        },
+                    },
+                )
+                assert not full_result.is_error
+                assert await read_outcome(http, scope_id, f"full-{status}") == compact_content
+
+            tools = {tool.name: tool for tool in await client.list_tools()}
+            schema = tools["record_task_outcome"].inputSchema
+            compact = {
+                "scope_id": scope_id,
+                "source_id": "schema-compact",
+                "objective": "Check the example CSV",
+                "status": "succeeded",
+                "summary": "All three rows contain a numeric duration.",
+                "observations": ["Three rows were parsed."],
+                "checks": [{"name": "Validate durations", "status": "passed"}],
+            }
+            full = {
+                "scope_id": scope_id,
+                "source_id": "schema-full",
+                "outcome": {
+                    "schema": "powercontext.task-outcome.v1",
+                    "trust": "untrusted_observation",
+                    "objective": "Check the example CSV",
+                    "status": "succeeded",
+                    "summary": "All three rows contain a numeric duration.",
+                    "observations": [
+                        {"text": "Three rows were parsed.", "basis": "declared", "evidence": []},
+                    ],
+                    "checks": [
+                        {
+                            "name": "Validate durations",
+                            "status": "passed",
+                            "basis": "declared",
+                            "evidence": [],
+                        }
+                    ],
+                    "produced_artifacts": [],
+                    "remaining_work": [],
+                },
+            }
+            Draft202012Validator(schema).validate(compact)
+            Draft202012Validator(schema).validate(full)
+            assert schema["properties"]["observations"]["items"]["type"] == "string"
+            assert set(schema["properties"]["checks"]["items"]["properties"]) == {"name", "status", "details"}
+
+            missing_summary = await client.call_tool(
+                "record_task_outcome",
+                {
+                    "scope_id": scope_id,
+                    "source_id": "missing-summary",
+                    "objective": "Check the example CSV",
+                    "status": "succeeded",
+                    "observations": ["Three rows were parsed."],
+                },
+                raise_on_error=False,
+            )
+            assert missing_summary.is_error
+            summary_error = "\n".join(item.text for item in missing_summary.content if hasattr(item, "text"))
+            assert "outcome.summary" in summary_error
+            assert (await http.get(f"/v1/scopes/{scope_id}/sources/content/missing-summary")).status_code == 404
+
+            invalid_evidence = await client.call_tool(
+                "record_task_outcome",
+                {
+                    "scope_id": scope_id,
+                    "source_id": "promoted-evidence",
+                    "objective": "Check the example CSV",
+                    "status": "succeeded",
+                    "summary": "All three rows contain a numeric duration.",
+                    "observations": [{"text": "Three rows were parsed.", "basis": "verified", "evidence": []}],
+                },
+                raise_on_error=False,
+            )
+            assert invalid_evidence.is_error
+            assert (await http.get(f"/v1/scopes/{scope_id}/sources/content/promoted-evidence")).status_code == 404
+
+            retry_args = {
+                "scope_id": scope_id,
+                "source_id": "stable-attempt",
+                "objective": "Check the example CSV",
+                "status": "succeeded",
+                "summary": "All three rows contain a numeric duration.",
+                "observations": ["Three rows were parsed."],
+            }
+            first = await client.call_tool("record_task_outcome", retry_args)
+            assert not first.is_error
+            retry = await client.call_tool("record_task_outcome", retry_args, raise_on_error=False)
+            assert not retry.is_error
+            assert retry.structured_content == first.structured_content
+            assert (first.structured_content or {})["source"]["source_id"] == "stable-attempt"
+
+    asyncio.run(scenario())

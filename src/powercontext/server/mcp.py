@@ -42,8 +42,10 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.lifespan import combine_lifespans
 from fastmcp.utilities.openapi import HTTPRoute
 from mcp.types import CallToolRequestParams, ToolAnnotations
+from pydantic import ValidationError as PydanticValidationError
 from typing_extensions import override
 
+from powercontext.http._generated.models import RecordTaskOutcomeRequest
 from powercontext.http._generated.operations import (
     ACKNOWLEDGE_HANDOFF,
     ACTIVATE_HANDOFF,
@@ -256,6 +258,21 @@ _MCP_GUIDANCE_NOTES = {
 }
 
 
+_COMPACT_TASK_OUTCOME_FIELDS = frozenset({
+    "objective",
+    "status",
+    "summary",
+    "observations",
+    "checks",
+    "produced_artifacts",
+    "remaining_work",
+    "handoff_receipt_ref",
+    "stop_reason",
+})
+_COMPACT_TASK_CHECK_FIELDS = frozenset({"name", "status", "details"})
+_TASK_OUTCOME_REQUEST_FIELDS = frozenset({"scope_id", "source_id", "outcome"})
+
+
 @dataclass
 class _ArtifactHttpResponse:
     response: httpx.Response | None = None
@@ -435,6 +452,207 @@ def _describe_artifact_content_tool(route: HTTPRoute, component: OpenAPITool) ->
         )
 
 
+def _resolve_projected_schema(schema: Any, definitions: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    if not isinstance(schema, Mapping):
+        return None
+    reference = schema.get("$ref")
+    if isinstance(reference, str) and reference.startswith("#/$defs/"):
+        resolved = definitions.get(reference.rsplit("/", 1)[-1])
+        if isinstance(resolved, Mapping):
+            return resolved
+    return schema
+
+
+def _describe_record_task_outcome_tool(route: HTTPRoute, component: OpenAPITool) -> None:
+    """Offer compact top-level task fields while keeping the full outcome form."""
+
+    if route.operation_id != RECORD_TASK_OUTCOME.operation_id:
+        return
+    parameters = component.parameters
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict):
+        return
+    outcome = properties.get("outcome")
+    if not isinstance(outcome, dict):
+        return
+    definitions = parameters.get("$defs", {})
+    outcome_schema = _resolve_projected_schema(outcome, definitions)
+    if outcome_schema is None:
+        return
+    outcome_properties = outcome_schema.get("properties")
+    if not isinstance(outcome_properties, dict):
+        return
+    checks = outcome_properties.get("checks")
+    check_schema = _resolve_projected_schema(
+        checks.get("items") if isinstance(checks, dict) else None,
+        definitions,
+    )
+    check_properties = None if check_schema is None else check_schema.get("properties")
+    if not isinstance(check_properties, dict):
+        return
+    compact_properties = {
+        "scope_id": properties["scope_id"],
+        "source_id": properties["source_id"],
+        "objective": outcome_properties["objective"],
+        "status": outcome_properties["status"],
+        "summary": outcome_properties["summary"],
+        "observations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "pattern": r".*\S.*",
+            },
+        },
+        "checks": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["name", "status"],
+                "properties": {
+                    "name": check_properties["name"],
+                    "status": check_properties["status"],
+                    "details": check_properties["details"],
+                },
+            },
+        },
+        "produced_artifacts": outcome_properties["produced_artifacts"],
+        "remaining_work": outcome_properties["remaining_work"],
+        "handoff_receipt_ref": outcome_properties["handoff_receipt_ref"],
+        "stop_reason": outcome_properties["stop_reason"],
+        "outcome": outcome,
+    }
+    replacement: dict[str, Any] = {
+        "type": "object",
+        "properties": compact_properties,
+        "required": ["scope_id", "source_id"],
+        "oneOf": [
+            {"required": ["objective", "status", "summary", "observations"]},
+            {"required": ["outcome"]},
+        ],
+        "additionalProperties": False,
+    }
+    if "$defs" in parameters:
+        replacement["$defs"] = parameters["$defs"]
+    component.parameters = replacement
+    component.description = (component.description or "") + (
+        " Compact input accepts top-level objective, status, summary, observations (strings), and checks"
+        " (name/status). The full outcome form preserves verified references, handoff receipts, and stop reasons."
+    )
+
+
+def _task_outcome_rejected(details: str) -> ToolError:
+    return ToolError(f"record_task_outcome rejected: {details}")
+
+
+def _task_outcome_validation_error(error: PydanticValidationError) -> ToolError:
+    details: list[str] = []
+    for item in error.errors():
+        location = item.get("loc", ())
+        path = ".".join(str(part) for part in location) or "request"
+        message = item.get("msg", "Invalid value")
+        details.append(f"{path}: {message}")
+    return _task_outcome_rejected("; ".join(details))
+
+
+def _validate_task_outcome_request(value: dict[str, Any]) -> dict[str, Any]:
+    try:
+        validated = RecordTaskOutcomeRequest.model_validate(value)
+    except PydanticValidationError as error:
+        raise _task_outcome_validation_error(error) from None
+    return validated.model_dump(mode="json", by_alias=True)
+
+
+def _expand_compact_observations(observations: Any) -> Any:
+    if not isinstance(observations, list):
+        return observations
+    expanded: list[dict[str, Any]] = []
+    for index, observation in enumerate(observations):
+        if not isinstance(observation, str):
+            message = f"outcome.observations.{index}: compact observations must be strings"
+            raise _task_outcome_rejected(message)
+        expanded.append({"text": observation, "basis": "declared", "evidence": []})
+    return expanded
+
+
+def _expand_compact_checks(checks: Any) -> Any:
+    if not isinstance(checks, list):
+        return checks
+    expanded: list[dict[str, Any]] = []
+    for index, check in enumerate(checks):
+        if not isinstance(check, Mapping):
+            message = f"outcome.checks.{index}: compact checks must be objects"
+            raise _task_outcome_rejected(message)
+        extra = sorted(key for key in check if key not in _COMPACT_TASK_CHECK_FIELDS)
+        if extra:
+            paths = "; ".join(f"outcome.checks.{index}.{key}: not allowed in compact checks" for key in extra)
+            raise _task_outcome_rejected(paths)
+        expanded_check = dict(check)
+        expanded_check["basis"] = "declared"
+        expanded_check["evidence"] = []
+        expanded.append(expanded_check)
+    return expanded
+
+
+def _expand_record_task_outcome_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    if "outcome" in arguments:
+        mixed = sorted(key for key in arguments if key not in _TASK_OUTCOME_REQUEST_FIELDS)
+        if mixed:
+            paths = "; ".join(f"{key}: not allowed together with outcome" for key in mixed)
+            raise _task_outcome_rejected(paths)
+        return _validate_task_outcome_request(arguments)
+
+    allowed = _TASK_OUTCOME_REQUEST_FIELDS | _COMPACT_TASK_OUTCOME_FIELDS
+    unknown = sorted(key for key in arguments if key not in allowed)
+    if unknown:
+        paths = "; ".join(f"{key}: extra input not permitted" for key in unknown)
+        raise _task_outcome_rejected(paths)
+
+    outcome: dict[str, Any] = {
+        "schema": "powercontext.task-outcome.v1",
+        "trust": "untrusted_observation",
+    }
+    for key in ("objective", "status", "summary"):
+        if key in arguments:
+            outcome[key] = arguments[key]
+    if "observations" in arguments:
+        outcome["observations"] = _expand_compact_observations(arguments["observations"])
+    outcome["checks"] = _expand_compact_checks(arguments["checks"]) if "checks" in arguments else []
+    outcome["produced_artifacts"] = arguments.get("produced_artifacts", [])
+    outcome["remaining_work"] = arguments.get("remaining_work", [])
+    for key in ("handoff_receipt_ref", "stop_reason"):
+        if key in arguments:
+            outcome[key] = arguments[key]
+
+    request: dict[str, Any] = {key: arguments[key] for key in ("scope_id", "source_id") if key in arguments}
+    request["outcome"] = outcome
+    return _validate_task_outcome_request(request)
+
+
+class _RecordTaskOutcomeCompactMiddleware(Middleware):
+    """Expand compact MCP task outcomes into the canonical request before transport."""
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name != RECORD_TASK_OUTCOME.operation_id:
+            return await call_next(context)
+        arguments = context.message.arguments
+        if not isinstance(arguments, dict):
+            return await call_next(context)
+        expanded = _expand_record_task_outcome_arguments(arguments)
+        message = context.message.model_copy(update={"arguments": expanded})
+        return await call_next(context.copy(message=message))
+
+
 def _annotate_mcp_component(
     route: HTTPRoute,
     component: OpenAPITool | OpenAPIResource | OpenAPIResourceTemplate,
@@ -460,6 +678,7 @@ def _annotate_mcp_component(
         # object output schema would require structured content for both formats.
         component.output_schema = None
     _describe_artifact_content_tool(route, component)
+    _describe_record_task_outcome_tool(route, component)
     component.description = (component.description or "") + _MCP_GUIDANCE_NOTES.get(route.operation_id, "")
     if route.operation_id in _MCP_READ_ONLY_OPERATION_IDS:
         component.annotations = ToolAnnotations(
@@ -572,6 +791,7 @@ def create_mcp_server(
     # FastMCP's first middleware is outermost. Observe the final MCP outcome
     # after the content adapter has converted a real conditional HTTP 304.
     server.add_middleware(_ArtifactContentEtagMiddleware())
+    server.add_middleware(_RecordTaskOutcomeCompactMiddleware())
     return server
 
 
