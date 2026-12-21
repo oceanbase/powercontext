@@ -1,5 +1,18 @@
 # Token savings: evidence and accounting
 
+## SWE-bench Pro results on 24 paired tasks
+
+Both configurations solved the same 16 of 24 tasks. The totals cover all 24 tasks. We ran Codex CLI with GPT-5.6 Sol at medium reasoning effort through the gateway in both configurations. Gateway OFF disabled Memory, CodeGraph and Steering. MCS enabled all three.
+
+| Metric | Gateway OFF | MCS | Reduction |
+| --- | ---: | ---: | ---: |
+| Primary model requests that returned a response to the gateway | 761 | 502 | **34.03%** |
+| Tokens for solving and memory generation | 26,410,221 | 17,808,978 | **32.57%** |
+
+The request count covers solving only. The MCS token total includes 2,041,992 tokens for memory generation. These figures describe a selected subset of SWE-bench Pro. They do not establish a reduction in elapsed time.
+
+[Gateway counts by task](mcs-gateway-counts.csv) · [Token data and outcomes](results.json) · [How we counted requests](#counting-primary-model-requests) · [Offline verification](#verify-the-tables) · [中文](README_CN.md)
+
 ## Estimated cost including memory generation
 
 Both peaks in the same 24-task cohort come from case 456, with both runs passing: tokens 2,301,174 → 840,186 (**63.49% fewer**); estimated cost 33.52836 → 16.09925 points (**51.98% lower**). Both include memory generation; cost uses the cache extrapolation below.
@@ -73,13 +86,15 @@ Every peak compares the **same task** in two arms. A peak is not a cohort averag
 
 ## Verify the tables
 
-From the repository root, with Python 3:
+From the root of this checkout, run the following command with Python 3.
 
 ```bash
 python3 docs/benchmarks/token-savings/verify.py
 ```
 
-The verifier checks task alignment, record arithmetic, conditional selection, and published totals using [results.json](results.json). It makes no API calls, starts no agents, and reruns no graders. Primary usage comes from CLI `turn.completed`: `total = input + output`; cached input is already in input, and reasoning is already in output.
+You can also save [verify.py](verify.py), [results.json](results.json), [cost-estimate.json](cost-estimate.json), [mcs-gateway-counts.csv](mcs-gateway-counts.csv) and [request-counts-24.json](request-counts-24.json) from this revision in one directory and run `python3 verify.py` there.
+
+The verifier checks task alignment, arithmetic, conditional selection and published totals offline. It makes no API calls, starts no agents and reruns no graders. Primary usage comes from CLI `turn.completed` events. Total tokens equal input plus output. Input includes cached tokens and output includes reasoning tokens.
 
 The export contains only these 24 case IDs: original records for five baseline arms and the S/CS/Gateway retry selections and extra attempts in `initial_and_merged_24`, plus the frozen MCS and matching Gateway OFF selections in `mcs_common24`. Outcome digests identify the source records where supplied by the source report. Full prompts, raw traces, credentials, and local file paths are not bundled. Source hashes identify provenance; they do not make unavailable raw traces publicly auditable. Numerical verification is not independent grade reproduction.
 
@@ -117,4 +132,10 @@ Cached and uncached input are provider-reported cache accounting categories. The
 
 At the frozen rates above, solving-only model cost falls by 23.51%, less than the 40.30% token reduction. Most of the token decrease is in lower-priced cached input, while higher-priced uncached input increases. This is a calculation from recorded usage and fixed rates, not an actual bill.
 
-The per-response records are incomplete. We therefore do not report a reduction in inference rounds or claim that fewer rounds were the main source of savings.
+## Counting primary model requests
+
+We matched each of the 48 selected runs to `mcs_common24` in [results.json](results.json) by case, arm and outcome SHA-256. The [per-task CSV](mcs-gateway-counts.csv) summarizes gateway events with `operation=check` and `purpose=primary`. For each run, we counted `before_release` events and checked that they alternated with allowed `before_send` events in recorded order. The logs lacked per-request IDs.
+
+For each row, `release_allowed + release_withheld` equals `send_allowed`. This counts two MCS responses the gateway received but withheld from the client (cases 308 and 406). It excludes seven MCS requests stopped before sending, auxiliary calls and any retries internal to the provider. The reduction is `(761 − 502) / 761 = 34.03%`. MCS used fewer requests on 21 tasks, the same number on two and more on one.
+
+[verify.py](verify.py) checks the exported counts, matching outcomes and arithmetic. Raw events are not included. The counts cannot reveal internal reasoning steps or explain how much of the token difference came from fewer requests. The [OFF/MS comparison](request-counts.md) used a different configuration and separate runs.
