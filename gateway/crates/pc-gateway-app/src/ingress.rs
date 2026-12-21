@@ -2733,17 +2733,33 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             Json(serde_json::json!({ "decision": "admission_expired" })),
         )
             .into_response(),
-        ManagedOutcome::Stopped { reason, model_send } => (
-            match reason {
-                LifecycleStopReason::DeadlineExceeded => StatusCode::GATEWAY_TIMEOUT,
-                LifecycleStopReason::GatewayShutdown => StatusCode::SERVICE_UNAVAILABLE,
-                // Explicit cancellation is a Rust control result. If an embedding owner still
-                // has an HTTP response channel, use a standard error status without a new endpoint.
-                LifecycleStopReason::RequestCancelled => StatusCode::SERVICE_UNAVAILABLE,
-            },
-            Json(serde_json::json!({ "decision": reason, "model_send": model_send })),
-        )
-            .into_response(),
+        ManagedOutcome::Stopped { reason, model_send } => {
+            use pc_gateway_types::ModelSendState;
+
+            let mut response = (
+                match reason {
+                    LifecycleStopReason::DeadlineExceeded => StatusCode::GATEWAY_TIMEOUT,
+                    LifecycleStopReason::GatewayShutdown => StatusCode::SERVICE_UNAVAILABLE,
+                    // Explicit cancellation is a Rust control result. If an embedding owner still
+                    // has an HTTP response channel, use a standard error status without a new endpoint.
+                    LifecycleStopReason::RequestCancelled => StatusCode::SERVICE_UNAVAILABLE,
+                },
+                Json(serde_json::json!({ "decision": reason, "model_send": model_send })),
+            )
+                .into_response();
+            // The local stop does not erase a provider hand-off.
+            if protocol == OutputProtocol::AnthropicMessages
+                && matches!(
+                    model_send,
+                    ModelSendState::PossiblySent | ModelSendState::ResponseReceived
+                )
+            {
+                response
+                    .headers_mut()
+                    .insert("x-should-retry", header::HeaderValue::from_static("false"));
+            }
+            response
+        }
         ManagedOutcome::GatePaused(ref detail)
         | ManagedOutcome::GatePausedAfterSend(ref detail) => {
             let mut response = (
@@ -2793,6 +2809,61 @@ mod grok_tests;
 pub(crate) mod tests {
     //! PR #2307 review P2：chat 工具元数据经入口 canonical 化的保真测试。
     use super::*;
+
+    #[tokio::test]
+    async fn lifecycle_stops_suppress_retries_only_for_messages_after_handoff() {
+        use pc_gateway_types::ModelSendState;
+
+        for (reason, status) in [
+            (
+                LifecycleStopReason::DeadlineExceeded,
+                StatusCode::GATEWAY_TIMEOUT,
+            ),
+            (
+                LifecycleStopReason::GatewayShutdown,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            for (model_send, handed_off) in [
+                (ModelSendState::NoSend, false),
+                (ModelSendState::DefinitelyNotSent, false),
+                (ModelSendState::PossiblySent, true),
+                (ModelSendState::ResponseReceived, true),
+            ] {
+                for (protocol, stream) in [
+                    (OutputProtocol::AnthropicMessages, false),
+                    (OutputProtocol::AnthropicMessages, true),
+                    (OutputProtocol::OpenAiChat, false),
+                    (OutputProtocol::OpenAiResponses, true),
+                ] {
+                    let outcome = ManagedOutcome::Stopped { reason, model_send };
+                    let response = if stream {
+                        respond_buffered_sse(outcome, protocol)
+                    } else {
+                        respond(outcome, protocol)
+                    };
+                    assert_eq!(response.status(), status);
+                    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+                    assert_eq!(
+                        response
+                            .headers()
+                            .get("x-should-retry")
+                            .and_then(|value| value.to_str().ok()),
+                        (handed_off && protocol == OutputProtocol::AnthropicMessages)
+                            .then_some("false"),
+                        "{protocol:?} (stream={stream}): {reason:?}, {model_send:?}",
+                    );
+                    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&bytes).unwrap(),
+                        json!({"decision": reason, "model_send": model_send}),
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn codex_routes_only_by_validated_task_identity() {
