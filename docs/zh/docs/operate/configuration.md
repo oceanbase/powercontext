@@ -158,7 +158,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | 进程角色：`all`、`api` 或 `background` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` 共用一条 Lease；`dedicated` 每 Family 独立 Lease |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | 根据模型推导 | JSON Family 列表；API 端可无模型凭据声明能力 |
-| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | 仅在 Linux 上生效。启用后，符合条件的内置 Worker 进程在绑定、制品类型和领导权栅栏相同的情况下最多处理 8 个任务。其他平台仍为每个任务启动新进程。Worker 并发上限不变。开启 Server 链路追踪后仍可复用进程，每个任务单独采集追踪上下文。 |
+| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | 仅在 Linux 上生效。启用后，符合条件的内置 Worker 进程在绑定、制品类型和 Supervisor 组均相同时最多处理 8 个任务。其他平台仍为每个任务启动新进程。Worker 并发上限不变。开启 Server 链路追踪后仍可复用进程，每个任务单独采集追踪上下文。 |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS` | `1` | Memory 独立 Worker 额度 |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_MAX_WORKERS` | `1` | Experience 独立 Worker 额度 |
 | `POWERCONTEXT_SERVER_RUNTIME_SKILL_MAX_WORKERS` | `1` | Skill Worker 并发额度（用于 Dream 派生） |
@@ -171,6 +171,10 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Memory Scope 总超时 |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Experience Scope 总超时 |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Profile Scope 总超时 |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | 处理队列的实现。`memory`：队列在持有 Lease 的进程内，只有该进程运行 Worker；`database`：队列是数据库表，每个后台进程都从中取出并运行 Worker（见[多进程处理](#多进程处理)） |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` | `1` | Leader 两次扫描待处理 Scope 之间的秒数 |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` | `1` | 节点两次从处理队列取出之间的秒数；本地有 Worker 结束时立即取出 |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_LIMIT` | `100` | 每个制品的处理队列长度上限；达到上限时暂停放入，下次扫描继续 |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_SCHEDULE_SECONDS` | 未设置 | Experience 自动准入间隔 |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | 每 Runtime 排队用量记录上限（不含在写批次） |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | 单批次用量写入总预算秒数 |
@@ -279,6 +283,7 @@ powercontext --server-url http://powercontext.internal.example:8765 \
 ### 进程角色、Supervisor 与能力诊断
 
 - **角色拆分与存储约束**：默认 `all` 启动统一 Artifact Processing Supervisor（覆盖 Memory、Topic Memory、Experience、Profile）。仅 OceanBase 支持拆分 `api` 与 `background` 进程并通过数据库 Lease 自动选主；SQLite 与嵌入式 seekDB 仅支持单进程 `all`，且 Topic Worker 必须使用文件 SQLite（不可用内存 SQLite）。API 与后台须保持 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` 与已注册 Family 一致，切换模式须执行[协调停机迁移](artifact-processing-migration.md)；同时配置的新旧别名值不同时启动失败。
+- **失败重试与重启**：处理失败的 Scope 按退避重试，30 秒起，连续失败每次翻倍，30 分钟封顶；领域检查报告阻塞的 Scope 每 5 分钟重新检查一次，新请求不会缩短等待，只有人工处置（例如 Topic Memory 的管理员重试）和接受该 Scope 的 Dream 请求能提前解除阻塞。阻塞之前记录的失败在解除阻塞后保留失败次数和退避。失败次数和失败时间保存在该 Scope 的处理 intent 上，重启或更换 Leader 后退避继续有效，不会立即重试。Leader 按扫描间隔（默认每秒）扫描待处理的 Scope，没有待处理工作时也扫描；空闲时的扫描只有读取。
 - **后台指标端口**：`background` 角色在 `POWERCONTEXT_SERVER_HTTP_HOST` 与 `POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT`（默认 `8001`）仅开放 `/metrics` 与公开 `/health/live`（指标语义见[日志、指标与 Tracing](observability.md)）。
 - **`GET /v1/capabilities` 的 `extraction` 快照**：只读返回本地配置与观测（不查库、不调模型），`powercontext capabilities` 打印相同字段：
   - `configuration`：本地已装配模型/管道/Worker 时为 `configured`，否则 `unconfigured`（外部执行为 `unknown`）。
@@ -296,6 +301,27 @@ powercontext server run
 ```
 
 `OPENAI_API_KEY` 等凭据由对应推理 provider 从环境变量读取，请勿放入命令行参数、文档或 Memory。定时提取需同时配置 generation 模型与间隔；显式 Memory 写入不依赖这两项。
+
+### 多进程处理
+
+`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` 让同一部署的每个 `all` 或 `background` 进程都运行 Worker。Leader 仍然只有一个，由它扫描待处理的 Scope 并放入数据库表 `pc_artifact_processing_queue`；每个后台进程按取出间隔从表中取出，在该 Scope 的处理 intent 上登记后启动 Worker。一个 Scope 同一时间只由一个进程处理。
+
+- **所有后台进程使用相同的取值**：切换队列实现时先停止全部 `all` 和 `background` 进程，再以新配置启动。队列内容不需要迁移，Leader 会从处理 intent 重新放入。
+- **Worker 额度按进程计算**：`*_MAX_WORKERS` 是每个进程的上限，部署的总并发是各进程之和。模型服务有限流时按后台进程数下调。
+- **进程崩溃后的接手**：崩溃进程留下的登记在 Worker 超时加 60 秒后到期，之后由其他进程接手。正常停止的进程会立即释放登记。
+- **单进程部署**：SQLite 和嵌入式 seekDB 也可以选择 `database`，但只有一个进程，没有收益；进程崩溃重启后要等登记到期才恢复被中断的 Scope，而 `memory` 在重启后立即恢复。
+
+调优：
+
+| 现象 | 调整 |
+| --- | --- |
+| 有空闲 Worker 时新任务开始得慢 | 减小 `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` 或 `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`。有空闲 Worker 时，间隔越短，被接受的任务等待扫描和取出的时间越短。队列有积压，或多个进程争抢同一批队列消息时，还可能多等一些时间。Worker 全忙时，排队的任务要等有 Worker 结束才开始，减小这两个间隔不会让它更早开始 |
+| Leader 的扫描查询在数据库上占用明显 | 增大 `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS`，取出间隔不必跟着调整 |
+| 后台进程很多，对队列表的访问过于频繁 | 增大 `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` |
+| 模型服务被限流 | 按后台进程数下调对应的 `*_MAX_WORKERS` |
+| 进程崩溃后任务很久才被接手 | 下调对应的 `*_WORKER_TIMEOUT_SECONDS`；接手等待约为该超时加 60 秒 |
+
+需要观察的指标见[后台处理指标](observability.md#后台处理指标)：`discovery_seconds`、`unacknowledged_requests`、`ready`，以及各进程的 `used_workers`。
 
 ### 抽取 Profile、Rerank 与 Experience 孵化
 

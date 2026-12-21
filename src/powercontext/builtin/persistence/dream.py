@@ -219,7 +219,7 @@ class DreamRepository:
             statement = statement.where(RUNS.c.request_generation <= through_generation)
         return await connection.scalar(statement.limit(1)) is not None
 
-    async def next_pending(
+    async def pending_for_binding(
         self,
         connection: AsyncConnection,
         scope_id: str,
@@ -227,10 +227,10 @@ class DreamRepository:
         *,
         through_generation: int | None = None,
         binding: str | None = None,
-    ) -> DreamRecord | None:
+    ) -> tuple[DreamRecord, ...]:
         operations = (operation,) if isinstance(operation, str) else operation
         if not operations:
-            return None
+            return ()
         statement = select(RUNS.c.payload).where(
             RUNS.c.scope_id == scope_id,
             RUNS.c.operation.in_(operations),
@@ -241,13 +241,49 @@ class DreamRepository:
         # A Tag operation can belong to any existing Family binding. Pending
         # admission is bounded per Scope; filter the exact owner before claiming.
         rows = await connection.scalars(statement.order_by(RUNS.c.accepted_at, RUNS.c.run_id))
+        pending: list[DreamRecord] = []
         for payload in rows:
             record = _decode(payload)
             if record.request is None:
                 raise DreamError("dream_request_unavailable")
             if binding is None or binding_for_request(record.request) == binding:
-                return record
-        return None
+                pending.append(record)
+        return tuple(pending)
+
+    async def next_pending(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        operation: str | tuple[str, ...],
+        *,
+        through_generation: int | None = None,
+        binding: str | None = None,
+    ) -> DreamRecord | None:
+        pending = await self.pending_for_binding(
+            connection,
+            scope_id,
+            operation,
+            through_generation=through_generation,
+            binding=binding,
+        )
+        return pending[0] if pending else None
+
+    async def fail_pending(
+        self,
+        connection: AsyncConnection,
+        record: DreamRecord,
+        *,
+        error: str,
+        completed_at: datetime,
+    ) -> DreamRecord:
+        failed = record.model_copy(
+            update={
+                "run": record.run.model_copy(update={"status": "failed", "error": error, "completed_at": completed_at}),
+                "generation": record.generation + 1,
+            }
+        )
+        await self._store(connection, failed)
+        return failed
 
     async def claim(
         self,

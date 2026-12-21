@@ -25,20 +25,18 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
-    LargeBinary,
     MetaData,
     Table,
     UniqueConstraint,
-    cast,
     inspect,
     select,
     text,
 )
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.builtin.persistence.tables import SCOPE_EXTERNAL_REFERENCES_TABLE, SCOPES_TABLE, identity_string
+from powercontext.builtin.persistence.tables import SCOPES_TABLE, identity_string
 
-ORGANIZATION_SCOPE_REFERENCE = "organization-scope-owner"
+MANAGED_SCOPE_BATCH_SIZE = 300
 
 METADATA = MetaData()
 ORGANIZATIONS = Table(
@@ -128,52 +126,54 @@ async def lock_scope_ownership(connection: AsyncConnection) -> None:
     await connection.execute(text("UPDATE pc_server_identity SET server_id = server_id WHERE singleton_key = 1"))
 
 
-def managed_scope_query(scope_ids: Sequence[str], *, catalog_installed: bool = True):
-    reference = SCOPE_EXTERNAL_REFERENCES_TABLE.c
-    marked = select(reference.scope_id).where(
-        reference.scope_id.in_(scope_ids),
-        cast(reference.kind, LargeBinary) == ORGANIZATION_SCOPE_REFERENCE.encode(),
-    )
-    if not catalog_installed:
-        return marked
-    return marked.union(select(SCOPE_OWNERS.c.scope_id).where(SCOPE_OWNERS.c.scope_id.in_(scope_ids)))
+def managed_scope_query(scope_ids: Sequence[str]):
+    return select(SCOPE_OWNERS.c.scope_id).where(SCOPE_OWNERS.c.scope_id.in_(scope_ids))
 
 
 async def read_managed_scope_ids(connection: AsyncConnection, scope_ids: Sequence[str]) -> Sequence[str]:
-    schema = connection.info.get("managed_scope_schema")
-    if schema is None:
-        # Managed migrations run with writers stopped. Only table availability is cached.
-        def available(sync):
-            inspector = inspect(sync)
-            return inspector.has_table(SCOPE_OWNERS.name), inspector.has_table(SCOPE_EXTERNAL_REFERENCES_TABLE.name)
-
-        schema = connection.info["managed_scope_schema"] = await connection.run_sync(available)
-    has_catalog, has_references = schema
-    if has_references:
-        query = managed_scope_query(scope_ids, catalog_installed=has_catalog)
-    elif has_catalog:
-        query = select(SCOPE_OWNERS.c.scope_id).where(SCOPE_OWNERS.c.scope_id.in_(scope_ids))
-    else:
+    if not scope_ids:
         return ()
-    return (await connection.scalars(query)).all()
+    has_catalog = connection.info.get("managed_scope_catalog_installed")
+    if has_catalog is None:
+        # Managed migrations run with writers stopped. Only table availability is cached.
+        has_catalog = connection.info["managed_scope_catalog_installed"] = await connection.run_sync(
+            lambda sync: inspect(sync).has_table(SCOPE_OWNERS.name)
+        )
+    if not has_catalog:
+        return ()
+    unique_ids = tuple(dict.fromkeys(scope_ids))
+    if len(unique_ids) <= MANAGED_SCOPE_BATCH_SIZE:
+        return (await connection.scalars(managed_scope_query(unique_ids))).all()
+    managed: list[str] = []
+    for offset in range(0, len(unique_ids), MANAGED_SCOPE_BATCH_SIZE):
+        batch = unique_ids[offset : offset + MANAGED_SCOPE_BATCH_SIZE]
+        managed.extend((await connection.scalars(managed_scope_query(batch))).all())
+    return managed
 
 
 async def read_scope_owners(connection: AsyncConnection, scope_ids: Sequence[str]) -> dict[str, ScopeOwner]:
+    if not scope_ids:
+        return {}
     if not await connection.run_sync(lambda sync: inspect(sync).has_table(SCOPE_OWNERS.name)):
         return {}
     owner = SCOPE_OWNERS.c
-    rows = (
-        await connection.execute(
-            select(owner.scope_id, owner.org_id, owner.owner_kind, owner.owner_id)
-            .select_from(SCOPE_OWNERS.join(ORGANIZATIONS, owner.org_id == ORGANIZATIONS.c.org_id))
-            .where(owner.scope_id.in_(scope_ids))
-            .order_by(owner.scope_id)
-        )
-    ).mappings()
-    return {
-        row["scope_id"]: ScopeOwner(org_id=row["org_id"], owner_kind=row["owner_kind"], owner_id=row["owner_id"])
-        for row in rows
-    }
+    unique_ids = tuple(dict.fromkeys(scope_ids))
+    result: dict[str, ScopeOwner] = {}
+    for offset in range(0, len(unique_ids), MANAGED_SCOPE_BATCH_SIZE):
+        batch = unique_ids[offset : offset + MANAGED_SCOPE_BATCH_SIZE]
+        rows = (
+            await connection.execute(
+                select(owner.scope_id, owner.org_id, owner.owner_kind, owner.owner_id)
+                .select_from(SCOPE_OWNERS.join(ORGANIZATIONS, owner.org_id == ORGANIZATIONS.c.org_id))
+                .where(owner.scope_id.in_(batch))
+                .order_by(owner.scope_id)
+            )
+        ).mappings()
+        for row in rows:
+            result[row["scope_id"]] = ScopeOwner(
+                org_id=row["org_id"], owner_kind=row["owner_kind"], owner_id=row["owner_id"]
+            )
+    return result
 
 
 async def read_scope_authority_deployment(connection: AsyncConnection) -> str | None:

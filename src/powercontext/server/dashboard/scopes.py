@@ -43,7 +43,7 @@ async def _public_listing(api, query, cursor, parent, limit):
             "scope_id": item["scope_id"],
             "title": item["title"],
             "display_title": item["title"],
-            "parent_scope_id": parent,
+            "parent_scope_id": item.get("parent_scope_id"),
         }
         for item in result["items"]
     ]

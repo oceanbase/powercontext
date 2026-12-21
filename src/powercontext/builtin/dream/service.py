@@ -40,6 +40,7 @@ from powercontext.builtin.artifacts.profile.models import (
 from powercontext.builtin.artifacts.prompt.models import PromptContent
 from powercontext.builtin.artifacts.skill import SkillContent
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
+from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.catalog_changes.models import CatalogChangeCandidate, CatalogChangeProposal, TagChangeProposal
 from powercontext.builtin.catalog_changes.service import CatalogChangeService
 from powercontext.builtin.dream.bindings import (
@@ -88,7 +89,7 @@ from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.candidates import attach_candidate_audit, proposal_digest
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.dream import DreamRepository, database_now
-from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.tables import CANDIDATE_HEADS_TABLE, SCOPES_TABLE
@@ -111,6 +112,7 @@ from powercontext.builtin.tags import TagPreconditionError
 
 DreamPermission = Literal["read", "contribute", "write", "write_tags"]
 DreamAuthorizer = Callable[[str, str, DreamPermission, EvidenceReference | None], Awaitable[None]]
+DreamBackgroundAuthorizer = Callable[[str], Awaitable[None]]
 EvidenceFactory = Callable[[str, EvidenceAuthorizer], EvidenceResolver]
 ReviewFactory = Callable[[str, AsyncConnection | None], ReviewService]
 CandidateAttester = Callable[[AsyncConnection, DreamRecord, str, str], Awaitable[None]]
@@ -130,6 +132,7 @@ class DreamService:
         budget: DreamBudget | None = None,
         max_pending_per_scope: int = 32,
         authorize: DreamAuthorizer | None = None,
+        authorize_background: DreamBackgroundAuthorizer | None = None,
         authorization_context: Callable[[], AbstractAsyncContextManager[None]] = nullcontext,
         attest_candidate: CandidateAttester | None = None,
         authorize_candidate: CandidateAttester | None = None,
@@ -146,6 +149,7 @@ class DreamService:
         self.budget = DreamBudget() if budget is None else budget
         self.max_pending_per_scope = max_pending_per_scope
         self.authorize = authorize
+        self.authorize_background = authorize_background
         self.authorization_context = authorization_context
         self.attest_candidate = attest_candidate
         self.authorize_candidate = authorize_candidate
@@ -188,6 +192,8 @@ class DreamService:
             if existing is not None:
                 return existing.run
         await self._authorize(scope_id, principal_id, "contribute")
+        if self.authorize_background is not None:
+            await self.authorize_background(scope_id)
         if request.operation not in self.operations:
             raise DreamError("capability_unavailable")
         if request.operation == "revise_prompt" and request.target is not None:
@@ -234,6 +240,9 @@ class DreamService:
             )
             if await self.repository.pending_count(connection, scope_id) >= self.max_pending_per_scope:
                 raise DreamError("capacity_exceeded")
+            # The Run has its own evidence and budget, so a block of the Family's Source window must not hold it
+            # until the recheck time. The block check lets the Dream through and a later check finds the block again.
+            await self.intents.lift_block(connection, scope_id, binding)
             intent = await self.intents.request(connection, scope_id, binding)
             record = DreamRecord(
                 run=DreamRun(
@@ -277,7 +286,10 @@ class DreamService:
         if not operations:
             raise ValueError("Dream operation and processing binding do not match")  # noqa: TRY003
         async with self.authorization_context(), self.database.transaction() as connection:
-            intent = await self.processing.start(connection)
+            try:
+                intent = await self.processing.start(connection)
+            except AccessDeniedError:
+                return await self._fail_denied_pending(connection, operations)
             record = await self.repository.next_pending(
                 connection,
                 work.scope_id,
@@ -320,8 +332,11 @@ class DreamService:
             deadline = asyncio.timeout(max(remaining, 0))
             async with deadline:
                 await self._execute(record)
-        except (ArtifactProcessingLeadershipLostError, InvocationAlreadyHandled):
+        except (ArtifactProcessingClaimLostError, InvocationAlreadyHandled):
             raise
+        except AccessDeniedError as error:
+            self._log_attempt_failure(record, error)
+            await self._fail_access_revoked(record)
         except (InferenceTimeoutError, InferenceUnavailableError) as error:
             self._log_attempt_failure(record, error)
             await self._fail_or_retry(record, _error_code(error), retry=True)
@@ -387,6 +402,68 @@ class DreamService:
             await self.intents.request(connection, work.scope_id, work.binding_name)
         # Dream never consumes or clears the Family's ordinary Source progress.
         await self.processing.complete(connection, remaining_work=True, dream=True)
+
+    async def _complete_denied_invocation(self, connection: AsyncConnection) -> None:
+        if self.processing is None:
+            raise RuntimeError("Dream execution requires a Supervisor invocation")  # noqa: TRY003
+        work = self.processing.assignment
+        current = await self.processing.guard_claim(connection)
+        remaining = await self.repository.next_pending(
+            connection,
+            work.scope_id,
+            operations_for_binding(work.binding_name),
+            binding=work.binding_name,
+        )
+        if remaining is not None and current.requested_generation == work.claimed_request_generation:
+            await self.intents.request(connection, work.scope_id, work.binding_name)
+        await self.processing.complete_denied(connection, remaining_work=True, dream=True)
+
+    async def _fail_denied_pending(
+        self,
+        connection: AsyncConnection,
+        operations: tuple[DreamOperation, ...],
+    ) -> bool:
+        if self.processing is None:
+            raise AccessDeniedError
+        work = self.processing.assignment
+        await self.processing.guard_claim(connection)
+        pending = await self.repository.pending_for_binding(
+            connection,
+            work.scope_id,
+            operations,
+            through_generation=work.claimed_request_generation,
+            binding=work.binding_name,
+        )
+        if not pending:
+            raise AccessDeniedError
+        now = await database_now(connection)
+        for record in pending:
+            await self.repository.fail_pending(
+                connection,
+                record,
+                error="access_revoked",
+                completed_at=now,
+            )
+        await self._complete_denied_invocation(connection)
+        return True
+
+    async def _fail_access_revoked(self, record: DreamRecord) -> None:
+        if self.processing is None:
+            raise AccessDeniedError
+        try:
+            async with self.authorization_context(), self.database.transaction() as connection:
+                await self.processing.guard_claim(connection)
+                await self.repository.lock_owned(connection, record)
+                current = await self.repository.get(connection, record.run.scope_id, record.run.run_id, current=True)
+                now = await database_now(connection)
+                failed = current.run.model_copy(
+                    update={"status": "failed", "error": "access_revoked", "completed_at": now}
+                )
+                await self.repository.finish(connection, current, failed)
+                await self._complete_denied_invocation(connection)
+        except DreamError as error:
+            if error.code != "attempt_conflict":
+                raise
 
     async def _execute(self, record: DreamRecord) -> None:  # noqa: C901 - bounded execution and audit checks
         run = record.run
@@ -915,6 +992,8 @@ def _add_tokens(previous: int | None, current: int | None, *, first: bool) -> in
 
 
 def _error_code(error: Exception) -> str:
+    if isinstance(error, AccessDeniedError):
+        return "access_revoked"
     if isinstance(error, EvidenceResolutionError) and error.code in {"invalid_memory_citation", "reference_not_found"}:
         return "evidence_unavailable"
     if isinstance(error, (DreamError, EvidenceResolutionError)):

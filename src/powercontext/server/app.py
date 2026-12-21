@@ -5379,9 +5379,17 @@ def _bind_evidence_access(
     application: ServerApplication | BuiltinRuntime | None,
     access: AccessControlService | None,
     mode: str,
+    *,
+    background_principal_id: str | None = None,
 ) -> None:
     if mode == "enforced" and isinstance(access, AccessControlService) and isinstance(application, BuiltinRuntime):
-        DreamAccess(access).bind(application)
+        background_id = (
+            background_principal_id
+            if background_principal_id is not None
+            else (None if access.scope_eligibility is None else access.scope_eligibility.background_principal_id)
+        )
+        background_principal = None if background_id is None else PrincipalRef(type="service", id=background_id)
+        DreamAccess(access, background_principal=background_principal).bind(application)
 
 
 def _dream_principal(request: Request) -> str:

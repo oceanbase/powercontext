@@ -15,7 +15,8 @@
 //! Incremental SSE framing and response memory charged to the host's shared budget.
 
 use bytes::Bytes;
-use pc_gateway_protocol::StreamProjection;
+use pc_gateway_protocol::{GrokToolNames, StreamProjection};
+use pc_gateway_types::TransportFailure;
 use std::io::{BufReader, Seek, Write};
 use std::sync::Arc;
 use tempfile::{spooled_tempfile, SpooledData, SpooledTempFile};
@@ -140,6 +141,123 @@ struct Line {
     skip_space: bool,
 }
 
+/// Only Grok Responses with namespaced tools require event-level rewriting.
+/// The regular SSE decoder supplies the event boundaries and joined data.
+/// Hold back an incomplete event so a split name never reaches the client.
+pub(crate) struct GrokEvents<'a> {
+    names: &'a GrokToolNames,
+    pending: Vec<u8>,
+    budget: Budget,
+}
+
+impl<'a> GrokEvents<'a> {
+    pub fn new(names: &'a GrokToolNames, pool: Option<Arc<dyn MemoryPool>>) -> Self {
+        Self {
+            names,
+            pending: Vec::new(),
+            budget: Budget::new(pool),
+        }
+    }
+
+    /// Yield at most one event. Never reserve a whole network read or publish
+    /// terminal state before earlier events in that read reach the client.
+    pub fn next(
+        &mut self,
+        events: &mut EventStream,
+        chunk: &mut Bytes,
+    ) -> Result<Bytes, TransportFailure> {
+        let mut read = 0;
+        for part in chunk.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            read += part.len();
+            if events.skip_lf && self.pending.is_empty() && part == b"\n" {
+                events.skip_lf = false;
+                return Ok(chunk.split_to(read));
+            }
+            // Reserve the raw frame and the decoded data. Discard optional
+            // capture before giving up on delivery of a mandatory tool event.
+            let size = self
+                .pending
+                .len()
+                .saturating_add(part.len())
+                .saturating_add(1);
+            let mut reserve = |events: &mut EventStream| {
+                self.budget.reserve(size.saturating_mul(2))
+                    && events.budget.reserve(
+                        events
+                            .projection
+                            .retained_bytes()
+                            .saturating_mul(4)
+                            .saturating_add(size.saturating_mul(8)),
+                    )
+            };
+            if !reserve(events) {
+                events.projection.omit_body();
+                events.budget.release_excess(events.bytes.saturating_mul(8));
+                if !reserve(events) {
+                    return Err(TransportFailure::Capacity);
+                }
+            }
+            self.pending.extend_from_slice(part);
+            if !events.line_part(part) {
+                continue;
+            }
+            // CR alone dispatches an SSE event. Include any already available LF.
+            if events.skip_lf && chunk.get(read) == Some(&b'\n') {
+                self.pending.push(b'\n');
+                read += 1;
+                events.skip_lf = false;
+            }
+            let _ = chunk.split_to(read);
+            let replacement = events.dispatch(|name, data| {
+                self.names
+                    .restore_event(name, data.ok_or(TransportFailure::Capacity)?)
+                    .map_err(|_| TransportFailure::InvalidEvent)
+            })?;
+            let pool = self.budget.pool.clone();
+            let mut budget = std::mem::replace(&mut self.budget, Budget::new(pool));
+            let frame = std::mem::take(&mut self.pending);
+            let Some(json) = replacement else {
+                return Ok(budget.body(frame));
+            };
+            let size = frame.len().saturating_add(json.len());
+            if !budget.reserve(size.saturating_mul(2)) {
+                return Err(TransportFailure::Capacity);
+            }
+            let mut output = Vec::with_capacity(size);
+            replace_event_data(&frame, &json, &mut output);
+            return Ok(budget.body(output));
+        }
+        *chunk = Bytes::new();
+        Ok(Bytes::new())
+    }
+}
+
+/// Keep event, id, comments, BOM and line endings intact. Extra data lines
+/// become whitespace after the rewritten JSON rather than duplicate payloads.
+fn replace_event_data(frame: &[u8], json: &[u8], output: &mut Vec<u8>) {
+    let mut replacement = Some(json);
+    let mut start = 0;
+    for (i, &byte) in frame.iter().enumerate() {
+        if matches!(byte, b'\r' | b'\n') {
+            let mut line = &frame[start..i];
+            if start == 0 && line.starts_with(b"\xef\xbb\xbf") {
+                output.extend_from_slice(&line[..3]);
+                line = &line[3..];
+            }
+            if line.starts_with(b"data:") {
+                output.extend_from_slice(b"data: ");
+                if let Some(json) = replacement.take() {
+                    output.extend_from_slice(json);
+                }
+            } else {
+                output.extend_from_slice(line);
+            }
+            output.push(byte);
+            start = i + 1;
+        }
+    }
+}
+
 pub(crate) struct EventStream {
     pub projection: StreamProjection,
     budget: Budget,
@@ -208,63 +326,69 @@ impl EventStream {
     /// Split on CR, LF or CRLF even if a network chunk ends in the middle
     /// of the delimiter. EOF never supplies an implicit blank line.
     pub fn push(&mut self, chunk: &[u8]) {
-        for mut part in chunk.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
-            if std::mem::take(&mut self.skip_lf) && part == b"\n" {
-                continue;
-            }
-            let end = matches!(part.last(), Some(b'\r' | b'\n'));
-            if end {
-                self.skip_lf = part.last() == Some(&b'\r');
-                part = &part[..part.len() - 1];
-            }
-            if matches!(self.line.field, Field::Prefix) {
-                let prefix = &mut self.line.prefix;
-                while let Some((&byte, rest)) = part.split_first() {
-                    part = rest;
-                    if byte == b':' || prefix.len() >= 8 {
-                        let field = if self.first_line {
-                            prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix)
-                        } else {
-                            prefix
-                        };
-                        self.line.field = match field {
-                            b"event" if byte == b':' => {
-                                self.name.clear();
-                                Field::Name
-                            }
-                            b"data" if byte == b':' => {
-                                if self.has_data {
-                                    self.append(b"\n");
-                                }
-                                self.has_data = true;
-                                Field::Data
-                            }
-                            _ => Field::Ignore,
-                        };
-                        self.line.skip_space = true;
-                        break;
-                    }
-                    prefix.push(byte);
-                }
-            }
-            if !part.is_empty() && std::mem::take(&mut self.line.skip_space) {
-                part = part.strip_prefix(b" ").unwrap_or(part);
-            }
-            match self.line.field {
-                Field::Data if !part.is_empty() => self.append(part),
-                Field::Name if self.name.len() < 128 => self
-                    .name
-                    .extend_from_slice(&part[..part.len().min(128 - self.name.len())]),
-                _ => {}
-            }
-            if end {
-                self.first_line = false;
-                let line = std::mem::take(&mut self.line);
-                if matches!(line.field, Field::Prefix) && line.prefix.is_empty() {
-                    self.dispatch();
-                }
+        for part in chunk.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            if self.line_part(part) {
+                self.dispatch(|_, _| ());
             }
         }
+    }
+
+    /// Feed exactly one line fragment and report a complete event boundary.
+    fn line_part(&mut self, mut part: &[u8]) -> bool {
+        if std::mem::take(&mut self.skip_lf) && part == b"\n" {
+            return false;
+        }
+        let end = matches!(part.last(), Some(b'\r' | b'\n'));
+        if end {
+            self.skip_lf = part.last() == Some(&b'\r');
+            part = &part[..part.len() - 1];
+        }
+        if matches!(self.line.field, Field::Prefix) {
+            let prefix = &mut self.line.prefix;
+            while let Some((&byte, rest)) = part.split_first() {
+                part = rest;
+                if byte == b':' || prefix.len() >= 8 {
+                    let field = if self.first_line {
+                        prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix)
+                    } else {
+                        prefix
+                    };
+                    self.line.field = match field {
+                        b"event" if byte == b':' => {
+                            self.name.clear();
+                            Field::Name
+                        }
+                        b"data" if byte == b':' => {
+                            if self.has_data {
+                                self.append(b"\n");
+                            }
+                            self.has_data = true;
+                            Field::Data
+                        }
+                        _ => Field::Ignore,
+                    };
+                    self.line.skip_space = true;
+                    break;
+                }
+                prefix.push(byte);
+            }
+        }
+        if !part.is_empty() && std::mem::take(&mut self.line.skip_space) {
+            part = part.strip_prefix(b" ").unwrap_or(part);
+        }
+        match self.line.field {
+            Field::Data if !part.is_empty() => self.append(part),
+            Field::Name if self.name.len() < 128 => self
+                .name
+                .extend_from_slice(&part[..part.len().min(128 - self.name.len())]),
+            _ => {}
+        }
+        if end {
+            self.first_line = false;
+            let line = std::mem::take(&mut self.line);
+            return matches!(line.field, Field::Prefix) && line.prefix.is_empty();
+        }
+        false
     }
 
     fn append(&mut self, data: &[u8]) {
@@ -287,7 +411,10 @@ impl EventStream {
         }
     }
 
-    fn dispatch(&mut self) {
+    /// Inspect the joined event data before the projection consumes it. A
+    /// metadata-only event has no in-memory bytes available for rewriting.
+    fn dispatch<T>(&mut self, on_event: impl FnOnce(&str, Option<&[u8]>) -> T) -> T {
+        let result;
         if self.has_data {
             let event = std::mem::replace(&mut self.data, spooled_tempfile(usize::MAX));
             let name = std::str::from_utf8(&self.name).unwrap_or("");
@@ -300,13 +427,16 @@ impl EventStream {
                         .saturating_mul(4)
                         .saturating_add(bytes.len().saturating_mul(8));
                     if bytes != b"[DONE]" && !self.budget.reserve(required) {
+                        result = on_event(name, None);
                         // A stream of tiny deltas can also exceed the budget.
                         self.projection.metadata_only(name, bytes);
                     } else {
+                        result = on_event(name, Some(bytes));
                         self.projection.event(name, bytes);
                     }
                 }
                 SpooledData::OnDisk(mut file) => {
+                    result = on_event(name, None);
                     if file.rewind().is_ok() {
                         self.projection.metadata_only(name, BufReader::new(file));
                     } else {
@@ -318,8 +448,11 @@ impl EventStream {
             self.has_data = false;
             self.budget
                 .release_excess(self.projection.retained_bytes().saturating_mul(4));
+        } else {
+            result = on_event("", Some(&[]));
         }
         self.name.clear();
+        result
     }
 
     pub fn into_body(self) -> Option<Bytes> {
@@ -332,6 +465,115 @@ impl EventStream {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    impl GrokEvents<'_> {
+        fn push(
+            &mut self,
+            events: &mut EventStream,
+            chunk: &[u8],
+        ) -> Result<Bytes, TransportFailure> {
+            let mut chunk = Bytes::copy_from_slice(chunk);
+            let mut output = Vec::new();
+            while !chunk.is_empty() {
+                output.extend_from_slice(&self.next(events, &mut chunk)?);
+            }
+            Ok(output.into())
+        }
+    }
+
+    fn namespaced_tools() -> GrokToolNames {
+        let request = serde_json::from_value(serde_json::json!({
+            "model": "test", "messages": [], "output_limits": {},
+            "tools": [{"type":"namespace","name":"fs","tools":[{"type":"function","name":"read"}]}]
+        }))
+        .unwrap();
+        GrokToolNames::from_request(&request).unwrap().unwrap()
+    }
+
+    #[test]
+    fn grok_preserves_event_boundaries_and_only_rewrites_tool_identities() {
+        let names = namespaced_tools();
+        let unchanged = concat!(
+            "\u{feff}: keep-alive\r\n\r\n",
+            "event: response.output_text.delta\r\n",
+            "data: {\"delta\":\"fs__read\"}\r\n\r\n",
+            "data: {\"type\":\"response.output_item.added\",\"item\":",
+            "{\"type\":\"function_call\",\"name\":\"other__read\"}}\n\n"
+        );
+        let tool = concat!("id: 7\r\nevent: response.output_item.done\r\n",
+            "data: {\"item\":{\"type\":\"function_call\",\r\n",
+            "data: \"name\":\"fs__read\",\"call_id\":\"id\",\"encrypted_function_args\":[1]}}\r\n\r\n");
+        let terminal = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\r\n\r\n";
+        for size in [1, 7, usize::MAX] {
+            let mut events = EventStream::new(Budget::new(None));
+            let mut grok = GrokEvents::new(&names, None);
+            let mut feed = |wire: &str| {
+                let mut out = Vec::new();
+                for chunk in wire.as_bytes().chunks(size) {
+                    out.extend_from_slice(&grok.push(&mut events, chunk).unwrap());
+                }
+                String::from_utf8(out).unwrap()
+            };
+            assert_eq!(feed(unchanged), unchanged);
+            let rewritten = feed(tool);
+            assert!(rewritten.starts_with("id: 7\r\nevent: response.output_item.done\r\n"));
+            assert!(rewritten.ends_with("\r\n\r\n"));
+            let data = rewritten
+                .lines()
+                .filter_map(|s| s.strip_prefix("data:"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let item = &serde_json::from_str::<Value>(&data).unwrap()["item"];
+            assert_eq!(item["name"], "read");
+            assert_eq!(item["namespace"], "fs");
+            assert_eq!(item["call_id"], "id");
+            assert_eq!(item["encrypted_function_args"], serde_json::json!([1]));
+            assert_eq!(feed(terminal), terminal);
+        }
+    }
+
+    #[test]
+    fn grok_keeps_delivering_events_after_optional_capture_exhausts_the_pool() {
+        let names = namespaced_tools();
+        let pool = Arc::new(Semaphore::new(16));
+        let mut grok = GrokEvents::new(&names, Some(pool.clone()));
+        let mut events = EventStream::new(Budget::new(Some(pool)));
+        let delta = format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}}\n\n",
+            "x".repeat(300)
+        );
+        let coalesced = delta.repeat(32);
+        assert_eq!(
+            grok.push(&mut events, coalesced.as_bytes()).unwrap(),
+            coalesced
+        );
+        assert_eq!(events.projection.retained_bytes(), 0);
+        let error = "event: error\ndata: provider failure\n\n";
+        assert_eq!(grok.push(&mut events, error.as_bytes()).unwrap(), error);
+        assert!(events.projection.ended());
+        assert!(!events.projection.completed());
+        assert!(events.into_body().is_none());
+    }
+
+    #[test]
+    fn grok_does_not_forward_ambiguous_or_unaffordable_events() {
+        let names = namespaced_tools();
+        let mut events = EventStream::new(Budget::new(None));
+        let mut grok = GrokEvents::new(&names, None);
+        assert!(grok
+            .push(&mut events, b"data: {\"item\":{\"name\":\"fs__re")
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            grok.push(&mut events, b"ad\",\"name\":\"other\"}}\n\n"),
+            Err(TransportFailure::InvalidEvent)
+        );
+        let mut grok = GrokEvents::new(&names, Some(Arc::new(Semaphore::new(0))));
+        assert_eq!(
+            grok.push(&mut events, b"data: {"),
+            Err(TransportFailure::Capacity)
+        );
+    }
 
     #[test]
     fn split_delimiters_and_multiline_data_have_one_shared_terminal() {

@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursor_codec import Clock, SignedCursorCodec
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
-from powercontext.builtin.persistence.scope_ownership import ORGANIZATION_SCOPE_REFERENCE, read_managed_scope_ids
+from powercontext.builtin.persistence.scope_ownership import read_managed_scope_ids
 from powercontext.builtin.scope.errors import (
     ScopeBindingNotFoundError,
     ScopeBindingTargetMissingError,
@@ -38,7 +38,6 @@ from powercontext.builtin.scope.errors import (
     ScopeManagedParentError,
     ScopeNotFoundError,
     ScopeRelationshipError,
-    ScopeReservedReferenceError,
     ScopeVersionConflictError,
 )
 from powercontext.builtin.scope.models import (
@@ -117,13 +116,8 @@ class ScopeApplication:
         self, connection: AsyncConnection, draft: ScopeDraft, /, *, organization_managed: bool = False
     ) -> ScopeDescriptor:
         """Create a Scope inside its caller's already acquired writer boundary."""
-        if any(reference.kind == ORGANIZATION_SCOPE_REFERENCE for reference in draft.external_references):
-            raise ScopeReservedReferenceError
-        if organization_managed:
-            if draft.parent_scope_id is not None:
-                raise ScopeManagedParentError
-            marker = ScopeExternalReference(kind=ORGANIZATION_SCOPE_REFERENCE, value="managed")
-            draft = draft.model_copy(update={"external_references": (*draft.external_references, marker)})
+        if organization_managed and draft.parent_scope_id is not None:
+            raise ScopeManagedParentError
         digest = _draft_digest(draft)
         existing = await self._repository.creation(connection, draft.idempotency_key)
         if existing is not None:
@@ -261,10 +255,7 @@ class ScopeApplication:
             current = await self._required(connection, scope_id)
             if current.version != mutation.expected_version:
                 raise ScopeVersionConflictError(scope_id, mutation.expected_version, current.version)
-            managed = tuple(ref for ref in current.external_references if ref.kind == ORGANIZATION_SCOPE_REFERENCE)
-            if mutation.parent_scope_id is not None and (
-                managed or await read_managed_scope_ids(connection, (scope_id,))
-            ):
+            if mutation.parent_scope_id is not None and await read_managed_scope_ids(connection, (scope_id,)):
                 raise ScopeManagedParentError
             await self._validate_relationships(
                 connection,
@@ -273,14 +264,6 @@ class ScopeApplication:
                 previous_parent=current.parent_scope_id,
                 context_references=mutation.context_references,
             )
-            if any(
-                ref.kind == ORGANIZATION_SCOPE_REFERENCE and ref not in managed for ref in mutation.external_references
-            ):
-                raise ScopeReservedReferenceError
-            if missing := tuple(ref for ref in managed if ref not in mutation.external_references):
-                mutation = mutation.model_copy(
-                    update={"external_references": (*mutation.external_references, *missing)}
-                )
             if not await self._repository.replace(connection, scope_id, mutation):
                 refreshed = await self._required(connection, scope_id)
                 raise ScopeVersionConflictError(scope_id, mutation.expected_version, refreshed.version)
