@@ -14,11 +14,13 @@
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from jsonschema import Draft202012Validator
 from mcp.types import TextContent
 
 from powercontext.builtin.artifacts.handoff import (
@@ -280,6 +282,78 @@ def test_mcp_projects_curated_tools_at_the_configured_server_path(tmp_path: Path
         "search_topic_memory",
         "set_scope_binding",
     }
+
+
+def test_mcp_compact_outcomes_replay_as_full_requests(tmp_path: Path) -> None:
+    app = create_server_app(
+        settings=ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'outcomes.db'}"))
+    )
+
+    def create_http_client(
+        headers: dict[str, str] | None = None,
+        timeout: httpx.Timeout | None = None,
+        auth: httpx.Auth | None = None,
+        **kwargs: Any,
+    ) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), headers=headers, timeout=timeout, auth=auth, **kwargs
+        )
+
+    async def exercise() -> None:
+        transport = StreamableHttpTransport("http://testserver/mcp/", httpx_client_factory=create_http_client)
+        async with app.router.lifespan_context(app), Client(transport) as client:
+            tool = next(tool for tool in await client.list_tools() if tool.name == "record_task_outcome")
+            validator = Draft202012Validator(tool.inputSchema)
+            scope = await client.call_tool(
+                "create_scope", {"title": "Test", "summary": "Test", "idempotency_key": "test"}
+            )
+            scope_id = (scope.structured_content or {})["scope_id"]
+            declared = {"basis": "declared", "evidence": []}
+            for status in ("succeeded", "partial", "failed", "blocked", "cancelled", "unknown"):
+                ids = {"scope_id": scope_id, "source_id": f"attempt-{status}"}
+                fields = {"objective": "Check durations", "status": status, "summary": "Parsed three rows."}
+                compact: dict[str, Any] = {**fields, "observations": ["Three rows."]}
+                full: dict[str, Any] = {
+                    **fields,
+                    "schema": "powercontext.task-outcome.v1",
+                    "trust": "untrusted_observation",
+                    "observations": [{"text": "Three rows.", **declared}],
+                    "checks": [],
+                    "produced_artifacts": [],
+                    "remaining_work": [],
+                }
+                if status in ("succeeded", "partial"):
+                    check = {"name": "Validate durations", "status": "passed"}
+                    if status == "partial":
+                        check.update(status="timed_out", details="Budget expired.")
+                        compact["remaining_work"] = full["remaining_work"] = ["Validate durations."]
+                    compact["checks"] = [check]
+                    full["checks"] = [{**check, **declared}]
+                if status in ("blocked", "cancelled"):
+                    reason = {"kind": "authorization", "condition": "Permission required."}
+                    compact["stop_reason"] = reason
+                    full["stop_reason"] = {**reason, **declared}
+
+                for outcome in (compact, full):
+                    validator.validate({**ids, "outcome": outcome})
+                receipt = await client.call_tool(tool.name, {**ids, "outcome": compact})
+                assert (receipt.structured_content or {})["source"]["source_id"] == ids["source_id"]
+                for retry in (compact, full):
+                    replay = await client.call_tool(tool.name, {**ids, "outcome": retry})
+                    assert replay.structured_content == receipt.structured_content
+
+                if status == "succeeded":
+                    source = (receipt.structured_content or {})["source"]
+                    observation = {
+                        "text": "The prior attempt parsed three rows.",
+                        "basis": "verified",
+                        "evidence": [{"kind": "source", "source_ref": source}],
+                    }
+                    verified = {**ids, "source_id": "follow-up", "outcome": {**full, "observations": [observation]}}
+                    validator.validate(verified)
+                    await client.call_tool(tool.name, verified)
+
+    asyncio.run(exercise())
 
 
 def test_mcp_handoff_tools_share_one_source_to_artifact_lifecycle(tmp_path: Path) -> None:

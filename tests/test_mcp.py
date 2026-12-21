@@ -23,9 +23,11 @@ from types import SimpleNamespace
 from typing import Any, Self, TypeVar
 
 import httpx
+import pytest
 from fastapi import Request
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.exceptions import ToolError
 from jsonschema import Draft202012Validator
 
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryPage
@@ -461,3 +463,55 @@ def test_mcp_access_log_counts_the_logical_tool_call_without_the_bridge(caplog) 
     assert len(tool_calls) == 1
     assert tool_calls[0].transport == "mcp"
     assert not any(record.transport == "http" and record.operation == "list_memory_entries" for record in records)
+
+
+def test_mcp_rejects_invalid_compact_outcomes_before_http() -> None:
+    app = create_app()
+    requests = []
+
+    @app.middleware("http")
+    async def capture_request(request: Request, call_next):
+        requests.append(request.url.path)
+        return await call_next(request)
+
+    async def exercise() -> None:
+        async with Client(create_mcp_server(app)) as client:
+            fields = {"objective": "sensitive", "status": "blocked", "observations": ["sensitive"]}
+            valid = {**fields, "summary": "sensitive"}
+            for missing in ("scope_id", "source_id"):
+                args = {"scope_id": "test", "source_id": "attempt", "outcome": valid}
+                del args[missing]
+                with pytest.raises(ToolError, match=missing):
+                    await client.call_tool("record_task_outcome", args)
+            cases = [
+                ({"objective": "sensitive", "summary": "sensitive", "observations": ["x"]}, "outcome.status"),
+                ({**valid, "objective": ""}, "outcome.objective"),
+                (fields, "outcome.summary"),
+                ({**valid, "summary": " "}, "outcome.summary"),
+                ({**valid, "observations": []}, "outcome.observations"),
+                ({**valid, "observations": [{"text": "sensitive", "basis": "verified"}]}, "outcome.observations[0]"),
+                ({**valid, "checks": [{"name": "sensitive"}]}, "outcome.checks[0].status"),
+                ({**valid, "checks": [{"name": "x", "status": "succeeded"}]}, "outcome.checks[0].status"),
+                ({**valid, "checks": [{"name": "x", "status": "passed", "basis": "verified"}]}, "outcome.checks[0]"),
+                ({**valid, "stop_reason": "sensitive"}, "outcome.stop_reason"),
+                ({**valid, "stop_reason": {"condition": "sensitive"}}, "outcome.stop_reason.kind"),
+                (
+                    {**valid, "status": "failed", "stop_reason": {"kind": "scope", "condition": "x"}},
+                    "outcome.stop_reason",
+                ),
+                ({**valid, "produced_artifacts": ["/sensitive"]}, "outcome.produced_artifacts"),
+                (
+                    {**valid, "checks": [{"name": "x", "status": "failed", "evidence": ["sensitive"]}]},
+                    "outcome.checks[0].evidence",
+                ),
+                ({**valid, "sensitive": True}, "outcome"),
+            ]
+            for outcome, path in cases:
+                args = {"scope_id": "test", "source_id": "attempt", "outcome": outcome}
+                with pytest.raises(ToolError) as exc:
+                    await client.call_tool("record_task_outcome", args)
+                assert path in str(exc.value)
+                assert "sensitive" not in str(exc.value)
+            assert not requests
+
+    asyncio.run(exercise())

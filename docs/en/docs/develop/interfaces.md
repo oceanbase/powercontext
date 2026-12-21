@@ -85,6 +85,30 @@ and authorization still take precedence over all Work and Handoff records.
 For the complete Codex transfer and acknowledgement workflow, see
 [Hand off work in Codex](../workflows/handoff-with-codex.md).
 
+### Compact task outcomes over MCP
+
+Pass the resolved `scope_id`, a `source_id` unique to the attempt, and an `outcome` object to `record_task_outcome`.
+Reuse both IDs when retrying the same attempt. If the host does not supply them, provide them explicitly.
+For an agent-reported result, the `outcome` object can be as short as this example.
+
+```json
+{
+  "objective": "Check durations in the CSV",
+  "status": "succeeded",
+  "summary": "All three rows contain a numeric duration.",
+  "observations": ["Three rows were parsed."],
+  "checks": [{"name": "Validate durations", "status": "passed"}]
+}
+```
+
+Always supply `objective`, `status`, `summary` and at least one observation. Each check needs a name and an explicit
+check status. For `blocked` or `cancelled`, you can add `"stop_reason": {"kind": "authorization", "condition": "Permission required."}`.
+MCP supplies the schema and trust values and marks each observation, check and stop reason as `declared` with empty
+evidence. Omitted `checks`, `produced_artifacts` and `remaining_work` become empty arrays. Use the full form for verified
+evidence, artifact references or a Handoff Receipt. The HTTP API and SDK still require the full request.
+
+### Handoff Report
+
 Handoff Report is a read-only projection over a Scope selection. `all` includes every Scope, `exact` includes only the
 listed Scope IDs, and `subtree` includes an organization root and all descendants. Each included Scope contributes its
 latest exact Handoff address or an explicit `no_handoff` result; Parent does not imply Context visibility. Codex fixes
