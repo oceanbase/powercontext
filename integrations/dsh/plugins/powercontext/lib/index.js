@@ -4031,6 +4031,12 @@ function patchInteger(name$1, value, fallback, minimum, maximum) {
 	if (typeof value !== "number" || !Number.isInteger(value) || value < minimum || value > maximum) throw new Error(`${name$1} must be an integer between ${minimum} and ${maximum}`);
 	return value;
 }
+/** Like the numbers, an empty YAML switch (`promptRecall:`) arrives as null and counts as unset. */
+function patchBoolean(name$1, value) {
+	if (value === void 0 || value === null) return void 0;
+	if (typeof value !== "boolean") throw new Error(`${name$1} must be a boolean`);
+	return value;
+}
 function optionalText(value) {
 	const trimmed = value?.trim();
 	return trimmed ? trimmed : void 0;
@@ -4046,11 +4052,6 @@ function contextAssembly(raw, fallback) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
 	return structuredClone(value);
 }
-function ownerLocal(env, configured) {
-	const value = envBoolean(env, "POWERCONTEXT_DSH_OWNER_LOCAL") ?? configured;
-	if (value !== void 0 && typeof value !== "boolean") throw new Error("ownerLocal must be a boolean");
-	return value;
-}
 function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
@@ -4060,6 +4061,10 @@ function resolveConfig(config = {}, env = process.env) {
 	const requestTimeoutMs = patchInteger("requestTimeoutMs", config.requestTimeoutMs, DEFAULTS.requestTimeoutMs, 1, MAX_TIMER_MS);
 	const maxBytes = patchInteger("maxBytes", config.maxBytes, DEFAULTS.maxBytes, 512, 32768);
 	const flushMaxCalls = patchInteger("flushMaxCalls", config.flushMaxCalls, DEFAULTS.flushMaxCalls, 1, 16);
+	const promptRecall = patchBoolean("promptRecall", config.promptRecall);
+	const capturePrompts = patchBoolean("capturePrompts", config.capturePrompts);
+	const flushOnCapture = patchBoolean("flushOnCapture", config.flushOnCapture);
+	const ownerLocal = patchBoolean("ownerLocal", config.ownerLocal);
 	const environmentAuthorization = envString(env, "POWERCONTEXT_DSH_AUTHORIZATION");
 	const pluginAuthorization = optionalText(config.authorization);
 	const savedAuthorization = environmentAuthorization ?? pluginAuthorization ? void 0 : storedAuthorization("dsh", env, transport.baseUrl);
@@ -4077,12 +4082,12 @@ function resolveConfig(config = {}, env = process.env) {
 		timeoutMs,
 		requestTimeoutMs,
 		maxBytes,
-		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? config.promptRecall ?? DEFAULTS.promptRecall,
+		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? promptRecall ?? DEFAULTS.promptRecall,
 		gatewayProvider: envString(env, "POWERCONTEXT_DSH_GATEWAY_PROVIDER") ?? optionalText(config.gatewayProvider),
-		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
-		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
+		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? capturePrompts ?? DEFAULTS.capturePrompts,
+		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? flushOnCapture ?? DEFAULTS.flushOnCapture,
 		flushMaxCalls,
-		ownerLocal: ownerLocal(env, config.ownerLocal),
+		ownerLocal: envBoolean(env, "POWERCONTEXT_DSH_OWNER_LOCAL") ?? ownerLocal,
 		updateChannel: config.updateChannel,
 		updateHold: config.updateHold,
 		gateway: resolveGatewayRoute(config.gateway, env)
@@ -5163,7 +5168,7 @@ function deploymentRejection(request$2, facts) {
 	};
 }
 /** Read supported launch facts without assuming every composition provides the snapshot. */
-function localDeploymentFacts(ctx, ownerLocal$1) {
+function localDeploymentFacts(ctx, ownerLocal) {
 	const environment = ctx.get("launchEnvironment");
 	const read = (name$1) => {
 		try {
@@ -5177,7 +5182,7 @@ function localDeploymentFacts(ctx, ownerLocal$1) {
 	return {
 		ssh: ["SSH_CONNECTION", "SSH_TTY"].some((name$1) => (read(name$1) ?? "").trim() !== ""),
 		desktop: profile?.name === "desktop",
-		ownerLocal: ownerLocal$1
+		ownerLocal
 	};
 }
 function isLoopbackAddress(value) {

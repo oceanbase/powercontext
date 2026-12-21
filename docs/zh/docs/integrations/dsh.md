@@ -529,8 +529,9 @@ powercontext setup dsh --remove --profile desktop
 ### 配置取值与校验
 
 - **patch 数值**：`timeoutMs` 与 `requestTimeoutMs` 取 1 到 2147483647 ms 之间的整数，`maxBytes` 取 512 到 32768 之间的整数，`flushMaxCalls` 取 1 到 16 之间的整数。值留空（如 YAML 中只写 `timeoutMs:`）时使用默认值。
-- **布尔环境变量**：接受 `true`、`false`、`1`、`0`、`yes`、`no`、`on` 或 `off`，不区分大小写；空值视为未设置。
-- **无效值**：DSH 在 `invalid config` 日志中写明原因（例如 `POWERCONTEXT_DSH_CAPTURE_PROMPTS must be a boolean`），并且不启动 PowerContext 插件；改正之前不会添加工具、Hook 或 `/pc` 命令。
+- **patch 开关**：`promptRecall`、`capturePrompts`、`flushOnCapture` 与 `ownerLocal` 取不带引号的 `true` 或 `false`；带引号的 `"false"` 是文本，会被拒绝。值留空时视为未设置，使用默认值。
+- **布尔环境变量**：表中的布尔变量接受 `true`、`false`、`1`、`0`、`yes`、`no`、`on` 或 `off`，不区分大小写；空值视为未设置，但 `POWERCONTEXT_DSH_ALLOW_INSECURE_HTTP` 会拒绝空值。
+- **无效值**：上述 patch 配置或布尔环境变量的值无效时，DSH 在 `invalid config` 日志中写明原因（例如 `POWERCONTEXT_DSH_CAPTURE_PROMPTS must be a boolean`），并且不启动 PowerContext 插件；改正之前不会添加工具、Hook 或 `/pc` 命令。
 
 ### 超时预算与传输策略
 

@@ -81,6 +81,45 @@ describe('DSH environment booleans', () => {
       ])
     })
   })
+
+  it('rejects an empty POWERCONTEXT_DSH_ALLOW_INSECURE_HTTP', () => {
+    expect(() => resolveConfig({}, env({ POWERCONTEXT_DSH_ALLOW_INSECURE_HTTP: '' })))
+      .toThrow('POWERCONTEXT_DSH_ALLOW_INSECURE_HTTP must be a boolean')
+  })
+})
+
+describe('DSH patch switches', () => {
+  const switches = [
+    ['promptRecall', 'POWERCONTEXT_DSH_PROMPT_RECALL'],
+    ['capturePrompts', 'POWERCONTEXT_DSH_CAPTURE_PROMPTS'],
+    ['flushOnCapture', 'POWERCONTEXT_DSH_FLUSH_ON_CAPTURE'],
+    ['ownerLocal', 'POWERCONTEXT_DSH_OWNER_LOCAL'],
+  ] as const
+
+  it.each(switches)('rejects a %s that is not a boolean, even when %s is set', (name, variable) => {
+    for (const value of ['false', 'off', 0]) {
+      const patch = { [name]: value } as unknown as PluginConfig
+      expect(() => resolveConfig(patch, env())).toThrow(`${name} must be a boolean`)
+      expect(() => resolveConfig(patch, env({ [variable]: 'false' }))).toThrow(`${name} must be a boolean`)
+    }
+  })
+
+  it('uses the defaults for empty YAML switches, which arrive as null', () => {
+    const empty = { promptRecall: null, capturePrompts: null, flushOnCapture: null, ownerLocal: null } as unknown as PluginConfig
+    expect(resolveConfig(empty, env())).toMatchObject({ promptRecall: true, capturePrompts: true, flushOnCapture: false })
+    expect(resolveConfig(empty, env()).ownerLocal).toBeUndefined()
+    withProcessEnv(env(), () => {
+      expect(Config['~standard'].validate(empty)).toEqual({ value: empty })
+    })
+  })
+
+  it('reports a quoted switch to DSH as a configuration issue', () => {
+    withProcessEnv(env(), () => {
+      expect(Config['~standard'].validate({ capturePrompts: 'false' }).issues).toEqual([
+        { message: 'capturePrompts must be a boolean' },
+      ])
+    })
+  })
 })
 
 describe('DSH patch numbers', () => {

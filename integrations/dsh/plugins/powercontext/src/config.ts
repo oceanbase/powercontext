@@ -107,6 +107,13 @@ function patchInteger(name: string, value: unknown, fallback: number, minimum: n
   return value
 }
 
+/** Like the numbers, an empty YAML switch (`promptRecall:`) arrives as null and counts as unset. */
+function patchBoolean(name: string, value: unknown): boolean | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'boolean') throw new Error(`${name} must be a boolean`)
+  return value
+}
+
 function optionalText(value: string | undefined): string | undefined {
   const trimmed = value?.trim()
   return trimmed ? trimmed : undefined
@@ -124,14 +131,6 @@ function contextAssembly(raw: string | undefined, fallback?: Record<string, unkn
     throw new Error('PowerContext context assembly must be a JSON object')
   }
   return structuredClone(value as Record<string, unknown>)
-}
-
-function ownerLocal(env: NodeJS.ProcessEnv, configured: boolean | undefined): boolean | undefined {
-  const value = envBoolean(env, 'POWERCONTEXT_DSH_OWNER_LOCAL') ?? configured
-  if (value !== undefined && typeof value !== 'boolean') {
-    throw new Error('ownerLocal must be a boolean')
-  }
-  return value
 }
 
 export function resolveConfig(
@@ -152,6 +151,10 @@ export function resolveConfig(
   const requestTimeoutMs = patchInteger('requestTimeoutMs', config.requestTimeoutMs, DEFAULTS.requestTimeoutMs, 1, MAX_TIMER_MS)
   const maxBytes = patchInteger('maxBytes', config.maxBytes, DEFAULTS.maxBytes, 512, 32_768)
   const flushMaxCalls = patchInteger('flushMaxCalls', config.flushMaxCalls, DEFAULTS.flushMaxCalls, 1, 16)
+  const promptRecall = patchBoolean('promptRecall', config.promptRecall)
+  const capturePrompts = patchBoolean('capturePrompts', config.capturePrompts)
+  const flushOnCapture = patchBoolean('flushOnCapture', config.flushOnCapture)
+  const ownerLocal = patchBoolean('ownerLocal', config.ownerLocal)
   const environmentAuthorization = envString(env, 'POWERCONTEXT_DSH_AUTHORIZATION')
   const pluginAuthorization = optionalText(config.authorization)
   const savedAuthorization = (environmentAuthorization ?? pluginAuthorization)
@@ -171,12 +174,12 @@ export function resolveConfig(
     timeoutMs,
     requestTimeoutMs,
     maxBytes,
-    promptRecall: envBoolean(env, 'POWERCONTEXT_DSH_PROMPT_RECALL') ?? config.promptRecall ?? DEFAULTS.promptRecall,
+    promptRecall: envBoolean(env, 'POWERCONTEXT_DSH_PROMPT_RECALL') ?? promptRecall ?? DEFAULTS.promptRecall,
     gatewayProvider: envString(env, 'POWERCONTEXT_DSH_GATEWAY_PROVIDER') ?? optionalText(config.gatewayProvider),
-    capturePrompts: envBoolean(env, 'POWERCONTEXT_DSH_CAPTURE_PROMPTS') ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
-    flushOnCapture: envBoolean(env, 'POWERCONTEXT_DSH_FLUSH_ON_CAPTURE') ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
+    capturePrompts: envBoolean(env, 'POWERCONTEXT_DSH_CAPTURE_PROMPTS') ?? capturePrompts ?? DEFAULTS.capturePrompts,
+    flushOnCapture: envBoolean(env, 'POWERCONTEXT_DSH_FLUSH_ON_CAPTURE') ?? flushOnCapture ?? DEFAULTS.flushOnCapture,
     flushMaxCalls,
-    ownerLocal: ownerLocal(env, config.ownerLocal),
+    ownerLocal: envBoolean(env, 'POWERCONTEXT_DSH_OWNER_LOCAL') ?? ownerLocal,
     updateChannel: config.updateChannel,
     updateHold: config.updateHold,
     gateway: resolveGatewayRoute(config.gateway, env),
