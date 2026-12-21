@@ -208,7 +208,17 @@ Server 按以下顺序为 WorkBuddy 解析 Scope：
 
 通过 `powercontext-project-context` Skill 的 `--bind-scope` 操作可持久化 workspace binding，使同一工作区后续启动的会话复用同一个 Scope。插件仅将工作区路径哈希用作外部 binding key，不会据此生成 Scope ID。
 
-由于 workspace 对应 Git 根目录，未单独绑定 Scope 的 linked Git worktree 会沿用主仓库的绑定；如需让特定 worktree 使用独立 Scope，请在该 worktree 目录内单独执行绑定或清除操作。
+- **绑定一次，所有宿主共用**：workspace 对应 Git 根目录，绑定写入跨宿主的 `shared` workspace 键（解析时优先于旧的 `workbuddy` workspace 键），本机所有 PowerContext 宿主都会使用该 Scope。
+- **清除绑定**：清除会同时删除 `shared` 绑定与 WorkBuddy 的旧绑定，其他宿主在该 checkout 上也随之解绑；仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+- **Linked worktree**：未单独绑定 Scope 的 linked Git worktree 会沿用主仓库的绑定；如需让特定 worktree 使用独立 Scope，请在该 worktree 目录内单独执行绑定或清除操作。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ## 连接启用鉴权的本地 Server
 

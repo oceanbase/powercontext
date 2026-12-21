@@ -27,13 +27,14 @@ const LIVE_CHUNKS: usize = 16;
 type ResponseIdentityObserver = dyn Fn(Option<&str>, Option<&str>) + Send + Sync;
 
 /// 独立路由或取得 Core 提前交付许可后，执行器将此出口放进 [`AdmittedSend`]。
-/// 传输器只转发原样交付的 200 SSE 响应；其他响应随 [`SendOutcome`] 整体返回。
+/// 传输器只实时交付 200 SSE 响应。Grok 的命名空间工具在交付前恢复原名，其他事件保持原样。
 #[derive(Clone)]
 pub struct LiveOutput {
     chunks: mpsc::Sender<(Bytes, bool)>,
     shared: Arc<LiveShared>,
     before_terminal: Option<Arc<dyn Fn() + Send + Sync>>,
     response_identity: Option<Arc<ResponseIdentityObserver>>,
+    pub(crate) grok_tools: Option<Arc<pc_gateway_protocol::GrokToolNames>>,
 }
 
 impl std::fmt::Debug for LiveOutput {
@@ -72,6 +73,7 @@ impl LiveOutput {
                 shared: shared.clone(),
                 before_terminal: None,
                 response_identity: None,
+                grok_tools: None,
             },
             LiveResponse {
                 chunks: receiver,
@@ -79,6 +81,12 @@ impl LiveOutput {
                 protocol_end: false,
             },
         )
+    }
+
+    /// Restore request-scoped Grok tool names before the first client-visible item.
+    pub fn with_grok_tools(mut self, names: pc_gateway_protocol::GrokToolNames) -> Self {
+        self.grok_tools = Some(Arc::new(names));
+        self
     }
 
     /// Register ordering work before a successful turn-ending event becomes visible.

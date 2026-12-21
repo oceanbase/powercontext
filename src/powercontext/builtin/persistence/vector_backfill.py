@@ -98,7 +98,8 @@ class VectorBackfillRepository:
         return {
             "profile_fingerprint": state.profile_fingerprint,
             "status": state.status,
-            "cursor_json": None if state.cursor is None else json.dumps(state.cursor, ensure_ascii=False),
+            # Native TEXT may inherit a GBK database default even for a Unicode Scope ID.
+            "cursor_json": None if state.cursor is None else json.dumps(state.cursor, ensure_ascii=True),
             "progress_json": state.progress.model_dump_json(),
             "last_error_code": state.last_error_code,
             "verified_at": state.verified_at,

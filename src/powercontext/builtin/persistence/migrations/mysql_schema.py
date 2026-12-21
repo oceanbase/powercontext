@@ -51,6 +51,7 @@ _PHYSICAL_VALUES = frozenset({
     "pctfree",
     "auto_increment",
     "fts_index_type",  # OceanBase 4.6 reflects its server-selected FULLTEXT storage type.
+    "table_mode",  # How eagerly the server compacts a table; the queue table asks for the most eager level.
 })
 
 
@@ -688,7 +689,10 @@ def _validate_physical_value(option: str, value: str) -> None:
         "organization": {"index", "heap"},
         # PHRASE_MATCH also supports the term matching used by the registered layouts.
         "fts_index_type": {"match", "phrase_match"},
+        "table_mode": {"normal", "queuing", "moderate", "super", "extreme"},
     }
+    if option == "table_mode" and value.startswith("'"):
+        value = _literal(value).lower()
     if option in supported and value not in supported[option]:
         raise MigrationError("incompatible_schema", "An unsupported table engine or index organization was discovered.")
 

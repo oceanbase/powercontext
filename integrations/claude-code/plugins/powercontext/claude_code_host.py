@@ -28,4 +28,5 @@ CLAUDE_CODE = HostProfile(
         directory_variable="POWERCONTEXT_CLAUDE_BOOTSTRAP_STATE_DIR",
         plugin_data_variable="CLAUDE_PLUGIN_DATA",
     ),
+    legacy_workspace_binding=True,
 )

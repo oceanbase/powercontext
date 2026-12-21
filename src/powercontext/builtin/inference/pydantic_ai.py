@@ -178,6 +178,12 @@ def _anthropic_default_max_tokens(profile: Any, settings: dict[str, object]) -> 
     return max(default, (budget if isinstance(budget, int) else 0) + _ANTHROPIC_MIN_TOKENS_AFTER_THINKING_BUDGET)
 
 
+def _unwrap_model(model: Model) -> Model:
+    while isinstance(model, WrapperModel):
+        model = model.wrapped
+    return model
+
+
 def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dict[str, object]:
     """Return settings that the pinned provider will pass to its request builder."""
 
@@ -185,9 +191,7 @@ def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dic
     profile = getattr(model, "profile", None)
     if not hasattr(profile, "get"):
         return effective
-    adapter = model
-    while isinstance(adapter, WrapperModel):
-        adapter = adapter.wrapped
+    adapter = _unwrap_model(model)
     # An adapter instance can only come from a loaded module. Inspect it
     # without importing an unrelated provider SDK to classify this request.
     anthropic_model = getattr(sys.modules.get("pydantic_ai.models.anthropic"), "AnthropicModel", ())
@@ -254,6 +258,7 @@ _SAFE_FINISH_REASONS = _TRUNCATED_FINISH_REASONS | {
 @dataclass(slots=True)
 class _GenerationResponseEvidence:
     latest: ProcessingDiagnostics | None = None
+    cache_read_missing: bool = False
 
 
 _response_evidence: ContextVar[_GenerationResponseEvidence | None] = ContextVar(
@@ -300,6 +305,11 @@ class _ResponseDiagnosticsModel(WrapperModel):
     def __init__(self, wrapped: Model, *, allow_continuations: bool) -> None:
         super().__init__(wrapped)
         self._allow_continuations = allow_continuations
+        # Only this adapter distinguishes an explicit cache-read zero from the SDK's default zero.
+        chat_adapter = sys.modules.get("powercontext.builtin.inference.openai_chat")
+        self._tracks_missing_cache_reads = isinstance(
+            _unwrap_model(wrapped), getattr(chat_adapter, "OpenAIChatUsageModel", ())
+        )
 
     @override
     async def request(
@@ -315,6 +325,12 @@ class _ResponseDiagnosticsModel(WrapperModel):
         diagnostics = _response_diagnostics(response)
         if evidence is not None:
             evidence.latest = diagnostics
+            if (
+                self._tracks_missing_cache_reads
+                and not response.usage.cache_read_tokens
+                and response.usage.details.get("cache_read_tokens") != 0
+            ):
+                evidence.cache_read_missing = True
         truncated = diagnostics is not None and diagnostics.reason is ProcessingFailureReason.OUTPUT_TRUNCATED
         if not self._allow_continuations and (response.state != "complete" or truncated):
             raise attach_diagnostics(
@@ -600,7 +616,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                     prior = approved_usage(raw_usage)
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
                 elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                    prior = _generation_usage(run_usage)
+                    prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
                     if isinstance(mapped, InferenceBudgetExceededError):
                         prior = prior.model_copy(update={"requests": mapped.requests_sent})
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
@@ -612,7 +628,11 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                     _enrich_output_failure(mapped, evidence.latest)
                 raise mapped from error
 
-            usage = approved_usage(raw_usage) if raw_usage else _generation_usage(result.usage)
+            usage = (
+                approved_usage(raw_usage)
+                if raw_usage
+                else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+            )
             return GenerationResult(output=cast(OutputT, result.output), usage=usage)
 
 
@@ -749,7 +769,7 @@ async def _run_bounded(
                 prior = approved_usage(raw_usage)
                 mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
             elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                prior = _generation_usage(run_usage)
+                prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
                 if isinstance(mapped, InferenceBudgetExceededError):
                     prior = prior.model_copy(update={"requests": mapped.requests_sent})
                 mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
@@ -760,7 +780,12 @@ async def _run_bounded(
             if rejected is None and evidence.latest is not None:
                 _enrich_output_failure(mapped, evidence.latest)
             raise mapped from error
-    return result, approved_usage(raw_usage) if raw_usage else _generation_usage(result.usage)
+    usage = (
+        approved_usage(raw_usage)
+        if raw_usage
+        else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+    )
+    return result, usage
 
 
 class PydanticAIEmbeddingModel:
@@ -983,12 +1008,16 @@ async def probe_pydantic_ai_model(
         raise mapped from error
 
 
-def _generation_usage(value: RunUsage) -> InferenceUsage:
+def _generation_usage(value: RunUsage, *, cache_read_missing: bool) -> InferenceUsage:
+    # The SDK adds known counts even when some responses omitted the field.
+    cache_read = None
+    if not cache_read_missing:
+        cache_read = value.cache_read_tokens or (0 if value.details.get("cache_read_tokens") == 0 else None)
     return InferenceUsage(
         requests=value.requests,
         input_tokens=value.input_tokens,
         output_tokens=value.output_tokens,
-        cache_read_tokens=value.cache_read_tokens or None,
+        cache_read_tokens=cache_read,
         cache_write_tokens=value.cache_write_tokens or None,
         reasoning_tokens=value.details.get("reasoning_tokens"),
         incomplete=value.input_tokens == 0 and value.output_tokens == 0,

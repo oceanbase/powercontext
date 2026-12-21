@@ -167,13 +167,17 @@ async def observe_processing(
     values: dict[str, dict[str, ProcessingObservation]] = {scope: {} for scope in scope_ids}
     families = {binding: family for family, binding in FAMILY_BINDINGS.items()}
     families[TOPIC_MEMORY_SOURCE_WINDOW_BINDING] = "topic-memory"
+    if supervisors is not None:
+        # Plugin bindings are known by the Family they were registered with.
+        families.update(supervisors.binding_families)
     local = {scope: () if supervisors is None else supervisors.observe_scope(scope) for scope in scope_ids}
     for row in rows:
-        family = families.get(row["binding_name"])
+        binding = row["binding_name"]
+        family = families.get(binding)
         durable = project_processing_observation(row, family, observed_at)
         if supervisors is not None:
             durable = merge_processing_observation(
                 durable, schedule_observation(row, family, now, observed_at, local[row["scope_id"]])
             )
-        values[row["scope_id"]][row["binding_name"]] = durable
+        values[row["scope_id"]][binding] = durable
     return {scope: tuple(rows[key] for key in sorted(rows)) for scope, rows in values.items()}
