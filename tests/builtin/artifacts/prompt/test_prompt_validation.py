@@ -501,6 +501,26 @@ def test_reconcile_demonstrations_preserve_distinct_historical_identities() -> N
     assert caught.value.code == "prompt_definition_incompatible"
 
 
+@pytest.mark.parametrize("routing", [{"proposal_id": "p1"}, {"candidate_id": "c1"}])
+def test_reconcile_create_cannot_impersonate_a_bound_draft_with_the_same_id(routing: dict[str, str]) -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.reconcile")
+    case = _case("topic_memory.reconcile")
+    update = dict(case["input"]["proposals"][0], proposal_id="p1", candidate_id="c1")
+    create = {
+        "proposal_id": "p1",
+        "content": {"title": "Builds", "summary": "Builds pass.", "detail": "Release builds pass."},
+        "evidence_ids": ["e2"],
+    }
+    case["input"]["proposals"] = [update, create]
+    case["expected_output"]["proposals"] = [{**routing, "content": create["content"], "evidence_ids": ["e2"]}]
+    with pytest.raises(PromptError) as caught:
+        definition.validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+
+    case["expected_output"]["proposals"] = [{**routing, "content": update["content"], "evidence_ids": ["e1"]}]
+    definition.validate(_content(case))
+
+
 def test_reconcile_demonstrations_may_bind_unbound_proposals_to_supplied_history() -> None:
     definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.reconcile")
     unbound = {

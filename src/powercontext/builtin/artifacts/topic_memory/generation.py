@@ -502,12 +502,11 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
         if reference is None or (result.proposal_id is not None and result.candidate_id is not None):
             return
         evidence = set(result.evidence_ids)
-        matching_ids = {
-            draft.proposal_id
-            for draft in self.proposals
-            if draft.content == result.content and set(draft.evidence_ids) == evidence
-        }
-        if matching_ids and reference not in matching_ids:
+        matches = [
+            draft for draft in self.proposals if draft.content == result.content and set(draft.evidence_ids) == evidence
+        ]
+        # A demonstration can reuse a bound proposal ID on an unbound create.
+        if matches and not any(draft.candidate_id is not None and draft.proposal_id == reference for draft in matches):
             raise TopicMemoryGenerationError("identity_merge")
 
     def bind_result_evidence(
