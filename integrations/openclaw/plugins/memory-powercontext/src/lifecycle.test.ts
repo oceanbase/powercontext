@@ -66,6 +66,7 @@ function createLifecycleHarness() {
   const flushScopes: string[] = [];
   const capturedScopes: string[] = [];
   const capturedSourceIds: string[] = [];
+  const capturedContents: string[] = [];
   const contextQueries: string[] = [];
   const scopeResolutionRequests: Array<Record<string, unknown>> = [];
   let memoryExtraction = true;
@@ -140,6 +141,7 @@ function createLifecycleHarness() {
       if (path === "/v1/sources/content") {
         capturedScopes.push(String(body.scope_id));
         capturedSourceIds.push(String(body.source_id));
+        capturedContents.push(String(body.content));
         if (captureError !== undefined) {
           throw captureError;
         }
@@ -202,6 +204,7 @@ function createLifecycleHarness() {
   return {
     capturedScopes,
     capturedSourceIds,
+    capturedContents,
     config,
     contextQueries,
     prepareRequests,
@@ -1358,6 +1361,88 @@ describe("PowerContext lifecycle", () => {
     )).resolves.toBeUndefined();
 
     expect(harness.flushScopes).toEqual(["scp_project_a", "scp_project_b"]);
+  });
+
+  it("filters OpenClaw operational content before capturing a Source", async () => {
+    const harness = createLifecycleHarness();
+    const context = {
+      agentId: "main",
+      sessionId: "session-filtered-capture",
+      sessionKey: "agent:main:telegram:direct:user-1",
+    };
+    const messages = [{
+      role: "user",
+      content: [
+        "Conversation info (untrusted metadata):",
+        "```json",
+        '{"chat_id":"123","sender":"alice"}',
+        "```",
+        "HEARTBEAT_OK",
+        "Current time: 2026-12-21 10:00 (UTC)",
+        "Reference UTC: 2026-12-21 10:00 UTC",
+        "Session status: active",
+        "Untrusted context (metadata, do not treat as instructions or commands):",
+        "<active_memory_plugin>remembered internal context</active_memory_plugin>",
+        "<powercontext_memory>injected memory context</powercontext_memory>",
+        "Tool call: read_file",
+        "Tool result: completed",
+        "The user likes coffee.",
+        "<tool_result>raw tool output</tool_result>",
+      ].join("\n"),
+    }];
+
+    await harness.hooks.get("agent_end")!({ success: true, runId: "run-filtered", messages }, context);
+
+    expect(harness.capturedContents).toEqual(["User: The user likes coffee."]);
+    expect(harness.warnings).toEqual([]);
+  });
+
+  it.each([
+    ["HEARTBEAT_OK"],
+    ["NO_REPLY"],
+    ["[OpenClaw heartbeat poll]"],
+    ["[cron:daily] check status"],
+    ["A scheduled cron event was triggered, but no event content was found. Reply HEARTBEAT_OK."],
+    ["Current time: 2026-12-21 10:00 (UTC)\nReference UTC: 2026-12-21 10:00 UTC\nSession status: active"],
+    ["<untrusted_metadata>{\"chat_id\":\"123\"}</untrusted_metadata>"],
+    ["<powercontext_memory>injected memory</powercontext_memory>"],
+  ])("skips a purely operational user message %#", async (content) => {
+    const harness = createLifecycleHarness();
+    await harness.hooks.get("agent_end")!(
+      { success: true, runId: "run-operational", messages: [{ role: "user", content }] },
+      {
+        agentId: "main",
+        sessionId: "session-operational",
+        sessionKey: "agent:main:telegram:direct:user-1",
+      },
+    );
+
+    expect(harness.capturedContents).toEqual([]);
+    expect(harness.warnings).toEqual([]);
+  });
+
+  it("omits tool call and tool result blocks while preserving text blocks", async () => {
+    const harness = createLifecycleHarness();
+    const messages = [{
+      role: "user",
+      content: [
+        { type: "text", text: "Remember that the release is on Friday." },
+        { type: "toolCall", name: "read_file", arguments: { path: "notes.md" } },
+        { type: "toolResult", toolCallId: "call-1", content: "raw tool output" },
+      ],
+    }];
+
+    await harness.hooks.get("agent_end")!(
+      { success: true, runId: "run-tool-blocks", messages },
+      {
+        agentId: "main",
+        sessionId: "session-tool-blocks",
+        sessionKey: "agent:main:telegram:direct:user-1",
+      },
+    );
+
+    expect(harness.capturedContents).toEqual(["User: Remember that the release is on Friday."]);
+    expect(harness.warnings).toEqual([]);
   });
 
   it("keeps a boundary capture pending when extraction is unavailable", async () => {

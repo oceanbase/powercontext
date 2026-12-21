@@ -60,7 +60,10 @@ both default to `true` and operate independently; restart the gateway after conf
 | `session_end` / `gateway_stop` | Scope for flushing already accepted pending positions; no new transcript | Configured PowerContext Server | Pending positions and available extraction | No separate flush-off setting | Turning off capture prevents new Sources, but does not cancel existing pending work |
 | Explicit search/get/store/revise/retire | Requested query, reference, or mutation payload | Configured PowerContext Server | Explicit tool execution subject to host controls and access checks | Do not invoke, or restrict the tools in OpenClaw | Automatic recall/capture switches do not disable explicit tools |
 
-Automatic capture excludes group, channel and incognito sessions. `captureMaxChars` defaults to `4000`
+Automatic capture excludes group, channel and incognito sessions. Before capture, OpenClaw operational content is
+removed: `HEARTBEAT_OK` and `NO_REPLY` markers, heartbeat and cron notifications, current-time and session-status
+lines, tool calls and tool outputs, untrusted metadata blocks, injected memory context, and internal runtime or
+plugin diagnostics; messages containing only operational content are skipped. `captureMaxChars` defaults to `4000`
 (range `128`–`20000`): the latest user text including the `User: ` prefix is **truncated**, not rejected,
 using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.
 Automatic recall and capture follow the [automatic prompt privacy](index.md#automatic-prompt-privacy) policy.
