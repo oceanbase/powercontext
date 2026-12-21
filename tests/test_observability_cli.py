@@ -559,8 +559,7 @@ def test_exercise_waits_for_server_readiness(monkeypatch):
 
     responses = iter([httpx.Response(503), httpx.Response(200)])
     monkeypatch.setattr("powercontext.observability.cli.httpx.get", lambda *args, **kwargs: next(responses))
-    monkeypatch.setattr("powercontext.observability.cli.time.sleep", lambda seconds: None)
-    _sampled_request("http://127.0.0.1:8000", {})
+    _sampled_request("http://127.0.0.1:8000", {}, poll_interval_seconds=0)
 
 
 def test_first_up_uses_existing_server_nested_configuration(deployment, monkeypatch, tmp_path):
