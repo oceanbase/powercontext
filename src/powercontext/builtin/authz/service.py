@@ -668,16 +668,9 @@ class ScopeEligibility(Protocol):
         background: bool = False,
     ) -> tuple[bool, ...]: ...
 
-    async def validate_admin_coverage(self, scope_id: str) -> None: ...
-
-    async def allows_personal_background_service_management(
-        self,
-        actor: PrincipalRef,
-        subject: AccessSubjectRef | None,
-        resource: ResourceRef,
-        *,
-        role: AccessRole | None = None,
-    ) -> bool: ...
+    async def organization_binding_roles(
+        self, actor: PrincipalRef, subject: AccessSubjectRef | None, resource: ResourceRef
+    ) -> tuple[AccessRole, ...]: ...
 
     async def validate_grant(
         self,
@@ -1402,18 +1395,12 @@ class AccessControlService:
         actor = _required_principal(principal)
         resource = request.management_resource
         policy = self.scope_eligibility
-        personal_background = (
-            policy is not None
-            and request.subject is not None
-            and await _access_call(
-                policy.allows_personal_background_service_management(
-                    actor, request.subject, resource, role=request.role
-                )
-            )
+        organization_roles = (
+            await _access_call(policy.organization_binding_roles(actor, request.subject, resource)) if policy else ()
         )
-        if personal_background:
+        if organization_roles and (request.role is None or request.role in organization_roles):
             policy_revision = None
-            visible_roles = request.visible_roles or (AccessRole.SCOPE_CONTRIBUTOR,)
+            visible_roles = organization_roles
         else:
             checks = await self._scope_management_checks(
                 resource, _binding_list_checks(resource, deployment_id=self.deployment_id)
@@ -1664,6 +1651,24 @@ class AccessControlService:
         # A target check composes Access policy (including inherited roles) with organization eligibility.
         return tuple(check for check in checks if check[0] is not AccessAction.SERVER_ADMIN)
 
+    async def _require_binding_management(
+        self,
+        actor: PrincipalRef,
+        subject: AccessSubjectRef,
+        resource: ResourceRef,
+        role: AccessRole,
+        context: AccessAuditContext,
+    ) -> None:
+        policy = self.scope_eligibility
+        if policy is not None and role in await _access_call(
+            policy.organization_binding_roles(actor, subject, resource)
+        ):
+            return
+        checks = await self._scope_management_checks(
+            resource, _administrative_checks(resource, deployment_id=self.deployment_id)
+        )
+        await self.require_any(actor, checks, context=context)
+
     async def create_binding(
         self,
         principal: PrincipalRef | None,
@@ -1688,17 +1693,7 @@ class AccessControlService:
         actor = _required_principal(principal)
         if policy is not None:
             await policy.validate_grant(actor, request.subject, request.resource, role=request.role)
-        personal_background = policy is not None and await _access_call(
-            policy.allows_personal_background_service_management(
-                actor, request.subject, request.resource, role=request.role
-            )
-        )
-        if not personal_background:
-            checks = await self._scope_management_checks(
-                request.resource,
-                _administrative_checks(request.resource, deployment_id=self.deployment_id),
-            )
-            await self.require_any(actor, checks, context=context)
+        await self._require_binding_management(actor, request.subject, request.resource, request.role, context)
         if validate_resource is not None:
             await validate_resource(request.resource)
         candidate = AccessBinding(
@@ -1752,17 +1747,7 @@ class AccessControlService:
             if decision.allowed:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
-        personal_background = policy is not None and await _access_call(
-            policy.allows_personal_background_service_management(
-                actor, binding.subject, binding.resource, role=binding.role
-            )
-        )
-        if not personal_background:
-            checks = await self._scope_management_checks(
-                binding.resource,
-                _administrative_checks(binding.resource, deployment_id=self.deployment_id),
-            )
-            await self.require_any(actor, checks, context=context)
+        await self._require_binding_management(actor, binding.subject, binding.resource, binding.role, context)
         revoked = await _access_call(
             self._relationship_writer().revoke_binding(
                 binding_id,
@@ -1772,13 +1757,6 @@ class AccessControlService:
                 revoked_by=actor,
             )
         )
-        if (
-            policy is not None
-            and policy.is_bound
-            and binding.role is AccessRole.SCOPE_ADMIN
-            and binding.resource.scope_id
-        ):
-            await _access_call(policy.validate_admin_coverage(binding.resource.scope_id))
         await _access_call(
             self._record_relationship(
                 revoked,
@@ -1824,25 +1802,7 @@ class AccessControlService:
             raise AccessInvalidRequestError("group-subjects-unavailable")
         if request.expires_at is not None and request.expires_at <= self._clock():
             raise AccessInvalidRequestError("binding-expired")
-        personal_background = (
-            policy is not None
-            and await _access_call(
-                policy.allows_personal_background_service_management(
-                    actor, current.subject, current.resource, role=current.role
-                )
-            )
-            and await _access_call(
-                policy.allows_personal_background_service_management(
-                    actor, request.subject, current.resource, role=current.role
-                )
-            )
-        )
-        if not personal_background:
-            checks = await self._scope_management_checks(
-                current.resource,
-                _administrative_checks(current.resource, deployment_id=self.deployment_id),
-            )
-            await self.require_any(actor, checks, context=context)
+        await self._require_binding_management(actor, current.subject, current.resource, current.role, context)
         changed = await _access_call(
             self._relationship_writer().replace_binding(
                 request,
@@ -1850,13 +1810,6 @@ class AccessControlService:
                 changed_at=self._clock(),
             )
         )
-        if (
-            policy is not None
-            and policy.is_bound
-            and current.role is AccessRole.SCOPE_ADMIN
-            and current.resource.scope_id
-        ):
-            await _access_call(policy.validate_admin_coverage(current.resource.scope_id))
         await _access_call(
             self._record_relationship(
                 changed.previous,

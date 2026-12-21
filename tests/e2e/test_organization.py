@@ -144,15 +144,17 @@ async def _grant_server_role(client, operator, account, role: str, deployment_id
     assert grant.status_code == 201, grant.text
 
 
-async def _grant(client, admin: dict[str, str], scope_id: str, target: str) -> httpx.Response:
+async def _grant(
+    client, admin: dict[str, str], scope_id: str, target: str, role: str = "scope.viewer"
+) -> httpx.Response:
     return await client.post(
         "/v1/access/bindings/create",
         headers=admin,
         json={
             "subject": {"type": "user", "id": target},
             "resource": {"type": "scope", "scope_id": scope_id},
-            "role": "scope.viewer",
-            "idempotency_key": f"{scope_id}:{target}",
+            "role": role,
+            "idempotency_key": f"{scope_id}:{target}:{role}",
         },
     )
 
@@ -480,7 +482,9 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
                 ("/v1/access/audit/list", {"resource": resource}),
             ):
                 assert (await second.post(path, headers=operator, json=payload)).status_code == 403
-                assert (await second.post(path, headers=admin, json=payload)).status_code == 200
+                # Team creation grants binding governance, not access to team audit data.
+                expected = 403 if scope_id == team_scope and path == "/v1/access/audit/list" else 200
+                assert (await second.post(path, headers=admin, json=payload)).status_code == expected
         assert (
             await second.post("/v1/access/ownership/plan", headers=operator, json={"scope_ids": [project_scope]})
         ).status_code == 403
@@ -501,7 +505,7 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
         ).status_code == 204
         assert (await _grant(first, admin, team_scope, "mei")).status_code == 201
         assert (await second.get(f"/v1/scopes/{team_scope}", headers=mei)).status_code == 200
-        assert (await second.get(f"/v1/scopes/{project_scope}", headers=admin)).status_code == 403
+        assert (await second.get(f"/v1/scopes/{project_scope}", headers=admin)).status_code == 200
         assert (await second.get(f"{base}/projects", headers=mei)).json() == [project]
         resources = await second.post(
             "/v1/access/resources/list", headers=mei, json={"resource_type": "scope", "action": "scope.read"}
@@ -518,7 +522,8 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
         assert catalog.status_code == 200, catalog.text
         listed = {scope["scope_id"] for scope in catalog.json()["items"]}
         assert {old_default, info.json()["personal_scope_id"]} <= listed
-        assert listed.isdisjoint({personal, team_scope, project_scope})
+        assert project_scope in listed
+        assert listed.isdisjoint({personal, team_scope})
         page = await second.get("/v1/scopes", params={"limit": len(listed)}, headers=admin)
         assert page.status_code == 200, page.text
         assert [scope["scope_id"] for scope in page.json()["items"]] == sorted(listed)
@@ -585,68 +590,209 @@ async def _seed_organization_admin(settings: ServerSettings) -> None:
         pass
 
 
-@pytest.mark.anyio
-async def test_organization_admin_must_hand_off_every_managed_scope(tmp_path: Path):
-    settings = ServerSettings(
-        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'handoff.sqlite'}"),
-        access=AccessControlConfig(mode="enforced"),
+async def _join_organization(client, admin, email="member@example.test", kind="collaborator"):
+    invitation = await client.post(
+        "/v1/orgs/example/members/invite", headers=admin, json={"email": email, "org_member_kind": kind}
     )
-    await _seed_organization_admin(settings)
-    base = "/v1/orgs/example"
-    successor = _headers("mei")
-    async with _replica(settings, Accounts()) as client:
-        owner, _ = await _bootstrap_admin(client, _headers("admin"))
-        member = (await client.get("/v1/my/orgs", headers=owner)).json()[0]
-        target = f"{base}/members/{member['id']}"
-        invite = await client.post(
-            f"{base}/members/invite", headers=owner, json={"email": "mei@example.test", "org_member_kind": "admin"}
-        )
-        assert invite.status_code == 200
+    assert invitation.status_code == 200, invitation.text
+    token = token_urlsafe(32)
+    registration = await _register(client, invitation.json()["invitation_code"], token)
+    assert registration.status_code == 200, registration.text
+    headers = _headers(token)
+    (member,) = (await client.get("/v1/my/orgs", headers=headers)).json()
+    return headers, member
+
+
+async def _create_entity(client, admin, kind="projects", name="Search"):
+    result = await client.post(f"/v1/orgs/example/{kind}", headers=admin, json={"name": name})
+    assert result.status_code == 201, result.text
+    return result.json()
+
+
+async def _bindings(client, actor, scope):
+    return await client.post(
+        "/v1/access/bindings/list",
+        headers=actor,
+        json={"management_resource": {"type": "scope", "scope_id": scope}, "state": "active"},
+    )
+
+
+async def _revoke(client, actor, binding):
+    return await client.post(
+        "/v1/access/bindings/revoke",
+        headers=actor,
+        json={
+            "binding_id": binding["binding_id"],
+            "expected_version": binding["version"],
+            "idempotency_key": f"revoke-{binding['binding_id']}",
+        },
+    )
+
+
+@pytest.mark.anyio
+async def test_project_creator_can_contribute_without_exposing_content_to_other_admins(tmp_path):
+    async with running_server(tmp_path) as client:
+        creator, personal = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        admin, member = await _join_organization(client, creator, kind="admin")
+        scope = (await _create_entity(client, creator))["scope_id"]
+        source = {"scope_id": scope, "source_id": "first", "content": "Project notes"}
+        assert (await client.get(f"/v1/scopes/{scope}", headers=creator)).status_code == 200
+        created = await client.post("/v1/sources/content", headers=creator, json=source)
+        assert created.status_code == 202, created.text
         assert (
-            await client.post("/v1/my/org-membership-requests/example/accept", headers=successor)
-        ).status_code == 204
-        for kind in ("teams", "projects"):
-            created = await client.post(f"{base}/{kind}", headers=owner, json={"name": kind})
-            assert created.status_code == 201
-            resource = {"type": "scope", "scope_id": created.json()["scope_id"]}
-            bindings = await client.post(
-                "/v1/access/bindings/list", headers=owner, json={"management_resource": resource}
-            )
-            admin = next(item for item in bindings.json()["items"] if item["role"] == "scope.admin")
-            revoked = await client.post(
-                "/v1/access/bindings/revoke",
-                headers=owner,
-                json={
-                    "binding_id": admin["binding_id"],
-                    "expected_version": admin["version"],
-                    "idempotency_key": f"revoke-{kind}",
+            await client.post("/v1/sources/content", headers=admin, json={**source, "source_id": "other"})
+        ).status_code == 403
+        for restricted in (scope, personal):
+            assert (await client.get(f"/v1/scopes/{restricted}", headers=admin)).status_code == 403
+        assert (await _bindings(client, admin, personal)).status_code == 403
+        assert (await _grant(client, admin, personal, member["account_id"])).status_code == 403
+        assert (await _bindings(client, admin, scope)).status_code == 200
+        # A deployment credential manages independent Scopes, not the organization's resources.
+        standalone = await client.post(
+            "/v1/scopes",
+            json={"title": "Independent", "summary": "Unmanaged", "idempotency_key": "independent"},
+        )
+        assert standalone.status_code == 201, standalone.text
+        independent = standalone.json()["scope_id"]
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        assert (await _bindings(client, operator, independent)).status_code == 200
+        assert (await _bindings(client, operator, scope)).status_code == 403
+        assert (await _bindings(client, admin, independent)).status_code == 403
+        check = await client.post(
+            "/v1/access/check",
+            headers=admin,
+            json={
+                "match": "all",
+                "requirements": [{"resource": {"type": "scope", "scope_id": scope}, "action": "scope.admin"}],
+            },
+        )
+        assert check.status_code == 200 and not check.json()["allowed"], check.text
+
+
+@pytest.mark.anyio
+async def test_organization_admin_can_recover_project_without_a_permanent_binding(tmp_path):
+    async with running_server(tmp_path) as client:
+        creator, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        admin, member = await _join_organization(client, creator)
+        delegate, target = await _join_organization(client, creator, "delegate@example.test")
+        scope = (await _create_entity(client, creator))["scope_id"]
+        assert (await _bindings(client, admin, scope)).status_code == 403
+        path = f"/v1/orgs/example/members/{member['id']}/edit"
+        assert (await client.post(path, headers=creator, json={"member_kind": "admin"})).status_code == 204
+        bindings = await _bindings(client, admin, scope)
+        assert bindings.status_code == 200, bindings.text
+        (initial,) = [item for item in bindings.json()["items"] if item["role"] == "scope.admin"]
+        deadline = datetime.now(UTC) + timedelta(seconds=5)
+        replaced = await client.post(
+            "/v1/access/bindings/replace",
+            headers=admin,
+            json={
+                "binding_id": initial["binding_id"],
+                "expected_version": initial["version"],
+                "replacement": {
+                    "subject": {"type": "user", "id": target["account_id"]},
+                    "expires_at": deadline.isoformat(),
                 },
-            )
-            demoted = await client.post(f"{target}/edit", headers=successor, json={"member_kind": "collaborator"})
-            removed = await client.delete(target, headers=successor)
-            for response in (revoked, demoted, removed):
-                assert response.status_code == 409, response.text
-                assert response.json()["error"]["code"] == "scope_admin_handoff_required"
-            handoff = await client.post(
-                "/v1/access/bindings/create",
-                headers=owner,
-                json={
-                    "resource": resource,
-                    "subject": {"type": "user", "id": "mei"},
-                    "role": "scope.admin",
-                    "idempotency_key": f"handoff-{kind}",
-                },
-            )
-            assert handoff.status_code == 201, handoff.text
-        assert (await client.delete(target, headers=successor)).status_code == 204
-        for kind in ("teams", "projects"):
-            (entity,) = (await client.get(f"{base}/{kind}", headers=successor)).json()
-            management = {"type": "scope", "scope_id": entity["scope_id"]}
-            result = await client.post(
-                "/v1/access/bindings/list", headers=successor, json={"management_resource": management}
-            )
-            assert result.status_code == 200
-            assert [entry["subject"]["id"] for entry in result.json()["items"] if entry["state"] == "active"] == ["mei"]
+                "idempotency_key": "temporary-delegation",
+            },
+        )
+        assert replaced.status_code == 200, replaced.text
+        assert (await _bindings(client, delegate, scope)).status_code == 200
+        await asyncio.sleep(max(0, (deadline - datetime.now(UTC)).total_seconds()))
+        assert (await _bindings(client, delegate, scope)).status_code == 403
+        permanent = await _grant(client, admin, scope, target["account_id"], "scope.admin")
+        assert permanent.status_code == 201, permanent.text
+        assert (await client.post(path, headers=creator, json={"member_kind": "collaborator"})).status_code == 204
+        assert (await _bindings(client, admin, scope)).status_code == 403
+        assert (await _bindings(client, delegate, scope)).status_code == 200
+        assert (await client.post(path, headers=admin, json={"member_kind": "admin"})).status_code == 403
+        assert (await client.post(path, headers=creator, json={"member_kind": "admin"})).status_code == 204
+        assert (await _revoke(client, admin, permanent.json())).status_code == 200
+        assert (await _bindings(client, delegate, scope)).status_code == 403
+        assert (await client.get(f"/v1/scopes/{scope}", headers=admin)).status_code == 403
+
+
+@pytest.mark.anyio
+async def test_delegated_project_admin_can_grant_only_in_that_project(tmp_path):
+    async with running_server(tmp_path) as client:
+        admin, personal = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        delegate, member = await _join_organization(client, admin)
+        reader, target = await _join_organization(client, admin, "reader@example.test")
+        scope = (await _create_entity(client, admin))["scope_id"]
+        other = (await _create_entity(client, admin, name="Other"))["scope_id"]
+        delegated = await _grant(client, admin, scope, member["account_id"], "scope.admin")
+        assert delegated.status_code == 201, delegated.text
+        granted = await _grant(client, delegate, scope, target["account_id"])
+        assert granted.status_code == 201, granted.text
+        assert (await client.get(f"/v1/scopes/{scope}", headers=reader)).status_code == 200
+        assert (await client.get(f"/v1/scopes/{scope}", headers=delegate)).status_code == 403
+        assert (await client.get("/v1/orgs/example/members", headers=delegate)).status_code == 403
+        for restricted in (other, personal):
+            assert (await _grant(client, delegate, restricted, target["account_id"])).status_code == 403
+        assert (await _revoke(client, delegate, granted.json())).status_code == 200
+        assert (await client.get(f"/v1/scopes/{scope}", headers=reader)).status_code == 403
+        assert (await _revoke(client, admin, delegated.json())).status_code == 200
+        assert (await _bindings(client, delegate, scope)).status_code == 403
+
+
+@pytest.mark.anyio
+async def test_team_switch_revokes_old_grants_without_changing_project_access(tmp_path):
+    async with running_server(tmp_path) as client:
+        creator, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        user, member = await _join_organization(client, creator)
+        team = await _create_entity(client, creator, "teams")
+        other = await _create_entity(client, creator, "teams", "Other")
+        project = (await _create_entity(client, creator))["scope_id"]
+        scope = team["scope_id"]
+        path = f"/v1/orgs/example/members/{member['id']}/team"
+        account = member["account_id"]
+        assert (await client.get(f"/v1/scopes/{scope}", headers=creator)).status_code == 403
+        assert (await _grant(client, creator, scope, account, "scope.admin")).status_code == 403
+        assert (await client.put(path, headers=creator, json={"team_id": team["team_id"]})).status_code == 204
+        assert (await _grant(client, creator, scope, account)).status_code == 201
+        assert (await _grant(client, creator, project, account)).status_code == 201
+        assert (await _grant(client, creator, scope, account, "scope.admin")).status_code == 201
+        assert (await client.put(path, headers=creator, json={"team_id": team["team_id"]})).status_code == 204
+        assert (await client.get(f"/v1/scopes/{scope}", headers=user)).status_code == 200
+        assert (await _bindings(client, user, scope)).status_code == 200
+        for team_id in (other["team_id"], team["team_id"]):
+            assert (await client.put(path, headers=creator, json={"team_id": team_id})).status_code == 204
+            assert (await client.get(f"/v1/scopes/{scope}", headers=user)).status_code == 403
+            assert (await _bindings(client, user, scope)).status_code == 403
+            assert (await client.get(f"/v1/scopes/{project}", headers=user)).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_removed_creator_rejoins_without_old_access_and_admin_can_manage_both_scopes(tmp_path):
+    async with running_server(tmp_path) as client:
+        creator, old_personal = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        admin, successor = await _join_organization(client, creator, kind="admin")
+        (owner,) = (await client.get("/v1/my/orgs", headers=creator)).json()
+        project = (await _create_entity(client, creator))["scope_id"]
+        team = (await _create_entity(client, creator, "teams"))["scope_id"]
+        members = "/v1/orgs/example/members"
+        removed = await client.delete(f"{members}/{owner['id']}", headers=admin)
+        assert removed.status_code == 204, removed.text
+        assert (await client.delete(f"{members}/{successor['id']}", headers=admin)).status_code == 403
+        assert (
+            await client.post(f"{members}/{successor['id']}/edit", headers=admin, json={"member_kind": "collaborator"})
+        ).status_code == 403
+        for scope in (project, team):
+            assert (await _bindings(client, admin, scope)).status_code == 200
+            assert (await client.get(f"/v1/scopes/{scope}", headers=admin)).status_code == 403
+        invite = await client.post(
+            f"{members}/invite", headers=admin, json={"email": _BOOTSTRAP["email"], "org_member_kind": "collaborator"}
+        )
+        assert invite.status_code == 200, invite.text
+        accepted = await client.post("/v1/my/org-membership-requests/example/accept", headers=creator)
+        assert accepted.status_code == 204, accepted.text
+        session = await client.get("/v1/my/org-session", headers=creator)
+        assert session.status_code == 200 and session.json()["personal_scope_id"] != old_personal
+        for scope in (project, team, old_personal):
+            assert (await _bindings(client, creator, scope)).status_code == 403
+            assert (await client.get(f"/v1/scopes/{scope}", headers=creator)).status_code == 403
+        assert (await _grant(client, admin, project, owner["account_id"])).status_code == 201
+        assert (await client.get(f"/v1/scopes/{project}", headers=creator)).status_code == 200
 
 
 @pytest.mark.anyio
@@ -1243,38 +1389,16 @@ async def test_personal_scope_review_and_background_service_governance(tmp_path:
 
 
 @pytest.mark.anyio
-async def test_admin_handoff_requires_non_expiring_scope_admin_delegation_and_exact_member_id(tmp_path: Path):
-    accounts = Accounts()
-    accounts.registered.add("lin")
-    settings = ServerSettings(
-        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'handoff-delegation.sqlite'}"),
-        access=AccessControlConfig(mode="enforced"),
-    )
-    await _seed_organization_admin(settings)
-    operator, mei, lin = _headers("admin"), _headers("mei"), _headers("lin")
-    async with _replica(settings, accounts) as client:
-        admin, _ = await _bootstrap_admin(client, operator)
+async def test_demoted_creator_keeps_explicit_project_access_and_handoff_delegation_stays_scoped(tmp_path: Path):
+    async with running_server(tmp_path) as client:
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
         base = "/v1/orgs/example"
-        for email, kind, headers in (
-            ("mei@example.test", "admin", mei),
-            ("lin@example.test", "collaborator", lin),
-        ):
-            assert (
-                await client.post(
-                    f"{base}/members/invite",
-                    headers=admin,
-                    json={"email": email, "org_member_kind": kind},
-                )
-            ).status_code == 200
-            assert (
-                await client.post("/v1/my/org-membership-requests/example/accept", headers=headers)
-            ).status_code == 204
+        mei, _ = await _join_organization(client, admin, "mei@example.test", kind="admin")
+        lin, sender = await _join_organization(client, admin, "lin@example.test")
         (admin_member,) = (await client.get("/v1/my/orgs", headers=admin)).json()
         admin_member_id = admin_member["id"]
 
-        project = await client.post(f"{base}/projects", headers=admin, json={"name": "Shared"})
-        assert project.status_code == 201, project.text
-        project_scope = project.json()["scope_id"]
+        project_scope = (await _create_entity(client, admin))["scope_id"]
 
         # Trailing-space member_id must be rejected on edit/remove (including PAD SPACE DB matches).
         assert (
@@ -1286,75 +1410,19 @@ async def test_admin_handoff_requires_non_expiring_scope_admin_delegation_and_ex
         ).status_code in {403, 404}
         assert (await client.delete(f"{base}/members/{admin_member_id}%20", headers=admin)).status_code in {403, 404}
 
-        # Temporary (expiring) scope.admin must NOT satisfy last-admin handoff.
-        expiring_grant = await client.post(
-            "/v1/access/bindings/create",
-            headers=admin,
-            json={
-                "subject": {"type": "user", "id": "mei"},
-                "resource": {"type": "scope", "scope_id": project_scope},
-                "role": "scope.admin",
-                "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
-                "idempotency_key": "temp-admin-handoff",
-            },
-        )
-        assert expiring_grant.status_code == 201, expiring_grant.text
-        demote_blocked = await client.post(
+        demotion = await client.post(
             f"{base}/members/{admin_member_id}/edit",
             headers=mei,
             json={"member_kind": "collaborator"},
         )
-        assert demote_blocked.status_code == 409, demote_blocked.text
-        assert demote_blocked.json()["error"]["code"] == "scope_admin_handoff_required"
+        assert demotion.status_code == 204, demotion.text
+        assert (await client.get(f"{base}/members", headers=admin)).status_code == 403
+        assert (await _bindings(client, admin, project_scope)).status_code == 200
 
-        # Non-expiring scope.admin satisfies last-admin handoff.
-        permanent_grant = await client.post(
-            "/v1/access/bindings/create",
-            headers=admin,
-            json={
-                "subject": {"type": "user", "id": "mei"},
-                "resource": {"type": "scope", "scope_id": project_scope},
-                "role": "scope.admin",
-                "idempotency_key": "permanent-admin-handoff",
-            },
-        )
-        assert permanent_grant.status_code == 201, permanent_grant.text
-        assert (
-            await client.post(
-                f"{base}/members/{admin_member_id}/edit",
-                headers=mei,
-                json={"member_kind": "collaborator"},
-            )
-        ).status_code == 204
-
-        # Grant collaborator Lin scope.contributor + scope.delegator and give demoted owner scope.viewer.
-        owner_id = (await client.get("/v1/access/me", headers=admin)).json()["principal"]["id"]
+        owner_id = admin_member["account_id"]
         for role in ("scope.contributor", "scope.delegator"):
-            assert (
-                await client.post(
-                    "/v1/access/bindings/create",
-                    headers=mei,
-                    json={
-                        "subject": {"type": "user", "id": "lin"},
-                        "resource": {"type": "scope", "scope_id": project_scope},
-                        "role": role,
-                        "idempotency_key": f"lin-{role}",
-                    },
-                )
-            ).status_code == 201
-        assert (
-            await client.post(
-                "/v1/access/bindings/create",
-                headers=mei,
-                json={
-                    "subject": {"type": "user", "id": owner_id},
-                    "resource": {"type": "scope", "scope_id": project_scope},
-                    "role": "scope.viewer",
-                    "idempotency_key": "owner-viewer",
-                },
-            )
-        ).status_code == 201
-
+            grant = await _grant(client, mei, project_scope, sender["account_id"], role)
+            assert grant.status_code == 201, grant.text
         handoff_src = await client.post(
             "/v1/sources/content",
             headers=lin,
@@ -1413,16 +1481,12 @@ async def test_admin_handoff_requires_non_expiring_scope_admin_delegation_and_ex
             },
         )
         assert shared.status_code == 201, shared.text
-        revoked = await client.post(
-            "/v1/access/bindings/revoke",
-            headers=lin,
-            json={
-                "binding_id": shared.json()["binding_id"],
-                "expected_version": shared.json()["version"],
-                "idempotency_key": "lin-revoke-handoff",
-            },
-        )
-        assert revoked.status_code == 200, revoked.text
+        # Organization-only authority does not cover Artifact bindings.
+        listed = await _bindings(client, mei, project_scope)
+        assert listed.status_code == 200, listed.text
+        assert shared.json()["binding_id"] not in {item["binding_id"] for item in listed.json()["items"]}
+        assert (await _revoke(client, mei, shared.json())).status_code == 403
+        assert (await _revoke(client, lin, shared.json())).status_code == 200
 
         # Non-participant outsider and Scope-level grants remain denied for collaborator Lin.
         assert (

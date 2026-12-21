@@ -7897,8 +7897,6 @@ def _map_access_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
     if isinstance(error, AccessBindingNotFoundError):
         return status.HTTP_404_NOT_FOUND, "access_binding_not_found", "The Access Binding was not found.", None
     if isinstance(error, AccessConflictError):
-        if error.code == "scope_admin_handoff_required":
-            return status.HTTP_409_CONFLICT, error.code, str(error), None
         return status.HTTP_409_CONFLICT, error.code, "The Access Binding conflicts with current state.", None
     if isinstance(error, AccessInvalidRequestError):
         return (

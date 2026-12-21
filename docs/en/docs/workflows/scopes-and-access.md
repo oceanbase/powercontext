@@ -86,10 +86,19 @@ an existing account directory to `create_server_app` for authenticated accounts 
 Each member, team, and project gets a dedicated root Scope. Use the Scope API to organize independent
 Scopes into trees. Creating or moving an independent Scope under a managed root returns `422`.
 
-Before removing or demoting an administrator, grant another active organization administrator `scope.admin`
-on each team and project they alone manage. A change that would leave a managed team or project without
-an administrator returns `409 scope_admin_handoff_required`. This also applies to revoking or replacing
-the last management binding. Reading memory requires a separate grant.
+Active organization administrators can list, grant, replace, and revoke Scope roles on every team and project
+through `/v1/access/bindings`. This includes restoring access after the last direct administrator leaves.
+Organization administrators cannot demote or remove themselves. Their organization role alone grants no
+memory access, content editing, review, or Artifact sharing privileges.
+
+A project creator receives `scope.admin` and `scope.contributor`. A new team starts without members.
+Assign people to the team before granting them roles. Any active organization member can administer a
+project with an explicit `scope.admin` grant. Team administration through that grant requires current team
+membership. The grant applies only to the specified Scope and does not include `scope.read`.
+
+Demotion removes organization-wide authority and preserves valid direct grants. Leaving a team revokes
+that team's bindings while preserving project access. Removal from the organization revokes the member's
+bindings across its managed Scopes. Rejoining does not restore revoked grants.
 
 To run background processing on a managed Scope, grant `scope.contributor` on that Scope to the service identity
 configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker checks the current Access grant and
