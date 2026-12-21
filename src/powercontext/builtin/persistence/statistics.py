@@ -330,16 +330,20 @@ class StatisticsRepository:
         usage_date: date,
         measurement: RecallTokenMeasurement,
         /,
+        *,
+        preparations: int = 1,
     ) -> None:
+        if not isinstance(preparations, int) or isinstance(preparations, bool) or preparations < 1:
+            raise InvalidRepositoryArgumentError("preparations", "preparations must be a positive integer")
         scope = validate_scope_id(scope_id)
         values = {
             "scope_id": scope,
             "usage_date": usage_date,
             "estimator_id": measurement.estimator.estimator_id,
             "estimator_version": measurement.estimator.version,
-            "preparations": 1,
-            "ready_preparations": int(measurement.ready),
-            "comparable_preparations": int(measurement.comparable),
+            "preparations": preparations,
+            "ready_preparations": preparations if measurement.ready else 0,
+            "comparable_preparations": preparations if measurement.comparable else 0,
             "baseline_tokens": measurement.baseline_tokens,
             "recalled_tokens": measurement.recalled_tokens,
         }
