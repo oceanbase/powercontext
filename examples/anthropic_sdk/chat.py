@@ -31,7 +31,7 @@ from powercontext.client import PowerContextClient
 from powercontext.http import CreateScopeRequest, PrepareContextRequest, PreparedContext, RememberMemoryRequest
 
 DEFAULT_POWERCONTEXT_URL = "http://127.0.0.1:8000"
-DEFAULT_MODEL = "claude-sonnet-4-5"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 SCOPE_IDEMPOTENCY_KEY = "anthropic-sdk-example"
 SEED_DECISION = "Validate refund eligibility before offering a refund action."
 DEFAULT_QUESTION = "Should the assistant check refund eligibility before offering a refund?"

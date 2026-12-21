@@ -33,7 +33,7 @@ instead, install `powercontext[client]` and `anthropic`, copy `chat.py`, and run
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | Yes | Read by `AsyncAnthropic`. |
 | `ANTHROPIC_BASE_URL` | No | Anthropic-compatible endpoint; read by `AsyncAnthropic`. |
-| `ANTHROPIC_MODEL` | No | Messages model; defaults to `claude-sonnet-4-5`. |
+| `ANTHROPIC_MODEL` | No | Messages model; defaults to `claude-sonnet-5-5`. |
 | `POWERCONTEXT_URL` | No | Server URL; defaults to `http://127.0.0.1:8000`. |
 | `POWERCONTEXT_TOKEN` | No | Bearer token when Server authentication is enabled. |
 | `POWERCONTEXT_SCOPE` | No | Existing Scope ID. Without it the script creates or reuses the `anthropic-sdk-example` Scope. |
@@ -52,9 +52,10 @@ uv run python -m examples.anthropic_sdk.chat
 uv run python -m examples.anthropic_sdk.chat --seed
 ```
 
-The first command uses a new Scope, so PreparedContext is empty and the model answers without history. The second
-command saves the billing decision first, so PreparedContext is ready. Expected output has this shape; the Scope ID,
-byte count, and answer text vary:
+On a Scope with no matching Memory, the first command returns `empty` and the model answers without history; a new
+or unrelated Scope gives this result. Passing `--seed` saves the billing decision first, so PreparedContext is `ready`.
+Omitting `--seed` skips that write but keeps any Memory already saved in the Scope, so later runs for the same question
+also return `ready`. Expected output has this shape; the Scope ID, byte count, and answer text vary:
 
 ```text
 Scope: scp_...

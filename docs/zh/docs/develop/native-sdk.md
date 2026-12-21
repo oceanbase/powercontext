@@ -73,8 +73,10 @@ uv run python -m examples.anthropic_sdk.chat
 uv run python -m examples.anthropic_sdk.chat --seed
 ```
 
-每对命令中的第一条使用没有相关 Memory 的 Scope，因此 PreparedContext 为 `empty`，请求不携带历史。第二条先保存
-示例决策，因此 PreparedContext 为 `ready`：
+在不存在相关 Memory 的 Scope 上，每对命令中的第一条返回 `empty`，请求不携带历史；新建或无关的 Scope 会得到这个
+结果。传入 `--seed` 时，命令会先保存示例决策，因此 PreparedContext 为 `ready`。省略 `--seed` 只会跳过写入，
+不会删除该 Scope 中已保存的 Memory，所以针对同一问题的后续运行也会返回 `ready`。带 `--seed` 的输出形如下面
+这样，Scope ID、字节数和回答内容会不同：
 
 ```text
 Scope: scp_...

@@ -77,8 +77,10 @@ uv run python -m examples.anthropic_sdk.chat
 uv run python -m examples.anthropic_sdk.chat --seed
 ```
 
-The first command in each pair uses a Scope with no relevant Memory, so PreparedContext is `empty` and the request
-carries no history. The second saves the example decision first, so PreparedContext is `ready`:
+On a Scope with no relevant Memory, the first command in each pair returns `empty` and the request carries no history;
+a new or unrelated Scope gives this result. Passing `--seed` saves the example decision first, so PreparedContext is
+`ready`. Omitting `--seed` skips that write but keeps any Memory already saved in the Scope, so later runs for the same
+question also return `ready`. The seeded output has this shape; the Scope ID, byte count, and answer text vary:
 
 ```text
 Scope: scp_...

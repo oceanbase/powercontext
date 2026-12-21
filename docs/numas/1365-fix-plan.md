@@ -112,7 +112,7 @@ Anthropic 示例复用 OpenAI 示例的控制流，只替换模型 SDK 相关部
 - 模块 docstring，说明从仓库根目录运行；
 - 常量：
   - `DEFAULT_POWERCONTEXT_URL = "http://127.0.0.1:8000"`
-  - `DEFAULT_MODEL = "claude-sonnet-4-5"`
+  - `DEFAULT_MODEL = "claude-sonnet-5-5"`
   - `SCOPE_IDEMPOTENCY_KEY = "anthropic-sdk-example"`
   - `SEED_DECISION = "Validate refund eligibility before offering a refund action."`
   - `DEFAULT_QUESTION = "Should the assistant check refund eligibility before offering a refund?"`
@@ -136,7 +136,7 @@ Anthropic 示例复用 OpenAI 示例的控制流，只替换模型 SDK 相关部
   - 未提供 Scope 时调用 `ensure_scope`；
   - `--seed` 时调用 `remember_memory`；
   - 使用 `async with AsyncAnthropic()`，由 SDK 读取 `ANTHROPIC_API_KEY` 和可选 `ANTHROPIC_BASE_URL`；
-  - 从 `ANTHROPIC_MODEL` 读取模型，默认 `claude-sonnet-4-5`；
+  - 从 `ANTHROPIC_MODEL` 读取模型，默认 `claude-sonnet-5-5`；
   - 打印 Scope、`PreparedContext` 状态和字节数、回答。
 
 `examples/anthropic_sdk/__init__.py` 包含 Apache-2.0 文件头和简短模块 docstring。
@@ -167,7 +167,7 @@ Anthropic 示例复用 OpenAI 示例的控制流，只替换模型 SDK 相关部
 - 配置表：
   - `ANTHROPIC_API_KEY`：必填，由 `AsyncAnthropic` 读取；
   - `ANTHROPIC_BASE_URL`：可选；
-  - `ANTHROPIC_MODEL`：可选，默认 `claude-sonnet-4-5`；
+  - `ANTHROPIC_MODEL`：可选，默认 `claude-sonnet-5-5`；
   - `POWERCONTEXT_URL`：可选，默认 `http://127.0.0.1:8000`；
   - `POWERCONTEXT_TOKEN`：可选；
   - `POWERCONTEXT_SCOPE`：可选；
@@ -264,6 +264,6 @@ uv run python -m examples.anthropic_sdk.chat --seed
 - 文档入口只更新 `develop` 和 `integrations`，不修改根 README；
 - 不修改 `pyproject.toml` / `uv.lock` 显式声明 `anthropic`；
 - 测试使用真实 Anthropic SDK + `httpx2.MockTransport` 和真实 PowerContext Client + `httpx.MockTransport`；
-- 默认 Anthropic 模型为 `claude-sonnet-4-5`，可通过 `ANTHROPIC_MODEL` 覆盖；
+- 默认 Anthropic 模型为 `claude-sonnet-5-5`，可通过 `ANTHROPIC_MODEL` 覆盖；
 - native SDK 指南采用完整版，包含请求流程、两个示例、应用接入片段、`PreparedContext` 契约、配置、召回和测试；
 - 方案文档写入 `docs/numas/1365-fix-plan.md`。
