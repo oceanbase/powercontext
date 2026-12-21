@@ -76,7 +76,6 @@ def fixture_arguments(
     response_bytes: int,
     provider_delay_ms: int,
     timeout_seconds: float,
-    target_binding_required: bool = False,
 ) -> dict[str, Any]:
     """Build the constructor arguments shared by #2466 and the G8-A consumer."""
 
@@ -88,5 +87,4 @@ def fixture_arguments(
         "response_bytes": response_bytes,
         "provider_delay_ms": provider_delay_ms,
         "timeout_seconds": timeout_seconds,
-        "target_binding_required": target_binding_required,
     }
