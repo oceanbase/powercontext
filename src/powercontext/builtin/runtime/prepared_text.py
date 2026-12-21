@@ -20,6 +20,7 @@ import json
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 
 from powercontext.artifacts import ArtifactAddress
 from powercontext.builtin.runtime.models import ContextAssembly
@@ -44,6 +45,8 @@ class ContextTextItem:
     recall_rank: int
     entry_id: str | None = None
     entry_version_id: str | None = None
+    published_at: datetime | None = None
+    effective_at: str | None = None
     truncated: bool = False
 
 
@@ -165,6 +168,22 @@ def _quoted(value: str) -> str:
     return json.dumps(value, ensure_ascii=True)
 
 
+def format_time(value: datetime | str | None) -> str:
+    """Render authoritative time metadata without inventing an absent value."""
+
+    if value is None:
+        return "unknown"
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return value
+
+
+def json_time(value: datetime | str | None) -> str | None:
+    return None if value is None else format_time(value)
+
+
 def _metadata(item: ContextTextItem, assembly: ContextAssembly) -> str:
     artifact = item.artifact.artifact
     lines = [
@@ -173,6 +192,8 @@ def _metadata(item: ContextTextItem, assembly: ContextAssembly) -> str:
     ]
     if item.entry_id is not None and item.entry_version_id is not None:
         lines.append(f"Entry: id={_quoted(item.entry_id)}, version={_quoted(item.entry_version_id)}")
+    lines.append(f"Published: {format_time(item.published_at)}")
+    lines.append(f"Effective: {format_time(item.effective_at)}")
     if "confidence" in assembly.show:
         lines.append("Confidence: unknown (not assessed)")
     if "recall_rank" in assembly.show:

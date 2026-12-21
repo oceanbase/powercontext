@@ -56,6 +56,7 @@ from powercontext.builtin.persistence.atomic_memory_index import oceanbase_fts_c
 from powercontext.builtin.persistence.codec import load_model, stored_bytes
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.lexical_projection import LEXICAL_ANALYZER_VERSION
+from powercontext.builtin.persistence.revision_meta import meta_from_row
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE, SKILL_PACKAGES_TABLE
 
 # Bump the suffix when Family searchable fields or package evidence rules change.
@@ -561,6 +562,7 @@ def experience_search_hits(
                 content=content,
                 retrieval_score=retrieval_score,
                 channel_scores=channel_scores,
+                published_at=meta_from_row(row).created_at,
             )
         )
         if len(hits) >= limit:

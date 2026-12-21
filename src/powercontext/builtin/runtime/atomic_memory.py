@@ -22,6 +22,7 @@ import logging
 from collections.abc import Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import lru_cache
 from hashlib import sha256
 from time import perf_counter
@@ -100,6 +101,7 @@ from powercontext.builtin.persistence.atomic_memory_index_schema import ATOMIC_M
 from powercontext.builtin.persistence.cursor_codec import SignedCursorCodec
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
+from powercontext.builtin.persistence.revision_meta import revision_meta
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE, MYSQL_IDENTITY_COLLATION
 from powercontext.builtin.persistence.tags import tag_predicate
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
@@ -303,6 +305,8 @@ class AtomicMemorySearchHit:
     matched_by: tuple[str, ...]
     score_upper_bound: float | None = None
     lineage: ArtifactLineage | None = None
+    published_at: datetime | None = None
+    effective_at: str | None = None
 
     @property
     def text(self) -> str:
@@ -978,6 +982,7 @@ class ScopedAtomicMemory:
                     hit,
                     matched_by,
                     lineage=artifact.lineage,
+                    published_at=revision_meta(artifact).created_at,
                     score_upper_bound=(
                         sum(weights[channel] for channel in matched_by) / (ATOMIC_MEMORY_RRF_CONSTANT + 1)
                         if plan is None

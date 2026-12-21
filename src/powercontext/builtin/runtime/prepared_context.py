@@ -21,6 +21,7 @@ import json
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from itertools import chain
 from typing import Literal, TypeVar
 
@@ -28,6 +29,7 @@ from pydantic import ConfigDict
 from typing_extensions import override
 
 from powercontext.artifacts import ArtifactAddress, ArtifactLineage, ArtifactRef
+from powercontext.builtin.artifacts.atomic_memory.temporal import explicit_effective_literal
 from powercontext.builtin.artifacts.experience import Experience, ExperienceSearchHit, render_experience
 from powercontext.builtin.artifacts.profile.models import Profile
 from powercontext.builtin.artifacts.topic_memory import TopicMemory, TopicMemorySearchHit
@@ -52,6 +54,7 @@ from powercontext.builtin.runtime.prepared_text import (
     FitOutcome,
     display_body_bytes,
     fit_context_text_item,
+    json_time,
     render_context_text,
     rendered_text_fragment_bytes,
 )
@@ -76,6 +79,8 @@ class _PreparedContextEntry:
     citation: dict[str, object]
     content: str
     truncated: bool
+    published_at: datetime | None = None
+    effective_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -273,6 +278,8 @@ class PreparedProfileCandidate:
 
     scope_id: str
     profile: Profile
+    published_at: datetime | None = None
+    effective_at: str | None = None
 
 
 class PreparedContextBuilder:
@@ -684,6 +691,8 @@ class PreparedContextBuilder:
                     citation={"artifact": origin.model_dump(mode="json")},
                     content=hit.text,
                     truncated=False,
+                    published_at=getattr(hit, "published_at", None),
+                    effective_at=getattr(hit, "effective_at", None) or explicit_effective_literal(hit.text),
                 )
             )
         return tuple(entries)
@@ -701,6 +710,9 @@ class PreparedContextBuilder:
                     citation={"artifact": origin.model_dump(mode="json")},
                     content=candidate.profile.content.content,
                     truncated=False,
+                    published_at=candidate.published_at,
+                    effective_at=getattr(candidate, "effective_at", None)
+                    or explicit_effective_literal(candidate.profile.content.content),
                 )
             )
         return tuple(entries)
@@ -737,6 +749,8 @@ class PreparedContextBuilder:
                     citation=citation,
                     content=hit.text,
                     truncated=False,
+                    published_at=getattr(candidate, "published_at", None),
+                    effective_at=getattr(candidate, "effective_at", None) or explicit_effective_literal(hit.text),
                 )
             )
         return tuple(entries)
@@ -780,6 +794,9 @@ class PreparedContextBuilder:
                     citation=citation,
                     content=body,
                     truncated=False,
+                    published_at=getattr(hit, "published_at", None),
+                    effective_at=getattr(hit, "effective_at", None)
+                    or explicit_effective_literal("\n".join(content.values())),
                 )
             )
         return tuple(topic_entries)
@@ -807,13 +824,16 @@ class PreparedContextBuilder:
             if scope_id is not None:
                 origin = ArtifactAddress(scope_id=scope_id, artifact=hit.artifact_ref)
                 rendered_citation = {"artifact": origin.model_dump(mode="json")}
+            rendered_body = render_experience(hit.content)
             experience_entries.append(
                 _PreparedContextEntry(
                     origin=origin,
                     kind="experience",
                     citation=rendered_citation,
-                    content=render_experience(hit.content),
+                    content=rendered_body,
                     truncated=False,
+                    published_at=getattr(hit, "published_at", None),
+                    effective_at=getattr(hit, "effective_at", None) or explicit_effective_literal(rendered_body),
                 )
             )
         return tuple(experience_entries)
@@ -850,6 +870,8 @@ class PreparedContextBuilder:
                 citation=candidate.citation,
                 text=candidate.content,
                 max_bytes=request.max_bytes,
+                published_at=candidate.published_at,
+                effective_at=candidate.effective_at,
             )
             if budget_ledger is not None:
                 budget_ledger.append(
@@ -883,6 +905,8 @@ class PreparedContextBuilder:
         citation: dict[str, object],
         text: str,
         max_bytes: int,
+        published_at: datetime | None = None,
+        effective_at: str | None = None,
     ) -> _EntryFit:
         """Fit one entry into the remaining budget, reporting why it was dropped if it was.
 
@@ -899,6 +923,8 @@ class PreparedContextBuilder:
             citation=citation,
             content=text if source_bytes <= entry_budget else _truncate_utf8(text, entry_budget),
             truncated=source_bytes > entry_budget,
+            published_at=published_at,
+            effective_at=effective_at,
         )
         if _rendered_bytes((*entries, candidate)) <= max_bytes:
             return _EntryFit(entry=candidate)
@@ -916,6 +942,8 @@ class PreparedContextBuilder:
                 citation=citation,
                 content=_truncate_utf8(text, byte_budget),
                 truncated=True,
+                published_at=published_at,
+                effective_at=effective_at,
             )
             if len(candidate.content.encode("utf-8")) < _MIN_TRUNCATED_CONTENT_BYTES:
                 lower = byte_budget + 1
@@ -983,7 +1011,13 @@ def _render(entries: Sequence[_PreparedContextEntry]) -> str:
 def _text_item(entry: _PreparedContextEntry) -> ContextTextItem:
     origin = entry.origin
     if isinstance(origin, ArtifactAddress):
-        return ContextTextItem(artifact=origin, content=entry.content, recall_rank=0)
+        return ContextTextItem(
+            artifact=origin,
+            content=entry.content,
+            recall_rank=0,
+            published_at=entry.published_at,
+            effective_at=entry.effective_at,
+        )
     raise PreparedContextInvariantError("text-scope-missing")
 
 
@@ -1021,6 +1055,8 @@ def _render_entry(entry: _PreparedContextEntry) -> dict[str, object]:
         "citation": entry.citation,
         "content": entry.content,
         "truncated": entry.truncated,
+        "published_at": json_time(entry.published_at),
+        "effective_at": json_time(entry.effective_at),
     }
     if entry.kind != "memory":
         rendered["kind"] = entry.kind

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -59,6 +60,8 @@ class ExperienceSearchHit(BaseModel):
     content: ExperienceContent
     retrieval_score: float | None = None
     channel_scores: dict[str, ChannelScore] | None = None
+    published_at: datetime | None = Field(default=None, exclude=True)
+    effective_at: str | None = Field(default=None, exclude=True)
 
 
 def render_experience(content: ExperienceContent, /) -> str:
