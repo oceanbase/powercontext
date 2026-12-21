@@ -53,6 +53,50 @@ def select_suites(paths: list[str], rules: dict[str, Any]) -> dict[str, bool]:
     return selected
 
 
+def unclassified_paths(paths: list[str], rules: dict[str, Any]) -> list[str]:
+    """Return tracked paths lacking any explicit full, ignore, suite, or shared rule."""
+    unowned: list[str] = []
+    for path in paths:
+        if any(fnmatchcase(path, pattern) for pattern in rules["full"]):
+            continue
+        if any(fnmatchcase(path, pattern) for pattern in rules["ignore"]):
+            continue
+        matched_suite = any(
+            any(fnmatchcase(path, pattern) for pattern in patterns)
+            and path not in rules.get("exclusions", {}).get(suite, [])
+            for suite, patterns in rules["suites"].items()
+        )
+        if matched_suite:
+            continue
+        matched_shared = any(
+            any(fnmatchcase(path, pattern) for pattern in group["patterns"]) for group in rules["shared"].values()
+        )
+        if not matched_shared:
+            unowned.append(path)
+    return unowned
+
+
+def check_ownership(rules: dict[str, Any], root: Path = ROOT) -> list[str]:
+    """Verify every git-tracked file has an explicit CI scope declaration."""
+    result = subprocess.run(
+        ["git", "ls-files", "-z"],  # noqa: S607
+        check=True,
+        capture_output=True,
+        cwd=root,
+    )
+    tracked = [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
+    return unclassified_paths(tracked, rules)
+
+
+def _enforce_ownership(rules: dict[str, Any]) -> None:
+    missing = check_ownership(rules)
+    if missing:
+        listed = "\n".join(f"  - {path}" for path in missing)
+        message = f"Unclassified tracked file(s) missing explicit CI ownership in .github/ci-paths.toml:\n{listed}"
+        raise SystemExit(message)
+    print("All tracked files have explicit CI scope ownership.")
+
+
 def test_matrix(event: str, paths: list[str], rules: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
     """Retain full compatibility for dependencies, CI policy and unclassified inputs."""
     shared = any(fnmatchcase(path, pattern) for path in paths for pattern in rules["full"])
@@ -211,6 +255,21 @@ def execution_plan(event: str, suites: dict[str, bool], rules: dict[str, Any]) -
     return selected, sorted(required)
 
 
+def _write_outputs(selected: dict[str, bool], matrix: dict[str, Any], required: list[str], reason: str) -> None:
+    print(json.dumps(selected, indent=2))
+    if output_path := os.environ.get("GITHUB_OUTPUT"):
+        with Path(output_path).open("a", encoding="utf-8") as output:
+            output.write(f"suites={json.dumps(selected)}\n")
+            output.write(f"test-matrix={json.dumps(matrix)}\n")
+            output.write(f"required-jobs={json.dumps(required)}\n")
+    if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary_path).open("a", encoding="utf-8") as summary:
+            summary.write(f"## CI scope\n\n{reason}\n\n| Suite | Run |\n| --- | --- |\n")
+            for suite, enabled in selected.items():
+                summary.write(f"| {suite} | {'yes' if enabled else 'no'} |\n")
+            summary.write(f"\nPython matrix: `{json.dumps(matrix)}`\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""))
@@ -222,8 +281,16 @@ def main() -> None:
     parser.add_argument(
         "--full-validation", action="store_true", default=os.environ.get("CI_FULL_VALIDATION") == "true"
     )
+    parser.add_argument(
+        "--check-ownership",
+        action="store_true",
+        help="Fail if any git-tracked file lacks an explicit rule in .github/ci-paths.toml.",
+    )
     arguments = parser.parse_args()
     rules = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8"))
+    if arguments.check_ownership:
+        _enforce_ownership(rules)
+        return
     reason = "Full validation requested by this event."
     paths: list[str] = []
     full = arguments.full_validation
@@ -255,18 +322,7 @@ def main() -> None:
     matrix = test_matrix(arguments.event_name, paths, rules, full=full)
     selected, required = execution_plan(arguments.event_name, selected, rules)
     reason += " On PRs and pushes, seekDB and OceanBase acceptance is deferred to the nightly or manual run."
-    print(json.dumps(selected, indent=2))
-    if output_path := os.environ.get("GITHUB_OUTPUT"):
-        with Path(output_path).open("a", encoding="utf-8") as output:
-            output.write(f"suites={json.dumps(selected)}\n")
-            output.write(f"test-matrix={json.dumps(matrix)}\n")
-            output.write(f"required-jobs={json.dumps(required)}\n")
-    if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with Path(summary_path).open("a", encoding="utf-8") as summary:
-            summary.write(f"## CI scope\n\n{reason}\n\n| Suite | Run |\n| --- | --- |\n")
-            for suite, enabled in selected.items():
-                summary.write(f"| {suite} | {'yes' if enabled else 'no'} |\n")
-            summary.write(f"\nPython matrix: `{json.dumps(matrix)}`\n")
+    _write_outputs(selected, matrix, required, reason)
 
 
 if __name__ == "__main__":

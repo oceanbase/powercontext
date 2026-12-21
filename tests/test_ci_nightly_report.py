@@ -23,6 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import ci_nightly_report
 import pytest
@@ -168,6 +169,172 @@ def test_report_workflow_accepts_daily_and_manual_completions(event, expected):
             },
         )
         assert result is expected
-    assert workflow["permissions"] == {"actions": "read", "contents": "read"}
+    assert workflow["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}
     checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert "ref" not in checkout["with"]  # Never execute the manually selected branch's report code.
+    sync_step = next(step for step in job["steps"] if "--sync-issue" in step.get("run", ""))
+    assert "github.event.workflow_run.event == 'schedule'" in sync_step["if"]
+
+
+def _make_report(
+    *,
+    event: str = "schedule",
+    conclusion: str = "failure",
+    run_id: int = 42,
+    attempt: int = 1,
+    started_at: str = "2026-12-20T18:00:00Z",
+    errors: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "repository": "example/repo",
+        "run_id": run_id,
+        "attempt": attempt,
+        "run": {
+            "html_url": f"https://github.com/example/repo/actions/runs/{run_id}",
+            "head_sha": "a" * 40,
+            "head_branch": "master",
+            "event": event,
+            "conclusion": conclusion,
+            "run_started_at": started_at,
+            "updated_at": started_at,
+        },
+        "jobs": [
+            {
+                "id": 1,
+                "name": "tests (3.12, unit)",
+                "status": "completed",
+                "conclusion": "success",
+                "html_url": f"https://github.com/example/repo/actions/runs/{run_id}/job/1",
+                "started_at": started_at,
+                "completed_at": started_at,
+                "steps": [],
+            },
+            {
+                "id": 2,
+                "name": "OceanBase acceptance",
+                "status": "completed",
+                "conclusion": "success" if conclusion == "success" else "failure",
+                "html_url": f"https://github.com/example/repo/actions/runs/{run_id}/job/2",
+                "started_at": started_at,
+                "completed_at": started_at,
+                "steps": []
+                if conclusion == "success"
+                else [{"name": "Run native regressions", "conclusion": "failure"}],
+            },
+        ],
+        "artifacts": [],
+        "errors": list(errors or []),
+    }
+
+
+def test_sync_nightly_issue_creates_date_titled_tracker_on_first_failure(monkeypatch):
+    writes: list[tuple[str, str, dict[str, Any]]] = []
+
+    def fake_api(path, *, paginate=False):
+        assert "/issues?state=open" in path and paginate
+        return [[{"number": 99, "body": "Manual issue without tracker marker"}]]
+
+    def fake_write(method, path, payload):
+        writes.append((method, path, payload))
+        return {"number": 100}
+
+    monkeypatch.setattr(ci_nightly_report, "api", fake_api)
+    monkeypatch.setattr(ci_nightly_report, "api_write", fake_write)
+
+    action = ci_nightly_report.sync_nightly_issue(
+        _make_report(run_id=501, attempt=1, started_at="2026-12-20T18:00:00Z")
+    )
+    assert action == "created"
+    assert writes[0][0:2] == ("POST", "repos/example/repo/labels")
+    assert writes[1][0:2] == ("POST", "repos/example/repo/issues")
+    created = writes[1][2]
+    assert created["title"] == "2026-12-21 Nightly CI Fail"
+    assert created["labels"] == [ci_nightly_report.TRACKER_LABEL]
+    assert ci_nightly_report.TRACKER_MARKER in created["body"]
+    assert ci_nightly_report.run_marker(501, 1) in created["body"]
+    assert "OceanBase acceptance" in created["body"]
+
+
+def test_sync_nightly_issue_appends_comment_and_deduplicates_same_attempt(monkeypatch):
+    writes: list[tuple[str, str, dict[str, Any]]] = []
+    comments_store: list[dict[str, Any]] = []
+    open_issue = {
+        "number": 100,
+        "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(501, 1)}\nold failure",
+    }
+
+    def fake_api(path, *, paginate=False):
+        if "/issues?state=open" in path:
+            return [[open_issue]]
+        if "/issues/100/comments" in path:
+            return [comments_store]
+        pytest.fail(f"Unexpected api call: {path}")
+
+    def fake_write(method, path, payload):
+        writes.append((method, path, payload))
+        if path.endswith("/comments"):
+            comments_store.append({"body": payload["body"]})
+        return {}
+
+    monkeypatch.setattr(ci_nightly_report, "api", fake_api)
+    monkeypatch.setattr(ci_nightly_report, "api_write", fake_write)
+
+    # Re-running the report job for the already-recorded run/attempt is a no-op.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=501, attempt=1)) == "skipped_duplicate"
+    assert writes == []
+
+    # A subsequent failing Nightly appends a comment to the existing open tracker.
+    assert (
+        ci_nightly_report.sync_nightly_issue(_make_report(run_id=502, attempt=1, started_at="2026-12-21T18:00:00Z"))
+        == "commented"
+    )
+    assert len(writes) == 1
+    assert writes[0][0:2] == ("POST", "repos/example/repo/issues/100/comments")
+    assert ci_nightly_report.run_marker(502, 1) in writes[0][2]["body"]
+
+    # Re-running the report job for run 502 attempt 1 is also deduplicated via comments.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=502, attempt=1)) == "skipped_duplicate"
+    assert len(writes) == 1
+
+
+def test_sync_nightly_issue_closes_only_on_verified_green_and_skips_manual_runs(monkeypatch):
+    writes: list[tuple[str, str, dict[str, Any]]] = []
+    open_issue = {"number": 100, "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(501, 1)}"}
+
+    def fake_api(path, *, paginate=False):
+        if "/issues?state=open" in path:
+            return [[open_issue]]
+        if "/issues/100/comments" in path:
+            return [[]]
+        pytest.fail(f"Unexpected api call: {path}")
+
+    def fake_write(method, path, payload):
+        writes.append((method, path, payload))
+        return {}
+
+    monkeypatch.setattr(ci_nightly_report, "api", fake_api)
+    monkeypatch.setattr(ci_nightly_report, "api_write", fake_write)
+
+    # Manual workflow_dispatch runs never touch issues regardless of outcome.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(event="workflow_dispatch", conclusion="failure")) == (
+        "skipped_non_schedule"
+    )
+    assert writes == []
+
+    # Incomplete report data must NEVER auto-close the tracker even if Main said success.
+    incomplete = _make_report(run_id=503, attempt=1, conclusion="success", errors=["Incomplete jobs pagination"])
+    assert ci_nightly_report.sync_nightly_issue(incomplete) == "commented"
+    assert writes[0][0:2] == ("POST", "repos/example/repo/issues/100/comments")
+    assert all(call[0] != "PATCH" for call in writes)
+
+    # Verified green scheduled Nightly posts recovery comment and closes the open tracker.
+    writes.clear()
+    green = _make_report(run_id=504, attempt=1, conclusion="success", started_at="2026-12-22T18:00:00Z")
+    assert ci_nightly_report.sync_nightly_issue(green) == "closed"
+    assert writes[0][0:2] == ("POST", "repos/example/repo/issues/100/comments")
+    assert "已恢复通过" in writes[0][2]["body"]
+    assert writes[1] == (
+        "PATCH",
+        "repos/example/repo/issues/100",
+        {"state": "closed", "state_reason": "completed"},
+    )

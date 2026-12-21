@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Report a completed Main attempt using read-only GitHub Actions metadata."""
+"""Report a completed Main attempt and sync the scheduled Nightly failure tracker Issue."""
 
 # ruff: noqa: RUF001 -- The human-readable report uses Chinese punctuation.
 
@@ -30,6 +30,14 @@ from pathlib import Path
 from typing import Any
 
 BEIJING = timezone(timedelta(hours=8))
+TRACKER_LABEL = "ci:nightly-failure"
+TRACKER_LABEL_COLOR = "b60205"
+TRACKER_LABEL_DESCRIPTION = "Automated tracking for scheduled Nightly Main CI failures"
+TRACKER_MARKER = "<!-- powercontext-nightly-ci-tracker -->"
+
+
+def run_marker(run_id: int, attempt: int) -> str:
+    return f"<!-- powercontext-nightly-run: {run_id}:{attempt} -->"
 
 
 def api(path: str, *, paginate: bool = False) -> Any:
@@ -40,6 +48,19 @@ def api(path: str, *, paginate: bool = False) -> Any:
         command, check=True, capture_output=True, text=True, timeout=120
     )
     return json.loads(response.stdout)
+
+
+def api_write(method: str, path: str, payload: dict[str, Any]) -> Any:
+    command = ["gh", "api", "--method", method, path, "--input", "-"]
+    response = subprocess.run(  # noqa: S603 -- validated repository and numeric IDs, no shell
+        command,
+        input=json.dumps(payload, ensure_ascii=False),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return json.loads(response.stdout) if response.stdout.strip() else {}
 
 
 def records(path: str, key: str) -> list[dict[str, Any]]:
@@ -186,24 +207,225 @@ def render(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def nightly_date(report: dict[str, Any]) -> str:
+    run = report.get("run", {})
+    timestamp = run.get("run_started_at") or run.get("updated_at")
+    if timestamp:
+        return datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(BEIJING).strftime("%Y-%m-%d")
+    return datetime.now(BEIJING).strftime("%Y-%m-%d")
+
+
+def _abnormal_jobs(report: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        job
+        for job in sorted(report.get("jobs", []), key=lambda item: (item["name"], item["id"]))
+        if (job.get("conclusion") or job.get("status")) not in {"success", "skipped", "neutral"}
+    ]
+
+
+def _failed_steps(report: dict[str, Any]) -> list[str]:
+    return [
+        f"- [{cell(job['name'])} → {cell(step['name'])}]({job['html_url']})：{cell(step['conclusion'])}"
+        for job in sorted(report.get("jobs", []), key=lambda item: (item["name"], item["id"]))
+        for step in job.get("steps", [])
+        if step.get("conclusion") not in {None, "success", "skipped", "neutral"}
+    ]
+
+
+def _render_failure_details(report: dict[str, Any], *, heading: str) -> str:
+    run = report.get("run", {})
+    errors = report.get("errors", [])
+    conclusion = run.get("conclusion") or "unknown"
+    lines = [
+        heading,
+        "",
+        f"- 源运行：`{report['run_id']}`，第 `{report['attempt']}` 次执行",
+        f"- **Main 结论：{cell(conclusion)}**",
+        f"- **报告数据：{'不完整，请查看报告任务日志' if errors else '完整'}**",
+    ]
+    if run:
+        url = run["html_url"]
+        lines.extend([
+            f"- [打开源运行和日志]({url}/attempts/{report['attempt']})",
+            f"- 分支：`{run['head_branch']}`；验证提交：`{run['head_sha']}`",
+            f"- 开始时间（北京时间）：{beijing_time(run.get('run_started_at'))}",
+            f"- 最近更新时间（北京时间）：{beijing_time(run.get('updated_at'))}",
+        ])
+    if errors:
+        lines.extend(["", "### 数据缺口", "", *[f"- {cell(error)}" for error in errors]])
+    abnormal_jobs = _abnormal_jobs(report)
+    lines.extend(["", "### 异常任务", ""])
+    if abnormal_jobs:
+        lines.extend(["| 任务 / 日志 | 结果 | 执行耗时（时:分:秒） |", "| --- | --- | ---: |"])
+        for job in abnormal_jobs:
+            result = job.get("conclusion") or job["status"]
+            elapsed = duration(job.get("started_at"), job.get("completed_at"))
+            lines.append(f"| [{cell(job['name'])}]({job['html_url']}) | {cell(result)} | {elapsed} |")
+    else:
+        lines.append("未获取到异常任务记录；请结合 Main 结论与源运行日志确认。")
+    failed_steps = _failed_steps(report)
+    lines.extend(["", "### 异常步骤", ""])
+    lines.extend(failed_steps or ["未获取到异常步骤记录。"])
+    lines.extend([
+        "",
+        "> 完整任务清单与原始证据索引请查看对应 **Nightly CI report** 运行摘要及 `nightly-ci-report` artifact。",
+        "> 若确认属于偶发/误报可直接手动关闭本 Issue；后续定时 Nightly 全绿且报告完整时也会自动评论并关闭。",
+    ])
+    return "\n".join(lines)
+
+
+def render_failure_issue_body(report: dict[str, Any]) -> str:
+    marker = run_marker(report["run_id"], report["attempt"])
+    details = _render_failure_details(report, heading="## Nightly CI 失败详情")
+    return f"{TRACKER_MARKER}\n{marker}\n\n{details}\n"
+
+
+def render_failure_comment(report: dict[str, Any]) -> str:
+    marker = run_marker(report["run_id"], report["attempt"])
+    date = nightly_date(report)
+    details = _render_failure_details(report, heading=f"## {date} Nightly CI 仍未恢复")
+    return f"{marker}\n\n{details}\n"
+
+
+def render_recovery_comment(report: dict[str, Any]) -> str:
+    run = report.get("run", {})
+    marker = run_marker(report["run_id"], report["attempt"])
+    date = nightly_date(report)
+    lines = [
+        marker,
+        "",
+        f"## {date} Nightly CI 已恢复通过",
+        "",
+        f"- 源运行：`{report['run_id']}`，第 `{report['attempt']}` 次执行",
+    ]
+    if run:
+        lines.extend([
+            f"- [打开源运行和日志]({run['html_url']}/attempts/{report['attempt']})",
+            f"- 分支：`{run['head_branch']}`；验证提交：`{run['head_sha']}`",
+            f"- 完成时间（北京时间）：{beijing_time(run.get('updated_at'))}",
+        ])
+    lines.extend(["", "本次定时 Nightly 结论为 `success` 且报告数据完整，自动关闭本追踪 Issue。"])
+    return "\n".join(lines) + "\n"
+
+
+def ensure_tracker_label(repository: str) -> None:
+    try:
+        api_write(
+            "POST",
+            f"repos/{repository}/labels",
+            {
+                "name": TRACKER_LABEL,
+                "color": TRACKER_LABEL_COLOR,
+                "description": TRACKER_LABEL_DESCRIPTION,
+            },
+        )
+    except subprocess.CalledProcessError as error:
+        if "already_exists" not in (error.stderr or "") and "already_exists" not in (error.stdout or ""):
+            raise
+
+
+def find_open_tracker_issues(repository: str) -> list[dict[str, Any]]:
+    pages = api(f"repos/{repository}/issues?state=open&labels={TRACKER_LABEL}&per_page=100", paginate=True)
+    issues = [
+        item
+        for page in pages
+        for item in page
+        if "pull_request" not in item and TRACKER_MARKER in (item.get("body") or "")
+    ]
+    return sorted(issues, key=lambda item: int(item["number"]))
+
+
+def already_recorded(repository: str, issue: dict[str, Any], marker: str) -> bool:
+    if marker in (issue.get("body") or ""):
+        return True
+    pages = api(f"repos/{repository}/issues/{issue['number']}/comments?per_page=100", paginate=True)
+    return any(marker in (comment.get("body") or "") for page in pages for comment in page)
+
+
+def sync_nightly_issue(report: dict[str, Any], *, source_event: str = "") -> str:
+    """Create, update, or close the scheduled Nightly failure tracker Issue."""
+    effective_event = report.get("run", {}).get("event") or source_event
+    if effective_event != "schedule":
+        return "skipped_non_schedule"
+
+    repository = report["repository"]
+    conclusion = report.get("run", {}).get("conclusion") or "unknown"
+    verified_green = conclusion == "success" and not report.get("errors")
+    marker = run_marker(report["run_id"], report["attempt"])
+    open_issues = find_open_tracker_issues(repository)
+
+    if verified_green:
+        if not open_issues:
+            return "noop_green"
+        comment = render_recovery_comment(report)
+        for issue in open_issues:
+            number = issue["number"]
+            if not already_recorded(repository, issue, marker):
+                api_write("POST", f"repos/{repository}/issues/{number}/comments", {"body": comment})
+            api_write("PATCH", f"repos/{repository}/issues/{number}", {"state": "closed", "state_reason": "completed"})
+        return "closed"
+
+    if open_issues:
+        tracker = open_issues[0]
+        if already_recorded(repository, tracker, marker):
+            return "skipped_duplicate"
+        api_write(
+            "POST",
+            f"repos/{repository}/issues/{tracker['number']}/comments",
+            {"body": render_failure_comment(report)},
+        )
+        return "commented"
+
+    ensure_tracker_label(repository)
+    api_write(
+        "POST",
+        f"repos/{repository}/issues",
+        {
+            "title": f"{nightly_date(report)} Nightly CI Fail",
+            "body": render_failure_issue_body(report),
+            "labels": [TRACKER_LABEL],
+        },
+    )
+    return "created"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--attempt", type=int, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--report-json", type=Path)
+    parser.add_argument("--source-event", default="")
+    parser.add_argument("--sync-issue", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
         parser.error("--repo must be owner/name")
     if args.run_id < 1 or args.attempt < 1:
         parser.error("--run-id and --attempt must be positive")
-    report = collect(args.repo, args.run_id, args.attempt)
-    args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (args.output / "report.md").write_text(render(report), encoding="utf-8")
-    print(f"Main conclusion: {report['run'].get('conclusion', 'unknown')}; report complete: {not report['errors']}")
-    for error in report["errors"]:
-        print(error)
+    if not args.sync_issue and args.output is None:
+        parser.error("--output is required unless --sync-issue is set")
+
+    if args.report_json is not None and args.report_json.exists():
+        report = json.loads(args.report_json.read_text(encoding="utf-8"))
+    else:
+        report = collect(args.repo, args.run_id, args.attempt)
+
+    if args.output is not None:
+        args.output.mkdir(parents=True, exist_ok=True)
+        (args.output / "report.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        (args.output / "report.md").write_text(render(report), encoding="utf-8")
+        print(f"Main conclusion: {report['run'].get('conclusion', 'unknown')}; report complete: {not report['errors']}")
+        for error in report["errors"]:
+            print(error)
+
+    if args.sync_issue:
+        action = sync_nightly_issue(report, source_event=args.source_event)
+        print(f"Nightly tracker issue action: {action}")
+        return 1 if report["errors"] and args.output is not None else 0
+
     return 1 if report["errors"] else 0
 
 

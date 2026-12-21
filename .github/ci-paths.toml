@@ -6,19 +6,30 @@ full = [
   "Makefile", "tox.ini",
   ".mise.toml", ".pre-commit-config.yaml", ".github/actions/setup-python-env/**",
   ".github/workflows/ci-changes.yml", ".github/workflows/master.yml",
-  ".github/ci-paths.toml", "scripts/ci_changes.py", "tests/test_ci_changes.py", "tests/test_ci_pipeline.py",
-  "tests/conftest.py", "tests/**/conftest.py", "tests/fixtures/**", "integrations/capabilities.toml",
+  ".github/ci-paths.toml", ".github/ci-runners.toml", ".github/ci-examples/*.yml", ".github/scripts/**",
+  ".github/actions/cache/**", ".github/actions/cache-backend/**", ".github/actions/cache-restore/**",
+  ".github/actions/cache-save/**", ".github/actions/cache-npm/**", ".github/actions/cache-pip/**",
+  ".github/actions/check-license/**", ".github/actions/install-ubuntu-packages/**",
+  ".github/actions/setup-mise/**", ".github/actions/setup-uv/**", ".github/actions/setup-go/**",
+  ".github/actions/setup-rust-toolchain/**", ".github/actions/setup-rust-cache/**",
+  ".github/actions/setup-cargo-mirror/**", ".github/actions/upload-ci-diagnostics/**",
+  "scripts/ci_changes.py", "scripts/ci_cache.py", "scripts/ci_*_mirror.*",
+  "scripts/ci_package_cache.py", "scripts/ci_ubuntu_packages.py",
+  "tests/test_ci_changes.py", "tests/test_ci_pipeline.py",
+  "tests/conftest.py", "tests/e2e/conftest.py", "tests/fixtures/**", "integrations/capabilities.toml",
   "integrations/langchain/pyproject.toml", "integrations/langgraph/pyproject.toml",
   "integrations/opendal/pyproject.toml",
 ]
 
 # These files still receive the always-running preflight checks.
 ignore = [
-  "AGENTS.md", "REVIEW.md", "CLAUDE.md", "CONTRIBUTING.md", "GOVERNANCE.md", "LICENSE", "LICENSES/**",
+  "AGENTS.md", "REVIEW.md", "CLAUDE.md", "CONTRIBUTING.md", "GOVERNANCE.md", "MAINTAINERS.md",
+  "LICENSE", "LICENSES/**", "plugins/README.md",
+  ".env.example", ".gitattributes", ".gitignore", "skills-lock.json",
   ".github/workflows/AGENTS.md", ".github/ci-examples/README.md",
   ".github/ISSUE_TEMPLATE/**", ".github/pull_request_template.md", ".github/CODEOWNERS",
   ".github/dependabot.yml", ".licenserc.yaml",
-  "scripts/ci_queue_report.py",
+  "scripts/ci_queue_report.py", "scripts/benchmark_*", "scripts/dashboard_*", "scripts/try-*",
 ]
 
 [suites]
@@ -38,18 +49,23 @@ pc-mate = ["pc-mate/**", ".github/workflows/pc-mate.yml"]
 
 helm = ["deploy/helm/**", "tests/test_helm*.py", "tests/e2e/helm_*.py"]
 tests = [
-  "tests/**", "integrations/**", "examples/**", "scripts/generate_js_operations.py",
+  "tests/**", "integrations/**", "examples/**", "scripts/generate_*.py", "scripts/check_*.py",
   # The Claude Code plugin's contract tests read the repository's Marketplace.
-  ".claude-plugin/**",
+  ".claude-plugin/**", ".agents/plugins/marketplace.json",
   "scripts/ci_nightly_report.py", ".github/workflows/nightly-report.yml",
-  "scripts/sync_dsh_plugin_tree.py", "scripts/generate_integration_manifest_docs.py",
-  "scripts/generate_integration_lifecycle.py",
+  "scripts/sync_dsh_plugin_tree.py",
   "scripts/run_atomic_memory_clean_migration.py", "scripts/scan_e2e_evidence.sh",
-  "scripts/check_atomic_memory_migration_shards.py",
   "scripts/oceanbase_ci.py", ".github/oceanbase-migration-durations.json",
   "scripts/ci_role_smoke.py", "scripts/ci_installation_roles.py",
-  "scripts/ci_docker_release.py", ".github/workflows/publish-docker.yml",
+  "scripts/ci_docker_release.py", "scripts/ci_docker_smoke.py", "scripts/ci_buildx.py",
+  "scripts/ci_native_user_manager.py", "scripts/ci_verify_*_release.py",
+  ".github/workflows/publish-docker.yml",
   ".github/workflows/gateway-distribution.yml", "scripts/gateway_distribution.py",
+  "scripts/database_migration_probe.py", "scripts/integration_manifest.py",
+  "scripts/inference_budget_matrix.py", "scripts/mcp_catalog.py",
+  "scripts/parallel_upgrade_release_gate.py", "scripts/run_upgrade_release_gate.py",
+  "scripts/prepare_bundle_dependencies.py", "scripts/release_version.py",
+  "deploy/ci-package-cache/**",
   # Release tooling is covered by unit tests; the packaging and publication workflows are manual.
   ".github/workflows/desktop-candidate.yml", "scripts/desktop_candidate.py",
   ".github/workflows/desktop-release.yml", "scripts/desktop_publication_manifest.py",
@@ -58,6 +74,15 @@ tests = [
   # These evaluator suites still live under the root tests/ directory.
   "evaluation/memory/locomo/**", "evaluation/memory/locomo_plus/**", "evaluation/memory/write_gate/**",
   "evaluation/performance/input_encoding/**",
+]
+windows_portability = [
+  "src/powercontext/builtin/runtime/**", "src/powercontext_integration_lifecycle/**",
+  "tests/test_windows_worker.py", "tests/builtin/runtime/test_artifact_processing.py",
+  "tests/e2e/test_worker_logging.py", "tests/e2e/test_database_bootstrap.py",
+  "tests/test_upgrade_release_gate.py", "tests/e2e/test_access_ownership_migration.py",
+  "tests/e2e/test_ownership_maintenance_dispatch.py", "tests/e2e/test_owner_recovery_http.py",
+  "tests/e2e/test_candidate_ownership_migration.py",
+  "tests/claude_code_plugin/test_bootstrap.py", "tests/codex_plugin/test_bootstrap.py",
 ]
 evaluation = ["evaluation/**"]
 database = [
@@ -71,6 +96,7 @@ database = [
   ".github/workflows/e2e-harness.yml", ".github/actions/setup-upgrade-oceanbase/**",
   "tests/native/test_oceanbase_engine_recovery.py",
   "tests/*migration*.py", "scripts/check_atomic_memory_migration_shards.py",
+  "scripts/database_migration_probe.py",
   "scripts/oceanbase_ci.py", ".github/oceanbase-migration-durations.json",
 ]
 dify = ["integrations/dify/**", "tests/*dify*"]
@@ -88,7 +114,7 @@ cindy = [
 # The Pi service chain reuses the cross-host Pi RPC client and the ZCode acceptance wire fixtures; the Pi gateway chain
 # also reuses the Responses host model and the gateway and UDS Server fixtures.
 pi = [
-  "integrations/pi/**", "tests/*pi_*", "tests/e2e/cross_host_work_continuity/pi.py",
+  "integrations/pi/**", "tests/*_pi_*", "tests/e2e/cross_host_work_continuity/pi.py",
   "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
   "tests/e2e/host_models/responses.py", "tests/e2e/host_models/script.py",
   "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_server_uds.py",
@@ -116,20 +142,24 @@ codex = [
 # Setup installs the Claude Code plugin through the repository's Marketplace; the service chain reuses the shared
 # host model script and the ZCode acceptance wire fixtures.
 claude_code = [
-  "integrations/claude-code/**", ".claude-plugin/**", "tests/e2e/test_claude_code_host_service_chain.py",
+  "integrations/claude-code/**", ".claude-plugin/**", ".agents/plugins/marketplace.json",
+  "tests/e2e/test_claude_code_host_service_chain.py",
   "tests/e2e/test_host_model_messages.py", "tests/e2e/host_models/__init__.py", "tests/e2e/host_models/script.py",
   "tests/e2e/host_models/messages.py", "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
 ]
 opendal = ["integrations/opendal/**"]
 website = [
-  "docs/**", "website/**", "assets/**", "README*.md", "scripts/generate_integration_manifest_docs.py",
+  "docs/**", "website/**", "assets/**", "README*.md",
+  "scripts/generate_integration_manifest_docs.py", "scripts/integration_manifest.py",
+  "scripts/*blog*", ".claude/skills/blog-figures/**",
   "tests/e2e/test_blog_site.py", "tests/e2e/test_homepage_browser.py",
 ]
 # Root tests assert exact sentences in published docs, so documentation edits must
 # exercise them without paying for the complete tests matrix.
 docs_tests = ["docs/**", "README*.md"]
-native = ["tests/native/**", "tests/test_service*.py", "tests/test_cursor_secret.py", "tests/test_server.py"]
+native = ["tests/native/**", "tests/test_service*.py", "tests/test_cursor_secret.py"]
 harness = [
+  "src/powercontext/server/**",
   "scripts/oceanbase_ci.py",
   "e2e/**", "integrations/bub/**", "scripts/scan_e2e_evidence.sh", "tests/test_e2e_workflow_contract.py",
   ".github/workflows/e2e-harness.yml",
@@ -148,6 +178,7 @@ oceanbase_acceptance = [
 # the Responses host model and the gateway and UDS Server fixtures.
 zcode = [
   "integrations/zcode/**", "evaluation/zcode_guidance/**", "tests/*zcode*", "integrations/pi/**",
+  "src/powercontext/cli/zcode.py", "src/powercontext/cli/pi.py",
   "tests/e2e/test_cross_host_work_continuity.py", "tests/e2e/cross_host_work_continuity/**",
   "tests/e2e/host_models/responses.py", "tests/e2e/host_models/script.py",
   "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_server_uds.py",
@@ -156,6 +187,8 @@ zcode = [
 # wire fixtures.
 kimi = [
   "integrations/kimi-code/**", "tests/*kimi*", ".github/workflows/kimi-code-acceptance.yml",
+  "src/powercontext/cli/kimi_code.py",
+  "scripts/generate_kimi_profiles.py",
   "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
   "tests/e2e/host_models/responses.py", "tests/e2e/host_models/script.py",
   "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_server_uds.py",
@@ -163,7 +196,10 @@ kimi = [
 upgrade = [
   "scripts/oceanbase_ci.py",
   "scripts/run_atomic_memory_clean_migration.py", "scripts/build_ops_bundle.py",
-  "release/**", "scripts/schema_release.py", "tests/test_schema*.py", "scripts/upgrade_*.py", "scripts/ci_legacy_upgrade_rejection.py",
+  "release/**", "scripts/schema_release.py", "tests/test_schema*.py", "scripts/upgrade_*.py",
+  "scripts/*upgrade_release_gate*", "scripts/database_migration_probe.py",
+  "scripts/release_version.py", "scripts/ci_verify_*_release.py",
+  "scripts/ci_legacy_upgrade_rejection.py",
   "scripts/ci_release_smoke.py", "scripts/ci_ops_bundle_smoke.py", "scripts/capture_release_schema.py",
   "tests/release_upgrades/**", "tests/test_upgrade*.py", "tests/test_registered_source_maintenance_cli.py",
   "tests/test_managed_*maintenance.py", "tests/e2e/*migration*", "tests/e2e/*managed_startup*",
@@ -173,19 +209,26 @@ upgrade = [
 ]
 observability = [
   "integrations/langchain/**", "src/powercontext/client/tracing.py", "tests/langchain_middleware/**",
+  "deploy/observability/**",
   "tests/*observability*", "tests/*logging*", "tests/*tracing*", "tests/e2e/*worker*",
   "tests/e2e/*observability*", "tests/builtin/runtime/*worker*", "tests/builtin/runtime/*model_usage*",
 ]
-packaging = [
+isolated_installations = [
   "integrations/langchain/**", "tests/langchain_middleware/test_packaging.py",
+  "scripts/ci_role_smoke.py", "scripts/ci_installation_roles.py", "tests/test_ci_installation_roles.py",
+  "scripts/prepare_bundle_dependencies.py", "scripts/release_version.py", "scripts/ci_verify_*_release.py",
+  "release/**", ".github/workflows/release.yml", ".github/workflows/build-artifacts.yml",
+  ".github/actions/prepare-bundle-wheels/**", ".github/actions/setup-bundle-builder/**",
+]
+script_installation = [
   "website/public/install.sh", "website/public/install.ps1", ".github/workflows/installation.yml",
   "tests/test_installation_contract.py", "tests/native/test_installation.py", "tests/native/test_install_sources.py",
   "scripts/build_ops_bundle.py",
-  "tests/test_installation.py", "tests/test_upgrade_publication.py", "scripts/ci_role_smoke.py",
-  "scripts/ci_installation_roles.py", "tests/test_ci_installation_roles.py", "release/**",
-  ".github/workflows/release.yml", ".github/workflows/build-artifacts.yml",
+  "tests/test_installation.py", "tests/test_upgrade_publication.py",
+  "release/**", ".github/workflows/release.yml", ".github/workflows/build-artifacts.yml",
   ".github/workflows/build-docker.yml", ".github/workflows/publish-docker.yml",
-  "scripts/ci_docker_release.py", "docker/**",
+  "scripts/ci_docker_release.py", "scripts/ci_docker_smoke.py", "scripts/ci_buildx.py",
+  ".github/actions/setup-buildx/**", ".dockerignore", "docker/**",
 ]
 desktop = [
   "desktop/**", "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_linux_installed.py", "website/assets/**",
@@ -194,8 +237,11 @@ desktop = [
 ]
 managed_resources = [
   "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",
-  "scripts/build_intel_managed_wheel.py", "tests/test_managed_resource_producer.py", "tests/test_ops_resources.py",
+  "scripts/build_intel_managed_wheel.py", "scripts/ci_native_user_manager.py",
+  "scripts/prepare_bundle_dependencies.py",
+  "tests/test_managed_resource_producer.py", "tests/test_ops_resources.py",
   ".github/workflows/managed-resource-candidates.yml",
+  ".github/actions/prepare-bundle-wheels/**", ".github/actions/setup-bundle-builder/**",
 ]
 candidate_replay = [
   "scripts/oceanbase_ci.py",
@@ -248,19 +294,61 @@ suites = ["tests", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode
 patterns = ["integrations/lifecycle/**", "scripts/generate_integration_lifecycle.py"]
 suites = ["tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"]
 
-# Shared Python changes still exercise all runtime consumers. Diagnostic source
-# capture and lock probes have their own inputs rather than joining every build.
-[shared.runtime]
-patterns = ["src/**", "openapi/**", "pyproject.toml", "uv.lock"]
+# Root dependency changes retain full compatibility across all Python runtime consumers.
+# PC-Mate is an independent Rust workspace and is excluded from Python dependency fan-out.
+[shared.dependencies]
+patterns = ["pyproject.toml", "uv.lock"]
 suites = [
-  "tests", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub", "openclaw", "codex",
-  "claude_code", "opendal", "website", "native", "harness", "oceanbase_acceptance", "zcode", "kimi", "upgrade",
-  "observability", "packaging", "desktop", "managed_resources", "pc-mate",
+  "tests", "windows_portability", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub",
+  "openclaw", "codex", "claude_code", "opendal", "website", "native", "harness", "oceanbase_acceptance", "zcode",
+  "kimi", "upgrade", "observability", "isolated_installations", "script_installation", "desktop", "managed_resources",
 ]
 
-[shared.openapi_guidance]
-patterns = ["openapi/powercontext.yaml"]
-suites = ["skill_guidance"]
+# OpenAPI contract changes affect docs, Desktop generated clients, skill guidance,
+# harness replay, and all host integrations.
+[shared.openapi]
+patterns = ["openapi/**"]
+suites = [
+  "tests", "website", "desktop", "skill_guidance", "harness",
+  "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub", "openclaw", "codex", "claude_code", "opendal",
+  "zcode", "kimi",
+]
+
+# Every src/ change keeps full internal-Linux runtime, wheel-role, observability, evaluation,
+# and all 11 pure-Linux host/SDK integrations (0 hosted macOS/Windows jobs on ordinary PRs).
+# Heavyweight multi-OS / hosted-Windows / upgrade suites trigger only from their dedicated
+# delivery, persistence, OpenAPI, dependency, ci:full, and nightly boundaries.
+[shared.runtime]
+patterns = ["src/**"]
+suites = [
+  "tests", "isolated_installations", "observability", "evaluation", "database", "oceanbase_acceptance",
+  "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub", "openclaw", "codex", "claude_code", "opendal",
+]
+
+# Public Python SDK modules scanned by website/scripts/generate-content.ts.
+[shared.public_sdk_docs]
+patterns = [
+  "src/powercontext/context.py", "src/powercontext/errors.py",
+  "src/powercontext/sources/**", "src/powercontext/artifacts/**",
+  "src/powercontext/triggers/**", "src/powercontext/client/**",
+  "src/powercontext/builtin/artifacts/memory/**",
+]
+suites = ["website"]
+
+# Persistence and database admission/migration changes trigger SQLite upgrades, candidate replay,
+# and SQLite harness replay on PRs (plus native DB suites nightly).
+[shared.persistence]
+patterns = ["src/powercontext/builtin/persistence/**", "src/powercontext/server/database_*.py"]
+suites = ["upgrade", "candidate_replay", "harness"]
+
+# Delivery, local service lifecycle, and CLI installation entrypoints couple multi-OS packaging,
+# managed resource candidates, native services, Windows portability, upgrades, and Desktop local Ops.
+[shared.delivery]
+patterns = [
+  "src/powercontext/ops/**", "src/powercontext/service/**",
+  "src/powercontext/cli/app.py", "src/powercontext/cli/installation.py", "src/powercontext/cli/system.py",
+]
+suites = ["native", "script_installation", "managed_resources", "upgrade", "windows_portability", "desktop"]
 
 [shared.native]
 patterns = [".github/workflows/native-service.yml"]
@@ -284,14 +372,15 @@ suites = ["website", "knowledge_base"]
 
 [shared.release_verify]
 patterns = [".github/workflows/release-verify.yml"]
-suites = ["upgrade", "packaging"]
+suites = ["upgrade", "isolated_installations", "script_installation"]
 
 # A selected scope must produce successful root jobs, not silent skips.
 # Main's result gate consumes this contract; reusable workflows own their children.
 [checks]
 knowledge_base = ["knowledge-base", "knowledge-base-evaluation"]
 helm = ["helm"]
-tests = ["tests", "windows-unit-portability"]
+tests = ["tests"]
+windows_portability = ["windows-unit-portability"]
 evaluation = ["evaluation-tests"]
 database = ["oceanbase-engine-recovery", "code-seekdb", "atomic-memory-clean-seekdb", "harness-validation"]
 dify = ["dify-tools"]
@@ -314,7 +403,8 @@ zcode = ["zcode-acceptance"]
 kimi = ["kimi-acceptance"]
 upgrade = ["upgrade-acceptance"]
 observability = ["worker-observability"]
-packaging = ["isolated-installations", "script-installation"]
+isolated_installations = ["isolated-installations"]
+script_installation = ["script-installation"]
 desktop = ["desktop-validation"]
 managed_resources = ["managed-resource-candidates"]
 candidate_replay = ["candidate-replay"]
