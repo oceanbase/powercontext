@@ -1167,6 +1167,59 @@ def test_prepare_reports_the_propagated_scope_failure(tmp_path, monkeypatch, ato
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("pending_scope", ["primary", "reference"])
+def test_cancelled_atomic_read_keeps_its_stage_after_another_scope_finishes(tmp_path, monkeypatch, pending_scope):
+    async def scenario():
+        blocked = asyncio.Event()
+        finished = asyncio.Event()
+        stopped = asyncio.Event()
+        records = []
+
+        async def capture(record):
+            records.append(record)
+
+        async with _runtime(tmp_path / "cancel-atomic.db") as runtime:
+            reference = await _create_scope(runtime, "reference")
+            primary = await _create_scope(runtime, "primary", references=(reference,))
+            pending = primary if pending_scope == "primary" else reference
+            context = runtime.context.for_scope(primary)
+            search = ScopedAtomicMemory.search
+            recall = context._recall_scope
+
+            async def atomic_read(self, *args, **kwargs):
+                if self.scope_id == pending:
+                    blocked.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        stopped.set()
+                await blocked.wait()
+                return await search(self, *args, **kwargs)
+
+            async def read_scope(*args, **kwargs):
+                result = await recall(*args, **kwargs)
+                finished.set()
+                return result
+
+            monkeypatch.setattr(context, "_pooled_recall", lambda: True)
+            monkeypatch.setattr(ScopedAtomicMemory, "search", atomic_read)
+            monkeypatch.setattr(context, "_recall_scope", read_scope)
+            task = asyncio.create_task(context.prepare(PrepareContextRequest(query=_QUERY), diagnostic_sink=capture))
+            try:
+                await asyncio.wait_for(finished.wait(), timeout=10)
+            finally:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert stopped.is_set()
+            (record,) = records
+            assert record["status"] == "cancelled"
+            assert record["diagnostics_payload"]["failed_stage"] == "atomic-memory.search"
+            assert all(search["outcome"] != "failed" for search in record["diagnostics_payload"]["searches"])
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("experience_only", [False, True], ids=["default", "experience-only"])
 def test_cancelled_experience_read_reports_the_interrupted_stage(tmp_path, monkeypatch, experience_only):
     async def scenario():

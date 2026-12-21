@@ -1172,12 +1172,12 @@ class _RecallTasks:
 
     def __init__(self) -> None:
         self._tasks: list[asyncio.Task[Any]] = []
-        self._failed_stages: list[tuple[Exception, str]] = []
+        self._failed_stages: list[tuple[Exception | asyncio.CancelledError, str]] = []
 
     async def read_scope(self, read: Awaitable[_ReadT]) -> _ReadT:
         try:
             return await read
-        except Exception as error:
+        except (Exception, asyncio.CancelledError) as error:
             # Other Scopes can advance the shared stage before the caller joins this read.
             evidence = current_receipt_evidence()
             if evidence is not None and evidence.diagnostics and evidence.active_stage is not None:
@@ -2491,6 +2491,8 @@ class ScopedContextApplication:
                 and self._pooled_recall()
             ):
                 experience_task = tasks.start(early_experience())
+            if evidence is not None and memory_requested:
+                evidence.active_stage = "atomic-memory.search"
             memory = await self._recall_atomic(
                 scope_id,
                 request.query,
@@ -2509,7 +2511,7 @@ class ScopedContextApplication:
                 evidence.active_stage = "experience.search"
             try:
                 experience_outcome = await experience_task if experience_task is not None else await recall_experience()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 # Another Scope may have updated the shared stage during the wait.
                 if evidence is not None:
                     evidence.active_stage = "experience.search"
@@ -2554,8 +2556,6 @@ class ScopedContextApplication:
         evidence: ReceiptEvidence | None,
     ) -> AtomicMemorySearchPage | None:
         started_memory = perf_counter() if evidence is not None else None
-        if evidence is not None and requested:
-            evidence.active_stage = "atomic-memory.search"
         with self._runtime._stage(
             _MEMORY_SEARCH_STAGE,
             attributes={_MEMORY_SEARCH_REQUESTED_MODE: "auto", _MEMORY_SEARCH_LIMIT: limit},
@@ -2578,10 +2578,12 @@ class ScopedContextApplication:
                         _trace=False,
                         _on_query_embedding=on_embedding,
                     )
-                except Exception:
+                except (Exception, asyncio.CancelledError) as error:
                     if evidence is not None and started_memory is not None and requested:
                         if evidence.active_stage != "atomic-memory.rerank":
                             evidence.active_stage = "atomic-memory.search"
+                        if isinstance(error, asyncio.CancelledError):
+                            raise
                         evidence.stage(_MEMORY_SEARCH_STAGE, (perf_counter() - started_memory) * 1000)
                         evidence.search(
                             "atomic-memory",
