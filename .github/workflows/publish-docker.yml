@@ -129,7 +129,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          repositories=("$DOCKER_PUSH_BASE/powercontext" "quay.io/$QUAY_IO_PUSH_BASE/powercontext" "ghcr.io/${GHCR_OWNER,,}/powercontext")
+          ghcr_owner="$(printf '%s' "$GHCR_OWNER" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+          repositories=("$DOCKER_PUSH_BASE/powercontext" "quay.io/$QUAY_IO_PUSH_BASE/powercontext" "ghcr.io/$ghcr_owner/powercontext")
           # Validate BOTH archives before writing to any registry.
           for arch in amd64 arm64; do
             image="powercontext-server:$IMAGE_TAG-$arch"
