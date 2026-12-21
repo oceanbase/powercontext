@@ -324,8 +324,19 @@ def _exercise_scope_bindings(
     if unbinding["status"] == "resolved":
         assert unbinding["scope_id"] == session_scope, unbinding
     _wait_for_workspace_binding(client, binding_mutations, None)
-    assert [path for path, _ in binding_mutations] == ["/v1/scope-bindings", "/v1/scope-bindings/clear"]
+    expected_paths = (
+        ["/v1/scope-bindings", "/v1/scope-bindings/clear"]
+        if binding_delay
+        else ["/v1/scope-bindings", "/v1/scope-bindings/clear", "/v1/scope-bindings/clear"]
+    )
+    assert [path for path, _ in binding_mutations] == expected_paths
+    assert binding_mutations[0][1]["key"]["integration"] == "shared"
     assert binding_mutations[0][1]["key"] == binding_mutations[1][1]["key"]
+    if not binding_delay:
+        assert binding_mutations[2][1]["key"] == {
+            **binding_mutations[0][1]["key"],
+            "integration": "zcode",
+        }
 
 
 def _wait_for_processed_memory(client: httpx.Client, scope_id: str, text: str) -> dict[str, Any]:

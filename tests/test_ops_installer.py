@@ -288,6 +288,41 @@ def test_setup_rejects_mismatched_loaded_definition(managed, change):
     assert components["liveness"] != "live"
 
 
+def test_separate_stop_and_start_recover_an_interrupted_restart(managed, monkeypatch):
+    ops, adapter, _installer = managed
+    install(ops)
+    stop = ops.controller.stop
+
+    def interrupt_after_stop():
+        stop()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(ops.controller, "stop", interrupt_after_stop)
+        with pytest.raises(KeyboardInterrupt):
+            ops.handle(_apply_request(_plan(ops, "restart"), "restart"))
+
+    monkeypatch.setattr("powercontext.ops.runtime.native_process_exited", lambda _pid: True)
+    status = ops.handle(_request("operation_status", operation_id="restart", observe=False))
+    assert status["phase"] == "executing"
+    assert status["execution_state"] == "interrupted"
+    assert adapter.manager == ManagerState.INACTIVE
+    blocked = ops.handle(_apply_request(_plan(ops, "start"), "premature"))
+    assert blocked["error"]["code"] == "outcome_uncertain"
+    resumed = ops.handle({
+        **_apply_request(_plan(ops, "restart"), "restart"),
+        "action": "resume",
+        "expected_attempt": status["attempt"],
+    })
+    assert resumed["error"]["code"] == "outcome_uncertain"
+    stopped = ops.handle(_apply_request(_plan(ops, "stop"), "stop"))
+    assert stopped["outcome"] == "succeeded", stopped
+    assert adapter.manager == ManagerState.INACTIVE
+    started = ops.handle(_apply_request(_plan(ops, "start"), "approved"))
+    assert started["outcome"] == "succeeded", started
+    assert adapter.manager == ManagerState.ACTIVE
+
+
 def test_setup_does_not_skip_a_stop_behind_a_missing_reference(managed, monkeypatch):
     ops, _adapter, _installer = managed
     install(ops)
@@ -802,6 +837,10 @@ def test_missing_registered_configuration_is_not_reset_or_guessed(managed):
     assert observed["components"]["endpoint"] == endpoint
     assert observed["components"]["configuration"] == "missing_or_invalid"
     assert not installer.environment.exists()
+    assert observed["components"]["manager_ownership"] == "owned"
+    stopped = ops.handle(_apply_request(_plan(ops, "stop"), "stop"))
+    assert stopped["outcome"] == "succeeded", stopped
+    assert adapter.manager == ManagerState.INACTIVE
 
 
 @pytest.mark.parametrize("after_stop", [False, True])
@@ -969,11 +1008,14 @@ def test_registration_requires_proof_after_legacy_removal(managed):
     assert denied["error"]["code"] == "configuration_conflict"
 
 
-def test_explicit_registration_removal_does_not_reinstall(managed):
+@pytest.mark.parametrize("repeat_uninstall", [False, True])
+def test_explicit_registration_removal_does_not_reinstall(managed, repeat_uninstall):
     ops, adapter, _installer = managed
     install(ops)
     removed = ops.handle(_apply_request(_plan(ops, "remove_registration"), "remove"))
     assert removed["outcome"] == "succeeded", removed
+    if repeat_uninstall:
+        ops.controller.uninstall()
     denied = ops.handle(_request("preflight", operation="install", options={}))
     assert denied["error"]["code"] == "registration_missing", denied
     assert adapter.definition is None

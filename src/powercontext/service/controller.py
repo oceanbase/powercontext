@@ -1082,7 +1082,11 @@ class ServiceController:
             # its recovery must never undo a later CLI or Ops removal.
             try:
                 definition = registration.definition
-                configuration_id = definition.env_file.fingerprint() if definition and definition.env_file else None
+                if registration.state is RegistrationState.NOT_INSTALLED:
+                    # Repeating uninstall must not discard proof of the last registered configuration.
+                    _, configuration_id = self._registration_removal()
+                else:
+                    configuration_id = definition.env_file.fingerprint() if definition and definition.env_file else None
                 removal = {"format_version": 1, "removal_id": str(uuid4()), "configuration_id": configuration_id}
                 write_protected_file(self.registration_removal_path, json.dumps(removal).encode("utf-8"))
             except (OSError, ValueError) as error:

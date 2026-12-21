@@ -79,7 +79,8 @@ Supported operations are `register`, `start`, `stop`, `restart`, `remove_registr
 Registration includes startup; display the plan's startup effect before approval. Removal unregisters the service and
 preserves configuration and user data. It does not remove Desktop or delete the Server environment.
 
-Removal records a fingerprint of the last registered configuration file's identity. If the original configuration
+Removal records a fingerprint of the last registered configuration file's identity. Repeating `service uninstall`
+after removal preserves that fingerprint. If the original configuration
 cannot be matched to that fingerprint, including when the removal record lacks it, inspection reports the
 configuration as `unknown` and re-registration returns `configuration_conflict`. Saved revisions are preserved.
 Ops does not automatically choose a revision or revert model settings to the initial configuration.
@@ -119,6 +120,10 @@ service manager to match the registered definition. A live listener at the regis
 
 If setup preflight returns `operation_missing` for a retained operation ID, check the preceding reference for the
 same target. Reconcile an interrupted stop before approving a new start. Completing the stop does not authorize a start.
+
+If `restart` was interrupted during `executing`, Ops cannot confirm whether it stopped or started the service.
+After the native command has settled, review and approve a separate `stop` plan, then review the new `start` plan.
+If the configuration cannot be read, Desktop still offers Stop for a running service with verified native ownership.
 
 Cancellation requests do not immediately terminate a service-management critical section and do not promise rollback.
 An already persisted success or failure is not replaced by a late cancellation. After a lost response or forced exit,
@@ -176,6 +181,8 @@ Run `uv run python scripts/ci_ops_bundle_smoke.py --bundle C:\artifacts\ops` aga
 corresponding absolute directory on macOS). This launches real subprocesses outside the checkout, with poisoned Python
 environment variables and a missing Server interpreter. Entry/protocol checks use an empty `PATH`; read-only inspection
 uses only OS utility directories for native service and ACL commands. Loaded module paths must remain inside the bundle.
+The check also sends Desktop setup preflights with and without a previous operation ID and polls status with
+`observe: false`. A helper that rejects these fields fails candidate validation.
 The check does not register, start, stop, or remove any service. It is not a native lifecycle test.
 
 The output contains `runtime/`, `packages/`, `entry.py`, and `bundle.json`. The manifest records the runtime identity,

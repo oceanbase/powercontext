@@ -21,6 +21,12 @@ use std::{
     sync::mpsc,
 };
 
+// A fork in another test can inherit a writable helper until exec closes the
+// descriptor. Linux rejects execution of that helper with ETXTBSY in the meantime.
+// Spawns can overlap each other, but must not overlap writes to executables.
+#[cfg(target_os = "linux")]
+pub(super) static HELPER_ACCESS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 fn fixture_dir() -> tempfile::TempDir {
     #[cfg(target_os = "macos")]
     return tempfile::Builder::new()
@@ -36,6 +42,8 @@ fn fixture_dir() -> tempfile::TempDir {
 #[cfg(unix)]
 fn executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    let _write = HELPER_ACCESS.write().unwrap();
     fs::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
@@ -122,7 +130,12 @@ impl Fixture {
                 previous_operation_id: None,
             })
             .unwrap();
-        let a = reply.approval.expect("validated preflight");
+        let a = reply.approval.unwrap_or_else(|| {
+            panic!(
+                "expected preflight approval, bridge error: {:?}",
+                reply.bridge_error
+            )
+        });
         OpsApprovalInput {
             approval_id: a.approval_id,
             plan_id: a.plan_id,
@@ -614,7 +627,8 @@ fn an_intact_ops_installation_is_usable_while_repairs_wait_for_provisioning() {
         .join(provision["bundle_manifest_sha256"].as_str().unwrap());
     fs::write(cache.join("entry.py"), b"damaged").unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
-    drop(lock);
+    // A forked child may still hold a duplicate of the open file description.
+    lock.unlock().unwrap();
     assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
 }
 
@@ -800,13 +814,22 @@ fn real_current_ops_inspect_and_preflight_with_missing_server_runtime() {
     let python = PathBuf::from(
         std::env::var_os("POWERCONTEXT_OPS_TEST_PYTHON").expect("set explicit prepared Python"),
     );
-    let probe = std::process::Command::new(&python)
-        .args([
-            "-c",
-            "import sysconfig;print(sysconfig.get_path('purelib'))",
-        ])
-        .output()
-        .unwrap();
+    let probe = {
+        #[cfg(target_os = "linux")]
+        let _spawn = HELPER_ACCESS.read().unwrap();
+        std::process::Command::new(&python)
+            .args([
+                "-c",
+                "import sysconfig;print(sysconfig.get_path('purelib'))",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+    .wait_with_output()
+    .unwrap();
     assert!(probe.status.success());
     let site = String::from_utf8(probe.stdout).unwrap().trim().to_owned();
     let dir = fixture_dir();

@@ -27,7 +27,7 @@ from http.client import BadStatusLine, HTTPMessage
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 from fastmcp import Client
@@ -35,7 +35,12 @@ from fastmcp import Client
 from powercontext.http._generated import operations as generated_operations
 from powercontext.server.app import create_app
 from powercontext.server.mcp import create_mcp_server
-from tests.git_worktree_support import ScopeBindings, check_worktree_fallback, make_git_layout
+from tests.git_worktree_support import (
+    ScopeBindings,
+    check_shared_workspace_precedence,
+    check_worktree_fallback,
+    make_git_layout,
+)
 
 
 def _operations_with_scope_mode(scope_mode: str) -> frozenset[str]:
@@ -399,7 +404,118 @@ def test_pre_tool_hook_names_missing_permission_for_a_denied_credential(
     assert "403" in str(result["permissionDecisionReason"])
 
 
-def test_pre_tool_hook_keeps_the_binding_reason_for_a_transport_failure(
+@pytest.mark.parametrize(
+    ("status", "code", "reason"),
+    [
+        (404, "scope_not_found", "No Scope matched"),
+        (409, "scope_binding_target_missing", "missing Scope"),
+        (502, None, "HTTP 502"),
+        (503, None, "HTTP 503"),
+        (504, None, "HTTP 504"),
+        (404, "unrelated", "HTTP 404"),
+    ],
+)
+def test_pre_tool_hook_explains_resolution_status_without_echoing_server_content(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    code: str | None,
+    reason: str,
+) -> None:
+    def fail(*_args, **_kwargs):
+        body = json.dumps({"error": {"code": code, "message": "private detail"}}).encode()
+        raise HTTPError("http://private/resolve", status, "private", HTTPMessage(), io.BytesIO(body))
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
+    result = _run_hook(bind_tools_module, monkeypatch)
+    assert result["permissionDecision"] == "deny"
+    message = str(result["permissionDecisionReason"])
+    assert reason in message
+    assert "private" not in message
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("private"), URLError(TimeoutError("private"))])
+def test_pre_tool_hook_reports_a_lookup_timeout(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: OSError,
+) -> None:
+    def fail(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
+    result = _run_hook(bind_tools_module, monkeypatch)
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
+    assert "private" not in str(result["permissionDecisionReason"])
+
+
+@pytest.mark.parametrize("status", [403, 502])
+def test_pre_tool_hook_reports_timeout_reading_error_body(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+) -> None:
+    class StalledBody(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            raise TimeoutError("private")
+
+    def fail(*_args, **_kwargs):
+        raise HTTPError("http://private/resolve", status, "private", HTTPMessage(), StalledBody())
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
+    result = _run_hook(bind_tools_module, monkeypatch)
+
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
+    assert "private" not in str(result["permissionDecisionReason"])
+
+
+def test_pre_tool_hook_reports_timeout_before_dispatch(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0.0
+
+    def slow_workspace_locations(cwd, **_kwargs):
+        nonlocal now
+        now += 0.6
+        return [(Path(cwd), Path(cwd))]
+
+    monkeypatch.setenv("POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS", "0.25")
+    monkeypatch.setattr(bind_tools_module, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "workspace_locations", slow_workspace_locations)
+    monkeypatch.setattr(
+        scope_binding_client, "open_bounded", lambda *_args, **_kwargs: pytest.fail("unexpected request")
+    )
+    result = _run_hook(bind_tools_module, monkeypatch)
+
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
+
+
+@pytest.mark.parametrize("body", [b"not JSON", b'{"scope_id":""}'])
+def test_pre_tool_hook_reports_an_invalid_scope_response(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    body: bytes,
+) -> None:
+    class Response(io.BytesIO):
+        status = 200
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", lambda *_args, **_kwargs: Response(body))
+    result = _run_hook(bind_tools_module, monkeypatch)
+    assert result["permissionDecision"] == "deny"
+    assert "invalid response" in str(result["permissionDecisionReason"])
+
+
+def test_pre_tool_hook_names_a_transport_failure(
     bind_tools_module: ModuleType,
     scope_binding_client: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -411,7 +527,7 @@ def test_pre_tool_hook_keeps_the_binding_reason_for_a_transport_failure(
     )
 
     assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
+    assert "unavailable" in str(result["permissionDecisionReason"])
 
 
 def test_pre_tool_hook_keeps_the_binding_reason_for_a_protocol_failure(
@@ -428,7 +544,7 @@ def test_pre_tool_hook_keeps_the_binding_reason_for_a_protocol_failure(
     assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
 
 
-def test_pre_tool_hook_keeps_the_binding_reason_for_an_unclassified_status(
+def test_pre_tool_hook_preserves_an_unclassified_http_status(
     bind_tools_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -439,7 +555,7 @@ def test_pre_tool_hook_keeps_the_binding_reason_for_an_unclassified_status(
     )
 
     assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
+    assert "HTTP 500" in str(result["permissionDecisionReason"])
 
 
 @pytest.mark.parametrize(
@@ -614,6 +730,124 @@ def test_pre_tool_hook_resolves_within_the_host_timeout(
     assert 0 < remaining[0] <= host_timeout - 2
 
 
+@pytest.mark.parametrize("failure", ["timeout", "reset", 502, 503, 504])
+def test_pre_tool_hook_retries_only_scope_resolution_within_the_original_budget(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str | int,
+) -> None:
+    class Response(io.BytesIO):
+        status = 200
+
+    requests = []
+    now = 100.0
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def send(request, *, timeout):
+        nonlocal now
+        requests.append((request.full_url, request.data, timeout))
+        if len(requests) == 1:
+            now += 2.0
+            if isinstance(failure, int):
+                raise HTTPError(request.full_url, failure, "temporary", HTTPMessage(), io.BytesIO(b"{}"))
+            if failure == "reset":
+                raise ConnectionResetError
+            raise TimeoutError
+        return Response(b'{"scope_id":"recovered-scope"}')
+
+    monkeypatch.setenv("POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS", "4")
+    monkeypatch.setenv("POWERCONTEXT_CODEX_REQUEST_TIMEOUT_SECONDS", "3")
+    monkeypatch.setattr(scope_binding_client, "sleep", wait)
+    monkeypatch.setattr(bind_tools_module, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "open_bounded", send)
+    result = _run_hook(bind_tools_module, monkeypatch)
+
+    assert result["permissionDecision"] == "allow"
+    assert result["updatedInput"] == {"scope_id": "recovered-scope", "query": "current state"}
+    first, second = requests
+    assert first[0].endswith("/v1/scope-bindings/resolve")
+    assert first[:2] == second[:2]
+    assert second[2] == pytest.approx(1.7)
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(401, 1), (403, 1), (404, 1), (409, 1), (422, 1), (503, 2)])
+def test_pre_tool_hook_bounds_retries_and_denies_on_failure(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    attempts: int,
+) -> None:
+    calls = []
+
+    def send(request, *, timeout):
+        calls.append(request.full_url)
+        raise HTTPError(request.full_url, status, "failure", HTTPMessage(), io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", send)
+    result = _run_hook(bind_tools_module, monkeypatch)
+    assert result["permissionDecision"] == "deny"
+    assert len(calls) == attempts
+
+
+def test_pre_tool_hook_does_not_retry_a_truncated_client_error(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BrokenBody(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            raise ConnectionResetError
+
+    requests = []
+
+    def send(request, *, timeout):
+        requests.append(request.full_url)
+        raise HTTPError(request.full_url, 403, "denied", HTTPMessage(), BrokenBody())
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", send)
+    assert _run_hook(bind_tools_module, monkeypatch)["permissionDecision"] == "deny"
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(("remaining", "expected_delays"), [(0.0, []), (0.31, []), (0.8, []), (0.9, [0.3])])
+def test_pre_tool_hook_skips_retry_without_enough_time_for_a_lookup(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    remaining: float,
+    expected_delays: list[float],
+) -> None:
+    calls = []
+    delays = []
+    now = 0.0
+
+    def send(request, *, timeout):
+        nonlocal now
+        calls.append(request.full_url)
+        now = 4.0 - remaining
+        raise TimeoutError
+
+    def wake_late(seconds: float) -> None:
+        nonlocal now
+        delays.append(seconds)
+        now += seconds + 0.2  # Simulate scheduling delay after the backoff.
+
+    monkeypatch.setenv("POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS", "4")
+    monkeypatch.setattr(bind_tools_module, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "monotonic", lambda: now)
+    monkeypatch.setattr(scope_binding_client, "sleep", wake_late)
+    monkeypatch.setattr(scope_binding_client, "open_bounded", send)
+    assert _run_hook(bind_tools_module, monkeypatch)["permissionDecision"] == "deny"
+    assert delays == expected_delays
+    assert len(calls) == 1
+
+
 _CLI_SCOPE_BINDING_SETTINGS = object()
 
 
@@ -646,7 +880,7 @@ def test_bind_scope_puts_the_codex_workspace_key(
 
     assert bound == "scp_project_a"
     assert requests == [("/v1/scope-bindings", {"key": key, "scope_id": "scp_project_a"}, "PUT")]
-    assert key["integration"] == "codex"
+    assert key["integration"] == "shared"
     assert key["kind"] == "workspace"
     assert key["external_id"] != str(tmp_path)
 
@@ -680,16 +914,29 @@ def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_ow
         bind=lambda cwd, scope_id: scope_binding_client.bind_scope(host, str(cwd), scope_id, **options),
         clear=lambda cwd: scope_binding_client.clear_scope_binding(host, str(cwd), **options),
     )
-    # The first workspace key is still the hash of the resolved Git top level, so existing bindings keep matching.
+    worktree_id = hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()
+    checkout_id = hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()
     keys = scope_binding_client.binding_keys(host, str(layout.worktree_sub), session_id="session-a")
-    assert [key["external_id"] for key in keys] == [
-        "session-a",
-        hashlib.sha256(os.fsencode(layout.worktree)).hexdigest(),
-        hashlib.sha256(os.fsencode(layout.checkout)).hexdigest(),
+    assert keys == [
+        {"integration": host.integration, "kind": "session", "external_id": "session-a"},
+        {"integration": "shared", "kind": "workspace", "external_id": worktree_id},
+        {"integration": host.integration, "kind": "workspace", "external_id": worktree_id},
+        {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
+        {"integration": host.integration, "kind": "workspace", "external_id": checkout_id},
     ]
     assert scope_binding_client.binding_keys(host, str(layout.checkout_sub), session_id=None) == [
-        {"integration": host.integration, "kind": "workspace", "external_id": keys[2]["external_id"]}
+        {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
+        {"integration": host.integration, "kind": "workspace", "external_id": checkout_id},
     ]
+    bindings.scopes.clear()
+    check_shared_workspace_precedence(
+        bindings=bindings,
+        checkout=layout.checkout_sub,
+        legacy_key={"integration": host.integration, "kind": "workspace", "external_id": checkout_id},
+        resolve=lambda cwd: scope_binding_client.resolve_scope_id(host, str(cwd), session_id=None, **options),
+        bind=lambda cwd, scope_id: scope_binding_client.bind_scope(host, str(cwd), scope_id, **options),
+        clear=lambda cwd: scope_binding_client.clear_scope_binding(host, str(cwd), **options),
+    )
 
 
 def test_bind_scope_rejects_a_different_server_scope(
@@ -710,7 +957,7 @@ def test_bind_scope_rejects_a_different_server_scope(
         )
 
 
-def test_clear_scope_binding_removes_only_the_workspace_key(
+def test_clear_scope_binding_removes_shared_and_host_workspace_keys(
     scope_module: ModuleType,
     scope_binding_client: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -720,7 +967,7 @@ def test_clear_scope_binding_removes_only_the_workspace_key(
 
     def request(path, payload, *, host, settings, deadline, method="POST"):
         requests.append((path, payload))
-        return {"cleared": True}
+        return {"cleared": payload["key"]["integration"] == "codex"}
 
     monkeypatch.setattr(scope_binding_client, "_request_json", request)
     settings = scope_module.CodexPluginSettings().scope_binding_settings()
@@ -728,10 +975,70 @@ def test_clear_scope_binding_removes_only_the_workspace_key(
     cleared = scope_binding_client.clear_scope_binding(
         scope_module.CODEX, str(tmp_path), settings=settings, deadline=float("inf")
     )
-    key = scope_binding_client.workspace_binding_key(scope_module.CODEX, str(tmp_path))
+    shared_key = scope_binding_client.workspace_binding_key(scope_module.CODEX, str(tmp_path))
+    legacy_key = {"integration": "codex", "kind": "workspace", "external_id": shared_key["external_id"]}
 
     assert cleared is True
-    assert requests == [("/v1/scope-bindings/clear", {"key": key})]
+    assert requests == [
+        ("/v1/scope-bindings/clear", {"key": shared_key}),
+        ("/v1/scope-bindings/clear", {"key": legacy_key}),
+    ]
+
+
+def test_diagnose_scope_binding_identifies_the_matching_key(
+    scope_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    shared_key = scope_binding_client.workspace_binding_key(scope_module.CODEX, str(tmp_path))
+    legacy_key = {"integration": "codex", "kind": "workspace", "external_id": shared_key["external_id"]}
+
+    def request(path, payload, *, host, settings, deadline, method="POST"):
+        keys = payload["binding_keys"]
+        if legacy_key in keys:
+            return {"scope_id": "scp_legacy"}
+        if not payload.get("allow_default", True):
+            raise scope_binding_client.ScopeBindingStatusError(404, path, "scope_not_found")
+        return {"scope_id": "scp_default"}
+
+    monkeypatch.setattr(scope_binding_client, "_request_json", request)
+    settings = scope_module.CodexPluginSettings().scope_binding_settings()
+
+    report = scope_binding_client.diagnose_scope_binding(
+        scope_module.CODEX, str(tmp_path), session_id=None, settings=settings, deadline=float("inf")
+    )
+    assert report == {
+        "scope_id": "scp_legacy",
+        "source": "binding",
+        "matched_key": f"codex:workspace:{legacy_key['external_id']}",
+    }
+
+
+def test_diagnose_scope_binding_returns_scope_when_key_probes_expire(
+    scope_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    deadlines: list[float] = []
+
+    def request(path, payload, *, host, settings, deadline, method="POST"):
+        deadlines.append(deadline)
+        if not payload.get("allow_default", True):
+            raise scope_binding_client.ScopeBindingUnavailableError
+        return {"scope_id": "scp_default"}
+
+    monkeypatch.setattr(scope_binding_client, "_request_json", request)
+    settings = scope_module.CodexPluginSettings().scope_binding_settings()
+
+    report = scope_binding_client.diagnose_scope_binding(
+        scope_module.CODEX, str(tmp_path), session_id="ses_1", settings=settings, deadline=float("inf")
+    )
+    assert report == {"scope_id": "scp_default", "source": "unknown"}
+    assert len(deadlines) == 2
+    assert deadlines[0] == float("inf")
+    assert deadlines[1] < float("inf")
 
 
 def test_cli_bind_scope_prints_the_bound_scope_id(

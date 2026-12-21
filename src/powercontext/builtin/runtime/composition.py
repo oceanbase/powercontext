@@ -70,6 +70,7 @@ from powercontext.builtin.inference.usage import (
     UsageReportingStructuredGenerator,
 )
 from powercontext.builtin.persistence.atomic_memory_index import (
+    AtomicMemoryIndex,
     AtomicMemoryIndexCapabilities,
 )
 from powercontext.builtin.persistence.atomic_memory_readiness import (
@@ -77,6 +78,7 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
     ensure_supported_atomic_memory_schema,
 )
 from powercontext.builtin.persistence.bootstrap_receipts import BootstrapReceiptRepository
+from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.experience_index import ensure_artifact_head_searchable_text
 from powercontext.builtin.persistence.lexical_projection import refresh_lexical_projections
 from powercontext.builtin.persistence.processing_migration import (
@@ -139,8 +141,9 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerEntrypoint,
     WorkerInitializerPreparation,
 )
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
-from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import (
     canonical_processing_manifest,
     dream_operations,
@@ -1162,14 +1165,17 @@ def _topic_memory_provider_available(config: BuiltinConfig) -> bool:
 
 
 # The implementations that runtime.artifact_processing_queue can select.
-_PROCESSING_QUEUES = {"memory": InMemoryArtifactProcessingQueue}
+_PROCESSING_QUEUES: dict[str, Callable[[AsyncDatabase], ArtifactProcessingQueue]] = {
+    "memory": lambda _database: InMemoryArtifactProcessingQueue(),
+    "database": DatabaseArtifactProcessingQueue,
+}
 
 
-def artifact_processing_queue_options(runtime: RuntimeConfig) -> dict[str, Any]:
+def artifact_processing_queue_options(runtime: RuntimeConfig, database: AsyncDatabase) -> dict[str, Any]:
     """The queue settings of one new Supervisor, the same for built-in and plugin-only Supervisors."""
 
     return {
-        "queue": _PROCESSING_QUEUES[runtime.artifact_processing_queue](),
+        "queue": _PROCESSING_QUEUES[runtime.artifact_processing_queue](database),
         "queue_limit": runtime.artifact_processing_queue_limit,
         "scan_interval_seconds": runtime.artifact_processing_scan_interval_seconds,
         "pop_interval_seconds": runtime.artifact_processing_pop_interval_seconds,
@@ -1208,7 +1214,7 @@ async def _open_artifact_processing_supervisor(
                     lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
                     leases=contexts.repositories.processing_leases,
                     binding_states=contexts.repositories.processing_binding_states,
-                    **artifact_processing_queue_options(config.runtime),
+                    **artifact_processing_queue_options(config.runtime, contexts.database),
                     tracing=tracing,
                     processing_observer=processing_observer,
                 )
@@ -1308,18 +1314,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     await connection.exec_driver_sql("BEGIN IMMEDIATE")
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
-                    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    if _topic_memory_worker:
-                        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
-                    else:
-                        await atomic_index.validate_current(connection)
-                        await _initialize_archive_aware_topics(
-                            connection,
-                            topic_index,
-                            worker=False,
-                            recovery=_archive_recovery,
-                            validate_only=True,
-                        )
+                    await _validate_managed_runtime_storage(
+                        connection,
+                        config,
+                        atomic_index,
+                        topic_index,
+                        worker=_topic_memory_worker,
+                        recovery=_archive_recovery,
+                    )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1425,14 +1427,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             await ensure_supported_atomic_memory_schema(connection)
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
-                await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                if _topic_memory_worker:
-                    await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
-                else:
-                    await atomic_index.validate_current(connection)
-                    await _initialize_archive_aware_topics(
-                        connection, topic_index, worker=False, recovery=_archive_recovery, validate_only=True
-                    )
+                await _validate_managed_runtime_storage(
+                    connection,
+                    config,
+                    atomic_index,
+                    topic_index,
+                    worker=_topic_memory_worker,
+                    recovery=_archive_recovery,
+                )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1510,6 +1512,36 @@ async def _contexts_lifecycle(contexts: RelationalContexts, /, *, recovery: bool
         yield
     finally:
         await contexts.aclose_usage_recorder()
+
+
+async def _validate_managed_runtime_storage(
+    connection: AsyncConnection,
+    config: BuiltinConfig,
+    atomic_index: AtomicMemoryIndex,
+    topic_index: TopicMemoryIndex,
+    *,
+    worker: bool,
+    recovery: bool,
+) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import startup_data_validated
+
+    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
+    if worker:
+        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+        return
+    if not recovery and await connection.run_sync(
+        startup_data_validated,
+        embedding_profile=atomic_index.capabilities.embedding_profile,
+    ):
+        return
+    await atomic_index.validate_current(connection)
+    await _initialize_archive_aware_topics(
+        connection,
+        topic_index,
+        worker=worker,
+        recovery=recovery,
+        validate_only=True,
+    )
 
 
 async def _initialize_archive_aware_topics(
@@ -2382,11 +2414,11 @@ async def _open_pydantic_ai_model(
         from powercontext.builtin.inference.claude_cli import ClaudeCliModel
 
         inferred_model = ClaudeCliModel(model_name.split(":", 1)[1])
-    elif model_name.split(":", 1)[0] in {"qwen", "kimi"}:
-        from pydantic_ai.models.openai import OpenAIChatModel
+    elif model_name.startswith(("openai-chat:", "deepseek:", "qwen:", "kimi:")):
+        from powercontext.builtin.inference.openai_chat import OpenAIChatUsageModel
 
         prefix, identifier = model_name.split(":", 1)
-        inferred_model = OpenAIChatModel(identifier, provider=create_provider(prefix))
+        inferred_model = OpenAIChatUsageModel(identifier, provider=create_provider(prefix))
     elif model_name.startswith("gemini-cli:"):
         from pydantic_ai.models.google import GoogleModel
 

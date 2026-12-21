@@ -155,6 +155,11 @@ Codex runs such a call with the Agent's own arguments only when the hook produce
 cannot start, exits with an error before the hook's code runs, or exceeds the hook's 10-second timeout. The call can
 then still reach only the Scopes that the saved credential is authorized for.
 
+After a transport failure or HTTP 502, 503 or 504, `PreToolUse` can retry the read-only Scope lookup once.
+It waits 300 ms only if more than 800 ms remain in the original HTTP budget. After the wait, it retries only
+if more than 500 ms remain. Both attempts use the same binding keys and deadline. The hook never retries
+the MCP tool call or a binding write.
+
 To keep later sessions in one Git root on an existing Scope, bind that checkout:
 
 ```bash
@@ -164,10 +169,15 @@ uv run --frozen --quiet --project "$PLUGIN_ROOT" python "$PLUGIN_ROOT/scripts/sc
 
 `$PLUGIN_ROOT` is the installed Codex plugin root, the same value the hooks use. In an ordinary terminal, replace it
 with that directory, such as `powercontext/powercontext/<version>` in the plugin cache or
-`integrations/codex/plugins/powercontext` in this repository. The command stores a binding with
-`integration=codex` and `kind=workspace`. Its external id is the SHA-256 of the Git root path. It does not create a
-Scope, and it does not derive a `scope_id` from the path, remote, or branch. Run the script again without
-`--bind-scope` to print the Scope resolved for that directory. `--clear-scope` removes only that workspace binding.
+`integrations/codex/plugins/powercontext` in this repository. The command stores a cross-host workspace binding with
+`integration=shared` and `kind=workspace` (resolved ahead of any legacy `integration=codex` binding), so binding a
+checkout once applies across every PowerContext host on the machine. Its external id is the SHA-256 of the real Git
+root path. It does not create a Scope, and it does not derive a `scope_id` from the path, remote, or branch. Run the
+script again without `--bind-scope` to print the Scope resolved for that directory, or pass `--diagnose` to inspect
+`matched_key` (`"explicit"`, `"<integration>:<kind>:<id>"`, or `"default"`). `--clear-scope` removes both the shared
+workspace binding and Codex's legacy workspace binding for that checkout, which also unbinds the checkout for every
+other PowerContext host (hosts that still have older per-host bindings fall back to them); re-bind with
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`.
 
 `POWERCONTEXT_CODEX_SCOPE_ID` still takes precedence. A Session that already started keeps the Session binding written
 at startup. A new Session in that Git root uses the workspace binding when no explicit variable and no earlier Session
@@ -601,6 +611,11 @@ enabled. Setup saves consent and updates the installed plugin's `.mcp.json`, whi
 and native MCP. Changing only a Hook URL variable does not change that native endpoint; rerun setup if an upgrade
 replaces `.mcp.json`. Codex's own MCP policy still applies. See
 [Connect to a remote Server](../operate/connect-remote-server.md).
+
+If `PreToolUse` denies a tool call, a timeout or unavailable Server does not establish that a binding is missing.
+Check connectivity first. For `scope_not_found` (404), check the configured Scope and bindings. For
+`scope_binding_target_missing` (409), ask the operator to repair the saved binding. An invalid response is reported
+separately. Denials never include raw response bodies or transport exception messages.
 
 The outer Codex hook timeout is ten seconds. Recall, capture, and flush fail independently and never block Codex when
 the Server is unavailable or rejects authentication. Without an explicit Scope, the plugin resolves the Session

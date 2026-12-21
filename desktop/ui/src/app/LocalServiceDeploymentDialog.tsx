@@ -63,7 +63,11 @@ type Recovery = {
   restoreScope?: RestoreScope;
 };
 
-type Continuation = { restoreScope?: RestoreScope; afterRepair?: boolean };
+type Continuation = {
+  restoreScope?: RestoreScope;
+  afterRepair?: boolean;
+  interruptedRestart?: Recovery;
+};
 type CancellationStatus = "requesting" | "requested" | "unconfirmed";
 
 type Phase =
@@ -137,6 +141,9 @@ const copy = {
     pending: "服务操作可能仍在进行。再次检查可查看当前结果。",
     status: "检查操作状态",
     resume: "查看恢复计划",
+    restartUncertain:
+      "无法确认上次重启的结果。请先单独确认停止服务，再查看启动计划。",
+    reviewStop: "查看停止计划",
     port: "服务端口",
     portConflict: "该端口已被占用。请选择其他端口，或释放该端口后重试。",
     unavailable: "当前版本或系统环境无法使用托管服务。你仍可连接已有服务。",
@@ -233,6 +240,9 @@ const copy = {
       "The service operation may still be running. Check again for its current status.",
     status: "Check operation status",
     resume: "Review recovery plan",
+    restartUncertain:
+      "The restart outcome is unknown. Review and approve a stop before starting the service again.",
+    reviewStop: "Review stop plan",
     port: "Service port",
     portConflict:
       "This port is in use. Choose a different port or free the port and try again.",
@@ -293,7 +303,16 @@ function outcomeCode(reply: {
   return reply.error ?? reply.bridgeError ?? reply.outcome;
 }
 
-function canResume(reply: OpsOperationReply) {
+function needsSeparateStop({ reference, reply }: Recovery) {
+  return (
+    reference.operation === "restart" &&
+    reply.status?.phase === "executing" &&
+    (reply.status.executionState === "interrupted" ||
+      reply.outcome === "uncertain")
+  );
+}
+
+function canReviewRecovery(reply: OpsOperationReply) {
   return (
     reply.status?.recoveryActions.includes("preflight") &&
     ["interrupted", "finished"].includes(reply.status.executionState)
@@ -508,7 +527,7 @@ export function LocalServiceDeploymentDialog({
     if (
       differsFromRequest(reference) &&
       reply.status?.executionState === "finished" &&
-      canResume(reply) &&
+      canReviewRecovery(reply) &&
       ["failed", "partial_failure", "cancelled"].includes(reply.outcome)
     ) {
       // A finished attempt can still own a partially committed configuration.
@@ -574,9 +593,14 @@ export function LocalServiceDeploymentDialog({
         const reference = { operationId, operation, options };
         if (setup) {
           if (
-            !["install", "register", "start", "stop", "repair"].includes(
-              operation,
-            )
+            ![
+              "install",
+              "register",
+              "start",
+              "stop",
+              "restart",
+              "repair",
+            ].includes(operation)
           ) {
             const status = await opsApi.operationStatus({ operationId });
             if (!mounted.current) return;
@@ -610,11 +634,19 @@ export function LocalServiceDeploymentDialog({
     }
   }
 
-  async function recover(recovery: Recovery, resume: boolean) {
+  async function recover(recovery: Recovery, reviewPlan: boolean) {
     setPhase({ kind: "checking" });
     try {
       const { reference, reply } = recovery;
-      if (resume && canResume(reply) && reply.status) {
+      if (reviewPlan && canReviewRecovery(reply) && reply.status) {
+        // Ops cannot prove an executing restart completed and will never replay it.
+        if (needsSeparateStop(recovery)) {
+          await prepare(
+            { operation: "stop", options: {} },
+            { interruptedRestart: recovery },
+          );
+          return;
+        }
         await prepare(
           {
             operation: reference.operation,
@@ -632,7 +664,7 @@ export function LocalServiceDeploymentDialog({
         onServiceChanged();
         if (result === "missing") {
           await review();
-        } else if (setup && reference.operation === "stop") {
+        } else if (setup && ["stop", "restart"].includes(reference.operation)) {
           await prepareSetup();
         } else if (result !== "succeeded" && differsFromRequest(reference)) {
           await prepareRequestedOperation();
@@ -742,7 +774,20 @@ export function LocalServiceDeploymentDialog({
       onServiceChanged();
       if (reply.outcome === "succeeded") {
         clearRestartRecovery(reply.operationId);
-        if (plan.operation === "repair" && !differsFromRequest(plan))
+        if (continuation?.interruptedRestart) {
+          const restart = continuation.interruptedRestart;
+          clearRestartRecovery(restart.reference.operationId);
+          if (setup) await prepareSetup();
+          else if (
+            action.operation === "restart" ||
+            action.operation === "start"
+          )
+            await prepare(
+              { operation: "start", options: {} },
+              { restoreScope: restart.restoreScope },
+            );
+          else await prepareRequestedOperation();
+        } else if (plan.operation === "repair" && !differsFromRequest(plan))
           await continueAfterRepair(restoreScope);
         else if (!setup)
           await completeOperation(
@@ -785,6 +830,8 @@ export function LocalServiceDeploymentDialog({
   const cancelTarget =
     phase.kind === "running" ? phase.cancelTarget : undefined;
   const previous = phase.kind === "recover" ? phase.recovery.reference : null;
+  const reviewStop =
+    phase.kind === "recover" && needsSeparateStop(phase.recovery);
   const displayed = phase.kind === "running" ? phase.plan : (plan ?? previous);
   const operation =
     displayed?.operation ?? (setup ? "install" : action.operation);
@@ -986,7 +1033,11 @@ export function LocalServiceDeploymentDialog({
             </p>
           )}
           {phase.kind === "recover" && (
-            <PageFeedback compact kind="error" title={t.recovery}>
+            <PageFeedback
+              compact
+              kind="error"
+              title={reviewStop ? t.restartUncertain : t.recovery}
+            >
               {previous?.operation === "config_apply" &&
                 previous.options.startOnLogin !== undefined && (
                   <p>
@@ -1061,12 +1112,12 @@ export function LocalServiceDeploymentDialog({
               >
                 {t.status}
               </Button>
-              {canResume(phase.recovery.reply) && (
+              {canReviewRecovery(phase.recovery.reply) && (
                 <Button
                   disabled={disabledByConnection}
                   onClick={() => void recover(phase.recovery, true)}
                 >
-                  {t.resume}
+                  {reviewStop ? t.reviewStop : t.resume}
                 </Button>
               )}
             </>

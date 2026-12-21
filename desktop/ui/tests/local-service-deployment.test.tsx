@@ -456,6 +456,68 @@ test.each(["interrupted", "finished"])(
   },
 );
 
+test.each(["setup", "start", "restart"] as const)(
+  "requires separate Stop and Start approvals after an executing restart from %s",
+  async (entry) => {
+    const user = userEvent.setup();
+    const restart = { ...reference, operation: "restart", options: {} };
+    mocks.references.mockResolvedValue({
+      bindingAvailable: true,
+      operations: [restart],
+    });
+    const previous = {
+      operationId: restart.operationId,
+      outcome: "pending",
+      status: {
+        phase: "executing",
+        attempt: 1,
+        executionState: "interrupted",
+        recoveryActions: ["preflight"],
+      },
+    };
+    mocks.operationStatus.mockResolvedValue(previous);
+    mocks.preflight.mockImplementation(async (input) => {
+      if (input.previousOperationId === restart.operationId)
+        return { outcome: "succeeded", previous };
+      return {
+        outcome: "succeeded",
+        approval: {
+          ...plan,
+          operation: input.setup ? "start" : input.operation,
+          options: {},
+        },
+      };
+    });
+    mocks.apply.mockResolvedValue({
+      operationId: "stop",
+      outcome: "succeeded",
+    });
+    const connect = openDialog(
+      entry === "setup"
+        ? { kind: "setup" }
+        : { kind: "operation", operation: entry },
+    );
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Review stop plan" }),
+    );
+    expect(mocks.preflight).toHaveBeenLastCalledWith({
+      operation: "stop",
+      options: {},
+    });
+    expect(mocks.apply).not.toHaveBeenCalled();
+    await user.click(
+      await screen.findByRole("button", { name: "Stop service" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Start service" }),
+    ).toBeTruthy();
+    expect(mocks.apply).toHaveBeenCalledOnce();
+    expect(mocks.resume).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  },
+);
+
 test("resuming an interrupted restart still reopens the original space", async () => {
   const user = userEvent.setup();
   let activeSpace: string | undefined = "original-space";
@@ -469,6 +531,7 @@ test("resuming an interrupted restart still reopens the original space", async (
       outcome: "pending",
       operationId: reference.operationId,
       status: {
+        phase: "accepted",
         attempt: 1,
         executionState: "interrupted",
         recoveryActions: ["preflight"],

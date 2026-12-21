@@ -606,8 +606,9 @@ export function ServiceAgentWorkspace({
   const managedService =
     !model.simulated &&
     onServiceOperation &&
-    opsComponents?.resourceId &&
-    opsComponents.installationId
+    opsComponents &&
+    ((opsComponents.resourceId && opsComponents.installationId) ||
+      hasPartialRegistration(opsComponents))
       ? opsComponents
       : undefined;
   const loginStartChoice = opsReferences?.loginStartChoice ?? false;
@@ -781,7 +782,8 @@ export function ServiceAgentWorkspace({
       const current =
         inspectResult.status === "fulfilled" &&
         inspectResult.value.outcome === "succeeded" &&
-        !inspectResult.value.components?.installationObservation;
+        (!inspectResult.value.components?.installationObservation ||
+          hasPartialRegistration(inspectResult.value.components));
       setManagedServiceCurrent(current);
       if (inspectResult.status === "fulfilled") {
         const reply = inspectResult.value;
@@ -1408,6 +1410,7 @@ export function ServiceAgentWorkspace({
   const managedPanels =
     managedService?.registration === "installed" &&
     managedServiceCurrent &&
+    !managedService.installationObservation &&
     !needsInstallRecovery(managedService) &&
     !needsServiceRepair(managedService)
       ? localPanels
@@ -1892,6 +1895,15 @@ type ManagedActionsProps = {
   onOperation: (action: LocalServiceAction) => void;
 };
 
+// Ops can still verify native ownership when it cannot inspect the installation.
+function hasPartialRegistration(service: OpsComponents) {
+  return (
+    service.installationObservation === "unknown" &&
+    service.registration === "installed" &&
+    service.managerOwnership === "owned"
+  );
+}
+
 function needsInstallRecovery(service: OpsComponents) {
   return (
     service.installationStage != null &&
@@ -1943,7 +1955,11 @@ function ManagedRepairNotice({
   current,
   onOperation,
 }: Omit<ManagedActionsProps, "loginStartChoice"> & { language: Language }) {
-  if (!canManageService(service, current) || !needsServiceRepair(service)) {
+  if (
+    service.installationObservation ||
+    !canManageService(service, current) ||
+    !needsServiceRepair(service)
+  ) {
     return null;
   }
   const text = managedCopy[language];
@@ -1993,6 +2009,7 @@ function ManagedLocalServiceActions({
   }
   if (!canManageService(service, current)) return null;
   const startable =
+    !service.installationObservation &&
     service.definition === "current" &&
     service.configuration === "valid" &&
     service.resources === "present" &&
@@ -2019,11 +2036,15 @@ function ManagedLocalServiceActions({
           {t.stopService}
         </DropdownMenuItem>
       )}
-      <DropdownMenuItem
-        onSelect={() => onOperation({ kind: "operation", operation: "repair" })}
-      >
-        {managed.repair}
-      </DropdownMenuItem>
+      {!service.installationObservation && (
+        <DropdownMenuItem
+          onSelect={() =>
+            onOperation({ kind: "operation", operation: "repair" })
+          }
+        >
+          {managed.repair}
+        </DropdownMenuItem>
+      )}
       {startable &&
         loginStartChoice &&
         ([true, false] as const).map((enabled) => (
@@ -2137,6 +2158,7 @@ function ManagedLocalService({
       )}
       {(!service ||
         (current &&
+          !service.installationObservation &&
           !registrationBlocked(service) &&
           (needsInstallRecovery(service) ||
             service.registration === "not_installed" ||
