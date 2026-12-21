@@ -55,7 +55,7 @@ _T = TypeVar("_T")
 
 def migration_database_config(config: SQLiteConfig | SeekDBConfig | OceanBaseConfig) -> dict[str, object]:
     """Keep runtime pool limits out of existing migration plan fingerprints."""
-    return config.model_dump(mode="json", exclude={"url", "echo", "pool_size", "max_overflow"})
+    return config.model_dump(mode="json", exclude={"url", "echo", "pool_size", "max_overflow", "pool_timeout"})
 
 
 @dataclass(frozen=True)

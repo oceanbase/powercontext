@@ -72,7 +72,7 @@ def test_pool_tuning_preserves_migration_plans(tmp_path: Path) -> None:
         return server.configuration_digest, topic.configuration
 
     assert fingerprints(SeekDBConfig(path=tmp_path)) == fingerprints(
-        SeekDBConfig(path=tmp_path, pool_size=5, max_overflow=10)
+        SeekDBConfig(path=tmp_path, pool_size=5, max_overflow=10, pool_timeout=0.25)
     )
 
 

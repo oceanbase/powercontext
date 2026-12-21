@@ -437,6 +437,7 @@ def test_switching_to_sqlite_removes_database_pool_limits(tmp_path: Path) -> Non
         "POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\n"
         "POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=16\n"
         "POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=8\n"
+        "POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25\n"
     )
     result = CliRunner().invoke(
         app,
@@ -448,6 +449,7 @@ def test_switching_to_sqlite_removes_database_pool_limits(tmp_path: Path) -> Non
     assert saved["POWERCONTEXT_SERVER_DATABASE_KIND"] == "sqlite"
     assert "POWERCONTEXT_SERVER_DATABASE_POOL_SIZE" not in saved
     assert "POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW" not in saved
+    assert "POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT" not in saved
 
 
 def test_eof_never_falls_back_to_a_template(tmp_path: Path) -> None:

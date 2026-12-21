@@ -457,6 +457,7 @@ def test_server_settings_select_oceanbase(monkeypatch) -> None:
     assert isinstance(settings.database, OceanBaseConfig)
     assert settings.database.url.get_secret_value() == url
     assert (settings.database.pool_size, settings.database.max_overflow) == (32, 0)
+    assert settings.database.pool_timeout == 30
 
 
 def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
@@ -470,6 +471,7 @@ def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
     assert settings.database.path == data_dir / "seekdb"
     assert settings.database.database == "powercontext"
     assert (settings.database.pool_size, settings.database.max_overflow) == (32, 0)
+    assert settings.database.pool_timeout == 30
     assert not data_dir.exists()
 
 
@@ -482,13 +484,24 @@ def test_server_database_pool_limits(monkeypatch, kind) -> None:
         )
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_POOL_SIZE", "5")
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW", "10")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT", "0.25")
     database = ServerSettings().database
     assert isinstance(database, (OceanBaseConfig, SeekDBConfig))
     assert (database.pool_size, database.max_overflow) == (5, 10)
+    assert database.pool_timeout == 0.25
 
 
 @pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
-@pytest.mark.parametrize(("field", "value"), [("pool_size", "0"), ("max_overflow", "-1")])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("pool_size", "0"),
+        ("max_overflow", "-1"),
+        ("pool_timeout", "0"),
+        ("pool_timeout", "inf"),
+        ("pool_timeout", "nan"),
+    ],
+)
 def test_server_rejects_unbounded_database_pools(monkeypatch, kind, field, value) -> None:
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
     if kind == "oceanbase":

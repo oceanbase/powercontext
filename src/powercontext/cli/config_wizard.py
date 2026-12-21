@@ -223,6 +223,7 @@ def _storage(state: Wizard) -> None:
             f"{SERVER}DATABASE_PATH": None,
             f"{SERVER}DATABASE_POOL_SIZE": None,
             f"{SERVER}DATABASE_MAX_OVERFLOW": None,
+            f"{SERVER}DATABASE_POOL_TIMEOUT": None,
         })
         summary = read_sqlite_summary(path)
         state.storage_summary = summary

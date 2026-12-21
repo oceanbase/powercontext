@@ -123,6 +123,9 @@ class SeekDBConfig(BaseModel):
     pool_pre_ping: bool = True
     pool_size: int = Field(default=32, ge=1, description="Maximum reusable connections per engine")
     max_overflow: int = Field(default=0, ge=0, description="Extra temporary connections allowed per engine")
+    pool_timeout: float = Field(
+        default=30.0, gt=0, allow_inf_nan=False, description="Seconds to wait for a connection when the pool is full"
+    )
 
     @field_validator("database")
     @classmethod
@@ -392,6 +395,7 @@ def _create_engine(
         pool_pre_ping=config.pool_pre_ping,
         pool_size=config.pool_size,
         max_overflow=config.max_overflow,
+        pool_timeout=config.pool_timeout,
     )
     _ENGINE_PATHS[engine.sync_engine] = config.path.expanduser().resolve()
     return engine

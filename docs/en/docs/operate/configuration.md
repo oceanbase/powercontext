@@ -182,6 +182,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB database name; explicitly set `test` to retain legacy data |
 | `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | Maximum connections each OceanBase or seekDB engine keeps for reuse (positive integer) |
 | `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | Additional connections each engine may open when its pool is full (nonnegative integer) |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | Seconds to wait for a free OceanBase or seekDB connection when all slots are busy (positive, finite, fractional seconds allowed) |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | Milliseconds a business connection waits for SQLite's single write lock before raising; it does not govern usage accounting, which has its own bounded budget |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Inactive scope compositions retained by the Runtime; in-flight scopes are never evicted |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
@@ -798,14 +799,33 @@ opens connections on demand, up to `pool_size + max_overflow` (32 by default). W
 limits of all engines across all processes, including background workers. SQLite and externally supplied engines keep
 their own pool settings.
 
-To use SQLAlchemy's standard pool limits of 5 reusable connections and up to 10 extra connections per engine, set
-these variables before starting the Server. In the Python SDK, set `pool_size=5` and `max_overflow=10` on
-`OceanBaseConfig` or `SeekDBConfig`.
+Estimate pool capacity from the target request rate (QPS) and mean request latency in seconds.
+
+1. **Estimate concurrent requests per worker.** At 600 QPS spread evenly across 3 replicas with 2 workers each,
+   each worker receives `600 ÷ (3 × 2) = 100` QPS. At 0.08 seconds per request, expect `100 × 0.08 = 8`
+   requests in flight on average.
+2. **Allow for overlapping reads.** With two overlapping reads per request, budget for 16 connections.
+   Allow 2 more for background work sharing that pool. Starting with 20 reusable connections and no overflow
+   leaves 2 spare.
+3. **Check the deployment total.** With one engine per worker, the ceiling is `20 × 2 × 3 = 120` connections.
+   Two separate background engines capped at 10 each bring the total to 140. If the database allows 160
+   connections, that leaves 20 for other clients and administration.
+
+Averages do not predict bursts. Under representative peak load, check pool wait times, the rate of new
+connections and p95 request latency before changing the limits.
+
+For a short request deadline, reserve time for queries and response delivery. For example, set a 250 ms pool
+wait before starting the Server as shown below. In the Python SDK, set `pool_size=20`, `max_overflow=0` and
+`pool_timeout=0.25` on `OceanBaseConfig` or `SeekDBConfig`. This timeout covers each wait for a free slot.
+Connection establishment, SQL execution and the overall request need separate deadlines.
 
 ```bash
-export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=5
-export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=10
+export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=20
+export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=0
+export POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25
 ```
+
+To use SQLAlchemy's standard pool limits, set `pool_size=5`, `max_overflow=10` and `pool_timeout=30`.
 
 ### Embeddings and SQLite vector search
 

@@ -116,6 +116,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB 数据库名；已有旧数据显式设为 `test` |
 | `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | 每个 OceanBase 或 seekDB 引擎可保留并复用的最大连接数（正整数） |
 | `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | 连接池满时，每个引擎可额外创建的最大连接数（非负整数） |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | OceanBase 或 seekDB 的所有连接都被占用时，等待空闲连接的秒数（有限正数，可用小数） |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数（与用量记账预算独立） |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | 非活动 scope composition 缓存上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 单次处理的 Source 位置上限（Memory 超时自动缩窗） |
@@ -429,12 +430,23 @@ export POWERCONTEXT_SERVER_DATABASE_URL="$OCEANBASE_URL"
 
 并行检索时，一次请求可能同时使用多个连接。PowerContext 创建的每个 OceanBase 或 seekDB 引擎都按需建立连接，上限为 `pool_size + max_overflow`（默认 32）。规划部署容量时，请将所有进程中各引擎的连接上限相加，包括后台工作进程。SQLite 和外部传入的引擎沿用各自的连接池设置。
 
-如需采用 SQLAlchemy 的默认连接池设置，让每个引擎保留最多 5 个连接、额外创建最多 10 个连接，可在启动 Server 前设置以下环境变量。使用 Python SDK 时，在 `OceanBaseConfig` 或 `SeekDBConfig` 中设置 `pool_size=5` 和 `max_overflow=10`。
+可以根据目标每秒请求数（QPS）和平均请求耗时（秒）估算连接池容量。
+
+1. **估算每个工作进程的并发请求数。** 假设 600 QPS 均匀分配到 3 个副本，每个副本有 2 个工作进程，每个进程承担 `600 ÷ (3 × 2) = 100` QPS。平均请求耗时为 0.08 秒时，平均在途请求数为 `100 × 0.08 = 8`。
+2. **考虑并行读取。** 假设每个请求有两路读取重叠，按 16 个连接估算，再给共用此连接池的后台任务留 2 个。起步可设置 20 个可复用连接，禁止额外连接，还剩 2 个空位。
+3. **核对整个部署的连接总数。** 每个工作进程使用一个引擎，连接上限为 `20 × 2 × 3 = 120`。另有 2 个独立的后台引擎，各自上限为 10，总计就是 140。若数据库允许 160 个连接，还能留 20 个给其他客户端和管理操作。
+
+平均值无法预测突发流量。调整上限前，请用有代表性的高峰负载压测，观察连接池等待时间、每秒新建连接数和请求的 P95 延迟。
+
+请求时限较短时，需为查询和响应传输预留时间。例如，启动 Server 前可按下例将连接池等待时间设为 250 毫秒。使用 Python SDK 时，在 `OceanBaseConfig` 或 `SeekDBConfig` 中设置 `pool_size=20`、`max_overflow=0` 和 `pool_timeout=0.25`。该超时只限制每次等待空闲连接的时间。建连、SQL 执行和整个请求的时限需单独控制。
 
 ```bash
-export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=5
-export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=10
+export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=20
+export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=0
+export POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25
 ```
+
+如需采用 SQLAlchemy 的默认连接池设置，设置 `pool_size=5`、`max_overflow=10` 和 `pool_timeout=30`。
 
 ### Embedding 与 SQLite 向量检索
 

@@ -143,7 +143,7 @@ def test_engine_uses_the_local_socket(tmp_path, monkeypatch: pytest.MonkeyPatch,
     config = (
         SeekDBConfig(path=tmp_path)
         if database is None
-        else SeekDBConfig(path=tmp_path, database=database, pool_size=7, max_overflow=3)
+        else SeekDBConfig(path=tmp_path, database=database, pool_size=7, max_overflow=3, pool_timeout=0.25)
     )
     engine = seekdb_profile_module._create_engine(
         config,
@@ -164,6 +164,7 @@ def test_engine_uses_the_local_socket(tmp_path, monkeypatch: pytest.MonkeyPatch,
         "unix_socket": "seekdb.sock",
     }
     assert (captured["pool_size"], captured["max_overflow"]) == ((32, 0) if database is None else (7, 3))
+    assert captured["pool_timeout"] == (30 if database is None else 0.25)
     assert captured["hide_parameters"] is True
 
 
