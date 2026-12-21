@@ -6,7 +6,9 @@
         "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_token VARCHAR(36) NULL",
         "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_expires_at DATETIME(6) NULL",
         "ALTER TABLE pc_artifact_processing_intents ADD COLUMN last_report MEDIUMBLOB NULL",
-        "ALTER TABLE pc_artifact_processing_intents ADD COLUMN report_generation BIGINT NOT NULL DEFAULT '0'"
+        "ALTER TABLE pc_artifact_processing_intents ADD COLUMN report_generation BIGINT NOT NULL DEFAULT '0'",
+        "CREATE TABLE pc_artifact_processing_queue (\n\tbinding_name VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tput_at DATETIME(6) NOT NULL, \n\treport_generation BIGINT NOT NULL, \n\tPRIMARY KEY (binding_name, scope_id)\n) TABLE_MODE = 'EXTREME'",
+        "CREATE INDEX ix_pc_processing_queue_put ON pc_artifact_processing_queue (binding_name, put_at)"
       ],
       "changes": [
         {
@@ -1459,6 +1461,164 @@
                   ],
                   [
                     "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_artifact_processing_queue": {
+            "columns": {
+              "binding_name": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "put_at": {
+                "type": [
+                  "datetime",
+                  [
+                    "6"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "report_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "binding_name",
+                null,
+                "asc"
+              ],
+              [
+                "scope_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {}
+          }
+        },
+        {
+          "pc_artifact_processing_queue": {
+            "columns": {
+              "binding_name": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "put_at": {
+                "type": [
+                  "datetime",
+                  [
+                    "6"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "report_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "binding_name",
+                null,
+                "asc"
+              ],
+              [
+                "scope_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {
+              "ix_pc_processing_queue_put": {
+                "columns": [
+                  [
+                    "binding_name",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "put_at",
                     null,
                     "asc"
                   ]

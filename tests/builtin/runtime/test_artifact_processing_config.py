@@ -84,7 +84,10 @@ def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
         with pytest.raises(ValidationError):
             RuntimeConfig.model_validate({name: 0})
     with pytest.raises(ValidationError):
-        RuntimeConfig.model_validate({"artifact_processing_queue": "database"})
+        RuntimeConfig.model_validate({"artifact_processing_queue": "redis"})
+    assert RuntimeConfig.model_validate({"artifact_processing_queue": "database"}).artifact_processing_queue == (
+        "database"
+    )
     with pytest.raises(ValidationError):
         RuntimeConfig(topic_memory_history_max_candidates=21)
     assert RuntimeConfig(atomic_memory_related_page_size=60).atomic_memory_related_page_size == 60

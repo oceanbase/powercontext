@@ -367,14 +367,22 @@ def test_dashboard_cross_library_retrieval_chunk_removal_and_forget(tmp_path):
             await frame.get_by_role("button", name="定位分块", exact=True).first.click()
             await expect(frame.locator(".reader-content .markdown-body")).to_have_count(1)
             await expect(frame.locator(".reader-content .markdown-body")).to_contain_text("quartz")
+
+            async def confirm(title: str) -> None:
+                dialog = frame.get_by_role("dialog", name=title, exact=True)
+                # The dialog moves focus inside after its entrance animation finishes.
+                await expect(dialog.locator(":focus")).to_have_count(1)
+                await dialog.get_by_role("button", name="确认", exact=True).click()
+
             await frame.get_by_role("button", name="分块更多操作").click()
             await frame.get_by_role("menuitem", name="移除分块", exact=True).click()
-            await frame.get_by_role("button", name="确认", exact=True).click()
+            await confirm("移除分块")
+            await expect(frame.get_by_role("dialog")).to_have_count(0)
             await expect(frame.get_by_role("combobox", name="文档版本")).to_be_visible()
             await expect(frame.get_by_text("v2 · 当前版本", exact=True)).to_be_visible()
             await frame.get_by_role("button", name="文档更多操作").click()
             await frame.get_by_role("menuitem", name="遗忘文档", exact=True).click()
-            await frame.get_by_role("button", name="确认", exact=True).click()
+            await confirm("遗忘文档")
             await expect(frame.get_by_role("alert")).to_contain_text("文档已遗忘")
             await frame.get_by_role("button", name="back", exact=True).click()
             await expect(frame.get_by_role("textbox", name="检索问题")).to_have_value("quartz")
