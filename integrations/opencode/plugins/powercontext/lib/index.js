@@ -6686,6 +6686,7 @@ async function capturePrompt(runtime, input) {
 async function prepareTurn(runtime, input) {
 	if (!runtime.config.promptRecall && !runtime.config.capturePrompts) return;
 	runtime.turns.delete(turnKey(input.sessionID, input.messageID));
+	if (!input.prompt) return;
 	const signal = createTimeoutSignal(runtime.config.httpBudgetMs);
 	try {
 		const context = await runtime.resolveSessionContext(input.sessionID);
@@ -7309,8 +7310,8 @@ const PowerContextPlugin = async (input) => {
 		tool: v1Tools(runtime, tool),
 		"chat.message": async (event, output) => {
 			const messageID = event.messageID ?? output.message.id;
+			if (!messageID) return;
 			const prompt = promptText(output.parts, event.messageID === void 0);
-			if (!messageID || !prompt) return;
 			await prepareTurn(runtime, {
 				sessionID: event.sessionID,
 				messageID,
@@ -7418,8 +7419,7 @@ async function PowerContextSetup(context) {
 	});
 	await context.agent.transform(addDefaultAsk);
 	await context.session.hook("prompt", async (event) => {
-		const prompt = event.prompt.text?.trim();
-		if (!prompt) return;
+		const prompt = event.prompt.text?.trim() ?? "";
 		await prepareTurn(runtime, {
 			sessionID: event.sessionID,
 			messageID: event.messageID,

@@ -235,8 +235,10 @@ async function prepareTurn(
   input: { sessionID: string; messageID: string; prompt: string },
 ): Promise<void> {
   if (!runtime.config.promptRecall && !runtime.config.capturePrompts) return
-  // An OpenCode 1 client may submit new text under the same message ID; the earlier text's context must not outlive it.
+  // An OpenCode 1 client may submit a message again under the same ID, with other text or none; the earlier text's
+  // context must not outlive it.
   runtime.turns.delete(turnKey(input.sessionID, input.messageID))
+  if (!input.prompt) return
   const signal = createTimeoutSignal(runtime.config.httpBudgetMs)
   try {
     const context = await runtime.resolveSessionContext(input.sessionID)
@@ -858,8 +860,8 @@ export const PowerContextPlugin: Plugin = async (input) => {
     tool: v1Tools(runtime, tool),
     'chat.message': async (event, output) => {
       const messageID = event.messageID ?? output.message.id
+      if (!messageID) return
       const prompt = promptText(output.parts as MessagePart[], event.messageID === undefined)
-      if (!messageID || !prompt) return
       await prepareTurn(runtime, { sessionID: event.sessionID, messageID, prompt })
     },
     'experimental.chat.messages.transform': async (_event, output) => {
@@ -972,8 +974,7 @@ export async function PowerContextSetup(context: V2.Context): Promise<V2.Cleanup
   await context.agent.transform(addDefaultAsk)
   // The prompt hook runs once when OpenCode admits a prompt, and edits to it are saved. It only reads the prompt.
   await context.session.hook('prompt', async (event) => {
-    const prompt = event.prompt.text?.trim()
-    if (!prompt) return
+    const prompt = event.prompt.text?.trim() ?? ''
     await prepareTurn(runtime, { sessionID: event.sessionID, messageID: event.messageID, prompt })
   })
   // The context hook edits only the request being sent, so recalled context is not saved in the session.
