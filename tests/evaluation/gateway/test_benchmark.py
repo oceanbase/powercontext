@@ -150,20 +150,19 @@ def test_asyncio_debug_mode_uses_effective_core_value() -> None:
         {"schema": "other"},
         {"phase": "other"},
         {"coverage": {"complete": False}},
-        {"binding": ""},
-        {"valid_until": "not-a-date"},
-        {"valid_until": "2000-01-01T00:00:00Z"},
+        {"coverage": None},
+        {"schema": "powercontext.context-check.v1"},
+        {"mode": "shadow"},
+        {"mode": "advisory"},
     ],
 )
-def test_direct_arm_refuses_incomplete_or_expired_core_approval(phase: str, invalid: dict[str, object]) -> None:
-    # A mislabeled or stale allow must not make the direct arm a less strict baseline.
+def test_direct_arm_requires_a_complete_enforcing_scan(phase: str, invalid: dict[str, object]) -> None:
     verdict = {
-        "schema": "powercontext.context-check.v1",
+        "schema": "powercontext.context-check.v2",
         "phase": phase,
         "decision": "allow",
         "coverage": {"complete": True},
-        "binding": "signed-binding",
-        "valid_until": "2999-01-01T00:00:00Z",
+        "mode": "enforcing",
     } | invalid
 
     async def exercise() -> None:
@@ -172,28 +171,29 @@ def test_direct_arm_refuses_incomplete_or_expired_core_approval(phase: str, inva
             transport=httpx.MockTransport(lambda _: httpx.Response(200, json=verdict)),
         ) as client:
             with pytest.raises(BenchmarkError):
-                await check(client, "scope", phase, b"{}", "signed-binding")
+                await check(client, "scope", phase, b"{}")
 
     asyncio.run(exercise())
 
 
-def test_direct_arm_never_sends_to_a_target_core_did_not_approve() -> None:
+def test_direct_arm_scans_both_payloads_and_uses_the_configured_provider() -> None:
     sent: list[str] = []
-    checked: list[str | None] = []
-    verdict = {
-        "schema": "powercontext.context-check.v1",
-        "phase": "before_send",
-        "decision": "allow",
-        "coverage": {"complete": True},
-        "binding": "signed-binding",
-        "valid_until": "2999-01-01T00:00:00Z",
-        "target_endpoint": "http://other.test/v1/chat/completions",
-        "target_protocol": "openai-chat",
-    }
+    checked: list[dict[str, Any]] = []
 
     def core_response(request: httpx.Request) -> httpx.Response:
-        checked.append(request.headers.get("x-powercontext-resolve-target"))
-        return httpx.Response(200, json=verdict)
+        assert "x-powercontext-resolve-target" not in request.headers
+        data = json.loads(request.content)
+        checked.append(data)
+        return httpx.Response(
+            200,
+            json={
+                "schema": "powercontext.context-check.v2",
+                "phase": data["phase"],
+                "decision": "allow",
+                "coverage": {"complete": True},
+                "mode": "enforcing",
+            },
+        )
 
     def upstream_response(request: httpx.Request) -> httpx.Response:
         sent.append(str(request.url))
@@ -207,15 +207,18 @@ def test_direct_arm_never_sends_to_a_target_core_did_not_approve() -> None:
                 base_url="http://provider.test", transport=httpx.MockTransport(upstream_response)
             ) as upstream,
         ):
-            with pytest.raises(BenchmarkError, match="Core-approved target does not match"):
-                await benchmark.call("direct", core, gateway, upstream, "scope", b"{}", b"{}", b"{}")
+            await benchmark.call("direct", core, gateway, upstream, "scope", b"{}", b'{"rendered":true}', b"{}")
 
     asyncio.run(exercise())
-    assert checked == ["true"]
-    assert sent == []
+    common = {"scope_id": "scope", "protocol": "openai-chat"}
+    assert checked == [
+        {**common, "phase": "before_send", "payload": benchmark.payload(b'{"rendered":true}')},
+        {**common, "phase": "before_release", "payload": benchmark.payload(b"{}"), "completion": "complete"},
+    ]
+    assert sent == ["http://provider.test/v1/chat/completions"]
 
 
-def test_forbidden_input_probe_runs_the_direct_admission_path() -> None:
+def test_forbidden_input_probe_runs_the_direct_scan_path() -> None:
     provider_requests: list[httpx.Request] = []
     core_requests: list[dict[str, Any]] = []
 
@@ -525,7 +528,8 @@ def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> N
         and result["environment"]["gateway_build_profile"] == "release"
     )
     assert result["environment"]["fixture"] == "shared_2466_gateway_process_fixture"
-    assert result["environment"]["target_binding"] == "required"
+    assert result["environment"]["context_check_schema"] == "powercontext.context-check.v2"
+    assert result["environment"]["protection"] == "enforcing"
     for group in result["groups"]:
         assert group["negative_checks"] == {"before_send_zero_send": True, "before_release_zero_content": True}
         round_ = group["rounds"][0]
@@ -696,6 +700,21 @@ def test_batch_throughput_window_excludes_monitor_shutdown(monkeypatch: pytest.M
     assert total - seconds >= 0.025
 
 
+def _assert_incompatible_environments(cmd: list[str], after: Path, candidate: dict[str, Any]) -> None:
+    for field, value, error in (
+        ("context_check_schema", "powercontext.context-check.v1", "requires enforcing v2 content scans"),
+        ("protection", "shadow", "requires enforcing v2 content scans"),
+        ("asyncio_debug", {"benchmark": True, "core": True}, "different measurement environment: asyncio_debug"),
+        ("asyncio_debug", {"benchmark": True, "core": False}, "inconsistent benchmark/Core asyncio debug modes"),
+    ):
+        mismatched = copy.deepcopy(candidate)
+        mismatched["environment"][field] = value
+        after.write_text(json.dumps(mismatched), encoding="utf-8")
+        failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert failure.returncode != 0
+        assert error in failure.stderr
+
+
 def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_path: Path) -> None:
     template: dict[str, Any] = {
         "schema": "powercontext.gateway-benchmark.v1",
@@ -708,7 +727,8 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
             "deployment": "loopback TCP",
             "provider_delay_ms": 20,
             "fixture": "shared_2466_gateway_process_fixture",
-            "target_binding": "required",
+            "context_check_schema": "powercontext.context-check.v2",
+            "protection": "enforcing",
             "asyncio_debug": {"benchmark": False, "core": False},
             "runner_sha256": "runner-hash",
             "fixture_contract_sha256": "fixture-contract-hash",
@@ -819,25 +839,7 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     assert result["g8a_acceptance"] == "pending"
     assert result["basic_coverage"] == "incomplete"
     assert result["groups"][0]["change_in_delta_p99_ms"] == 3.0
-    mismatched_target_binding = copy.deepcopy(candidate)
-    mismatched_target_binding["environment"]["target_binding"] = "compatible"
-    after.write_text(json.dumps(mismatched_target_binding), encoding="utf-8")
-    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    assert failure.returncode != 0
-    assert "must use required Core target binding" in failure.stderr
-    after.write_text(json.dumps(candidate), encoding="utf-8")
-    mismatched_debug_mode = copy.deepcopy(candidate)
-    mismatched_debug_mode["environment"]["asyncio_debug"] = {"benchmark": True, "core": True}
-    after.write_text(json.dumps(mismatched_debug_mode), encoding="utf-8")
-    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    assert failure.returncode != 0
-    assert "different measurement environment: asyncio_debug" in failure.stderr
-    mismatched_debug_mode["environment"]["asyncio_debug"] = {"benchmark": True, "core": False}
-    after.write_text(json.dumps(mismatched_debug_mode), encoding="utf-8")
-    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    assert failure.returncode != 0
-    assert "inconsistent benchmark/Core asyncio debug modes" in failure.stderr
-    after.write_text(json.dumps(candidate), encoding="utf-8")
+    _assert_incompatible_environments(cmd, after, candidate)
     template["g8a_acceptance"] = "complete"
     candidate["g8a_acceptance"] = "failed"
     before.write_text(json.dumps(template), encoding="utf-8")

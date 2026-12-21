@@ -87,8 +87,11 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
             environment.get(field) for field in ("runner_sha256", "fixture_contract_sha256", "process_fixture_sha256")
         ):
             raise ValueError("missing shared fixture provenance")  # noqa: TRY003
-        if environment.get("target_binding") != "required":
-            raise ValueError("benchmark must use required Core target binding")  # noqa: TRY003
+        if (
+            environment.get("context_check_schema") != "powercontext.context-check.v2"
+            or environment.get("protection") != "enforcing"
+        ):
+            raise ValueError("benchmark requires enforcing v2 content scans")  # noqa: TRY003
         debug_mode = environment.get("asyncio_debug")
         if (
             not isinstance(debug_mode, dict)
@@ -113,7 +116,6 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
         "fixture_contract_sha256",
         "process_fixture_sha256",
         "fixture",
-        "target_binding",
         "asyncio_debug",
     ):
         if before["environment"].get(field) != after["environment"].get(field):
