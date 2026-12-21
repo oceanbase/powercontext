@@ -268,16 +268,20 @@ time selection. In **Attempt details**, select a trace ID to open the sampled tr
 Global totals use Prometheus counter increases estimated from scrape samples. Session totals count matching
 Loki evidence. An attempt and its enclosing call can appear in different time ranges. The views distinguish
 transport handoffs, retries, observed HTTP response headers, and pre-send blocks. **Upstream HTTP status**
-shows HTTP 429 separately from other 4xx responses. Compare request body sizes using the bytes handed to the
-HTTP client. For latency, compare time to the first nonempty upstream HTTP body chunk with time to the end
-of the body. Global size and latency
-charts show percentiles. Session size and latency charts plot individual attempts, up to 1,000 records per
-chart or table.
+shows HTTP 429 separately from other 4xx responses. In **Attempt details**, **Transport** shows HTTP, WS full
+or WS delta. **Stage** shows the latest progress, and **Detail** explains a failure or an HTTP fallback.
+**Write done** records local WebSocket write completion. A successful write does not prove model delivery.
+
+Request size measures the HTTP body or serialized WebSocket message handed to the transport, excluding
+headers and framing. **First chunk** can be an HTTP body chunk or a converted WebSocket event. Global
+latency charts show percentiles and measure completion only for HTTP bodies. Session charts also show
+completion of WebSocket event streams, with up to 1,000 records per chart or table.
 
 Request cache hit rate divides responses with positive cache reads by responses with known cache reads. Input
 reuse divides cache-read tokens by input tokens across responses where both fields are known. Compare the
-ratios with **Cache observations in range** and **Input reuse sample in range**. Token observations apply to
-complete adapter responses. Explicitly reported zero remains zero. A token direction without a reported value,
+ratios with **Cache observations in range** and **Input reuse sample in range**. A stream marked `missing_terminal`
+is excluded from cache ratios. Token totals and coverage include complete responses and interrupted attempts
+that reported at least one count. Explicitly reported zero remains zero. A token direction without a reported value,
 or a ratio without a usable denominator, has no value.
 
 Both token trend charts show tokens per second. Global trends use Grafana's Prometheus rate interval and may
@@ -484,9 +488,9 @@ The topology covers seven processing families: Memory, Topic Memory, Profile, Ex
 
 The four searchable families show their own shared direct-retrieval p95. Context preparation is included in the overall retrieval metrics below and is not attributed to individual families. Profile shows direct head/revision read p95, including successful conditional reads (304); it does not measure Profile reads inside Context preparation. Direct reads have separate outcome and duration panels and do not enter retrieval denominators. Handoff shows successful `continue_handoff` p95; Prompt shows successful `get_prompt_configuration` p95. These observations do not prove host adoption or configuration use. Retrieval and Profile nodes link to their duration trends; Handoff and Prompt consumption nodes link to related API operation logs. `artifact.read.completed` identifies the read family and distinguishes returned content, 304, failure and cancellation in scoped logs.
 
-`POST /v1/stats` accepts optional `include_processing: true` (default false). Each `by_scope` row then includes processing bindings, durable requested/handled and dirty/clean generations, and an independently timestamped local scheduler observation when available. `acknowledged` does not prove artifact creation. `pending_since` is a local lower bound. `next_check_seconds` is a check estimate, not an execution guarantee. API/background splits without a local leader report scheduler state as unobserved; remote state and attempt history are not reconstructed.
+`POST /v1/stats` accepts optional `include_processing: true` (default false). Each `by_scope` row then includes processing bindings, durable requested/handled and dirty/clean generations, and, when the answering process runs background processing, the scheduling state stored on the Scope's processing intent. Every such node gives the same answer, whichever node runs the work. `acknowledged` does not prove artifact creation. `pending_since` is a lower bound known only to the node that scans for pending work, and `running_seconds` is known only to the node that runs the Worker. `next_check_seconds` is a check estimate, not an execution guarantee. A process that does not run background processing reports scheduler state as unobserved; attempt history is not reconstructed. A Scope waiting to run reports the reason `waiting_dispatch`; `waiting_capacity` is not reported, because capacity belongs to the artifact type and its nodes, not to one Scope. A Scope with unprocessed content and no request reports the state `dirty`.
 
-Processing nodes show the latest failure cause separately from scheduling state. The table adds a suggested action, failure boundary, consecutive failure count, last failure time and next check. `last_error_code`, `last_error_stage` and `last_error_at` describe the selected Scope and binding's current local retry cycle. Codes identify bounded categories such as access denial, unavailable authorization, model configuration, timeout, invalid model output or worker failure; they contain no exception message. Stages name an observation boundary, not an internal domain operation. The timestamp is when the supervisor observed the failure in UTC. A retry retains the previous failure while queued or running; verified acknowledgement clears it. Restart and retry-cache eviction can remove the observation. Older Servers show an unobserved cause instead of a guessed diagnosis. Suggested actions are guidance and do not grant permissions or change retry behavior.
+Processing nodes show the latest failure cause separately from scheduling state. The table adds a suggested action, failure boundary, consecutive failure count, last failure time and next check. `last_error_code`, `last_error_stage` and `last_error_at` describe the latest failure stored on the selected Scope and binding's processing intent. Codes identify bounded categories such as access denial, unavailable authorization, model configuration, timeout, invalid model output or worker failure; they contain no exception message. Stages name an observation boundary, not an internal domain operation. The timestamp is the database time at which the failure was reported, in UTC. A retry retains the previous failure while queued, blocked or running; verified acknowledgement clears it. It survives restarts and leadership changes. Older Servers show an unobserved cause instead of a guessed diagnosis. Suggested actions are guidance and do not grant permissions or change retry behavior.
 
 Retrieval metrics cover dispatched `search_memory`, `search_atomic_memory`, `search_topic_memory`, `search_artifacts`, `prepare_context` and queried `list_managed_skills`. Empty results count as successful execution. Library browsing without a query is excluded. The shared service rates are not attributed to the selected Scope; Scope detail comes from content-free logs. Relevance and adoption remain unverified without labels or host feedback. Experience feedback counters are lifetime observations, not causal effectiveness. Skill usage requests are not deduplicated invocation counts.
 

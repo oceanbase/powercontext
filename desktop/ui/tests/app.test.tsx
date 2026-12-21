@@ -38,8 +38,8 @@ import type {
   WriteRecord,
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
-import { contractSha256 } from "../src/generated/operations";
 import { answerConfirmation } from "./confirmation";
+import { pasteInto } from "./paste";
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
   desktopApi: {
@@ -48,7 +48,6 @@ vi.mock("../src/shared/ipc", () => ({
       profiles: [],
       reports: [],
       active: null,
-      compatibilityProfiles: [],
       pendingCredentialCleanup: 0,
       lastWrite: null,
     })),
@@ -72,6 +71,7 @@ afterEach(() => {
   vi.useRealTimers();
   globalThis.localStorage?.clear();
   vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 function connectedMemoryState(): DesktopState {
@@ -82,7 +82,6 @@ function connectedMemoryState(): DesktopState {
     endpoint: "https://memory.example.com",
     authentication: "bearer" as const,
     caPem: null,
-    compatibility: null,
     credentialState: "stored" as const,
   };
   const noFact = { value: null, error: null };
@@ -119,7 +118,6 @@ function connectedMemoryState(): DesktopState {
       },
       report,
     },
-    compatibilityProfiles: [],
     pendingCredentialCleanup: 0,
     lastWrite: null,
   };
@@ -343,8 +341,7 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
 
   expect((await enterMemory(user, "An uncertain save")).disabled).toBe(true);
   const draft = screen.getByLabelText("Memory content") as HTMLTextAreaElement;
-  await user.clear(draft);
-  await user.type(draft, "Different memory");
+  fireEvent.change(draft, { target: { value: "Different memory" } });
   expect(
     (
       screen.getByRole("button", {
@@ -352,8 +349,7 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(false);
-  await user.clear(draft);
-  await user.type(draft, "  An uncertain save  ");
+  fireEvent.change(draft, { target: { value: "  An uncertain save  " } });
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await answerConfirmation(user, true);
   await user.click(
@@ -371,7 +367,6 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
     ).disabled,
   ).toBe(false);
   expect(desktopApi.remember).toHaveBeenCalledTimes(1);
-  writeClipboard.mockRestore();
 });
 
 test("editing a remote address requires a fresh credential, service check and space choice", async () => {
@@ -442,7 +437,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const address = within(dialog).getByLabelText("Service address");
   const save = within(dialog).getByRole("button", { name: "Save" });
-  await user.clear(address);
+  fireEvent.change(address, { target: { value: "" } });
   await user.click(save);
   expect(
     within(dialog).getByText(
@@ -840,15 +835,6 @@ test("explains when the connected service does not offer space selection", async
 test("shows connection failure and Retry instead of missing space picker after a refused QuickConnect", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const base = connectedMemoryState();
-  base.compatibilityProfiles = [
-    {
-      id: "qualified",
-      serverCommit: "fixture",
-      contractSha256,
-      artifactSha256: "fixture",
-      operations: [],
-    },
-  ];
   const disconnected = {
     ...base,
     generation: 0,
@@ -1310,7 +1296,7 @@ test.each(["switching services", "editing the current service"] as const)(
         name: "Connection name",
       }) as HTMLInputElement;
       await user.clear(name);
-      await user.type(name, "Other service");
+      await pasteInto(user, name, "Other service");
       await user.click(within(dialog).getByRole("button", { name: "Save" }));
       expect(
         await within(dialog).findByText(
@@ -1344,75 +1330,17 @@ function deferredState() {
   return { promise, resolve, reject };
 }
 
-function qualifiedMemoryState() {
-  const state = connectedMemoryState();
-  state.profiles[0].compatibility = "qualified";
-  state.compatibilityProfiles = [
-    {
-      id: "qualified",
-      serverCommit: "fixture",
-      contractSha256,
-      artifactSha256: "fixture",
-      operations: [],
-    },
-  ];
-  return state;
-}
-
-test("uses the matching release profile for an unauthenticated loopback connection", async () => {
-  globalThis.localStorage.setItem("desktop-language", "en");
-  const connected = qualifiedMemoryState();
-  vi.mocked(desktopApi.state).mockResolvedValue({
-    ...connected,
-    profiles: [],
-    reports: [],
-    active: null,
-    compatibilityProfiles: [
-      {
-        ...connected.compatibilityProfiles[0],
-        id: "qualified-loopback",
-        contractSha256: "release-contract",
-        loopbackClients: [contractSha256],
-      },
-    ],
-  });
-  vi.mocked(desktopApi.save).mockRejectedValueOnce({ code: "network" });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(
-    await screen.findByRole("button", { name: /Connect an existing service/ }),
-  );
-  const dialog = within(
-    screen.getByRole("dialog", { name: "Connect service" }),
-  );
-  expect(
-    dialog.queryByRole("option", { name: "qualified-loopback" }),
-  ).toBeNull();
-  await user.selectOptions(
-    dialog.getByRole("combobox", { name: "Authentication" }),
-    "unauthenticated_loopback",
-  );
-  await user.type(dialog.getByLabelText("Connection name"), "Loopback service");
-  await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
-  expect(desktopApi.save).toHaveBeenCalledWith(
-    expect.objectContaining({
-      authentication: "unauthenticated_loopback",
-      compatibility: "qualified-loopback",
-    }),
-  );
-});
-
 async function submitQuickConnect(
   user: ReturnType<typeof userEvent.setup>,
   dialog: HTMLElement,
   name: string,
 ) {
-  await user.type(within(dialog).getByLabelText("Connection name"), name);
-  await user.type(within(dialog).getByLabelText("Credential"), "fixture-token");
-  const profile = within(dialog).queryByRole("combobox", {
-    name: "Verified compatibility profile",
-  });
-  if (profile) await user.selectOptions(profile, "qualified");
+  await pasteInto(user, within(dialog).getByLabelText("Connection name"), name);
+  await pasteInto(
+    user,
+    within(dialog).getByLabelText("Credential"),
+    "fixture-token",
+  );
   await user.click(
     within(dialog).getByRole("button", { name: "Confirm and connect" }),
   );
@@ -1429,7 +1357,7 @@ test.each([
   "presents the %s result of a pending Quick Connect in the current page",
   async (outcome) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const connected = qualifiedMemoryState();
+    const connected = connectedMemoryState();
     const disconnected = {
       ...connected,
       generation: 0,
@@ -1473,6 +1401,20 @@ test.each([
       );
       vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(selected);
     } else if (outcome === "restricted" || outcome === "dismissed") {
+      checked.active.report.supportedOperations = ["get_connection_identity"];
+      checked.active.report.discovery = {
+        status: "denied",
+        reason: "discovery_denied",
+        error: { code: "forbidden", requestId: null, dispatched: true },
+        server: null,
+        operations: {
+          get_scope: { status: "attemptable", reason: "discovery_denied" },
+          get_default_scope: {
+            status: "attemptable",
+            reason: "discovery_denied",
+          },
+        },
+      };
       vi.mocked(desktopApi.check).mockResolvedValueOnce(checked);
       vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
         code: "forbidden",
@@ -1502,9 +1444,8 @@ test.each([
             reason: "discovery_denied",
             operations: {
               get_connection_identity: {
-                status: "qualified",
-                reason: "qualified_profile",
-                qualificationId: "qualified",
+                status: "unverified",
+                reason: "discovery_denied",
               },
             },
           },
@@ -1542,23 +1483,21 @@ test.each([
       }),
     );
     const dialog = screen.getByRole("dialog");
-    await user.type(
-      within(dialog).getByLabelText("Connection name"),
-      "Memory service",
-    );
-    await user.type(
-      within(dialog).getByLabelText("Credential"),
-      "fixture-token",
-    );
+    await user.click(within(dialog).getByLabelText("Connection name"));
+    await user.paste("Memory service");
+    const credential = within(dialog).getByLabelText(
+      "Credential",
+    ) as HTMLInputElement;
+    await user.click(credential);
+    await user.paste("fixture-token");
     if (outcome === "restricted" || outcome === "dismissed") {
-      const credential = within(dialog).getByLabelText(
-        "Credential",
-      ) as HTMLInputElement;
+      expect(credential.value).toBe("fixture-token");
       fireEvent.change(within(dialog).getByLabelText("Server address"), {
         target: { value: "https://restricted.example.com" },
       });
       expect(credential.value).toBe("");
-      await user.type(credential, "fixture-token-for-restricted-target");
+      await user.click(credential);
+      await user.paste("fixture-token-for-restricted-target");
     }
     expect(
       within(dialog).queryByRole("combobox", {
@@ -1569,8 +1508,19 @@ test.each([
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );
     expect(desktopApi.save).toHaveBeenCalledWith(
-      expect.objectContaining({ caPem: null, compatibility: "qualified" }),
+      expect.objectContaining({ name: "Memory service", caPem: null }),
     );
+    if (outcome === "restricted" || outcome === "dismissed") {
+      expect(desktopApi.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: "https://restricted.example.com",
+          credential: {
+            secret: "fixture-token-for-restricted-target",
+            storage: "persistent",
+          },
+        }),
+      );
+    }
     expect(
       within(dialog).getByRole<HTMLButtonElement>("button", {
         name: "Connecting…",
@@ -1616,15 +1566,6 @@ test.each([
         screen.queryByRole("button", { name: "View connection" }),
       ).toBeNull();
       expect(desktopApi.selectScope).not.toHaveBeenCalled();
-      expect(desktopApi.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          endpoint: "https://restricted.example.com",
-          credential: {
-            secret: "fixture-token-for-restricted-target",
-            storage: "persistent",
-          },
-        }),
-      );
     } else {
       expect(
         await within(dialog).findByText(
@@ -1663,7 +1604,7 @@ test.each([
   "Quick Connect handles %s selecting its default space (native activation preserved: %s)",
   async (code, activationPreserved) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const connected = qualifiedMemoryState();
+    const connected = connectedMemoryState();
     const active = connected.active!;
     const scope = active.scope!;
     active.report.connectionIdentity = {
@@ -1775,7 +1716,7 @@ test.each([
 
 test("Quick Connect keeps a verified list-only service when its default space is missing", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
-  const connected = qualifiedMemoryState();
+  const connected = connectedMemoryState();
   const active = connected.active!;
   active.report.connectionIdentity = {
     value: {
@@ -1843,15 +1784,6 @@ test("Quick Connect keeps a verified list-only service when its default space is
 test("does not offer space selection when defaultScope clears the native activation", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();
-  connected.compatibilityProfiles = [
-    {
-      id: "qualified",
-      serverCommit: "fixture",
-      contractSha256,
-      artifactSha256: "fixture",
-      operations: [],
-    },
-  ];
   const disconnected = {
     ...connected,
     generation: 0,
@@ -1927,7 +1859,7 @@ test.each(["confirmed", "superseded"] as const)(
   "dismisses Quick Connect with Escape and only switches to a %s result",
   async (result) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const original = qualifiedMemoryState();
+    const original = connectedMemoryState();
     original.active!.report.connectionIdentity =
       verifiedStartupState().active!.report.connectionIdentity;
     const other = {
@@ -2052,7 +1984,7 @@ test.each(["retry", "dismiss"] as const)(
   "recovers a dismissed connection failure from the Memories guide (%s)",
   async (action) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const initial = qualifiedMemoryState();
+    const initial = connectedMemoryState();
     const caPem =
       action === "dismiss"
         ? "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"
@@ -2186,12 +2118,12 @@ test.each(["retry", "dismiss"] as const)(
     });
     if (action === "retry") {
       await user.clear(address);
-      await user.type(address, "https://elsewhere.example.com");
+      await pasteInto(user, address, "https://elsewhere.example.com");
       await user.click(submit);
       expect(within(retry).getByText("Enter a credential")).toBeTruthy();
       expect(desktopApi.save).toHaveBeenCalledTimes(1);
       await user.clear(address);
-      await user.type(address, connected.profiles[0].endpoint);
+      await pasteInto(user, address, connected.profiles[0].endpoint);
     }
     await user.click(submit);
     expect(desktopApi.save).toHaveBeenNthCalledWith(
@@ -2299,15 +2231,6 @@ test.each([
   async ({ tlsReport }) => {
     globalThis.localStorage.setItem("desktop-language", "en");
     const connected = connectedMemoryState();
-    connected.compatibilityProfiles = [
-      {
-        id: "qualified",
-        serverCommit: "fixture",
-        contractSha256,
-        artifactSha256: "fixture",
-        operations: [],
-      },
-    ];
     const disconnected = {
       ...connected,
       generation: 0,
@@ -2356,9 +2279,13 @@ test.each([
     expect(
       dialog.queryByRole("button", { name: "Advanced settings" }),
     ).toBeNull();
-    await user.type(dialog.getByLabelText("Connection name"), "Memory service");
+    await pasteInto(
+      user,
+      dialog.getByLabelText("Connection name"),
+      "Memory service",
+    );
     fireEvent.change(address, { target: { value: httpsEndpoint } });
-    await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+    await pasteInto(user, dialog.getByLabelText("Credential"), "fixture-token");
     const advanced = dialog.getByRole("button", { name: "Advanced settings" });
     expect(advanced.getAttribute("aria-expanded")).toBe("false");
     expect(
@@ -2368,7 +2295,7 @@ test.each([
     const caField = dialog.getByRole<HTMLTextAreaElement>("textbox", {
       name: "CA certificate (PEM, optional)",
     });
-    await user.type(caField, "invalid certificate");
+    await pasteInto(user, caField, "invalid certificate");
     await user.click(advanced);
     const connect = dialog.getByRole("button", { name: "Confirm and connect" });
     await user.click(connect);
@@ -2393,7 +2320,11 @@ test.each([
       expect(
         dialog.queryByRole("button", { name: "Advanced settings" }),
       ).toBeNull();
-      await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+      await pasteInto(
+        user,
+        dialog.getByLabelText("Credential"),
+        "fixture-token",
+      );
     }
     await user.click(connect);
 
@@ -2446,7 +2377,6 @@ test("closing the existing-service dialog restores focus without scrolling the p
     ).getByRole("button", { name: "取消" }),
   );
   expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-  focus.mockRestore();
 });
 
 function homeStatistics(scopeId: string): ExactScopeStatistics {
@@ -3032,15 +2962,6 @@ test("clears an invalidation error after reconnecting through Quick Connect", as
   const connected = connectedMemoryState();
   const active = connected.active!;
   active.report.supportedOperations.push("get_stats");
-  connected.compatibilityProfiles = [
-    {
-      id: "qualified",
-      serverCommit: "fixture",
-      contractSha256,
-      artifactSha256: "fixture",
-      operations: [],
-    },
-  ];
   const disconnected = {
     ...connected,
     generation: 2,
@@ -3091,8 +3012,12 @@ test("clears an invalidation error after reconnecting through Quick Connect", as
       name: "Connect an existing PowerContext service",
     }),
   );
-  await user.type(dialog.getByLabelText("Connection name"), replacement.name);
-  await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+  await pasteInto(
+    user,
+    dialog.getByLabelText("Connection name"),
+    replacement.name,
+  );
+  await pasteInto(user, dialog.getByLabelText("Credential"), "fixture-token");
   await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
 
   await screen.findByText("Connected to Replacement service");
@@ -3192,7 +3117,6 @@ test("seamlessly restores the previous space across restart when service identit
 async function restartWithSavedSpace() {
   globalThis.localStorage.setItem("desktop-language", "en");
   const original = verifiedStartupState();
-  original.compatibilityProfiles = qualifiedMemoryState().compatibilityProfiles;
   vi.mocked(desktopApi.state).mockResolvedValueOnce(original);
   const first = render(<App />);
   await screen.findByRole("heading", { name: "Space overview" });
@@ -3299,13 +3223,13 @@ test.each(["success", "failure"])(
 );
 
 test.each([
-  ["forbidden", true, "timeout", "retry"],
-  ["forbidden", true, "forbidden", "confirm"],
-  ["unauthorized", false, "compatibility_unverified", "confirm"],
-  ["forbidden", false, "compatibility_unverified", "confirm"],
+  ["forbidden", "timeout", "retry"],
+  ["forbidden", "forbidden", "confirm"],
+  ["unauthorized", "compatibility_unverified", "confirm"],
+  ["forbidden", "compatibility_unverified", "confirm"],
 ] as const)(
-  "startup with discovery %s, qualified=%s and identity %s offers %s",
-  async (discoveryCode, qualified, identityCode, action) => {
+  "startup with discovery %s, and identity %s offers %s",
+  async (discoveryCode, identityCode, action) => {
     const { original, disconnected } = await restartWithSavedSpace();
     const report = original.active!.report;
     const discovery: DiscoveryResult = {
@@ -3313,15 +3237,7 @@ test.each([
       reason: "discovery_denied",
       server: null,
       error: { code: discoveryCode, dispatched: true, requestId: null },
-      operations: qualified
-        ? {
-            get_connection_identity: {
-              status: "qualified",
-              reason: "qualified_profile",
-              qualificationId: "qualified",
-            },
-          }
-        : {},
+      operations: {},
     };
     vi.mocked(desktopApi.check).mockResolvedValueOnce({
       ...disconnected,
@@ -3711,7 +3627,7 @@ test("clears startup loading when saving a connection edit supersedes an in-flig
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const nameInput = within(dialog).getByLabelText("Connection name");
   await user.clear(nameInput);
-  await user.type(nameInput, "Memory service renamed");
+  await pasteInto(user, nameInput, "Memory service renamed");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await screen.findByText("Memory service renamed");
 
@@ -3990,7 +3906,7 @@ test("does not disconnect a newer service when superseded startup activation cle
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const nameInput = within(dialog).getByLabelText("Connection name");
   await user.clear(nameInput);
-  await user.type(nameInput, "Memory service edited");
+  await pasteInto(user, nameInput, "Memory service edited");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await screen.findByText("Memory service edited");
 
@@ -4334,7 +4250,11 @@ test("preserves the saved profile for credential replacement after startup activ
   const dialog = within(
     screen.getByRole("dialog", { name: "Edit connection" }),
   );
-  await user.type(dialog.getByLabelText("Credential"), "replacement-fixture");
+  await pasteInto(
+    user,
+    dialog.getByLabelText("Credential"),
+    "replacement-fixture",
+  );
   await user.click(dialog.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(desktopApi.save).toHaveBeenCalledWith(
@@ -4496,7 +4416,7 @@ test("first run starts with a simple service decision while disconnected feature
   expect((screen.getByLabelText("Server 地址") as HTMLInputElement).value).toBe(
     "http://127.0.0.1:8000",
   );
-  await user.type(screen.getByLabelText("连接名称"), "本机服务");
+  await pasteInto(user, screen.getByLabelText("连接名称"), "本机服务");
   await user.click(screen.getByRole("button", { name: "确认并连接" }));
   expect(screen.queryByText("请输入 Server 地址")).toBeNull();
   expect(screen.getByText("请输入凭据")).toBeTruthy();
@@ -4633,7 +4553,7 @@ test.each(["deleted", "edited"] as const)(
   "reconciles Quick Connect retryProfile when the saved profile is %s before retry",
   async (mutation) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const connected = qualifiedMemoryState();
+    const connected = connectedMemoryState();
     const profile = connected.profiles[0];
     const disconnected = {
       ...connected,
@@ -4726,7 +4646,7 @@ test.each(["deleted", "edited"] as const)(
         name: "Connection name",
       });
       await user.clear(nameInput);
-      await user.type(nameInput, "Renamed service");
+      await pasteInto(user, nameInput, "Renamed service");
       await user.click(
         within(editDialog).getByRole("button", { name: "Save" }),
       );

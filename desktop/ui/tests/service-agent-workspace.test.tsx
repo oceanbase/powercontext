@@ -16,7 +16,10 @@
 
 import { afterEach, expect, test, vi } from "vitest";
 import {
+  act,
   cleanup,
+  fireEvent,
+  getConfig,
   render,
   screen,
   waitFor,
@@ -34,9 +37,11 @@ import {
 import { buildServiceAgentWorkspaceModel } from "../src/app/service-agent-model";
 import { desktopApi } from "../src/shared/ipc";
 import { opsApi } from "../src/shared/ops";
+import { pasteInto } from "./paste";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -51,13 +56,11 @@ const state: DesktopState = {
       endpoint: "https://context.example.com",
       authentication: "bearer",
       caPem: null,
-      compatibility: null,
       credentialState: "stored",
     },
   ],
   reports: [],
   active: null,
-  compatibilityProfiles: [],
   pendingCredentialCleanup: 0,
   lastWrite: null,
 };
@@ -103,7 +106,7 @@ test("requires the new address credential and keeps it in the session for a save
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const address = within(dialog).getByLabelText("Service address");
   await user.clear(address);
-  await user.type(address, "http://127.0.0.1:9000");
+  await pasteInto(user, address, "http://127.0.0.1:9000");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   expect(
     within(dialog).getByText(
@@ -111,7 +114,8 @@ test("requires the new address credential and keeps it in the session for a save
     ),
   ).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
-  await user.type(
+  await pasteInto(
+    user,
     within(dialog).getByLabelText("Credential"),
     "new-fixture-token",
   );
@@ -353,15 +357,15 @@ test("edits a remote connection name, address and credential", async () => {
   expect(credential.getAttribute("type")).toBe("password");
   expect(within(dialog).getByText("留空将继续使用当前凭据")).toBeTruthy();
 
-  await user.type(credential, "updated-secret");
+  await pasteInto(user, credential, "updated-secret");
   await user.click(within(dialog).getByRole("button", { name: "显示凭据" }));
   expect(credential.getAttribute("type")).toBe("text");
   expect((credential as HTMLInputElement).value).toBe("updated-secret");
 
   await user.clear(name);
-  await user.type(name, "新的远程服务名称");
+  await pasteInto(user, name, "新的远程服务名称");
   await user.clear(address);
-  await user.type(address, "https://replacement.example.com/api");
+  await pasteInto(user, address, "https://replacement.example.com/api");
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
   expect(screen.queryByRole("dialog", { name: "编辑连接" })).toBeNull();
   expect(screen.getByText("新的远程服务名称")).toBeTruthy();
@@ -418,12 +422,23 @@ test("adds edit and status checks before restart in the local service menu", asy
       name: "更多操作",
     }),
   );
-  await user.click(screen.getByRole("menuitem", { name: "检查连接状态" }));
+  // Hold the simulated check open until we have observed its pending state.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  fireEvent.click(screen.getByRole("menuitem", { name: "检查连接状态" }));
   const checkDialog = screen.getByRole("dialog", { name: "检查连接状态" });
   expect(
     within(checkDialog).getByText("正在检查本机服务连接状态…"),
   ).toBeTruthy();
-  expect(await within(checkDialog).findByText("连接状态正常")).toBeTruthy();
+  expect(within(checkDialog).queryByText("连接状态正常")).toBeNull();
+
+  // Keep the same completion window as findByText, measured on the test clock.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(getConfig().asyncUtilTimeout);
+  });
+  expect(within(checkDialog).getByText("连接状态正常")).toBeTruthy();
+  expect(
+    within(checkDialog).queryByText("正在检查本机服务连接状态…"),
+  ).toBeNull();
   expect(within(checkDialog).getByText(/尚未探测就绪状态/)).toBeTruthy();
   expect(within(checkDialog).queryByText(/远程服务/)).toBeNull();
 });
@@ -498,7 +513,7 @@ test("locks the local connection name while allowing address and credential upda
   expect(credential).not.toHaveProperty("readOnly", true);
 
   await user.clear(address);
-  await user.type(address, "http://127.0.0.1:9000");
+  await pasteInto(user, address, "http://127.0.0.1:9000");
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
 
   expect(screen.queryByRole("dialog", { name: "编辑连接" })).toBeNull();
@@ -660,8 +675,12 @@ test(
     expect(within(embeddingDialog).getByText("请输入服务地址")).toBeTruthy();
     expect(within(embeddingDialog).getByText("请输入 API Key")).toBeTruthy();
     expect(within(embeddingDialog).queryByText("连通性校验失败")).toBeNull();
-    await user.type(embeddingEndpoint, "https://embeddings.example.com/v1");
-    await user.type(embeddingApiKey, "secret");
+    await pasteInto(
+      user,
+      embeddingEndpoint,
+      "https://embeddings.example.com/v1",
+    );
+    await pasteInto(user, embeddingApiKey, "secret");
     await user.click(
       within(embeddingDialog).getByRole("button", { name: "保存并应用" }),
     );
@@ -688,8 +707,9 @@ test(
     expect(within(generationDialog).getByText("请输入 API Key")).toBeTruthy();
     expect(within(generationDialog).queryByText("连通性校验失败")).toBeNull();
 
-    await user.type(endpoint, "https://api.example.com/v1");
-    await user.type(
+    await pasteInto(user, endpoint, "https://api.example.com/v1");
+    await pasteInto(
+      user,
       within(generationDialog).getByLabelText("API Key（仅保存在 Desktop）"),
       "secret",
     );
@@ -705,7 +725,7 @@ test(
     ).not.toHaveProperty("disabled", true);
     const editedModelName = within(generationDialog).getByLabelText("生成模型");
     await user.clear(editedModelName);
-    await user.type(editedModelName, "invalid-model");
+    await pasteInto(user, editedModelName, "invalid-model");
     await user.click(
       within(generationDialog).getByRole("button", { name: "保存并应用" }),
     );
@@ -832,8 +852,9 @@ test("shows disabled model selectors and validates credentials before connectivi
   expect(within(dialog).getByText("请输入 API Key")).toBeTruthy();
   expect(within(dialog).queryByRole("alert")).toBeNull();
 
-  await user.type(within(dialog).getByLabelText("服务地址"), "invalid");
-  await user.type(
+  await pasteInto(user, within(dialog).getByLabelText("服务地址"), "invalid");
+  await pasteInto(
+    user,
     within(dialog).getByLabelText("API Key（仅保存在 Desktop）"),
     "secret",
   );
@@ -968,7 +989,6 @@ test("reads back persisted local models in real mode and deduplicates managed lo
         endpoint: "http://localhost:8000/",
         authentication: "unauthenticated_loopback",
         caPem: null,
-        compatibility: null,
         credentialState: "not_required",
       },
       ...state.profiles,
@@ -1118,8 +1138,8 @@ test(
     const keyInput = within(dialog).getByLabelText(
       "API key (stored only in Desktop)",
     );
-    await user.type(endpointInput, "https://provider.example/v1");
-    await user.type(keyInput, "bad-key");
+    await pasteInto(user, endpointInput, "https://provider.example/v1");
+    await pasteInto(user, keyInput, "bad-key");
     await user.click(
       within(dialog).getByRole("button", { name: "Check connection" }),
     );
@@ -1133,7 +1153,7 @@ test(
     expect((keyInput as HTMLInputElement).value).toBe("bad-key");
 
     await user.clear(keyInput);
-    await user.type(keyInput, "sk-valid");
+    await pasteInto(user, keyInput, "sk-valid");
     await user.click(
       within(dialog).getByRole("button", { name: "Check connection" }),
     );
@@ -1288,7 +1308,7 @@ test(
     ).toBeTruthy();
     const editEndpoint = within(editDialog).getByLabelText("Endpoint");
     await user.clear(editEndpoint);
-    await user.type(editEndpoint, "https://other.example.com/v1");
+    await pasteInto(user, editEndpoint, "https://other.example.com/v1");
     await user.click(
       within(editDialog).getByRole("button", { name: "Save and apply" }),
     );
@@ -1375,7 +1395,7 @@ test(
     const embModelField =
       within(embEditDialog).getByLabelText("Embedding model");
     await user.clear(embModelField);
-    await user.type(embModelField, "bge-m3");
+    await pasteInto(user, embModelField, "bge-m3");
     expect(dimField.value).toBe("");
 
     vi.spyOn(opsApi, "checkLocalModel").mockRejectedValueOnce("storage");
@@ -1397,7 +1417,7 @@ test(
     const apiKeyInput = within(embEditDialog).getByLabelText(
       "API key (stored only in Desktop)",
     );
-    await user.type(apiKeyInput, "sk-edit-retry");
+    await pasteInto(user, apiKeyInput, "sk-edit-retry");
     await user.click(
       within(embEditDialog).getByRole("button", { name: "Save and apply" }),
     );

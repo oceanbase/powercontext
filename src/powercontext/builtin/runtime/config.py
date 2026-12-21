@@ -315,6 +315,11 @@ class RuntimeConfig(BaseModel):
     artifact_processing_supervisor_mode: Literal["global", "dedicated"] = "global"
     artifact_processing_families: tuple[str, ...] | None = None
     worker_reuse: bool = False
+    artifact_processing_queue: Literal["memory", "database", "redis"] = "memory"
+    artifact_processing_queue_redis_url: SecretStr | None = Field(default=None, repr=False)
+    artifact_processing_queue_limit: int = Field(default=100, ge=1)
+    artifact_processing_scan_interval_seconds: float = Field(default=1, gt=0)
+    artifact_processing_pop_interval_seconds: float = Field(default=1, gt=0)
     memory_max_workers: int = Field(default=1, ge=1)
     topic_memory_max_workers: int = Field(default=10, ge=1)
     experience_max_workers: int = Field(default=1, ge=1)
@@ -347,6 +352,8 @@ class RuntimeConfig(BaseModel):
             len(set(families)) != len(families) or any(not family or family != family.strip() for family in families)
         ):
             raise ValueError("artifact_processing_families must contain unique, nonempty Family names")  # noqa: TRY003
+        if self.artifact_processing_queue == "redis" and self.artifact_processing_queue_redis_url is None:
+            raise ValueError("artifact_processing_queue=redis requires artifact_processing_queue_redis_url")  # noqa: TRY003
         return self
 
 

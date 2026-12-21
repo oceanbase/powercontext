@@ -21,6 +21,12 @@ use std::{
     sync::mpsc,
 };
 
+// A fork in another test can inherit a writable helper until exec closes the
+// descriptor. Linux rejects execution of that helper with ETXTBSY in the meantime.
+// Spawns can overlap each other, but must not overlap writes to executables.
+#[cfg(target_os = "linux")]
+pub(super) static HELPER_ACCESS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 fn fixture_dir() -> tempfile::TempDir {
     #[cfg(target_os = "macos")]
     return tempfile::Builder::new()
@@ -36,6 +42,8 @@ fn fixture_dir() -> tempfile::TempDir {
 #[cfg(unix)]
 fn executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    let _write = HELPER_ACCESS.write().unwrap();
     fs::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
@@ -120,7 +128,12 @@ impl Fixture {
                 resume: None,
             })
             .unwrap();
-        let a = reply.approval.expect("validated preflight");
+        let a = reply.approval.unwrap_or_else(|| {
+            panic!(
+                "expected preflight approval, bridge error: {:?}",
+                reply.bridge_error
+            )
+        });
         OpsApprovalInput {
             approval_id: a.approval_id,
             plan_id: a.plan_id,
@@ -602,7 +615,8 @@ fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
         .unwrap();
     lock.lock().unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
-    drop(lock);
+    // A forked child may still hold a duplicate of the open file description.
+    lock.unlock().unwrap();
     assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
 }
 
@@ -788,13 +802,22 @@ fn real_current_ops_inspect_and_preflight_with_missing_server_runtime() {
     let python = PathBuf::from(
         std::env::var_os("POWERCONTEXT_OPS_TEST_PYTHON").expect("set explicit prepared Python"),
     );
-    let probe = std::process::Command::new(&python)
-        .args([
-            "-c",
-            "import sysconfig;print(sysconfig.get_path('purelib'))",
-        ])
-        .output()
-        .unwrap();
+    let probe = {
+        #[cfg(target_os = "linux")]
+        let _spawn = HELPER_ACCESS.read().unwrap();
+        std::process::Command::new(&python)
+            .args([
+                "-c",
+                "import sysconfig;print(sysconfig.get_path('purelib'))",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+    .wait_with_output()
+    .unwrap();
     assert!(probe.status.success());
     let site = String::from_utf8(probe.stdout).unwrap().trim().to_owned();
     let dir = fixture_dir();
@@ -1307,7 +1330,7 @@ fn local_handoff_requires_independent_positive_ownership_and_service_facts() {
 }
 
 #[test]
-fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
+fn local_handoff_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
     let f = Fixture::new();
     // This valid catalog omits ResourceFile.executable=false. Python's ResourceCatalog accepts it.
     let catalog = include_bytes!("../../tests/fixtures/local-setup-catalog.json").to_vec();
@@ -1323,43 +1346,13 @@ fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_dige
         serde_json::from_value(json!({"resourceId":"resource-a", "resourceDigest":digest}))
             .unwrap();
     let host = f.host();
-    let mut qualifications = vec![crate::connections::session::CompatibilityProfile {
-        authenticated_clients: None,
-        loopback_clients: None,
-        id: "qualified-profile-a".into(),
-        server_commit: "d".repeat(40),
-        artifact_sha256: "e".repeat(64),
-        contract_sha256: "synthetic-fixture".into(),
-        operations: vec![],
-    }];
     assert_eq!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications)
-            .unwrap(),
-        ("qualified-profile-a".into(), "1.4.2".into())
+        host.0.trust.connection_server_version(&components).unwrap(),
+        "1.4.2"
     );
-    qualifications[0].artifact_sha256 = "f".repeat(64);
-    assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
-        Err(OpsBridgeError::IntegrityFailure)
-    ));
-    qualifications[0].artifact_sha256 = "e".repeat(64);
-    qualifications[0].server_commit = "f".repeat(40);
-    assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
-        Err(OpsBridgeError::IntegrityFailure)
-    ));
-    qualifications[0].server_commit = "d".repeat(40);
     components.resource_digest = Some("a".repeat(64));
     assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
+        host.0.trust.connection_server_version(&components),
         Err(OpsBridgeError::IntegrityFailure)
     ));
 }

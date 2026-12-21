@@ -43,7 +43,8 @@ import venv
 
 args = sys.argv[1:]
 if 'venv' in args:
-    venv.EnvBuilder(with_pip=False).create(args[-1])
+    # A copied macOS interpreter can lose its relative path to libpython.
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(args[-1])
 else:
     python = args[args.index('--python') + 1]
     site = pathlib.Path(subprocess.check_output(

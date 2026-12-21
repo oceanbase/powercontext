@@ -1,6 +1,6 @@
 ---
 title: 知识库插件
-description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Scope 检索。
+description: 导入 Markdown、HTML 和图片，维护文档版本，并跨知识库 Scope 检索。
 ---
 
 # 知识库插件
@@ -11,7 +11,7 @@ description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Sc
 
 ## 第一次检索
 
-本演练使用本地 Dashboard 单身份模式（`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`）和一个 Markdown 文件。上传前请先确认当前版本支持的文件类型：Markdown（`.md`）以及 PNG、JPEG、WebP 图片；本版本不解析 PDF、Office 等其他格式。
+本演练使用本地 Dashboard 单身份模式（`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`）和一个 Markdown 文件。上传前请先确认当前版本支持的文件类型：Markdown（`.md`）、HTML（`.html`、`.htm`）以及 PNG、JPEG、WebP 图片；本版本不解析 PDF、Office 和 EPUB 文件。
 
 1. 打开 `/dashboard/plugins/knowledge-base`，选择空间，然后创建或选择一个知识库。本地演练可使用首次访问时自动创建的个人空间。
 2. 创建内容为 `Check the backup timestamp before restarting.` 的 `restart.md` 并上传。浏览器能读取文件时可拖拽上传；使用 Server 目录导入时，路径必须位于 `POWERCONTEXT_KB_IMPORT_ROOTS` 之下。
@@ -145,7 +145,7 @@ curl --fail \
 - **SeekDB / OceanBase**：SeekDB 需额外安装 `--extra seekdb`；OceanBase 按 Server 部署指南准备 MySQL 用户租户。插件在相同后端／账号下使用独立数据库 `powercontext_plugin_knowledge_base`（核心表不增字段）；账号无建库权限时管理员可预建，启动报错会提示准确库名。
 - **SQLite**：自动使用框架管理的插件存储目录中的独立数据库文件。
 - **本地目录白名单**：`POWERCONTEXT_KB_IMPORT_ROOTS` 按系统路径分隔符指定允许导入的本地目录；留空时禁用 Server 目录导入，仍允许浏览器上传。Server 与 Worker 必须共享本地文件系统。
-- **规模上限与边界**：单文件上限 16 MiB，图片上限 2,500 万像素，每批上限 100 个明确路径，单文档上限 2,000 个 chunk。当前支持本地目录导入与浏览器上传，暂不支持远端对象存储、PDF／Office 解析、文档恢复、永久清理及生成式问答。
+- **规模上限与边界**：单文件上限 16 MiB，图片上限 2,500 万像素，每批上限 100 个明确路径，单文档默认上限 2,000 个 chunk（可通过 `max_chunks_per_doc` 配置为 100–20,000）。当前支持本地目录导入与浏览器上传，暂不支持远端对象存储、PDF／Office／EPUB 解析、文档恢复、永久清理及生成式问答。
 
 ## 空间、创建与重试
 
@@ -177,9 +177,23 @@ curl --fail \
 
 Dashboard 支持选择／拖拽上传，以及明确指定 Server 目录文件。文档、检索测试和设置共用内容区，宿主导航保持不变。
 
-- **Markdown 与图片解析**：Markdown 保留内嵌图片引用，HTML 块（含表格）在 chunk 中保留原始内容与出处行号。独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 与 ONNX Runtime，生成带原始文字框、阅读顺序与置信度的 Markdown 文本块。
-- **切块规则**：两条路径均按标题组织和合并块，再按句子／行与长度切分（默认上限 360 字符、重叠 40 字符）；向量化前校验完整输入的 tokenizer 长度。
-- **上传容错**：上传前浏览器无法读取文件时会提示重选；已发送但未获明确回执的上传标记为“结果待确认”。在当前窗口重试会沿用原字节与幂等键，仅重试待确认项。
+Markdown 内图片保留引用；
+独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 和 ONNX Runtime，生成带原始文字框、阅读顺序、置信度的 Markdown 文本块。
+HTML 由 trafilatura 抽取正文并清理导航、广告和页脚，按标题、段落、列表、表格、代码和引用生成结构化块，
+并保留每个块所映射到的正文节点路径。
+HTML 块在 `locator` 旁发布 `source_locator`：`kind` 为 `markup`，`path` 是该块映射到的正文节点，`block` 表示块的类型；
+`block`、`language`、`rows`、`columns` 仅在该 chunk 仍对应单个节点时描述整块，合并后不再成立时会被清空。
+
+`block_char_start`、`block_char_end` 是合并后、切分前的渲染块文本中的零基、左闭右开偏移。对于长正文块，`rendered_block[start:end]` 就是 chunk 文本。长代码块切分后，偏移选中其中的代码正文；每个返回片段会补齐自己的起止围栏，并将围栏计入 `max_chars`。这些新增围栏不计入定位区间。偏移不指向原始 HTML，也不用于切片接口返回的 chunk 字符串。
+
+节点路径可重放，因为解析结果与记录的
+`parser_profile` 绑定，该 profile 概括了 trafilatura 版本、抽取输出设置和映射实现；任一项变化都需要显式重新处理，文档才会重新发布。
+Prepared Context 只携带块类型。Markdown 保留指向存档文件的 `line_start`、`line_end`，Prepared Context 会把它们投影为
+有界的 `source_locator`。
+Markdown 与 HTML 都按标题组织和合并块，OCR 文本按阅读顺序排列。切分在配置的长度内优先选择句子和行边界；HTML 还会为每个代码片段保留完整围栏，并确保正文切分边界不截断 Markdown 转义。默认最大 360 字符、重叠 40 字符；向量化前检查完整输入的 tokenizer 长度。
+Markdown 中的 HTML 块（包括 HTML 表格）在 chunk 中保留原始内容和出处行号。
+
+上传前浏览器无法读取文件时会提示重选；已发送但未获明确回执的上传标记为“结果待确认”。在当前窗口重试会沿用原字节与幂等键，仅重试待确认项。
 
 ### 提交导入请求
 
@@ -219,7 +233,7 @@ Content-Type: application/octet-stream
 
 ### 知识库分块设置与向量模型
 
-- **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap}}`，已有文档在重解析后生效。
+- **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap, table_row_mode, max_chunks_per_doc}}`（局部更新会保留未传入的分块字段，`table_row_mode` 支持 `packed` 或 `per_row`，`max_chunks_per_doc` 范围 100–20,000），已有文档在重解析后生效。
 - **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
 - **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
 
@@ -227,11 +241,19 @@ Content-Type: application/octet-stream
 
 通用 Artifact GET／历史版本接口返回精简 manifest（标题、结果身份、chunk 数量、原文引用与处理配置）。chunk 正文保存在独立不可变记录中，通过以下接口读取（指定版本不存在时直接报错，不自动读取当前版本）：
 
-| 操作 | `P/scopes/{s}/documents/{d}/revisions/{rev}` 下的接口 |
+| 操作 | 接口路径 |
 | --- | --- |
-| chunk 目录 | `GET /chunks?offset=0&limit=50`，仅元数据，上限 100 条 |
-| 单个 chunk | `GET /chunks/{chunk_id}` |
-| 批量正文 | `POST /chunks/batch-get`，正文 `{"chunk_ids":["..."]}`，上限 100 个 |
+| 文档目录树 | `GET P/scopes/{s}/tree?prefix=...&collection_id=...&cursor=...&limit=100`（`limit` 1–200，游标翻页，附 `index_coverage`） |
+| 文档大纲与链接计数 | `GET P/scopes/{s}/documents/{d}/outline`（可选 `?revision=N`，省略返回当前活跃版本） |
+| 按章节读取 | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/sections?section_key=...&offset=0&limit=50`（`limit` 1–100，受 64 KiB 单页字节上限保护） |
+| 出链与入链 | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/links?direction=both&cursor=...&limit=50`（`direction` 支持 `in`/`out`/`both`，`limit` 1–100） |
+| chunk 目录 | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks?offset=0&limit=50`，仅元数据，上限 100 条 |
+| 单个 chunk | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/{chunk_id}` |
+| 批量正文 | `POST P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/batch-get`，正文 `{"chunk_ids":["..."]}`，上限 100 个 |
+
+如果知识库有未建索引的切块、尚未升级的词法索引，或缺少文档索引的活跃空版本，目录的 `index_coverage` 返回 `partial`。例如，滚动升级中的旧 Worker 可能删除文档的最后一个切块。覆盖率包含保留的历史切块。重新处理活跃文档会生成或复用该文档的结果，旧结果的索引缺口仍计为 `partial`。读取目录时会以只读方式核对覆盖率。索引不完整时，精确标识符探测可能返回 `unverified`。纯向量检索跳过精确探测。
+
+按集合或路径过滤检索、按需展开链接都依赖文档索引。旧文档缺少索引时，即使路径或集合匹配也可能查不到。使用这些功能前，请核对人工编辑并重新处理受影响的旧文档。
 
 ### 编辑与移除 chunk
 
@@ -267,13 +289,15 @@ Content-Type: application/octet-stream
 
 - **默认范围**：省略 `space_scope_id` 时使用默认空间；省略 `scope_ids` 选择其中全部可读知识库，传空数组不选任何库。指定不可读或其他空间的库会使整次请求失败。单次上限 20 个库、返回 50 条命中。
 - **单库检索**：`POST P/scopes/{s}/retrieve` 直接查询单个知识库，不受默认空间影响；若传 `scope_ids`，须仅包含路径中的知识库，否则返回 `422`。
-- **与通用搜索和 Prepared Context 的差异**：插件检索逐块返回命中；通用 Artifact 搜索适配层召回上限 50 个排序 chunk 并按 document revision 汇总（文档得分取命中 chunk 的最高分，按文档计 `limit`）。Prepared Context 保留汇总片段的 chunk ID、标题路径、原始 Source 引用、位置和人工修改标记，避免同文档的其他命中被 Artifact 级去重丢弃，输出受字节预算约束。
+- **文档内补召回** 默认从前三个命中中选择至多两篇文档，在同一版本内用原问再次检索。每篇文档的首个命中可在 `document_matches` 中附带至多两段其他章节的正文，每段包含标题路径和定位信息。`expand_document: false` 可关闭补召回。主结果保持原排序和数量。
+- **链接展开** 默认为 `expand_links: 0`。设为 `1` 时每篇文档合计最多展开 10 条出链和入链，并附上可用的目标摘要。设为 `"auto"` 时，从前两篇文档和文件名或首级标题含原问独立复合标识符（如 `v2_core`）的命中文档中选取，后者优先展开，不改变主结果排序。若链接所在章节的末级标题与原问有至少两个字母或汉字组成的共同分词，例如两者都包含“负责人”，则最多选两篇有匹配标题的文档，在各自首条命中附上最多 10 条匹配出链。出链未截断且不同目标路径不超过两个时，每个已解析的目标在该来源文档中最多附一次摘要。`related_links[].evidence_text` 展示来源标题和锚文本。若锚文本已单独写明目标文件名主干且链接不带片段，则省略重复路径。精确路径以结构化字段为准。引用能说明来源文档写了什么，目标是否已解析请看出链的 `target_revision`。
+- **与通用搜索和 Prepared Context 的差异**：通用 document 搜索与 Prepared Context 同样按当前版本过滤。插件检索逐块返回命中；通用 Artifact 搜索适配层召回上限 50 个排序 chunk 并按 document revision 汇总（文档得分取命中 chunk 的最高分，按文档计 `limit`）。Prepared Context 保留汇总片段的 chunk ID、标题路径、原始 Source 引用、位置和人工修改标记，避免同文档的其他命中被 Artifact 级去重丢弃，输出受字节预算约束。
 
 ### 索引引擎与数据表
 
 - **检索引擎**：SQLite 使用 FTS5 与 sqlite-vec 余弦距离；SeekDB／OceanBase 使用原生 FULLTEXT 与 VECTOR 存储。检索先融合全文与向量排序，再校验当前 active document／result／模型配置并补充候选，不直接跨库比较原始 BM25 分数。
 - **候选规模建议**：每路候选上限 5,000 条；若历史结果规模较大，建议按主题拆分多个知识库以兼顾召回率与查询速度。
-- **领域表与备份**：插件领域表为 `pc_knowledge_base_spaces`、`pc_knowledge_base_space_defaults`、`pc_knowledge_base_resources` 和 `pc_knowledge_base_chunks`（全文／向量索引为派生结构）。核心仍负责 Artifact 版本、生命周期、编辑证据、Source、cursor、租约与重试。备份实例时请同时备份核心数据库、插件数据库和快照目录。
+- **领域表与备份**：插件领域表为 `pc_knowledge_base_spaces`、`pc_knowledge_base_space_defaults`、`pc_knowledge_base_resources`、`pc_knowledge_base_chunks`、`pc_knowledge_base_doc_index` 和 `pc_knowledge_base_links`（全文／向量索引为派生结构）。核心仍负责 Artifact 版本、生命周期、编辑证据、Source、cursor、租约与重试。备份实例时请同时备份核心数据库、插件数据库和快照目录。
 
 <details>
 <summary>展开查看原生全文索引升级、身份字段扩展与部署边界</summary>

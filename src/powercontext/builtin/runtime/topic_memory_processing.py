@@ -95,9 +95,10 @@ from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError, GenerationConflictError
+from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
+from powercontext.builtin.persistence.processing import lock_source_head
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
-from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_REQUESTS,
@@ -199,7 +200,7 @@ class TopicMemoryWindowAssignment:
     claimed_flush_generation: int
     cursor_generation: int | None
     wave_kind: ArtifactProcessingWaveKind
-    fence: ArtifactProcessingFence
+    # The claim token of the invocation on its intent row.
     worker_id: str
 
 
@@ -351,14 +352,14 @@ class TopicMemoryAtomicPublisher:
         topics: TopicMemoryRepository,
         *,
         cursors: SourceCursorRepository | None = None,
-        leases: ArtifactProcessingLeaseRepository | None = None,
+        intents: ArtifactProcessingIntentRepository | None = None,
         commit_authorizer: TopicMemoryCommitAuthorizer | None = None,
     ) -> None:
         self._database = database
         self._sources = sources
         self._topics = topics
         self._cursors = SourceCursorRepository() if cursors is None else cursors
-        self._leases = ArtifactProcessingLeaseRepository() if leases is None else leases
+        self._intents = ArtifactProcessingIntentRepository() if intents is None else intents
         self._commit_authorizer = commit_authorizer
 
     async def publish(  # noqa: C901
@@ -396,7 +397,10 @@ class TopicMemoryAtomicPublisher:
             classify_processing_storage_failure("topic-memory-publish-storage"),
             self._database.transaction() as connection,
         ):
-            await self._leases.lock_source_window(connection, assignment.fence, assignment.scope_id)
+            # Make SQLite acquire the outer write transaction before the Cursor
+            # repository's insert-CAS savepoint. It also freezes Source capture
+            # for this scope while the exact Window is revalidated.
+            await lock_source_head(connection, assignment.scope_id)
             cursor = await self._cursors.load(
                 connection,
                 assignment.scope_id,
@@ -411,6 +415,11 @@ class TopicMemoryAtomicPublisher:
                     assignment.cursor_generation,
                     actual_generation,
                 )
+            # Lock the intent row after the Source head and the Cursor and before any Artifact Head, the order
+            # the work budget and Dream creation use. Other transactions cannot change the claim until commit.
+            await self._intents.require_claim(
+                connection, assignment.scope_id, assignment.binding_name, assignment.worker_id
+            )
             count = assignment.source_through - assignment.source_after
             stored = await self._sources.list(
                 connection,
@@ -471,9 +480,13 @@ class TopicMemoryAtomicPublisher:
                     known_sources=stored,
                 )
                 position = next_position
+            # The row is already locked, so this takes no new lock. It still rejects a claim changed
+            # within this transaction, before the final hook ends it.
+            await self._intents.require_claim(
+                connection, assignment.scope_id, assignment.binding_name, assignment.worker_id
+            )
             if commit_hook is not None:
                 await commit_hook(connection)
-            await self._leases.require_fence(connection, assignment.fence)
 
 
 class TopicMemoryProcessor:
@@ -562,7 +575,7 @@ class TopicMemoryProcessor:
             source_after=assignment.source_after,
             source_through=assignment.source_through,
             cursor_generation=assignment.cursor_generation,
-            fence=assignment.fence,
+            claim_token=assignment.worker_id,
         )
         token = self._work_budget.set(budget)
         vector_token = self._document_vectors.set({})
@@ -607,7 +620,7 @@ class TopicMemoryProcessor:
                 else:
                     await budget.record_failure(error.code)
                 raise
-        except ArtifactProcessingLeadershipLostError:
+        except ArtifactProcessingClaimLostError:
             return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
         except GenerationConflictError:
             return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
@@ -2130,7 +2143,6 @@ async def _topic_memory_processor(
             contexts.repositories.sources,
             contexts.repositories.topic_memories,
             cursors=contexts.repositories.cursors,
-            leases=contexts.repositories.processing_leases,
             commit_authorizer=commit_authorizer,
         )
         processor = TopicMemoryProcessor(
@@ -2165,7 +2177,6 @@ async def _topic_memory_processor(
                     probe_fixed_prompt=fixed_prompts["probe"],
                 ),
                 cursors=contexts.repositories.cursors,
-                leases=contexts.repositories.processing_leases,
                 commit_authorizer=commit_authorizer,
                 source_window_limit=config.runtime.topic_memory_source_window_limit,
             )
