@@ -15,12 +15,17 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
 
+import fakeredis
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.database import AsyncDatabase
@@ -33,6 +38,7 @@ from powercontext.builtin.runtime.processing_queue import (
     InMemoryArtifactProcessingQueue,
     QueuedScope,
 )
+from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_schedule import next_attempt_at, retry_delay_seconds, retry_jitter
 
 NOW = datetime(2026, 1, 1, 12, tzinfo=UTC).replace(tzinfo=None)
@@ -46,9 +52,48 @@ async def _open_queue(kind: str, tmp_path: Path) -> AsyncIterator[Callable[[], A
         queue = InMemoryArtifactProcessingQueue()
         yield lambda: queue
         return
+    if kind == "redis":
+        async with _redis_queue() as handle:
+            yield handle
+        return
     config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}")
     async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
         yield lambda: DatabaseArtifactProcessingQueue(profile.database)
+
+
+@asynccontextmanager
+async def _redis_queue() -> AsyncIterator[Callable[[], ArtifactProcessingQueue]]:
+    """Handles on one Redis queue: a real server when POWERCONTEXT_TEST_REDIS_URL names one, otherwise fakeredis."""
+
+    url = os.environ.get("POWERCONTEXT_TEST_REDIS_URL")
+    prefix = f"powercontext-test:{uuid4().hex}:"
+    handles: list[RedisArtifactProcessingQueue] = []
+
+    def handle() -> ArtifactProcessingQueue:
+        handles.append(RedisArtifactProcessingQueue(url or "redis://fake", key_prefix=prefix))
+        return handles[-1]
+
+    if url is None:
+        server = fakeredis.FakeServer()
+        with patch.object(
+            Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+        ):
+            try:
+                yield handle
+            finally:
+                for queue in handles:
+                    await queue.close()
+        return
+    client = Redis.from_url(url)
+    try:
+        yield handle
+    finally:
+        for queue in handles:
+            await queue.close()
+        keys = [key async for key in client.scan_iter(match=f"{prefix}*")]
+        if keys:
+            await client.delete(*keys)
+        await client.aclose()
 
 
 @pytest.mark.parametrize("kind", ["memory", "database"])
@@ -77,15 +122,43 @@ def test_queue_pops_oldest_first_and_keeps_the_first_put_of_a_scope(tmp_path, ki
     asyncio.run(scenario())
 
 
-def test_nodes_popping_the_database_queue_at_once_each_get_different_messages(tmp_path) -> None:
+def test_redis_queue_pops_oldest_first_and_keeps_one_message_per_generation_of_a_scope(tmp_path) -> None:
     async def scenario() -> None:
-        async with _open_queue("database", tmp_path) as handle:
+        async with _open_queue("redis", tmp_path) as handle:
+            queue = handle()
+            later = NOW + timedelta(seconds=5)
+            await queue.put("memory", [QueuedScope("a", 1), QueuedScope("b", 0)], NOW)
+            # The same generation keeps its message, time and position. Another generation is another message,
+            # which the claim drops if it is the older one.
+            await queue.put("memory", [QueuedScope("a", 1), QueuedScope("a", 2), QueuedScope("c", 0)], later)
+            await queue.put("profile", [QueuedScope("a", 7)], later)
+            await queue.put("profile", [], later)
+            assert await queue.size("memory") == 4
+
+            assert await queue.pop("memory", 2) == (QueuedScope("a", 1, NOW), QueuedScope("b", 0, NOW))
+            assert await queue.pop("memory", 5) == (QueuedScope("a", 2, later), QueuedScope("c", 0, later))
+            assert await queue.pop("memory", 5) == ()
+            assert await queue.size("memory") == 0
+            # Bindings do not share a queue, and a popped Scope can be put again. A Scope ID may contain the colon
+            # that separates the generation.
+            assert await queue.pop("profile", 1) == (QueuedScope("a", 7, later),)
+            await queue.put("memory", [QueuedScope("a", 3), QueuedScope("a:b", 3)], later)
+            assert await queue.pop("memory", 0) == ()
+            assert await queue.pop("memory", 2) == (QueuedScope("a", 3, later), QueuedScope("a:b", 3, later))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_nodes_popping_a_shared_queue_at_once_each_get_different_messages(tmp_path, kind) -> None:
+    async def scenario() -> None:
+        async with _open_queue(kind, tmp_path) as handle:
             scopes = [f"scope-{index:03d}" for index in range(60)]
             await handle().put("memory", [QueuedScope(scope, 1) for scope in scopes], NOW)
 
             async def node() -> list[str]:
                 queue, taken = handle(), []
-                # Reading the same head, a node can come away with fewer than it asked for, or with nothing.
+                # A node can come away with fewer than it asked for, or with nothing.
                 while await queue.size("memory"):
                     taken += [item.scope_id for item in await queue.pop("memory", 4)]
                 return taken

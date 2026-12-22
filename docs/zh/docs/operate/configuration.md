@@ -114,6 +114,9 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_DATABASE_URL` | 用户数据目录下的 SQLite 文件 | SQLite 或 OceanBase 的 SQLAlchemy 异步 URL（seekdb 不设） |
 | `POWERCONTEXT_SERVER_DATABASE_PATH` | 用户数据目录下的 `seekdb` 目录 | 嵌入式 seekdb 目录路径（仅 `POWERCONTEXT_SERVER_DATABASE_KIND=seekdb`） |
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB 数据库名；已有旧数据显式设为 `test` |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | 每个 OceanBase 或 seekDB 引擎可保留并复用的最大连接数（正整数） |
+| `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | 连接池满时，每个引擎可额外创建的最大连接数（非负整数） |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | OceanBase 或 seekDB 的所有连接都被占用时，等待空闲连接的秒数（有限正数，可用小数） |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数（与用量记账预算独立） |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | 非活动 scope composition 缓存上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 单次处理的 Source 位置上限（Memory 超时自动缩窗） |
@@ -171,7 +174,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Memory Scope 总超时 |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Experience Scope 总超时 |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Profile Scope 总超时 |
-| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | 处理队列的实现。`memory`：队列在持有 Lease 的进程内，只有该进程运行 Worker；`database`：队列是数据库表，每个后台进程都从中取出并运行 Worker（见[多进程处理](#多进程处理)） |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | 处理队列的实现。`memory`：队列在持有 Lease 的进程内，只有该进程运行 Worker；`database`：队列是数据库表，每个后台进程都从中取出并运行 Worker；`redis`：同上，队列放在 Redis 中（见[多进程处理](#多进程处理)） |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL` | 未设置 | `redis` 队列的 Redis 地址，例如 `redis://:<password>@redis.internal:6379/0`，TLS 连接用 `rediss://`。队列为 `redis` 时必填 |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` | `1` | Leader 两次扫描待处理 Scope 之间的秒数 |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` | `1` | 节点两次从处理队列取出之间的秒数；本地有 Worker 结束时立即取出 |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_LIMIT` | `100` | 每个制品的处理队列长度上限；达到上限时暂停放入，下次扫描继续 |
@@ -304,12 +308,20 @@ powercontext server run
 
 ### 多进程处理
 
-`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` 让同一部署的每个 `all` 或 `background` 进程都运行 Worker。Leader 仍然只有一个，由它扫描待处理的 Scope 并放入数据库表 `pc_artifact_processing_queue`；每个后台进程按取出间隔从表中取出，在该 Scope 的处理 intent 上登记后启动 Worker。一个 Scope 同一时间只由一个进程处理。
+`POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` 或 `redis` 让同一部署的每个 `all` 或 `background` 进程都运行 Worker。Leader 仍然只有一个，由它扫描待处理的 Scope 并放入队列，即数据库表 `pc_artifact_processing_queue`，或每个 binding 一个的 Redis 有序集合；每个后台进程按取出间隔从队列取出，在该 Scope 的处理 intent 上登记后启动 Worker。一个 Scope 同一时间只由一个进程处理。
 
 - **所有后台进程使用相同的取值**：切换队列实现时先停止全部 `all` 和 `background` 进程，再以新配置启动。队列内容不需要迁移，Leader 会从处理 intent 重新放入。
 - **Worker 额度按进程计算**：`*_MAX_WORKERS` 是每个进程的上限，部署的总并发是各进程之和。模型服务有限流时按后台进程数下调。
 - **进程崩溃后的接手**：崩溃进程留下的登记在 Worker 超时加 60 秒后到期，之后由其他进程接手。正常停止的进程会立即释放登记。
 - **单进程部署**：SQLite 和嵌入式 seekDB 也可以选择 `database`，但只有一个进程，没有收益；进程崩溃重启后要等登记到期才恢复被中断的 Scope，而 `memory` 在重启后立即恢复。
+- **数据库还是 Redis**：数据库表不需要额外服务。取出时先读最早的若干行再逐行删除，同一时刻取出的进程会争抢同一批行，其中一个可能空手而归，等下一个取出间隔再取。Redis 把队列的读写从数据库移走，取出是一条原子命令，进程之间不会争抢同一条消息。在 Redis 中，排队期间处理状态发生变化的 Scope 可能排上两条消息，旧的那条在进程登记时被丢弃。
+
+Redis 队列：
+
+- **安装**：安装 `redis` 可选依赖，例如 `uv tool install "powercontext[cli,server,redis]"`。Docker 镜像已包含。未安装时，以 `redis` 运行后台处理的进程启动失败，并在错误中指出缺少的可选依赖。
+- **键**：每个 binding 一个有序集合，键名为 `powercontext:processing-queue:<binding>`。多个部署共用一个 Redis 服务时，在地址中使用不同的数据库编号。
+- **不需要持久化**：Redis 重启、清空或淘汰导致丢失的消息，Leader 会根据处理 intent 重新放入，因此 Redis 不开启 AOF 或 RDB 也可以。
+- **Redis 不可用时**：正在运行的 Worker 继续执行，新任务等 Redis 恢复后再开始。每次调用最多等待 2 秒，失败后在下一个间隔重试。`socket_timeout` 等连接参数可以写在地址的查询字符串中。
 
 调优：
 
@@ -317,7 +329,7 @@ powercontext server run
 | --- | --- |
 | 有空闲 Worker 时新任务开始得慢 | 减小 `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` 或 `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`。有空闲 Worker 时，间隔越短，被接受的任务等待扫描和取出的时间越短。队列有积压，或多个进程争抢同一批队列消息时，还可能多等一些时间。Worker 全忙时，排队的任务要等有 Worker 结束才开始，减小这两个间隔不会让它更早开始 |
 | Leader 的扫描查询在数据库上占用明显 | 增大 `ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS`，取出间隔不必跟着调整 |
-| 后台进程很多，对队列表的访问过于频繁 | 增大 `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` |
+| 后台进程很多，对队列表的访问过于频繁 | 增大 `ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS`，或把队列换成 Redis |
 | 模型服务被限流 | 按后台进程数下调对应的 `*_MAX_WORKERS` |
 | 进程崩溃后任务很久才被接手 | 下调对应的 `*_WORKER_TIMEOUT_SECONDS`；接手等待约为该超时加 60 秒 |
 
@@ -413,6 +425,28 @@ export POWERCONTEXT_SERVER_DATABASE_URL="$OCEANBASE_URL"
 - **长查询与停用词保护**：超过 256 个不同词的查询仅在 OceanBase 4.6+ 使用原生过滤（规避 CE 4.4.2.1 超词数忽略阈值的问题）；包含被 `SPACE` 分词器省略的词（如 `com`）时，检索、关联枚举与恢复探测均保留完整词覆盖检查。
 
 </details>
+
+### OceanBase 与 seekDB 连接池
+
+并行检索时，一次请求可能同时使用多个连接。PowerContext 创建的每个 OceanBase 或 seekDB 引擎都按需建立连接，上限为 `pool_size + max_overflow`（默认 32）。规划部署容量时，请将所有进程中各引擎的连接上限相加，包括后台工作进程。SQLite 和外部传入的引擎沿用各自的连接池设置。
+
+可以根据目标每秒请求数（QPS）和平均请求耗时（秒）估算连接池容量。
+
+1. **估算每个工作进程的并发请求数。** 假设 600 QPS 均匀分配到 3 个副本，每个副本有 2 个工作进程，每个进程承担 `600 ÷ (3 × 2) = 100` QPS。平均请求耗时为 0.08 秒时，平均在途请求数为 `100 × 0.08 = 8`。
+2. **考虑并行读取。** 假设每个请求有两路读取重叠，按 16 个连接估算，再给共用此连接池的后台任务留 2 个。起步可设置 20 个可复用连接，禁止额外连接，还剩 2 个空位。
+3. **核对整个部署的连接总数。** 每个工作进程使用一个引擎，连接上限为 `20 × 2 × 3 = 120`。另有 2 个独立的后台引擎，各自上限为 10，总计就是 140。若数据库允许 160 个连接，还能留 20 个给其他客户端和管理操作。
+
+平均值无法预测突发流量。调整上限前，请用有代表性的高峰负载压测，观察连接池等待时间、每秒新建连接数和请求的 P95 延迟。
+
+请求时限较短时，需为查询和响应传输预留时间。例如，启动 Server 前可按下例将连接池等待时间设为 250 毫秒。使用 Python SDK 时，在 `OceanBaseConfig` 或 `SeekDBConfig` 中设置 `pool_size=20`、`max_overflow=0` 和 `pool_timeout=0.25`。该超时只限制每次等待空闲连接的时间。建连、SQL 执行和整个请求的时限需单独控制。
+
+```bash
+export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=20
+export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=0
+export POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25
+```
+
+如需采用 SQLAlchemy 的默认连接池设置，设置 `pool_size=5`、`max_overflow=10` 和 `pool_timeout=30`。
 
 ### Embedding 与 SQLite 向量检索
 
