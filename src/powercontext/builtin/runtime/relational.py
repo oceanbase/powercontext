@@ -190,6 +190,7 @@ from powercontext.builtin.processing_diagnostics import (
     diagnostics_of,
 )
 from powercontext.builtin.publication import ArtifactPublicationApplication
+from powercontext.builtin.review.errors import InvalidCandidateError
 from powercontext.builtin.review.generation import (
     GeneratedCandidateResult,
     GenerationCapabilityUnavailableError,
@@ -197,7 +198,12 @@ from powercontext.builtin.review.generation import (
     SkillGenerationOrigin,
 )
 from powercontext.builtin.review.models import Candidate
-from powercontext.builtin.review.service import CandidateCommitHook, ReviewService
+from powercontext.builtin.review.service import (
+    FAILURE_EVIDENCE_REQUIRED,
+    CandidateCommitHook,
+    ReviewService,
+    matching_failure_items,
+)
 from powercontext.builtin.runtime._model_usage import _ModelUsageRecorder
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication
 from powercontext.builtin.runtime.atomic_memory_processing import (
@@ -431,7 +437,6 @@ class _ScopedServices:
         from powercontext.builtin.authz.errors import AccessDeniedError, AccessUnavailableError
         from powercontext.builtin.evidence.models import EvidenceResolutionError
         from powercontext.builtin.persistence.candidates import store_candidate_provenance
-        from powercontext.builtin.review.errors import InvalidCandidateError
 
         eligible = (
             self.auto_approve_experience
@@ -2159,7 +2164,7 @@ async def _incubate_experience_prefix(
         try:
             plans = await pipeline.incubate(sources[:count])
             _validate_experience_plans(plans, rows[:count])
-        except InvalidInferenceOutputError as error:
+        except (InvalidInferenceOutputError, InvalidCandidateError) as error:
             details = diagnostics_of(error)
             # Only attribute this generation's rejected evidence, never a
             # preceding call, input projection or Candidate publication.
@@ -2191,13 +2196,22 @@ def _validate_experience_plans(
     plans: tuple[ExperienceCandidateInput, ...],
     rows: tuple[StoredSource, ...],
 ) -> None:
-    available = {(row.ref.source_type, row.ref.source_id) for row in rows}
-    if any((source.source_type, source.source_id) not in available for plan in plans for source in plan.sources):
+    available = {(row.ref.source_type, row.ref.source_id): row for row in rows}
+    for plan in plans:
+        if any((source.source_type, source.source_id) not in available for source in plan.sources):
+            error = InvalidInferenceOutputError(
+                "experience-incubate", "pipeline cited a Source outside the current incubation window"
+            )
+        else:
+            # Check only the cited Task Outcomes here. Review resolves their
+            # nested references at commit, when proof may no longer be available.
+            failure = plan.proposal.failure
+            cited = (available[source.source_type, source.source_id] for source in plan.sources)
+            if failure is None or any(matching_failure_items(cited, failure.signature.recall_cue)):
+                continue
+            error = InvalidCandidateError("evidence", FAILURE_EVIDENCE_REQUIRED)
         raise attach_diagnostics(
-            InvalidInferenceOutputError(
-                "experience-incubate",
-                "pipeline cited a Source outside the current incubation window",
-            ),
+            error,
             ProcessingDiagnostics(
                 stage=ProcessingStage.BUSINESS_VALIDATION,
                 reason=ProcessingFailureReason.INVALID_OUTPUT,

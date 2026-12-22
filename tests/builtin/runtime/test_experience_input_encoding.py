@@ -759,3 +759,91 @@ def test_incubation_pauses_only_for_repeated_model_evidence_failures(
                 assert sent == 5
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("missing_proof", [False, True])
+def test_incubation_distinguishes_a_wrong_failure_cue_from_unavailable_proof(
+    controlled_model, monkeypatch, tmp_path, missing_proof
+):
+    from types import SimpleNamespace
+
+    from powercontext.builtin.artifacts.handoff import HandoffSourceCitation
+    from powercontext.builtin.runtime import processing_recovery
+    from powercontext.builtin.work.models import TaskCheck, TaskOutcome, WorkClaim
+    from powercontext.sources import SourceRef
+
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    cue = "migration failed" if missing_proof else "backup failed"
+    sent = 0
+
+    async def respond(messages, info):
+        nonlocal sent
+        sent += 1
+        proposal = _proposal().model_dump()
+        proposal["failure"] = {
+            "signature": {"recall_cue": cue},
+            "repair_surface": "experience_content",
+            "verification": {"condition": "schema changed", "check_subject": "migration succeeds"},
+        }
+        output = {"candidates": [{"proposal": proposal, "evidence_ids": ["source:content/task"]}]}
+        return ModelResponse(parts=[TextPart(json.dumps(output))])
+
+    controlled_model(respond)
+
+    async def scenario():
+        nonlocal now, cue
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'cue.db'}"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(model_recovery_failure_threshold=1, model_recovery_min_scopes=1),
+        )
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(ScopeDraft(title="Cue", summary="Test", idempotency_key="cue"))
+            ).scope_id
+            sources = runtime.sources.for_scope(scope)
+            citation = HandoffSourceCitation(source_ref=SourceRef(source_type="content", source_id="proof"))
+            proof = CaptureSource(source_id="proof", content="Migration log", metadata={})
+            if not missing_proof:
+                await sources.capture(proof)
+            outcome = TaskOutcome(
+                objective="Run migrations.",
+                status="failed",
+                summary="Migration failed.",
+                observations=(WorkClaim(text="Migration exited with an error."),),
+            )
+            # A match in another, uncited Task Outcome cannot support this proposal.
+            for source_id, name in (("task", "Migration failed."), ("other", "Backup failed.")):
+                check = TaskCheck(name=name, status="failed", basis="verified", evidence=(citation,))
+                task = outcome.model_copy(update={"checks": (check,)})
+                await sources.capture(
+                    CaptureSource(
+                        source_id=source_id,
+                        content=task.model_dump_json(by_alias=True),
+                        metadata={"kind": "task-outcome"},
+                    )
+                )
+            consumer = runtime.experience.for_scope(scope)
+            with pytest.raises(InvalidCandidateError, match="failed Task Outcome"):
+                await consumer.incubate()
+            if missing_proof:
+                # The model cited a matching check. Restoring its proof allows an immediate retry.
+                await sources.capture(proof)
+            else:
+                with pytest.raises(processing_recovery.ProcessingPaused):
+                    await consumer.incubate()
+                now += 30
+                with pytest.raises(InvalidCandidateError, match="failed Task Outcome"):
+                    await consumer.incubate()
+                cue = "migration failed"
+                with pytest.raises(processing_recovery.ProcessingPaused):
+                    await consumer.incubate()
+                now += 60
+            assert sent == (1 if missing_proof else 2)
+            assert (await runtime.review.for_scope(scope).list(ListCandidatesRequest())).candidates == ()
+            result = await consumer.incubate()
+            assert (result.previous_cursor, result.current_cursor, result.candidate_count) == (0, 3, 1)
+
+    asyncio.run(scenario())

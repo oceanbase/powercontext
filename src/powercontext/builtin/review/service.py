@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from typing import Any, TypeAlias, cast
 
@@ -83,9 +83,11 @@ from powercontext.builtin.review.models import (
     CandidateStatus,
 )
 from powercontext.builtin.sources.content import ContentSource
-from powercontext.builtin.work.models import TaskOutcome
+from powercontext.builtin.work.models import TaskCheck, TaskOutcome, WorkClaim
 from powercontext.errors import ArtifactNotFoundError, RevisionConflictError
 from powercontext.sources import SourceRef
+
+FAILURE_EVIDENCE_REQUIRED = "failure records require a cited failed Task Outcome with verified exact evidence"
 
 IdFactory = Callable[[str], str]
 ReviewedProposal: TypeAlias = (
@@ -1155,17 +1157,13 @@ class ReviewService:
             and not await _has_resolved_failure_evidence(
                 self._sources,
                 self._artifacts,
-                self._evidence,
                 connection,
                 self._scope_id,
                 source_rows,
                 proposal.failure.signature.recall_cue,
             )
         ):
-            raise InvalidCandidateError(
-                "evidence",
-                "failure records require a cited failed Task Outcome with verified exact evidence",
-            )
+            raise InvalidCandidateError("evidence", FAILURE_EVIDENCE_REQUIRED)
         return sources
 
     async def _validate_handoff_objective(
@@ -1335,20 +1333,12 @@ def _validate_handoff_citations(
         raise InvalidCandidateError("proposal", "Handoff claim cites evidence outside the selected inputs")
 
 
-async def _has_resolved_failure_evidence(
-    sources: GenerationSourceAccess,
-    artifacts: ArtifactRepository,
-    evidence: EvidenceResolver | None,
-    connection: AsyncConnection,
-    scope_id: str,
-    rows: tuple[StoredSource, ...],
-    cue: str,
-    /,
-) -> bool:
+def matching_failure_items(rows: Iterable[StoredSource], cue: str, /) -> Iterator[TaskCheck | WorkClaim]:
+    """Match a failure cue against cited Task Outcomes before resolving nested references."""
     try:
         cue_key = normalize_match_text(cue)
     except ValueError:
-        return False
+        return
     for row in rows:
         if not isinstance(row.value, ContentSource) or row.value.metadata.get("kind") != "task-outcome":
             continue
@@ -1359,26 +1349,38 @@ async def _has_resolved_failure_evidence(
         for ref in failure_refs(outcome, row.ref):
             items = outcome.checks if ref.item_kind == "check" else outcome.observations
             item = items[ref.item_index]
-            if normalize_match_text(failure_item_text(item)) != cue_key:
-                continue
-            citations = item.evidence
-            source_refs = tuple(
-                citation.source_ref for citation in citations if isinstance(citation, HandoffSourceCitation)
-            )
-            artifact_refs = tuple(
-                citation.artifact_ref for citation in citations if isinstance(citation, HandoffArtifactCitation)
-            )
+            if normalize_match_text(failure_item_text(item)) == cue_key:
+                yield item
+
+
+async def _has_resolved_failure_evidence(
+    sources: GenerationSourceAccess,
+    artifacts: ArtifactRepository,
+    connection: AsyncConnection,
+    scope_id: str,
+    rows: tuple[StoredSource, ...],
+    cue: str,
+    /,
+) -> bool:
+    for item in matching_failure_items(rows, cue):
+        citations = item.evidence
+        source_refs = tuple(
+            citation.source_ref for citation in citations if isinstance(citation, HandoffSourceCitation)
+        )
+        artifact_refs = tuple(
+            citation.artifact_ref for citation in citations if isinstance(citation, HandoffArtifactCitation)
+        )
+        try:
+            await sources.require_for_generation(connection, scope_id, source_refs)
             try:
-                await sources.require_for_generation(connection, scope_id, source_refs)
-                try:
-                    await artifacts.get_many(connection, scope_id, artifact_refs)
-                except RepositoryError:
-                    # Batch validation can reorder errors; preserve the original first failure.
-                    for artifact_ref in artifact_refs:
-                        await artifacts.get(connection, scope_id, artifact_ref)
-            except (EvidenceResolutionError, RepositoryNotFoundError):
-                continue
-            return True
+                await artifacts.get_many(connection, scope_id, artifact_refs)
+            except RepositoryError:
+                # Batch validation can reorder errors; preserve the original first failure.
+                for artifact_ref in artifact_refs:
+                    await artifacts.get(connection, scope_id, artifact_ref)
+        except (EvidenceResolutionError, RepositoryNotFoundError):
+            continue
+        return True
     return False
 
 
