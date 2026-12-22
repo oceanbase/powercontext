@@ -14,9 +14,14 @@
 
 """Recompute the README's numeric claims from the bundled evidence; no model calls."""
 
+import csv
 import json
+import sys
 from math import isclose
 from pathlib import Path
+
+if not __debug__:
+    sys.exit("Run this verifier without Python optimization so all assertions are checked.")
 
 DATA = json.loads(Path(__file__).with_name("results.json").read_text(encoding="utf-8"))
 ROWS = DATA["initial_and_merged_24"]
@@ -126,8 +131,14 @@ assert initial["MCS"]["uncached_input_tokens"] - initial["gateway_off"]["uncache
 assert initial["MCS"]["output_tokens"] - initial["gateway_off"]["output_tokens"] == -29451
 extra = DATA["mcs_extra"]
 assert extra["memory_generation_input"] + extra["memory_generation_output"] == 2041992
-assert initial["MCS"]["total_tokens"] + 2041992 == 17808978
-assert round(100 * (1 - 17808978 / initial["gateway_off"]["total_tokens"]), 2) == 32.57
+total_with_memory = (
+    initial["MCS"]["total_tokens"] + extra["memory_generation_input"] + extra["memory_generation_output"]
+)
+assert total_with_memory == 17808978
+off_total = initial["gateway_off"]["total_tokens"]
+saving = 100 * (1 - total_with_memory / off_total)
+assert round(saving, 2) == 32.57
+print(f"Verified OFF/MCS tokens including memory generation: {off_total:,} -> {total_with_memory:,} (-{saving:.2f}%).")
 assert round(initial["MCS"]["reduction_percent"], 2) == 40.30
 assert extra["memory_observation"]["observed_primary_memory_content_sends"] == 0
 # Check the advertised paired maxima, not maxima taken independently per arm.
@@ -224,7 +235,46 @@ print("Verified 24-task peaks: case 456, 63.49% tokens and 51.98% estimated cost
 
 print(f"Verified {attempt_count} additional attempts and their recorded totals: {attempt_totals}.")
 
-# This separate OFF/MS run measures requests, not the older OFF/MCS token run.
+
+def verify_mcs_gateway_counts():
+    counts = {"gateway_off": {}, "MCS": {}}
+    with Path(__file__).with_name("mcs-gateway-counts.csv").open(encoding="utf-8", newline="") as stream:
+        rows = csv.reader(stream)
+        assert next(rows) == [
+            "case",
+            "arm",
+            "send_allowed",
+            "send_withheld",
+            "release_allowed",
+            "release_withheld",
+            "outcome_sha256",
+        ]
+        for case_id, arm, *fields, digest in rows:
+            case = int(case_id)
+            assert case in IDS and arm in counts and case not in counts[arm]
+            assert digest == mrows_by_case[case]["arms"][arm]["outcome_sha256"]
+            sent, blocked, released, withheld = map(int, fields)
+            assert min(sent, blocked, released, withheld) >= 0
+            assert sent == released + withheld
+            assert blocked == int(arm == "MCS" and case in {22, 410, 464, 468, 482, 492, 698})
+            assert withheld == int(arm == "MCS" and case in {308, 406})
+            counts[arm][case] = released + withheld
+
+    off, mcs = counts["gateway_off"], counts["MCS"]
+    assert off.keys() == mcs.keys() == IDS
+    assert sum(mcs[c] < off[c] for c in IDS) == 21
+    assert sum(mcs[c] == off[c] for c in IDS) == 2
+    assert sum(mcs[c] > off[c] for c in IDS) == 1
+    baseline, enabled = sum(off.values()), sum(mcs.values())
+    assert (baseline, enabled) == (761, 502)
+    reduction = 100 * (baseline - enabled) / baseline
+    assert round(reduction, 2) == 34.03
+    print(f"Verified OFF/MCS primary requests with gateway responses: {baseline} -> {enabled} (-{reduction:.2f}%).")
+
+
+verify_mcs_gateway_counts()
+
+# The separate OFF/MS run also counts sends without a completed response.
 request_data = json.loads(Path(__file__).with_name("request-counts-24.json").read_text(encoding="utf-8"))
 assert request_data["schema"] == "powercontext.request-counts.v1"
 assert request_data["source"]["summary_sha256"] == "98333adce1892a283e55fc551c321c6a3411a6e0eefd6cf7158579c17ead504e"
