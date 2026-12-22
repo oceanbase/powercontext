@@ -1533,18 +1533,14 @@ class ArtifactProcessingSupervisor:
                         if row.scope_id not in state.running
                         and row.last_auto_scan_generation != persisted.scan_generation
                     )
-                    eligible = frozenset(candidates)
                     if candidates and binding.automatic_scope_filter is not None:
-                        eligible &= await binding.automatic_scope_filter(connection, candidates)
-                    for row in rows:
-                        # A full page of ineligible rows still advances discovery;
-                        # keep their dirty Source and request counters untouched.
-                        scan_after = row.pending_sequence
-                        if row.scope_id not in eligible:
-                            continue
-                        await self._intents.admit(
-                            connection, row.scope_id, binding.binding_name, persisted.scan_generation
-                        )
+                        eligible = await binding.automatic_scope_filter(connection, candidates)
+                        candidates = tuple(scope for scope in candidates if scope in eligible)
+                    if candidates:
+                        await self._intents.admit_many(connection, candidates, binding.binding_name, scan_generation)
+                    # Advance past the whole page even when no Scope qualified.
+                    if rows:
+                        scan_after = rows[-1].pending_sequence
                     scan_in_progress = len(rows) == _DISCOVERY_PAGE_SIZE
                     if not scan_in_progress:
                         await self._binding_states.finish_scan(connection, binding.binding_name)

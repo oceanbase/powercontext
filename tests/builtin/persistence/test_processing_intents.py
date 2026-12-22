@@ -201,6 +201,72 @@ def test_markers_follow_the_counters_through_every_write_and_drive_discovery() -
     asyncio.run(scenario())
 
 
+def test_automatic_page_rechecks_counters_without_replacing_claims_or_replaying_accepted_work() -> None:
+    async def scenario() -> None:
+        intents, states = ArtifactProcessingIntentRepository(), ArtifactProcessingBindingStateRepository()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            for scope in ("fresh", "claimed", "finished", "pending"):
+                await intents.mark_dirty(connection, scope, BINDING)
+            await intents.mark_dirty(connection, "fresh", "another-binding")
+            scan = await states.start_scan(connection, BINDING)
+            page = await intents.scan(connection, BINDING, dirty_only=True)
+            scopes = tuple(row.scope_id for row in page)
+
+            # Another node can accept or finish work after the initial page read.
+            for scope in ("claimed", "finished", "pending"):
+                await intents.request(connection, scope, BINDING)
+            await intents.request(connection, "pending", BINDING)
+            await intents.schedule(connection, "claimed", BINDING, for_update=True)
+            expires_at = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+            await intents.claim(connection, "claimed", BINDING, "holder", expires_at)
+            await intents.acknowledge(connection, "finished", BINDING, 1, clean_generation=1)
+            await intents.admit_many(connection, scopes, BINDING, scan.scan_generation)
+            claimed = await intents.require_claim(connection, "claimed", BINDING, "holder")
+            assert claimed.requested_generation == 1
+            assert [(r.scope_id, r.requested_generation) for r in await intents.scan_schedule(connection, BINDING)] == [
+                ("fresh", 1),
+                ("claimed", 1),
+                ("pending", 2),
+            ]
+            assert all(
+                r.last_auto_scan_generation == scan.scan_generation for r in await intents.scan(connection, BINDING)
+            )
+            assert not await intents.scan_schedule(connection, "another-binding")
+
+            # A repeated page cannot re-request already acknowledged but still dirty input.
+            await intents.acknowledge(connection, "fresh", BINDING, 1)
+            await intents.admit_many(connection, scopes, BINDING, scan.scan_generation)
+            assert [r.scope_id for r in await intents.scan_schedule(connection, BINDING)] == ["claimed", "pending"]
+
+    asyncio.run(scenario())
+
+
+def test_automatic_page_rejects_stale_scans_and_out_of_range_members_before_admitting_any() -> None:
+    async def scenario() -> None:
+        intents, states = ArtifactProcessingIntentRepository(), ArtifactProcessingBindingStateRepository()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            original = await intents.mark_dirty(connection, "early", BINDING)
+            scan = await states.start_scan(connection, BINDING)
+            await intents.mark_dirty(connection, "late", BINDING)
+            for invalid in ("late", "absent"):
+                with pytest.raises(InvalidRepositoryArgumentError):
+                    await intents.admit_many(connection, ("early", invalid), BINDING, scan.scan_generation)
+            await states.finish_scan(connection, BINDING)
+            await states.start_scan(connection, BINDING)
+            with pytest.raises(InvalidRepositoryArgumentError):
+                await intents.admit_many(connection, ("early", "late"), BINDING, scan.scan_generation)
+            assert await intents.load(connection, "early", BINDING) == original
+            assert not await intents.scan_schedule(connection, BINDING)
+
+    asyncio.run(scenario())
+
+
 def test_resumed_scan_deduplicates_completed_front_pages_and_freezes_upper_bound() -> None:
     async def scenario() -> None:
         intents, states = ArtifactProcessingIntentRepository(), ArtifactProcessingBindingStateRepository()
