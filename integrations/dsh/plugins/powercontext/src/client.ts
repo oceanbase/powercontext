@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import type { HandoffLocale } from './handoff/locale.ts'
 import {
   InvalidResponseError,
   MAX_RESPONSE_BYTES,
@@ -33,6 +34,7 @@ import { traceContextHeaders, type TraceContext } from './trace-context.ts'
 
 // Cold readiness can spend 30s on inference, then 5s on access checks. Leave transport headroom.
 const MIN_READINESS_TIMEOUT_MS = 40_000
+export const HANDOFF_GENERATION_TIMEOUT_MS = 90_000
 
 export type JsonObject = Record<string, unknown>
 export type FetchFn = (input: string, init: RequestInit) => Promise<Response>
@@ -221,19 +223,24 @@ export class PowerContextClient {
   }
 
   requestTimeoutMsFor(id: string): number {
-    return id === 'get_readiness' ? Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS) : this.requestTimeoutMs
+    // Only readiness probes and model-backed handoff generation use extended deadlines;
+    // all other hook and read/write RPCs intentionally stay on the shared requestTimeoutMs budget.
+    if (id === 'get_readiness') return Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS)
+    if (id === 'prepare_handoff') return HANDOFF_GENERATION_TIMEOUT_MS
+    return this.requestTimeoutMs
   }
 
   async request(
     id: string,
     payload?: JsonObject,
     signal?: AbortSignal,
-    options: { readinessResponse?: boolean; traceContext?: TraceContext } = {},
+    options: { readinessResponse?: boolean; traceContext?: TraceContext; handoffLanguage?: HandoffLocale } = {},
   ): Promise<ClientSuccess> {
     if (!(id in OPERATIONS)) throw new UnknownOperationError(id)
     const spec = OPERATIONS[id as OperationId]
     const prepared = prepareRequest(spec, payload)
     Object.assign(prepared.headers, traceContextHeaders(options.traceContext))
+    if (id === 'prepare_handoff' && options.handoffLanguage) prepared.headers['Accept-Language'] = options.handoffLanguage
     const url = `${this.baseUrl}${prepared.path}${prepared.query}`
     const init = this.buildInit(spec, prepared, signal, this.requestTimeoutMsFor(id))
     if (init.signal?.aborted) throw new RequestNotSentError(prepared.path, this.transportCause(undefined, init.signal))

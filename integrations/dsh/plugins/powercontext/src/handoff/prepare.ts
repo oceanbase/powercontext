@@ -14,13 +14,13 @@
  * limitations under the License.
  */
 
-import { combineSignals } from '../client.ts'
+import { combineSignals, HANDOFF_GENERATION_TIMEOUT_MS } from '../client.ts'
 import type { JsonObject, PowerContextClient } from '../client.ts'
 import { RequestNotSentError, ServerResponseError } from '../errors.ts'
 import { hasSecretContent } from '../secrets.ts'
 import type { CallContext, PrepareDeliveryInput, VerifiedPreflight } from './contracts.ts'
 import { DeliveryError } from './contracts.ts'
-import { collectMaterials } from './materials.ts'
+import { collectMaterials, deterministicWork, MAX_WORK_INPUT_BYTES } from './materials.ts'
 import type { BoundaryReader } from './materials.ts'
 import { invalid, object, preparedDigest, wire } from './wire.ts'
 import type { Wire } from './wire.ts'
@@ -32,6 +32,8 @@ export type Carrier =
 
 export interface PreparationConnection {
   client: Pick<PowerContextClient, 'request'>
+  /** Synchronous Host guard for changes since connection resolution. */
+  assertDispatch?: () => void
   /** Opt in only when the trusted connection has a configured generation pipeline. */
   generation?: { maxInputBytes: number; maxOutputBytes?: number }
 }
@@ -50,13 +52,15 @@ export async function prepareCarrier(
   readBoundary: BoundaryReader | undefined,
   markDispatched: () => void,
 ): Promise<Carrier | undefined> {
-  const { client, generation } = await resolve(context, binding)
+  const { client, generation, assertDispatch } = await resolve(context, binding)
   const scope = binding.scopeId
   const call = async (operation: string, payload: JsonObject, mayWrite = false, signal = context.signal) => {
     signal.throwIfAborted()
     if (hasSecretContent(operation, payload)) invalid()
+    assertDispatch?.()
     if (mayWrite) markDispatched()
-    const result = await client.request(operation, { ...payload, scope_id: scope }, signal)
+    const result = await client.request(operation, { ...payload, scope_id: scope }, signal,
+      operation === 'prepare_handoff' && input.locale ? { handoffLanguage: input.locale } : undefined)
     if (result.kind !== 'json') invalid()
     return result.value
   }
@@ -70,20 +74,26 @@ export async function prepareCarrier(
   }
 
   const sourceId = 'dsh-delivery:' + deliveryId
-  if (input.workInput) {
+  const prepareCurrentWork = async (work: Wire<'CurrentWorkHandoff'>): Promise<Carrier> => {
     const result = wire('PreparedWorkHandoff', await call('handoff_current_work', {
-      source_id: sourceId, handoff: input.workInput,
+      source_id: sourceId, handoff: work,
     }, true))
     return validateCarrier({ kind: 'prepared', digest: preparedDigest(result.handoff), prepared: result.handoff,
       sourceReceipts: [result.boundary] }, binding, deliveryId)
   }
-  if (!generation || !readBoundary) return undefined
+  if (input.workInput) return prepareCurrentWork(input.workInput)
+  if (!readBoundary) return undefined
+  if (!generation) {
+    const materials = await collectMaterials(context, binding.source, readBoundary, MAX_WORK_INPUT_BYTES, input.locale)
+    const work = materials && deterministicWork(materials, input.locale)
+    return work ? prepareCurrentWork(work) : undefined
+  }
   if (!Number.isSafeInteger(generation.maxInputBytes) || generation.maxInputBytes < 1024
     || (generation.maxOutputBytes !== undefined && (!Number.isSafeInteger(generation.maxOutputBytes)
       || generation.maxOutputBytes < 512 || generation.maxOutputBytes > 32768))) {
     throw new DeliveryError('integration_unavailable')
   }
-  const materials = await collectMaterials(context, binding.source, readBoundary, generation.maxInputBytes)
+  const materials = await collectMaterials(context, binding.source, readBoundary, generation.maxInputBytes, input.locale)
   if (!materials) return undefined
   const receipt = wire('CaptureContentSourceResponse', await call('capture_content_source', {
     source_id: sourceId, content: materials.serialized, metadata: { origin: 'dsh', kind: 'handoff-input' },
@@ -93,7 +103,7 @@ export async function prepareCarrier(
     objective: materials.objective,
     evidence: [{ kind: 'source', source_ref: receipt.source }],
     max_bytes: generation.maxOutputBytes ?? 8000,
-  }, true, combineSignals([context.signal, AbortSignal.timeout(90_000)])))
+  }, true, combineSignals([context.signal, AbortSignal.timeout(HANDOFF_GENERATION_TIMEOUT_MS)])))
   // Core validates and checks the draft's exact evidence on finalize. Keep the receipt and the
   // draft unchanged; never send data returned by the model if it matches the plugin secret filter.
   const prepared = wire('PreparedHandoff', await call('finalize_handoff', { draft }, true))

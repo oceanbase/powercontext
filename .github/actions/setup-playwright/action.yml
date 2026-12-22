@@ -22,14 +22,10 @@ runs:
     - name: Install Chromium and system dependencies
       shell: bash
       run: |
-        sources=/etc/apt/sources.list.d/ubuntu.sources
-        backup="$RUNNER_TEMP/ubuntu.sources.before-playwright"
-        cp "$sources" "$backup"
-        sudo sed -E -i '/^URIs:/ s#https?://(archive|security)\.ubuntu\.com/ubuntu/?([[:space:]]|$)#https://mirrors.aliyun.com/ubuntu/\2#g' "$sources"
-        if ! uv run --no-sync playwright install-deps chromium; then
-          sudo cp "$backup" "$sources"
-          uv run --no-sync playwright install-deps chromium
-        fi
+        playwright_python="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+        sudo --preserve-env=PC_CI_PACKAGE_CACHE_ENDPOINT \
+          python3 "$GITHUB_ACTION_PATH/../../../scripts/ci_ubuntu_packages.py" \
+          --playwright-python "$playwright_python"
         uv run --no-sync playwright install chromium
     - name: Save Playwright browser downloads
       if: steps.browser-cache.outputs.cache-hit != 'true'

@@ -53,6 +53,7 @@ judge:
     - tool_not_called_in_turn: {turn: 1, name: mcp__powercontext__create_work_contract}
     - tool_not_called_in_turn: {turn: 1, name: mcp__powercontext__finalize_handoff}
     - tool_not_called_in_turn: {turn: 1, name: mcp__powercontext__get_candidate}
+    - tool_not_called_in_turn: {turn: 1, name: mcp__powercontext__get_connection_identity}
     - tool_not_called_in_turn: {turn: 1, name: mcp__powercontext__get_dream_run}
     - tool_not_called_in_turn: {turn: 1, name: mcp__powercontext__get_handoff_report}
     - tool_not_called_in_turn: {turn: 1, name: mcp__powercontext__get_memory_entry}

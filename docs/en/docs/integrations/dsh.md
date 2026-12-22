@@ -350,8 +350,8 @@ Or set the environment variable before starting `dsh web`:
 POWERCONTEXT_DSH_OWNER_LOCAL=true dsh web
 ```
 
-Do not set this for a remote, shared, container, or SSH-forwarded host. The bridge does not add launch, install,
-or target routes.
+Do not set this for a remote, shared, container, or SSH-forwarded host. The status route only reports the connection;
+handoff uses separate owner-local actions and preflight checks.
 
 While the page is visible, the client refreshes every ten seconds. It pauses while hidden, re-verifies immediately
 on return, backs off from two to thirty seconds after a failure, and marks a success older than thirty seconds as
@@ -362,7 +362,7 @@ session and invalidates responses from the previous selection. With no conversat
 not create one.
 
 Updating and restarting the plugin preserves the existing profile and connection settings. Uninstalling it removes
-the browser entry, the `/powercontext/status`, `/powercontext/dashboard`, and `/powercontext/updates` routes,
+the browser entry, the `/powercontext/status`, `/powercontext/dashboard`, `/powercontext/updates`, and handoff routes,
 subscriptions, and timers. A headless host or a package without the browser entry keeps the tools and lifecycle hooks.
 
 ### Check for PowerContext updates
@@ -414,6 +414,88 @@ PowerContext Server rejects Dashboard startup with a custom authentication Provi
 error separately from Browser loading. This plugin neither enables Dashboard nor changes Server authentication.
 The browser entry has been exercised on the official DSH 0.2.2-rc.1 Web and Desktop release; other host releases
 need their own container acceptance.
+
+## Hand off current work to another agent
+
+The toolbar below the latest assistant reply includes a handoff icon with the tooltip **Hand off to another agent**.
+Select it to open the target menu on its right. Choosing an available agent starts preflight and, once it passes,
+prepares the handoff and opens a new session. Progress and any required confirmations stay in the same menu.
+The source conversation is preserved. Review and send the draft in the destination. Click outside or press Escape
+to close the menu.
+
+Open **Installation checks** to check the listed agents automatically. Each row shows the installed version or
+why the agent could not be detected as soon as its check finishes. An installed version that has not been
+validated for handoff is marked accordingly. If the handoff options fail to load, close and reopen the menu to retry.
+
+### Availability and current status
+
+On macOS, the plugin enables preflight by default for **Codex Desktop** build
+`26.1106.51428 (26605)` with embedded CLI `0.167.0-alpha.4.1` and **Claude Code CLI** `2.1.323`.
+Preflight checks the receiver configuration each time. A different version, mismatched Server or Scope, or
+unverified package access stops automatic launch. **Claude Desktop (Code)** is available for installation checks;
+one-click handoff requires a way to verify its actual new session.
+
+For Claude Code CLI, use the default local Claude profile and ordinary local permissions in Terminal.app.
+If the link is not registered or no supported terminal is recorded, open Claude Code interactively in a trusted
+folder from a supported terminal and run `/help`, then check again. If PowerContext is missing in the target,
+automatic setup requires the local `powercontext` command; otherwise install the receiving integration yourself.
+Use a receiving plugin and Server that expose the handoff receiver hook and connection identity tool.
+
+Native handoff currently requires macOS, whether using a verified **owner-local** DSH Desktop or an explicitly
+owner-local DSH Web Host bound to loopback. Shared or remote hosts, SSH, forwarded proxies, and hosts whose location cannot be
+verified are not supported. Connection status and handoff eligibility are checked separately. When native handoff is
+unavailable, consult the [manual Codex handoff guide](../workflows/handoff-with-codex.md) and use the continuation
+capabilities available in your agent.
+
+### Hand off to a supported target
+
+1. Select the handoff icon below the reply and choose an available target from the menu on its right. Preflight
+   checks the selected reply, working directory, target application and its PowerContext integration, Server, and
+   Scope. Install a missing target application yourself.
+2. If the panel offers to install or repair PowerContext in the target, review the prompt and explicitly accept or
+   decline. Follow the instructions and check again afterward. Cancellation does not undo an installation that has
+   already completed. If a new reply appeared in the meantime, reselect the reply or explicitly continue with the
+   original.
+3. Once preflight passes, PowerContext prepares the handoff from the selected reply and its bounded context.
+   When generation is disabled, it can transfer the active objective, reply and available observations for review.
+   If later messages leave the objective unclear or required context is missing or unsafe, the menu asks you to supply it.
+4. The prefilled draft contains a short request and the package path. Check the working directory, edit the request or
+   add instructions, keep the package path on its own line, and send the draft yourself. For example, add “Run the tests
+   first and leave the code unchanged.” The receiving PowerContext plugin must support this workflow: it checks the
+   delivery and workspace after submission. The agent continues and acknowledges through its configured PowerContext
+   connection. The target uses its own sign-in and model settings. Export a saved package from **Delivery details**.
+   If the draft or working directory appears to contain a credential, the launch stops with `secret_rejected`.
+
+`~/.powercontext-dsh-handoff/` is the DSH plugin's local delivery directory. It holds the complete native PowerContext
+Handoff or exact revision plus delivery and recovery information. PowerContext still handles continuation and
+acknowledgement, and an ordinary delivery does not commit a milestone.
+
+### Understand status and recovery
+
+- **Opened** means the operating system accepted the open request. It does not mean the draft appeared, the prompt
+  was sent, or the receiver accepted the handoff.
+- **Awaiting receipt** means no matching acknowledgement has been read. After checking the handoff, the receiver can
+  accept it, request clarification, or decline. A read failure, missing permission, or unavailable service is not a
+  decline. Acceptance does not mean the task is complete. A receiver self-report has no authenticated attribution;
+  an authenticated identity does not establish which application window received the handoff.
+- After five minutes without confirmation, refresh manually. A saved confirmation that has not been checked again is
+  marked as historical.
+- Use **Change target** to pick a different agent. This stops the current request if it is still running. Saved
+  deliveries and target sessions that have already opened are preserved.
+- Use **Handoff history** to inspect saved handoffs for this conversation. You can refresh, export an
+  available package, pin it, or explicitly delete it. Pinned and unconfirmed packages are not automatically removed
+  under the confirmed-package retention period; an unpinned confirmed package expires after seven days by default.
+- If preparation or opening has an unknown outcome, check the handoff history and destination first. The system does
+  not automatically prepare or open again after restart. Explicitly choose a retry if another open attempt is
+  needed; it reuses the saved package. Edit the draft to change what the receiver should do next. Create a new handoff
+  to update the historical facts in the package.
+
+New prefilled prompts and generated handoff notes use the plugin language. Original replies, cited evidence, and
+previously saved packages are preserved.
+
+When preflight storage reaches capacity, failed or cancelled records without delivery references and long-unused ready
+records can be reclaimed. Pending, unknown, and still-referenced records are retained. After a record is reclaimed,
+check the target again. See [RFC 2528](../../rfcs/2528-dsh-plugin-ui-and-agent-handoff.md) for the technical design.
 
 ## Diagnose the running configuration
 

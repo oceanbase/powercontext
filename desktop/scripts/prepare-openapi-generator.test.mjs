@@ -130,6 +130,21 @@ test("a mismatched fallback artifact is rejected and cleaned up", async (t) => {
   assert.deepEqual(await readdir(directory), []);
 });
 
+test("rate limiting on both Central endpoints falls back to a verified mirror", async (t) => {
+  const { directory, info } = await fixture(t, (request, response) => {
+    if (request.url === "/mirror.jar") response.end(artifact);
+    else response.writeHead(429).end("rate limited");
+  });
+  info.fallbackUrls = [
+    new URL("central.jar", info.url).href,
+    new URL("mirror.jar", info.url).href,
+  ];
+
+  assert.equal(await prepareGenerator(info), info.jar);
+  assert.deepEqual(await readFile(info.jar), artifact);
+  assert.deepEqual(await readdir(directory), ["7.26.0.jar"]);
+});
+
 test("unavailable primary and fallback leave no cached artifact", async (t) => {
   const { directory, info } = await fixture(t, (_request, response) => {
     response.writeHead(404).end("unavailable");

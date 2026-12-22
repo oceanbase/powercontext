@@ -17,10 +17,12 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -66,6 +68,22 @@ def install_packages(packages: list[str], apt_directory: Path, cache_endpoint: s
     if not packages:
         message = "At least one Ubuntu package must be specified"
         raise ValueError(message)
+    return _install_with_ubuntu_sources(lambda: _install(packages), apt_directory, cache_endpoint)
+
+
+def install_playwright_dependencies(python: Path, apt_directory: Path, cache_endpoint: str) -> int:
+    """Use the installed Playwright version's Chromium dependency list."""
+
+    def install() -> int:
+        return subprocess.run(  # noqa: S603 - the workflow supplies its virtualenv's Python
+            [str(python), "-m", "playwright", "install-deps", "chromium"],
+            check=False,
+        ).returncode
+
+    return _install_with_ubuntu_sources(install, apt_directory, cache_endpoint)
+
+
+def _install_with_ubuntu_sources(install: Callable[[], int], apt_directory: Path, cache_endpoint: str) -> int:
     endpoint = cache_endpoint.strip().rstrip("/")
     repositories = {
         "archive": f"{endpoint}/ubuntu/" if endpoint else "https://mirrors.aliyun.com/ubuntu/",
@@ -77,7 +95,7 @@ def install_packages(packages: list[str], apt_directory: Path, cache_endpoint: s
         raise ValueError(message)
     changes = _source_changes(apt_directory, repositories)
     if not changes:
-        return _install(packages)
+        return install()
 
     proxy = apt_directory / "apt.conf.d" / "99powercontext-ci-cache"
     original_proxy = proxy.read_bytes() if proxy.exists() else None
@@ -87,7 +105,7 @@ def install_packages(packages: list[str], apt_directory: Path, cache_endpoint: s
         proxy.write_text(
             f'Acquire::http::Proxy::{cache_host} "DIRECT";\nAcquire::https::Proxy::{cache_host} "DIRECT";\n'
         )
-        status = _install(packages)
+        status = install()
     finally:
         for source, (original, _) in changes.items():
             source.write_bytes(original)
@@ -97,13 +115,20 @@ def install_packages(packages: list[str], apt_directory: Path, cache_endpoint: s
             proxy.write_bytes(original_proxy)
     if status:
         print("Ubuntu cache or mirror installation failed; retrying with the original sources.", flush=True)
-        return _install(packages)
+        return install()
     return 0
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--playwright-python", type=Path, help="Python interpreter with the locked Playwright version")
+    args = parser.parse_args()
+    apt_directory = Path("/etc/apt")
+    cache_endpoint = os.environ.get("PC_CI_PACKAGE_CACHE_ENDPOINT", "")
+    if args.playwright_python is not None:
+        return install_playwright_dependencies(args.playwright_python, apt_directory, cache_endpoint)
     packages = shlex.split(os.environ.get("CI_APT_PACKAGES", ""))
-    return install_packages(packages, Path("/etc/apt"), os.environ.get("PC_CI_PACKAGE_CACHE_ENDPOINT", ""))
+    return install_packages(packages, apt_directory, cache_endpoint)
 
 
 if __name__ == "__main__":
