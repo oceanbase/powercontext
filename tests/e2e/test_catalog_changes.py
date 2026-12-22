@@ -16,7 +16,7 @@
 
 import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from uuid import uuid4
 
 import pytest
@@ -33,6 +33,7 @@ from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.review.errors import (
     ArtifactTargetConflictError,
     CandidateConflictError,
+    CandidateTerminalError,
     InvalidCandidateError,
 )
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
@@ -344,6 +345,234 @@ def test_catalog_overlapping_approval_replays_after_basis_changes(tmp_path):
             assert revised.as_ref() != item.proposal.basis_ref
             assert (await retry.get(item.candidate_id)).status == "approved"
             assert (await contexts.records.get_tags(scope, item.proposal.target)).tags == ("confirmed",)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("conflict", ["tags", "body", "evidence", "inactive"])
+def test_rejected_catalog_candidate_approval_returns_terminal_before_validation(database, conflict):
+    async def scenario():
+        async with seed(database) as (contexts, scope, source, artifact):
+            service = contexts.catalog_changes(scope)
+            memory_service = contexts.atomic_memory.for_scope(scope)
+            memory = None
+            if conflict == "inactive":
+                created = await contexts.records.create_artifact(
+                    scope, "atomic-memory", ArtifactWrite(content={"kind": "fact", "text": "Delivery was incorrect"})
+                )
+                memory = await memory_service.get(created.artifact_id)
+                target = ArtifactTagTarget(family="atomic-memory", artifact_id=memory.ref.artifact_id)
+                tags = await contexts.records.get_tags(scope, target)
+                item = await service.propose(
+                    CatalogChangeProposal(
+                        target=target,
+                        expected_etag=tags.etag,
+                        basis_ref=memory.ref,
+                        before_tags=tags.tags,
+                        after_tags=("confirmed",),
+                    ),
+                    sources=(source,),
+                    reason="Verified correction",
+                )
+            else:
+                item = await service.propose(
+                    await proposal(contexts, scope, artifact), sources=(source,), reason="Verified correction"
+                )
+
+            rejected = await service.reject(item.candidate_id, item.version, "Do not publish this proposal.")
+            assert rejected.status == "rejected"
+
+            if conflict == "tags":
+                await contexts.records.replace_tags(
+                    scope, item.proposal.target, ("manual",), expected_etag=item.proposal.expected_etag
+                )
+            elif conflict == "body":
+                async with contexts.database.transaction() as connection:
+                    await contexts.repositories.artifacts.revise(
+                        connection,
+                        scope,
+                        artifact,
+                        ExperienceDraft(
+                            content=artifact.content.model_copy(update={"lesson": "A changed lesson"}),
+                            sources=(source,),
+                        ),
+                    )
+            elif conflict == "evidence":
+                from sqlalchemy import delete
+
+                from powercontext.builtin.persistence.tables import SOURCES_TABLE
+
+                async with contexts.database.transaction() as connection:
+                    await connection.execute(delete(SOURCES_TABLE).where(SOURCES_TABLE.c.scope_id == scope))
+            else:
+                assert memory is not None
+                await memory_service.forget(
+                    memory.ref.artifact_id,
+                    expected_revision=memory.ref.revision,
+                    expected_state_version=memory.state.state_version,
+                )
+
+            for expected_version in (item.version, item.version + 1):
+                with pytest.raises(CandidateTerminalError) as error:
+                    await service.approve(item.candidate_id, expected_version)
+                assert error.value.status == "rejected"
+
+            current = await service.get(item.candidate_id)
+            assert current.status == "rejected" and current.result is None
+            assert (await contexts.records.get_tags(scope, item.proposal.target)).tags != ("confirmed",)
+
+            async def deny_action(*_args) -> None:
+                raise PermissionError
+
+            service.authorize_action = deny_action
+            with pytest.raises(PermissionError):
+                await service.approve(item.candidate_id, item.version)
+            service.authorize_action = None
+
+            async def deny_target(_reference) -> None:
+                raise PermissionError
+
+            service.configure_authorization(deny_target, nullcontext)
+            with pytest.raises(PermissionError):
+                await service.approve(item.candidate_id, item.version)
+
+    asyncio.run(scenario())
+
+
+def test_approved_catalog_candidate_stale_version_reports_conflict_after_changes(database):
+    async def scenario():
+        async with seed(database) as (contexts, scope, source, artifact):
+            service = contexts.catalog_changes(scope)
+            item = await service.propose(
+                await proposal(contexts, scope, artifact), sources=(source,), reason="Verified correction"
+            )
+            approved = await service.approve(item.candidate_id, item.version)
+
+            async with contexts.database.transaction() as connection:
+                await contexts.repositories.artifacts.revise(
+                    connection,
+                    scope,
+                    artifact,
+                    ExperienceDraft(
+                        content=artifact.content.model_copy(update={"lesson": "A later lesson"}),
+                    ),
+                )
+            from sqlalchemy import delete
+
+            from powercontext.builtin.persistence.tables import SOURCES_TABLE
+
+            async with contexts.database.transaction() as connection:
+                await connection.execute(delete(SOURCES_TABLE).where(SOURCES_TABLE.c.scope_id == scope))
+
+            assert await service.approve(item.candidate_id, item.version) == approved
+            with pytest.raises(CandidateConflictError):
+                await service.approve(item.candidate_id, item.version + 1)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("conflict", ["body", "evidence", "tags"])
+def test_catalog_overlapping_rejection_reports_terminal_over_stale_inputs(tmp_path, conflict):
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'overlapping-rejection-{conflict}.db'}")
+        async with seed(config) as (contexts, scope, source, artifact):
+            first = contexts.catalog_changes(scope)
+            contender = contexts.catalog_changes(scope)
+            item = await first.propose(
+                await proposal(contexts, scope, artifact), sources=(source,), reason="Verified correction"
+            )
+
+            waiting = asyncio.Event()
+            resume = asyncio.Event()
+
+            async def pause_once(*_args) -> None:
+                if not waiting.is_set():
+                    waiting.set()
+                    await resume.wait()
+
+            contender.authorize_action = pause_once
+            approve_task = asyncio.create_task(contender.approve(item.candidate_id, item.version))
+            await waiting.wait()
+
+            await first.reject(item.candidate_id, item.version, "Rejected before approval validation")
+            if conflict == "body":
+                async with contexts.database.transaction() as connection:
+                    await contexts.repositories.artifacts.revise(
+                        connection,
+                        scope,
+                        artifact,
+                        ExperienceDraft(
+                            content=artifact.content.model_copy(update={"lesson": "A later lesson"}),
+                            sources=(source,),
+                        ),
+                    )
+            elif conflict == "evidence":
+                from sqlalchemy import delete
+
+                from powercontext.builtin.persistence.tables import SOURCES_TABLE
+
+                async with contexts.database.transaction() as connection:
+                    await connection.execute(delete(SOURCES_TABLE).where(SOURCES_TABLE.c.scope_id == scope))
+            else:
+                await contexts.records.replace_tags(
+                    scope, item.proposal.target, ("manual",), expected_etag=item.proposal.expected_etag
+                )
+
+            resume.set()
+            with pytest.raises(CandidateTerminalError) as error:
+                await approve_task
+            assert error.value.status == "rejected"
+            assert (await first.get(item.candidate_id)).status == "rejected"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("outcome", ["rejected", "pending", "approved"])
+def test_catalog_overlapping_revision_reports_rejection_over_stale_version(tmp_path, outcome):
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'overlapping-revision-{outcome}.db'}")
+        async with seed(config) as (contexts, scope, source, artifact):
+            first = contexts.catalog_changes(scope)
+            contender = contexts.catalog_changes(scope)
+            item = await first.propose(
+                await proposal(contexts, scope, artifact), sources=(source,), reason="Verified correction"
+            )
+
+            waiting = asyncio.Event()
+            resume = asyncio.Event()
+
+            async def pause_once(*_args) -> None:
+                if not waiting.is_set():
+                    waiting.set()
+                    await resume.wait()
+
+            contender.authorize_action = pause_once
+            approve_task = asyncio.create_task(contender.approve(item.candidate_id, item.version))
+            await waiting.wait()
+
+            revised = await first.revise(
+                item.candidate_id, item.version, after_tags=("revised",), reason="Narrow classification"
+            )
+            if outcome == "rejected":
+                await first.reject(item.candidate_id, revised.version, "Rejected after revision")
+            elif outcome == "approved":
+                await first.approve(item.candidate_id, revised.version)
+
+            resume.set()
+            if outcome == "rejected":
+                with pytest.raises(CandidateTerminalError) as error:
+                    await approve_task
+                assert error.value.status == "rejected"
+                with pytest.raises(CandidateTerminalError) as retry_error:
+                    await contender.approve(item.candidate_id, item.version)
+                assert retry_error.value.status == "rejected"
+                assert (await contexts.records.get_tags(scope, item.proposal.target)).tags == ()
+            else:
+                with pytest.raises(CandidateConflictError):
+                    await approve_task
+                expected_tags = ("revised",) if outcome == "approved" else ()
+                assert (await contexts.records.get_tags(scope, item.proposal.target)).tags == expected_tags
+            assert (await first.get(item.candidate_id)).status == outcome
 
     asyncio.run(scenario())
 
