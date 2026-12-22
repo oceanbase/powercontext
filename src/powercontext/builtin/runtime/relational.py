@@ -695,7 +695,10 @@ class RelationalContexts:
         self.approval_security: WorkerSecurity | None = None
         self.unsecured_experience_worker_auto_approval = False
         self._statistics_write_timeout_seconds = model_usage_write_timeout_seconds
-        self._recall_token_read_timeout_seconds = recall_token_write_timeout_seconds
+        self._recall_token_read_timeout_seconds = (
+            recall_token_write_timeout_seconds + recall_token_flush_timeout_seconds
+        )
+        self._recall_token_attempt_timeout_seconds = recall_token_write_timeout_seconds / 4
         self._id_factory = _scoped_id_factory(id_factory)
         self.prompt_registry = prompt_registry or PromptRegistry(
             builtin_prompt_definitions(),
@@ -1078,6 +1081,7 @@ class RelationalContexts:
             artifacts=self.repositories.artifacts,
             estimator=self._token_estimator,
             read_timeout_seconds=self._recall_token_read_timeout_seconds,
+            attempt_timeout_seconds=self._recall_token_attempt_timeout_seconds,
         )
         return await estimator.estimate(build)
 

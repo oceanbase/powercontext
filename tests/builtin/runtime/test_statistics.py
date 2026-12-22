@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, event, insert, select
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
@@ -55,6 +55,7 @@ from powercontext.builtin.artifacts.handoff import Handoff, HandoffArtifactCitat
 from powercontext.builtin.inference import GenerationResult, character_token_estimator
 from powercontext.builtin.persistence import RecurrenceRepository
 from powercontext.builtin.persistence.artifacts import ArtifactRepository, RepositoryArtifactDraft
+from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.statistics import StatisticsRepository
 from powercontext.builtin.persistence.tables import RECALL_TOKEN_DAILY_TABLE, SCOPES_TABLE
@@ -577,6 +578,148 @@ def test_recall_accounting_drops_overflow_without_failing_prepare(
 
         assert result.recall.totals.preparations == 2
         assert any("Recall token queue full; record dropped" in record.getMessage() for record in caplog.records)
+
+    asyncio.run(scenario())
+
+
+def test_recall_accounting_retries_evidence_read_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def scenario() -> None:
+        main_task = asyncio.current_task()
+        original_get_many = SourceRepository.get_many
+        delayed = False
+
+        async def delayed_get_many(self, connection, scope_id, refs):
+            nonlocal delayed
+            if not delayed and asyncio.current_task() is not main_task:
+                delayed = True
+                await asyncio.sleep(1.1)
+            return await original_get_many(self, connection, scope_id, refs)
+
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'recall-read-expiry.db'}"),
+            runtime=RuntimeConfig(
+                recall_token_write_timeout_seconds=1.0,
+                recall_token_flush_timeout_seconds=2.0,
+            ),
+        )
+        with caplog.at_level(logging.WARNING, logger="powercontext.builtin.runtime.recall"):
+            async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+                scope_id = await _create_scope(runtime, "recall-read-expiry")
+                captured = await runtime.sources.for_scope(scope_id).capture(
+                    CaptureSource(source_id="proof", content="Contract check passed.", metadata={})
+                )
+                candidate = await runtime.experience.for_scope(scope_id).propose(
+                    ProposeExperienceRequest(
+                        proposal=ExperienceContent(
+                            situation="A contract changed.",
+                            action="Run the fixtures.",
+                            outcome="All tests passed.",
+                            lesson="Run the fixtures after contract changes.",
+                        ),
+                        sources=(captured.source_ref,),
+                    )
+                )
+                await runtime.review.for_scope(scope_id).approve(
+                    ApproveCandidateRequest(candidate_id=candidate.candidate_id, expected_version=candidate.version)
+                )
+                monkeypatch.setattr(SourceRepository, "get_many", delayed_get_many)
+                await runtime.context.for_scope(scope_id).prepare(PrepareContextRequest(query="contract"))
+                result = await runtime.statistics.for_scope(scope_id).overview(period=StatisticsPeriod.TODAY)
+        assert delayed
+        estimator = character_token_estimator()
+        assert result.recall.totals.preparations == 1
+        assert result.recall.totals.baseline_tokens == estimator.estimate("Contract check passed.")
+        failures = [
+            record
+            for record in caplog.records
+            if getattr(record, "event", None) == "statistics.recall_tokens.estimation_failed"
+        ]
+        assert failures == []
+
+    asyncio.run(scenario())
+
+
+def test_recall_accounting_coalesces_batched_counter_updates() -> None:
+    async def scenario() -> None:
+        profile = character_token_estimator().profile
+        now = datetime.now(UTC)
+
+        async def estimate(_scope_id: str, _build: PreparedContextBuild) -> RecallTokenMeasurement:
+            return RecallTokenMeasurement(
+                estimator=profile,
+                ready=True,
+                comparable=True,
+                baseline_tokens=3,
+                recalled_tokens=1,
+            )
+
+        async with SQLiteProfile.open(
+            SQLiteConfig(), tables=(SCOPES_TABLE, RECALL_TOKEN_DAILY_TABLE)
+        ) as database_profile:
+            for scope_id in ("scp_batch_a", "scp_batch_b"):
+                async with database_profile.database.transaction() as connection:
+                    await connection.execute(
+                        insert(SCOPES_TABLE).values(
+                            scope_id=scope_id,
+                            title="Batch Scope",
+                            summary="Recall batching test.",
+                            scope_id_search=scope_id,
+                            title_search="batch scope",
+                            summary_search="recall batching test",
+                            version=1,
+                        )
+                    )
+            writes = 0
+
+            def observe_write(_connection, _cursor, statement, _parameters, _context, _executemany) -> None:
+                nonlocal writes
+                if statement.startswith("INSERT INTO pc_recall_token_daily"):
+                    writes += 1
+
+            event.listen(database_profile.database.engine.sync_engine, "before_cursor_execute", observe_write)
+            recorder = RecallTokenRecorder(
+                database_profile.database,
+                StatisticsRepository(),
+                estimate,
+                queue_capacity=256,
+                write_timeout_seconds=5.0,
+                flush_timeout_seconds=5.0,
+            )
+            build = PreparedContextBuild(context=PreparedContextBuilder().empty(), origins=())
+            day_one = now.date()
+            day_two = date(2026, 1, 3)
+            try:
+                for _ in range(40):
+                    recorder.offer("scp_batch_a", build, day_one)
+                for _ in range(5):
+                    recorder.offer("scp_batch_a", build, day_two)
+                for _ in range(3):
+                    recorder.offer("scp_batch_b", build, day_one)
+                await recorder.flush()
+            finally:
+                await recorder.close()
+                event.remove(database_profile.database.engine.sync_engine, "before_cursor_execute", observe_write)
+
+            async with database_profile.database.transaction() as connection:
+                rows = (await connection.execute(select(RECALL_TOKEN_DAILY_TABLE))).mappings()
+                actual = {
+                    (row["scope_id"], row["usage_date"]): (
+                        row["preparations"],
+                        row["ready_preparations"],
+                        row["comparable_preparations"],
+                        row["baseline_tokens"],
+                        row["recalled_tokens"],
+                    )
+                    for row in rows
+                }
+            assert actual == {
+                ("scp_batch_a", day_one): (40, 40, 40, 120, 40),
+                ("scp_batch_a", day_two): (5, 5, 5, 15, 5),
+                ("scp_batch_b", day_one): (3, 3, 3, 9, 3),
+            }
+            assert writes < 48
 
     asyncio.run(scenario())
 

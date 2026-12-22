@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import Context
 from dataclasses import dataclass
@@ -32,7 +32,11 @@ from powercontext._logging import current_log_context, log_context, log_safely
 from powercontext.artifacts import ArtifactAddress, ArtifactLineage, ArtifactRef
 from powercontext.builtin.inference import TokenEstimator
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
-from powercontext.builtin.persistence.database import AsyncDatabase, is_transaction_contention
+from powercontext.builtin.persistence.database import (
+    AsyncDatabase,
+    ModelUsageAttemptExpired,
+    is_transaction_contention,
+)
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.statistics import StatisticsRepository
 from powercontext.builtin.persistence.tables import SCOPES_TABLE
@@ -42,6 +46,11 @@ from powercontext.builtin.statistics import RecallTokenMeasurement
 from powercontext.sources import Source, SourceRef
 
 _LOGGER = logging.getLogger(__name__)
+
+_WRITE_BATCH_SIZE = 32
+_WRITE_ATTEMPT_SLICES = 4
+_MIN_ATTEMPT_SECONDS = 0.02
+_RETRY_BACKOFF_SECONDS = 0.02
 
 
 class RecallTokenEstimationError(RuntimeError):
@@ -129,6 +138,7 @@ class RelationalRecallTokenEstimator:
         artifacts: ArtifactRepository,
         estimator: TokenEstimator,
         read_timeout_seconds: float,
+        attempt_timeout_seconds: float | None = None,
     ) -> None:
         self._database = database
         self._scope_id = scope_id
@@ -136,6 +146,11 @@ class RelationalRecallTokenEstimator:
         self._artifacts = artifacts
         self._estimator = estimator
         self._read_timeout_seconds = read_timeout_seconds
+        self._attempt_timeout_seconds = (
+            max(read_timeout_seconds / _WRITE_ATTEMPT_SLICES, _MIN_ATTEMPT_SECONDS)
+            if attempt_timeout_seconds is None
+            else attempt_timeout_seconds
+        )
 
     async def estimate(self, build: PreparedContextBuild, /) -> RecallTokenMeasurement:
         ready = build.context.status == "ready"
@@ -145,9 +160,37 @@ class RelationalRecallTokenEstimator:
         if not ready or not build.origins:
             return incomparable
 
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._read_timeout_seconds
+        first_attempt = True
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise ModelUsageAttemptExpired
+            allowance = self._attempt_timeout_seconds if first_attempt else remaining
+            try:
+                return await self._measure(build, incomparable, min(remaining, allowance))
+            except ModelUsageAttemptExpired:
+                first_attempt = False
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise
+                await asyncio.sleep(min(_RETRY_BACKOFF_SECONDS, remaining))
+            except OperationalError as error:
+                if not is_transaction_contention(error):
+                    raise
+                first_attempt = False
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise
+                await asyncio.sleep(min(_RETRY_BACKOFF_SECONDS, remaining))
+
+    async def _measure(
+        self, build: PreparedContextBuild, incomparable: RecallTokenMeasurement, timeout_seconds: float
+    ) -> RecallTokenMeasurement:
         source_refs: set[tuple[str, str, str]] = set()
 
-        async with self._database.statistics_transaction(self._read_timeout_seconds) as connection:
+        async with self._database.statistics_transaction(timeout_seconds) as connection:
             resolver = _RecallOriginResolver(
                 connection=connection,
                 current_scope_id=self._scope_id,
@@ -190,6 +233,47 @@ class _RecallTokenJob:
     settled: asyncio.Future[None]
 
 
+@dataclass(frozen=True, slots=True)
+class _RecallTokenUpdate:
+    scope_id: str
+    usage_date: date
+    measurement: RecallTokenMeasurement
+    preparations: int
+
+
+def _coalesce_recall_updates(
+    measurements: list[tuple[_RecallTokenJob, RecallTokenMeasurement]],
+) -> tuple[_RecallTokenUpdate, ...]:
+    grouped: dict[tuple[str, date, str, str, bool, bool], _RecallTokenUpdate] = {}
+    for job, measurement in measurements:
+        key = (
+            job.scope_id,
+            job.usage_date,
+            measurement.estimator.estimator_id,
+            measurement.estimator.version,
+            measurement.ready,
+            measurement.comparable,
+        )
+        previous = grouped.get(key)
+        if previous is None:
+            grouped[key] = _RecallTokenUpdate(job.scope_id, job.usage_date, measurement, 1)
+            continue
+        combined = previous.measurement
+        grouped[key] = _RecallTokenUpdate(
+            job.scope_id,
+            job.usage_date,
+            RecallTokenMeasurement(
+                estimator=combined.estimator,
+                ready=combined.ready,
+                comparable=combined.comparable,
+                baseline_tokens=combined.baseline_tokens + measurement.baseline_tokens,
+                recalled_tokens=combined.recalled_tokens + measurement.recalled_tokens,
+            ),
+            previous.preparations + 1,
+        )
+    return tuple(grouped.values())
+
+
 class RecallTokenRecorder:
     """Estimate and record recall tokens on one owned, bounded consumer."""
 
@@ -208,9 +292,11 @@ class RecallTokenRecorder:
         self._database = database
         self._repository = repository
         self._estimate = estimate
+        self._capacity = queue_capacity
         self._write_timeout_seconds = write_timeout_seconds
         self._flush_timeout_seconds = flush_timeout_seconds
-        self._pending: asyncio.Queue[_RecallTokenJob | None] = asyncio.Queue(maxsize=queue_capacity)
+        self._pending: deque[_RecallTokenJob] = deque()
+        self._ready = asyncio.Event()
         self._consumer: asyncio.Task[None] | None = None
         self._last: asyncio.Future[None] | None = None
         self._closed = False
@@ -221,7 +307,7 @@ class RecallTokenRecorder:
 
         if self._closed:
             return
-        if self._pending.full():
+        if len(self._pending) >= self._capacity:
             _log_recall_failure("Recall token queue full; record dropped")
             return
         try:
@@ -246,7 +332,8 @@ class RecallTokenRecorder:
             if self._consumer is None:
                 self._consumer = loop.create_task(self._consume(), name="powercontext-recall-tokens", context=Context())
                 self._consumer.add_done_callback(self._consumer_finished, context=Context())
-            self._pending.put_nowait(_RecallTokenJob(scope_id, usage_date, snapshot, fields, settled))
+            self._pending.append(_RecallTokenJob(scope_id, usage_date, snapshot, fields, settled))
+            self._ready.set()
             self._last = settled
         except Exception as error:
             _log_recall_failure("Recall token record could not be queued", error)
@@ -268,12 +355,11 @@ class RecallTokenRecorder:
 
     def _drop_pending(self) -> int:
         dropped = 0
-        while not self._pending.empty():
-            job = self._pending.get_nowait()
-            if job is not None:
-                dropped += 1
-                if not job.settled.done():
-                    job.settled.set_result(None)
+        while self._pending:
+            job = self._pending.popleft()
+            dropped += 1
+            if not job.settled.done():
+                job.settled.set_result(None)
         return dropped
 
     async def close(self) -> None:
@@ -292,8 +378,7 @@ class RecallTokenRecorder:
             self._stopping = True
             if self._drop_pending():
                 _log_recall_failure("Recall token shutdown dropped queued records")
-            if not consumer.done():
-                self._pending.put_nowait(None)
+            self._ready.set()
             # Let the in-flight bounded database operation release its driver before closing it,
             # without cancelling SQLite or blocking shutdown indefinitely on a stalled driver.
             _, pending = await asyncio.wait((consumer,), timeout=self._write_timeout_seconds)
@@ -302,16 +387,24 @@ class RecallTokenRecorder:
 
     async def _consume(self) -> None:
         try:
-            while (job := await self._pending.get()) is not None:
+            while True:
+                if not self._pending:
+                    if self._closed:
+                        return
+                    self._ready.clear()
+                    await self._ready.wait()
+                    continue
+                batch = tuple(self._pending.popleft() for _ in range(min(len(self._pending), _WRITE_BATCH_SIZE)))
                 try:
-                    with log_context(job.log_fields):
-                        # Shield bounded database operations from external task cancellation so
-                        # SQLite driver cleanup finishes without invalidating a shared pool.
-                        await asyncio.shield(self._record(job))
+                    # Shield bounded database operations from external task cancellation so
+                    # SQLite driver cleanup finishes without invalidating a shared pool.
+                    await asyncio.shield(self._record_batch(batch))
+                except Exception as error:
+                    _log_recall_failure("Recall token recording failed", error)
                 finally:
-                    if not job.settled.done():
-                        job.settled.set_result(None)
-                    del job
+                    for job in batch:
+                        if not job.settled.done():
+                            job.settled.set_result(None)
         finally:
             self._closed = True
             self._stopping = True
@@ -324,42 +417,107 @@ class RecallTokenRecorder:
         if isinstance(error, Exception):
             _log_recall_failure("Recall token consumer stopped unexpectedly", error)
 
-    async def _record(self, job: _RecallTokenJob) -> None:
-        try:
-            measurement = await self._estimate(job.scope_id, job.build)
-        except Exception as error:
-            _log_recall_failure(
-                "Recall token estimation failed", error, event="statistics.recall_tokens.estimation_failed"
-            )
-            return
-        if measurement is None or self._stopping:
-            return
-        try:
-            await self._write(job, measurement)
-        except Exception as error:
-            _log_recall_failure("Recall token recording failed", error)
-
-    async def _write(self, job: _RecallTokenJob, measurement: RecallTokenMeasurement, /) -> None:
+    async def _estimate_job(self, job: _RecallTokenJob) -> RecallTokenMeasurement | None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._write_timeout_seconds
-        while (remaining := deadline - loop.time()) > 0:
+        while True:
             try:
-                async with self._database.statistics_transaction(remaining) as connection:
-                    # Serialize with Scope deletion so a delayed job cannot recreate deleted statistics.
-                    scope = await connection.scalar(
-                        select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id == job.scope_id).with_for_update()
+                return await self._estimate(job.scope_id, job.build)
+            except ModelUsageAttemptExpired:
+                remaining = deadline - loop.time()
+                if self._stopping or remaining <= 0:
+                    raise
+                await asyncio.sleep(min(_RETRY_BACKOFF_SECONDS, remaining))
+
+    async def _record_batch(self, batch: tuple[_RecallTokenJob, ...]) -> None:
+        measurements: list[tuple[_RecallTokenJob, RecallTokenMeasurement]] = []
+        for job in batch:
+            if self._stopping:
+                return
+            try:
+                with log_context(job.log_fields):
+                    measurement = await self._estimate_job(job)
+            except Exception as error:
+                with log_context(job.log_fields):
+                    _log_recall_failure(
+                        "Recall token estimation failed",
+                        error,
+                        event="statistics.recall_tokens.estimation_failed",
                     )
-                    if scope is not None:
-                        await self._repository.record_recall(connection, job.scope_id, job.usage_date, measurement)
+                continue
+            if measurement is None or self._stopping:
+                continue
+            measurements.append((job, measurement))
+        if not measurements or self._stopping:
+            return
+        updates = _coalesce_recall_updates(measurements)
+        try:
+            with log_context(batch[0].log_fields):
+                await self._write(updates)
+        except Exception as error:
+            with log_context(batch[0].log_fields):
+                _log_recall_failure("Recall token recording failed", error)
+
+    async def _write(self, updates: tuple[_RecallTokenUpdate, ...]) -> None:
+        scopes = sorted({update.scope_id for update in updates})
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._write_timeout_seconds
+        attempt_timeout = (
+            self._write_timeout_seconds
+            if self._database.engine.dialect.name == "mysql"
+            else max(self._write_timeout_seconds / _WRITE_ATTEMPT_SLICES, _MIN_ATTEMPT_SECONDS)
+        )
+        first_attempt = True
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError
+            allowance = attempt_timeout if first_attempt else remaining
+            try:
+                async with self._database.statistics_transaction(min(remaining, allowance)) as connection:
+                    await self._apply_updates(connection, updates, scopes)
             except OperationalError as error:
                 if not is_transaction_contention(error):
                     raise
                 # A concurrent writer can invalidate SQLite's read snapshot before the upsert.
                 # Only retry a known conflict after transaction cleanup completed.
-                await asyncio.sleep(min(0.02, max(0.0, deadline - loop.time())))
+                first_attempt = False
+                await asyncio.sleep(min(_RETRY_BACKOFF_SECONDS, max(0.0, deadline - loop.time())))
+            except ModelUsageAttemptExpired:
+                if self._stopping:
+                    raise
+                first_attempt = False
+                await asyncio.sleep(min(_RETRY_BACKOFF_SECONDS, max(0.0, deadline - loop.time())))
             else:
                 return
-        raise TimeoutError
+
+    async def _apply_updates(
+        self,
+        connection: AsyncConnection,
+        updates: tuple[_RecallTokenUpdate, ...],
+        scopes: list[str],
+    ) -> None:
+        # Serialize with Scope deletion so a delayed job cannot recreate deleted statistics.
+        scope = (
+            select(SCOPES_TABLE.c.scope_id)
+            .where(SCOPES_TABLE.c.scope_id.in_(scopes))
+            .order_by(SCOPES_TABLE.c.scope_id)
+            .with_for_update()
+        )
+        existing = set((await connection.execute(scope)).scalars())
+        for update in updates:
+            if update.scope_id not in existing:
+                continue
+            if update.preparations == 1:
+                await self._repository.record_recall(connection, update.scope_id, update.usage_date, update.measurement)
+            else:
+                await self._repository.record_recall(
+                    connection,
+                    update.scope_id,
+                    update.usage_date,
+                    update.measurement,
+                    preparations=update.preparations,
+                )
 
 
 def _log_recall_failure(
