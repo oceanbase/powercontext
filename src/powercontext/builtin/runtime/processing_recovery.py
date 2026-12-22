@@ -32,16 +32,13 @@ from dataclasses import dataclass, field, replace
 from powercontext._logging import log_safely
 from powercontext.builtin.inference.errors import InferenceUnavailableError
 from powercontext.builtin.inference.processing_calls import CallKind, CallResult, bind_processing_calls
-from powercontext.builtin.runtime.processing_schedule import RETRY_BASE_SECONDS, RETRY_CAP_SECONDS
+from powercontext.builtin.runtime.config import MAX_MODEL_RECOVERY_SAMPLES, RuntimeConfig
 
 logger = logging.getLogger(__name__)
 # Empty contract identifies a deployment. Invalid output is isolated to a particular contract.
 Group = tuple[CallKind, str]
 _MAX_GROUPS = 256
 _MAX_SCOPES = 4096
-_WINDOW_SECONDS = 60
-_SAMPLE_SIZE = 5
-_MIN_SCOPES = 3
 
 
 class ProcessingPaused(InferenceUnavailableError):
@@ -66,7 +63,7 @@ class Invocation:
     """One task's immutable admission snapshot and bounded, content-free outcomes."""
 
     paused: frozenset[Group]
-    calls: deque[Call] = field(default_factory=lambda: deque(maxlen=128))
+    calls: deque[Call] = field(default_factory=lambda: deque(maxlen=MAX_MODEL_RECOVERY_SAMPLES))
     awaiting_worker_report: bool = False
 
     def check(self, kind: CallKind, contract: str) -> None:
@@ -138,7 +135,14 @@ def _transition(group: Group, reason: CallResult, *, paused: bool) -> None:
 class ProcessingRecovery:
     """Shared by the Supervisors and synchronous paths of one Runtime on its event loop."""
 
-    def __init__(self) -> None:
+    def __init__(self, runtime: RuntimeConfig | None = None) -> None:
+        # Snapshot the policy so later config mutations cannot change a live sample's size.
+        runtime = runtime or RuntimeConfig()
+        self._window_seconds = runtime.model_recovery_window_seconds
+        self._failure_threshold = runtime.model_recovery_failure_threshold
+        self._min_scopes = runtime.model_recovery_min_scopes
+        self._initial_cooldown = runtime.model_recovery_initial_cooldown_seconds
+        self._max_cooldown = runtime.model_recovery_max_cooldown_seconds
         self._recent: OrderedDict[Group, deque[tuple[float, str, CallResult]]] = OrderedDict()
         self._paused: dict[Group, _Pause] = {}
         self._retry_after: OrderedDict[tuple[str, CallKind], float] = OrderedDict()
@@ -210,34 +214,36 @@ class ProcessingRecovery:
                 del self._paused[group]
                 _transition(group, pause.reason, paused=False)
             else:
-                pause.delay = min(RETRY_CAP_SECONDS, 2 * pause.delay)
+                pause.delay = min(self._max_cooldown, 2 * pause.delay)
                 pause.until = now + max(pause.delay, max((c.retry_after or 0 for c in results), default=0))
 
     def _record(self, scope: str, group: Group, call: Call, now: float) -> None:
-        if call.result is None or group in self._paused or now - call.at > _WINDOW_SECONDS:
+        if call.result is None or group in self._paused or now - call.at > self._window_seconds:
             return
-        samples = self._recent.setdefault(group, deque(maxlen=_SAMPLE_SIZE))
+        samples = self._recent.setdefault(group, deque(maxlen=self._failure_threshold))
         self._recent.move_to_end(group)
         if len(self._recent) > _MAX_GROUPS:
             self._recent.popitem(last=False)
         sample = (call.at, scope, call.result)
         if samples and samples[-1][0] > call.at:
             # Workers return batches. Late reports must not displace more recent successes.
-            samples = self._recent[group] = deque(sorted((*samples, sample), key=lambda s: s[0]), maxlen=_SAMPLE_SIZE)
+            samples = self._recent[group] = deque(
+                sorted((*samples, sample), key=lambda s: s[0]), maxlen=self._failure_threshold
+            )
         else:
             samples.append(sample)
         if (
-            len(samples) == _SAMPLE_SIZE
+            len(samples) == self._failure_threshold
             and call.result in ({"invalid_output"} if group[1] else {"unavailable", "rate_limit"})
-            and all(now - at <= _WINDOW_SECONDS and result == call.result for at, _, result in samples)
-            and len({owner for _, owner, _ in samples}) >= _MIN_SCOPES
+            and all(now - at <= self._window_seconds and result == call.result for at, _, result in samples)
+            and len({owner for _, owner, _ in samples}) >= self._min_scopes
         ):
             self._pause(group, call, now)
 
     def _pause(self, group: Group, call: Call, now: float) -> None:
         if call.result is None or (group[1] and len(self._paused) >= _MAX_GROUPS):
             return
-        delay = max(RETRY_BASE_SECONDS, call.retry_after or 0)
+        delay = max(self._initial_cooldown, call.retry_after or 0)
         self._recent.pop(group, None)
         self._paused[group] = _Pause(call.result, now + delay, delay)
         _transition(group, call.result, paused=True)

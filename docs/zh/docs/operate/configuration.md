@@ -167,6 +167,11 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_DREAM_MAX_PENDING_PER_SCOPE` | `32` | 同 Scope 排队与执行中的 DreamRun 总上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_DREAM_BUDGET` | `{}` | JSON 预算（收紧证据上限、最多 2 次模型调用与 120 秒总时长） |
 | `POWERCONTEXT_SERVER_RUNTIME_GENERATION_CONCURRENCY` | `4` | Runtime 前台同步生成并发上限 |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_WINDOW_SECONDS` | `60.0` | 滚动统计窗口的秒数（`model_recovery_window_seconds`） |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_FAILURE_THRESHOLD` | `5` | 窗口内同一原因导致的连续失败调用次数（`model_recovery_failure_threshold`） |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MIN_SCOPES` | `3` | 这些失败至少涉及的不同 Scope 数（`model_recovery_min_scopes`） |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_INITIAL_COOLDOWN_SECONDS` | `30.0` | 首次本地试跑前的冷却秒数（`model_recovery_initial_cooldown_seconds`） |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MAX_COOLDOWN_SECONDS` | `1800.0` | 连续试跑未成功时的本地冷却秒数上限（`model_recovery_max_cooldown_seconds`） |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_WORKERS` | `4` | Profile 独立 Worker 额度（别名 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_CONCURRENCY`） |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Memory Scope 总超时 |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Experience Scope 总超时 |
@@ -302,6 +307,14 @@ powercontext server run
 ```
 
 `OPENAI_API_KEY` 等凭据由对应推理 provider 从环境变量读取，请勿放入命令行参数、文档或 Memory。定时提取需同时配置 generation 模型与间隔；显式 Memory 写入不依赖这两项。
+
+### 模型故障的本地恢复
+
+每个 Runtime 分别统计生成和向量化调用。默认情况下，最近 60 秒内同一组的最后 5 次调用均因同类故障失败，且涉及至少 3 个不同 Scope 时，当前进程暂停该组调用。反复出现的输出校验错误只影响对应契约。已确认的配置错误会立即暂停受影响的部署。
+
+在 Python 中，可直接设置 `RuntimeConfig` 的五个 `model_recovery_*` 字段。时长以秒为单位，必须为有限正数，可带小数。初始冷却时间不能超过冷却上限。连续失败阈值必须是 1 到 128 的整数，最小 Scope 数必须是 1 到该阈值之间的整数。单 Scope 部署可设置 `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MIN_SCOPES=1`，允许该 Scope 的反复失败触发暂停，连续失败阈值仍然生效。
+
+冷却结束后，每个进程对每个暂停组同时只放行一个符合条件的任务试跑。试跑成功调用受影响的依赖后，恢复正常处理。试跑失败或结果不明确时，本地冷却时间翻倍，直至达到配置上限。模型适配器将有效的 `Retry-After` 限制在 1,800 秒以内。若处理后的等待时间更长，即使超过本地冷却上限也优先遵守。进程之间不共享暂停状态。这些设置不改变调度器的退避规则或各消费方的尝试次数上限。
 
 ### 多进程处理
 

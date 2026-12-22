@@ -4511,6 +4511,7 @@ class BuiltinRuntime:
         remote_ingestion: RemoteIngestion | None = None,
         dream_service: DreamService | None = None,
         generation_concurrency: int = 4,
+        model_recovery: ProcessingRecovery | None = None,
         archive_service: PortableBundleService | None = None,
         context_binding_codec: BindingCodec | None = None,
         inference_protection: InferenceProtectionConfig | None = None,
@@ -4545,7 +4546,7 @@ class BuiltinRuntime:
         self._review_evidence_authorizer: ScopedEvidenceAuthorizer | None = None
         self._review_evidence_batch_authorizer: ScopedEvidenceBatchAuthorizer | None = None
         self._review_authorization_context: AuthorizationContext = nullcontext
-        self._model_recovery = ProcessingRecovery()
+        self._model_recovery = model_recovery or ProcessingRecovery()
         self._generation_slots = asyncio.Semaphore(generation_concurrency)
         self._generation_owners: set[asyncio.Task[Any]] = set()
         self._experience_recall = experience_recall

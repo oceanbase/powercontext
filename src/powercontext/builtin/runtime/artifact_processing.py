@@ -984,6 +984,7 @@ class ArtifactProcessingSupervisor:
         holder_id: str | None = None,
         oceanbase_tick_seconds: float = _OCEANBASE_TICK_SECONDS,
         oceanbase_lease_seconds: float = _OCEANBASE_LEASE_SECONDS,
+        model_recovery: ProcessingRecovery | None = None,
         retry_base_seconds: float = RETRY_BASE_SECONDS,
         retry_cap_seconds: float = RETRY_CAP_SECONDS,
         retry_jitter: Callable[[str, int], float] = retry_jitter,
@@ -1005,7 +1006,7 @@ class ArtifactProcessingSupervisor:
         ):
             raise ValueError("dedicated Supervisor must own exactly its named Family")  # noqa: TRY003
         self._database = database
-        self._model_recovery = ProcessingRecovery()
+        self._model_recovery = model_recovery or ProcessingRecovery()
         self._families = {binding.binding_name: _FamilyState(binding) for binding in bindings}
         self._lease_mode = lease_mode
         self._supervisor_group = supervisor_group

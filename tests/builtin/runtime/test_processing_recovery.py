@@ -28,7 +28,13 @@ from powercontext.builtin.inference.processing_calls import processing_calls
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.tables import SHARED_TABLES
-from powercontext.builtin.runtime import processing_recovery
+from powercontext.builtin.runtime import (
+    BuiltinConfig,
+    InferenceConfig,
+    RuntimeConfig,
+    open_builtin_runtime,
+    processing_recovery,
+)
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
     ArtifactProcessingSupervisor,
@@ -93,6 +99,96 @@ def test_cooldown_uses_one_real_task_and_never_reopens_from_stale_or_missing_evi
             _HumanContextFilter().filter(record)
             assert 'stage="generation"' in record.processing_context
     assert events.count("artifact_processing.model.paused") == events.count("artifact_processing.model.resumed") == 1
+
+
+def test_single_scope_can_opt_into_short_windows_and_capped_cooldowns(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    recovery = ProcessingRecovery(
+        RuntimeConfig(
+            model_recovery_window_seconds=2.5,
+            model_recovery_failure_threshold=2,
+            model_recovery_min_scopes=1,
+            model_recovery_initial_cooldown_seconds=1.5,
+            model_recovery_max_cooldown_seconds=4,
+        )
+    )
+
+    def fail():
+        with recovery.invocation("only"):
+            _call("unavailable")
+
+    fail()
+    now += 3
+    fail()
+    # The first failure has expired. The next one completes the two-call streak.
+    assert not recovery.waiting("only", ("generation", ""))
+    fail()
+    for delay in (1.5, 3, 4, 4):
+        now += delay - 0.25
+        with pytest.raises(ProcessingPaused):
+            fail()
+        now += 0.25
+        fail()
+    now += 4
+    with recovery.invocation("only"):
+        _call()
+    with recovery.invocation("other"):
+        _call()
+
+
+def test_retry_after_can_outlast_the_local_cooldown_cap(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    recovery = ProcessingRecovery(
+        RuntimeConfig(
+            model_recovery_failure_threshold=1,
+            model_recovery_min_scopes=1,
+            model_recovery_initial_cooldown_seconds=1,
+            model_recovery_max_cooldown_seconds=1,
+        )
+    )
+    with recovery.invocation("first"):
+        _call("rate_limit", retry_after=8)
+    now += 7
+    with recovery.invocation("other"), pytest.raises(ProcessingPaused):
+        _call()
+    now += 1
+    with recovery.invocation("other"):
+        _call("rate_limit", retry_after=4)
+    now += 3
+    with recovery.invocation("first"), pytest.raises(ProcessingPaused):
+        _call()
+    now += 1
+    with recovery.invocation("first"):
+        _call()
+
+
+def test_dedicated_supervisors_share_configured_model_recovery_with_the_runtime(tmp_path):
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'shared.db'}"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(
+                artifact_processing_supervisor_mode="dedicated",
+                model_recovery_failure_threshold=2,
+                model_recovery_min_scopes=2,
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            controllers = runtime.artifact_processing_supervisor
+            assert controllers is not None
+            first, second, *_ = controllers.supervisors
+            with first._model_recovery.invocation("a"):
+                _call("invalid_output")
+            with second._model_recovery.invocation("b"):
+                _call("invalid_output")
+            with runtime._model_recovery.invocation("c"):
+                _call(contract="other")
+                with pytest.raises(ProcessingPaused):
+                    _call()
+
+    asyncio.run(scenario())
 
 
 def test_recovery_is_exclusive_across_tasks_and_does_not_cancel_inflight_successes(monkeypatch):

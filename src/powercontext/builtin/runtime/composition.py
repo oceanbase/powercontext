@@ -889,6 +889,7 @@ async def open_builtin_runtime(  # noqa: C901
                     authorize_candidate=dream_candidate_authorizer,
                 ),
                 generation_concurrency=config.runtime.generation_concurrency,
+                model_recovery=ProcessingRecovery(config.runtime),
                 experience_recall=contexts.search_experience_outcome,
                 artifact_search=artifact_search,
                 skill_recall=contexts.search_skills,
@@ -1231,11 +1232,13 @@ async def _open_artifact_processing_supervisor(
     )
     async with AsyncExitStack() as resources:
         supervisors = []
+        model_recovery = model_recovery or ProcessingRecovery(config.runtime)
         for name, group in groups:
             supervisor = ArtifactProcessingSupervisor(
                 database=contexts.database,
                 bindings=group,
                 supervisor_group=name,
+                model_recovery=model_recovery,
                 lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
                 leases=contexts.repositories.processing_leases,
                 binding_states=contexts.repositories.processing_binding_states,
@@ -1243,8 +1246,6 @@ async def _open_artifact_processing_supervisor(
                 tracing=tracing,
                 processing_observer=processing_observer,
             )
-            if model_recovery is not None:
-                supervisor._model_recovery = model_recovery
             supervisors.append(await resources.enter_async_context(supervisor))
         yield ArtifactProcessingSupervisors(tuple(supervisors))
 

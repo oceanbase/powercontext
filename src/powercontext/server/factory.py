@@ -390,7 +390,10 @@ def create_server_app(  # noqa: C901
                     rescan_seconds=resolved.plugins_rescan_seconds,
                     tag_max_per_artifact=resolved.runtime.tag_max_per_artifact,
                     tag_max_query_labels=resolved.runtime.tag_max_query_labels,
-                    supervisor_options=partial(artifact_processing_queue_options, config.runtime, records.database),
+                    supervisor_options=lambda: {
+                        **artifact_processing_queue_options(config.runtime, records.database),
+                        "model_recovery": runtime._model_recovery,
+                    },
                     # Host processes authorize callers in every role that serves requests.
                     host_security_builder=lambda: build_host_security(
                         resolved,

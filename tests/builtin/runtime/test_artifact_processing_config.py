@@ -55,7 +55,33 @@ def test_artifact_processing_configuration_defaults_match_the_rfc() -> None:
     assert runtime.artifact_processing_queue_limit == 100
     assert runtime.artifact_processing_scan_interval_seconds == 1
     assert runtime.artifact_processing_pop_interval_seconds == 1
+    assert runtime.model_recovery_window_seconds == 60
+    assert runtime.model_recovery_failure_threshold == 5
+    assert runtime.model_recovery_min_scopes == 3
+    assert runtime.model_recovery_initial_cooldown_seconds == 30
+    assert runtime.model_recovery_max_cooldown_seconds == 1800
     assert InferenceConfig().generation_model_context_window_tokens == 125_000
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"model_recovery_window_seconds": 0},
+        {"model_recovery_window_seconds": float("nan")},
+        {"model_recovery_initial_cooldown_seconds": -1},
+        {"model_recovery_max_cooldown_seconds": float("inf")},
+        {"model_recovery_initial_cooldown_seconds": 20, "model_recovery_max_cooldown_seconds": 15},
+        {"model_recovery_failure_threshold": 129},
+        {"model_recovery_failure_threshold": 3.5},
+        {"model_recovery_min_scopes": 0},
+        {"model_recovery_min_scopes": 3, "model_recovery_failure_threshold": 2},
+        {"model_recovery_min_scopes": True},
+        {"model_recovery_window_seconds": True},
+    ],
+)
+def test_model_recovery_rejects_invalid_settings(settings):
+    with pytest.raises(ValidationError, match="model_recovery"):
+        RuntimeConfig.model_validate(settings)
 
 
 def test_worker_reuse_requires_explicit_runtime_opt_in(monkeypatch) -> None:

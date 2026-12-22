@@ -233,6 +233,11 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_DREAM_MAX_PENDING_PER_SCOPE` | `32` | Combined queued and running DreamRun limit per Scope |
 | `POWERCONTEXT_SERVER_RUNTIME_DREAM_BUDGET` | `{}` | JSON budget; may tighten evidence limits, at most 2 model calls and 120 seconds from first execution |
 | `POWERCONTEXT_SERVER_RUNTIME_GENERATION_CONCURRENCY` | `4` | Foreground Runtime generation concurrency; background Workers use per-Family quotas |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_WINDOW_SECONDS` | `60.0` | Length of the rolling observation window in seconds (`model_recovery_window_seconds`) |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_FAILURE_THRESHOLD` | `5` | Consecutive calls that must fail for the same reason within the window (`model_recovery_failure_threshold`) |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MIN_SCOPES` | `3` | Minimum number of distinct Scopes represented by those failures (`model_recovery_min_scopes`) |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_INITIAL_COOLDOWN_SECONDS` | `30.0` | Seconds before the first local recovery trial (`model_recovery_initial_cooldown_seconds`) |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MAX_COOLDOWN_SECONDS` | `1800.0` | Upper limit in seconds for local cooldown after repeated unsuccessful trials (`model_recovery_max_cooldown_seconds`) |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_WORKERS` | `4` | Independent Profile Worker quota; alias `PROFILE_MAX_CONCURRENCY` |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Memory Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Total Experience Scope timeout |
@@ -622,6 +627,23 @@ inspection and download, exact import, usage recording, and external Skill scan/
 Experience incubation has its own Supervisor binding and persisted Source cursor. Each invocation inspects a
 finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
 `"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+
+### Local recovery from model failures
+
+Each Runtime tracks generation and embedding calls separately. By default it pauses a group when its last 5 calls
+within 60 seconds failed for the same reason across at least 3 Scopes. Repeated invalid output affects only the
+matching contract. Confirmed configuration errors pause the affected deployment immediately.
+
+In Python, set the five `model_recovery_*` fields directly on `RuntimeConfig`. Durations must be positive and finite,
+and may include fractional seconds. The initial cooldown cannot exceed the maximum. The failure threshold must be
+an integer from 1 to 128, and the minimum Scope count must be an integer from 1 to that threshold. For a single Scope, set
+`POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MIN_SCOPES=1` to allow repeated failures in that Scope to trigger a pause.
+The consecutive failure threshold still applies.
+
+After cooldown, each process admits one eligible task per paused group at a time. A successful call to the affected
+dependency restores normal processing. A failed or inconclusive trial doubles the local cooldown up to the configured maximum.
+The provider adapter caps a valid `Retry-After` at 1,800 seconds. If that delay is longer, it takes precedence
+even above the local maximum. Processes do not share pause state. These settings leave scheduler backoff and consumer attempt limits unchanged.
 
 ### Processing in several processes
 
