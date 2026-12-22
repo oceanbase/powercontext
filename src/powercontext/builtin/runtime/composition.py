@@ -1418,16 +1418,10 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
         return
     from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
     from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
-    from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
-        OceanBaseTopicMemoryFTSIndex,
-        OceanBaseTopicMemoryVectorIndex,
-    )
+    from powercontext.builtin.persistence.oceanbase.topic_memory_index import OceanBaseTopicMemoryIndex
 
     experience_index = OceanBaseExperienceFTSIndex()
-    topic_indexes: list[TopicMemoryIndex] = [OceanBaseTopicMemoryFTSIndex()]
-    if embedding_profile is not None:
-        topic_indexes.append(OceanBaseTopicMemoryVectorIndex(embedding_profile))
-    topic_index = CompositeTopicMemoryIndex(*topic_indexes)
+    topic_index = OceanBaseTopicMemoryIndex(embedding_profile)
     atomic_index = OceanBaseAtomicMemoryIndex(embedding_profile)
     tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
     if isinstance(database, OceanBaseConfig):
