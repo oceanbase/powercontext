@@ -1457,7 +1457,7 @@ RESOLVE_SCOPE_BINDING = Operation[ResolveScopeBindingRequest, ScopeDescriptor](
         503: {"$ref": "#/components/responses/Unavailable"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
-    access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
 SET_SCOPE_BINDING = Operation[SetScopeBindingRequest, ScopeBinding](
@@ -1480,7 +1480,7 @@ SET_SCOPE_BINDING = Operation[SetScopeBindingRequest, ScopeBinding](
         503: {"$ref": "#/components/responses/Unavailable"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
-    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
 CLEAR_SCOPE_BINDING = Operation[ClearScopeBindingRequest, ClearScopeBindingResponse](
@@ -1502,7 +1502,7 @@ CLEAR_SCOPE_BINDING = Operation[ClearScopeBindingRequest, ClearScopeBindingRespo
         503: {"$ref": "#/components/responses/Unavailable"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
-    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
 CAPTURE_CONTENT_SOURCE = Operation[CaptureContentSourceRequest, CaptureContentSourceResponse](

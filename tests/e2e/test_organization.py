@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
+from time import monotonic
 from uuid import uuid4
 
 import aiosqlite
@@ -45,11 +46,9 @@ from powercontext.builtin.portability import BundleCompatibilityError
 from powercontext.builtin.runtime import (
     BuiltinConfig,
     CaptureSource,
-    InferenceConfig,
     RuntimeConfig,
     open_builtin_runtime,
 )
-from powercontext.builtin.runtime.dream_processing import process_dream_invocation
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
@@ -59,7 +58,17 @@ from powercontext.server.factory import create_server_app
 from powercontext.server.organization.accounts import OrganizationAccount
 from powercontext.server.organization.application import OrganizationApplication, OrganizationError
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, ServerSettings
-from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server
+from powercontext_integration_lifecycle.bootstrap_state import BootstrapState
+from powercontext_integration_lifecycle.diagnostics import DiagnosticThrottle
+from powercontext_integration_lifecycle.host_profile import HostProfile
+from powercontext_integration_lifecycle.scope_binding import (
+    ScopeBindingSettings,
+    resolve_scope_id,
+    session_binding_key,
+    workspace_binding_key,
+)
+from tests.e2e.dream_server import dream_result, dream_server, submit_revision
+from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, create_scope, running_server, wait_for
 from tests.processing_claims import claim_intent
 
 
@@ -94,13 +103,12 @@ def _headers(account: str) -> dict[str, str]:
 
 
 @asynccontextmanager
-async def _replica(settings, accounts, *, experience_generator=None, skill_generator=None, dream_generator=None):
+async def _replica(settings, accounts, *, experience_generator=None, skill_generator=None):
     app = create_server_app(
         settings=settings,
         authentication_provider=accounts,
         experience_generator=experience_generator,
         skill_generator=skill_generator,
-        dream_generator=dream_generator,
     )
     async with (
         app.router.lifespan_context(app),
@@ -145,7 +153,7 @@ async def _grant_server_role(client, operator, account, role: str, deployment_id
 
 
 async def _grant(
-    client, admin: dict[str, str], scope_id: str, target: str, role: str = "scope.viewer"
+    client, admin: dict[str, str], scope_id: str, target: str, role: str = "scope.viewer", *, key: str | None = None
 ) -> httpx.Response:
     return await client.post(
         "/v1/access/bindings/create",
@@ -154,7 +162,7 @@ async def _grant(
             "subject": {"type": "user", "id": target},
             "resource": {"type": "scope", "scope_id": scope_id},
             "role": role,
-            "idempotency_key": f"{scope_id}:{target}:{role}",
+            "idempotency_key": key or f"{scope_id}:{target}:{role}",
         },
     )
 
@@ -760,6 +768,121 @@ async def test_team_switch_revokes_old_grants_without_changing_project_access(tm
             assert (await client.get(f"/v1/scopes/{scope}", headers=user)).status_code == 403
             assert (await _bindings(client, user, scope)).status_code == 403
             assert (await client.get(f"/v1/scopes/{project}", headers=user)).status_code == 200
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["teams", "projects"])
+async def test_managed_artifact_owner_needs_current_scope_access(tmp_path, kind):
+    async with running_server(tmp_path) as client:
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        author, member = await _join_organization(client, admin)
+        account = member["account_id"]
+        entity = await _create_entity(client, admin, kind)
+        scope = entity["scope_id"]
+        team_path = f"/v1/orgs/example/members/{member['id']}/team"
+        if kind == "teams":
+            assert (await client.put(team_path, headers=admin, json={"team_id": entity["team_id"]})).status_code == 204
+        grant = await _grant(client, admin, scope, account, "scope.contributor")
+        assert grant.status_code == 201
+        created = await client.post(
+            "/v1/memory/remember", headers=author, json={"scope_id": scope, "kind": "preference", "text": "Use SQL."}
+        )
+        assert created.status_code == 200, created.text
+        artifact_id = created.json()["records"][0]["artifact"]["artifact_id"]
+        path = f"/v1/scopes/{scope}/artifacts/atomic-memory/{artifact_id}"
+        identity = {"family": "atomic-memory", "artifact_id": artifact_id}
+        resource = {"type": "artifact", "scope_id": scope, "identity": identity}
+        tags = await client.get(f"{path}/tags", headers=author)
+        assert tags.status_code == 200
+        headers = {**author, "If-Match": tags.headers["ETag"]}
+
+        async def check(action):
+            result = await client.post(
+                "/v1/access/check",
+                headers=author,
+                json={"match": "all", "requirements": [{"action": action, "resource": resource}]},
+            )
+            assert result.status_code == 200, result.text
+            return result.json()["allowed"]
+
+        async def listed(action):
+            result = await client.post(
+                "/v1/access/resources/list",
+                headers=author,
+                json={"action": action, "resource_type": "artifact", "family": "atomic-memory"},
+            )
+            assert result.status_code == 200, result.text
+            return any(item["scope_id"] == scope and item["identity"] == identity for item in result.json()["items"])
+
+        assert await check("artifact.write") and await listed("artifact.write")
+        if kind == "teams":
+            other = await _create_entity(client, admin, "teams", "Other")
+            assert (await client.put(team_path, headers=admin, json={"team_id": other["team_id"]})).status_code == 204
+            assert (await client.get(path, headers=author)).status_code == 403
+            assert (await client.put(team_path, headers=admin, json={"team_id": entity["team_id"]})).status_code == 204
+        else:
+            assert (await _revoke(client, admin, grant.json())).status_code == 200
+            assert (await _grant(client, admin, scope, account, "scope.admin")).status_code == 201
+            assert (await _bindings(client, author, scope)).status_code == 200
+
+        assert (await client.get(f"/v1/scopes/{scope}", headers=author)).status_code == 403
+        assert (await client.get(path, headers=author)).status_code == 403
+        assert not await check("artifact.read") and not await listed("artifact.read")
+        assert not await check("artifact.write") and not await listed("artifact.write")
+        denied = await client.put(f"{path}/tags", headers=headers, json={"tags": ["blocked"]})
+        assert denied.status_code == 403, denied.text
+
+        if kind == "projects":
+            shared = await client.post(
+                "/v1/access/bindings/create",
+                headers=admin,
+                json={
+                    "subject": {"type": "user", "id": account},
+                    "resource": resource,
+                    "role": "artifact.viewer",
+                    "idempotency_key": "explicit-share",
+                },
+            )
+            assert shared.status_code == 201, shared.text
+        else:
+            assert (await _grant(client, admin, scope, account)).status_code == 201
+            assert not await check("artifact.share")
+        assert (await client.get(path, headers=author)).status_code == 200
+        assert await check("artifact.read") and await listed("artifact.read")
+        assert not await check("artifact.write") and not await listed("artifact.write")
+        denied = await client.put(f"{path}/tags", headers=headers, json={"tags": ["blocked"]})
+        assert denied.status_code == 403, denied.text
+
+        restored = await _grant(client, admin, scope, account, "scope.contributor", key="restore-contributor")
+        assert restored.status_code == 201, restored.text
+        updated = await client.put(f"{path}/tags", headers=headers, json={"tags": ["restored"]})
+        assert updated.status_code == 200, updated.text
+        assert (await client.get(f"{path}/tags", headers=author)).json()["tags"] == ["restored"]
+
+
+@pytest.mark.anyio
+async def test_standalone_artifact_ownership_survives_scope_grant_revocation(tmp_path):
+    async with running_server(tmp_path) as client:
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        admin, _ = await _bootstrap_admin(client, operator)
+        author, member = await _join_organization(client, admin)
+        scope = await create_scope(client, "Independent")
+        grant = await _grant(client, operator, scope, member["account_id"], "scope.contributor")
+        assert grant.status_code == 201, grant.text
+        created = await client.post(
+            "/v1/memory/remember", headers=author, json={"scope_id": scope, "kind": "preference", "text": "Use SQL."}
+        )
+        assert created.status_code == 200, created.text
+        artifact_id = created.json()["records"][0]["artifact"]["artifact_id"]
+        assert (await _revoke(client, operator, grant.json())).status_code == 200
+        assert (await client.get(f"/v1/scopes/{scope}", headers=author)).status_code == 403
+        path = f"/v1/scopes/{scope}/artifacts/atomic-memory/{artifact_id}/tags"
+        tags = await client.get(path, headers=author)
+        assert tags.status_code == 200, tags.text
+        updated = await client.put(
+            path, headers={**author, "If-Match": tags.headers["ETag"]}, json={"tags": ["independent"]}
+        )
+        assert updated.status_code == 200, updated.text
 
 
 @pytest.mark.anyio
@@ -1528,177 +1651,114 @@ async def test_organization_target_rejects_pad_space_mismatch(monkeypatch: pytes
 
 
 @pytest.mark.anyio
-async def test_dream_submission_and_worker_enforce_background_service_access(tmp_path: Path):
-    from powercontext.builtin.dream.models import DreamPlan
-    from powercontext.builtin.inference.models import GenerationResult, InferenceUsage
+async def test_personal_dream_uses_owner_without_a_configured_service(tmp_path):
+    async with dream_server(tmp_path) as (client, _):
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        owner, _ = await _join_organization(client, admin)
+        scope = (await client.get("/v1/my/org-session", headers=owner)).json()["personal_scope_id"]
+        run_id, payload = await submit_revision(client, scope, owner)
+        result = await dream_result(client, scope, owner, run_id)
+        assert result["status"] == "succeeded", result
+        assert (await client.post(f"/v1/scopes/{scope}/dream", headers=admin, json=payload)).status_code == 403
 
-    class _StubDreamGenerator:
-        config_id = "stub-dream"
 
-        async def generate(self, _value):
-            return GenerationResult(
-                output=DreamPlan(outcome="no_change", reason="stub"),
-                usage=InferenceUsage(requests=1),
+@pytest.mark.anyio
+async def test_team_dream_and_automatic_memory_processing_use_distinct_permissions(tmp_path):
+    async with dream_server(tmp_path, worker="processor", schedule=True) as (client, model):
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        author, member = await _join_organization(client, admin)
+        team = await _create_entity(client, admin, "teams", "Team")
+        scope = team["scope_id"]
+        path = f"/v1/orgs/example/members/{member['id']}/team"
+        assert (await client.put(path, headers=admin, json={"team_id": team["team_id"]})).status_code == 204
+        assert (await _grant(client, admin, scope, member["account_id"], "scope.contributor")).status_code == 201
+        grants = (await _bindings(client, admin, scope)).json()["items"]
+        worker = next(item for item in grants if item["subject"]["id"] == "processor")
+        assert (await _revoke(client, admin, worker)).status_code == 200
+        # Queue five requests so the fourth attempt triggers fairness with a blocked Source.
+        model.resume.clear()
+        first, payload = await submit_revision(client, scope, author)
+        assert await asyncio.to_thread(model.started.wait, 60)
+        runs = [first]
+        for index in range(4):
+            request = {**payload, "idempotency_key": f"followup-{index}"}
+            response = await client.post(f"/v1/scopes/{scope}/dream", headers=author, json=request)
+            assert response.status_code == 202, response.text
+            runs.append(response.json()["run_id"])
+        assert len(set(runs)) == 5
+        source = {"scope_id": scope, "source_id": "automatic", "content": "Remember a new preference."}
+        assert (await client.post("/v1/sources/content", headers=author, json=source)).status_code == 202
+        model.resume.set()
+        for run_id in runs:
+            result = await dream_result(client, scope, author, run_id)
+            assert result["status"] == "succeeded", result
+
+        async def status():
+            response = await client.get(
+                f"/v1/scopes/{scope}/processing-status", params={"family": "atomic-memory"}, headers=author
             )
+            assert response.status_code == 200, response.text
+            return response.json()
 
-    worker_id = "worker"
-    accounts = Accounts()
-    accounts.services.add(worker_id)
-    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'dream-bg.sqlite'}")
-    settings = ServerSettings(
-        database=config,
-        access=AccessControlConfig(mode="enforced", background_principal_id=worker_id),
-        inference=InferenceConfig.model_validate({
-            "generation_model": "openai:gpt-4o-mini",
-            "generation_base_url": "http://127.0.0.1:1/v1",
-            "generation_api_key": "test-key",
-        }),
-        runtime=RuntimeConfig(
-            artifact_processing_families=("memory",),
-            artifact_processing_supervisor_mode="dedicated",
-        ),
-    )
-    await _seed_organization_admin(settings)
-    operator, mei = _headers("admin"), _headers("mei")
-    async with _replica(settings, accounts, dream_generator=_StubDreamGenerator()) as client:
-        admin, _ = await _bootstrap_admin(client, operator)
-        assert (
-            await client.post(
-                "/v1/orgs/example/members/invite",
-                headers=admin,
-                json={"email": "mei@example.test", "org_member_kind": "collaborator"},
+        failed = await wait_for(status, lambda state: bool((state.get("executor") or {}).get("last_error_code")))
+        assert failed["executor"]["last_error_code"] == "access_denied", failed
+
+
+@pytest.mark.anyio
+async def test_queued_dream_checks_each_requester_before_generation(tmp_path):
+    async with dream_server(tmp_path, worker="processor") as (client, model):
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        author, member = await _join_organization(client, admin)
+        scope = (await _create_entity(client, admin))["scope_id"]
+        grant = await _grant(client, admin, scope, member["account_id"], "scope.contributor")
+        assert grant.status_code == 201
+        model.resume.clear()
+        first, payload = await submit_revision(client, scope, admin)
+        assert await asyncio.to_thread(model.started.wait, 60)
+        queued, _ = await submit_revision(client, scope, author, key="author")
+        followup = await client.post(
+            f"/v1/scopes/{scope}/dream", headers=admin, json={**payload, "idempotency_key": "followup"}
+        )
+        assert followup.status_code == 202, followup.text
+        assert (await _revoke(client, admin, grant.json())).status_code == 200
+        model.resume.set()
+        assert (await dream_result(client, scope, admin, first))["status"] == "succeeded"
+        denied = await dream_result(client, scope, admin, queued)
+        assert denied["status"] == "failed" and denied["error"] == "access_revoked", denied
+        assert denied["usage"]["model_calls"] == 0 and denied["candidate"] is None
+        result = await dream_result(client, scope, admin, followup.json()["run_id"])
+        assert result["status"] == "succeeded", result
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("revoked", ["service", "author", "membership"])
+async def test_project_dream_rechecks_original_requester_before_commit(tmp_path, revoked):
+    async with dream_server(tmp_path, worker="processor") as (client, model):
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        author, member = await _join_organization(client, admin)
+        scope = (await _create_entity(client, admin))["scope_id"]
+        grant = await _grant(client, admin, scope, member["account_id"], "scope.contributor")
+        assert grant.status_code == 201
+        model.resume.clear()
+        run_id, _ = await submit_revision(client, scope, author, correction=True)
+        assert await asyncio.to_thread(model.started.wait, 60)
+        if revoked == "membership":
+            assert (await client.delete(f"/v1/orgs/example/members/{member['id']}", headers=admin)).status_code == 204
+        else:
+            binding = grant.json()
+            if revoked == "service":
+                grants = (await _bindings(client, admin, scope)).json()["items"]
+                binding = next(item for item in grants if item["subject"]["id"] == "processor")
+            assert (await _revoke(client, admin, binding)).status_code == 200
+        model.resume.set()
+        result = await dream_result(client, scope, admin, run_id)
+        if revoked == "service":
+            assert result["status"] == "succeeded" and result["candidate"], result
+        else:
+            assert (result["status"], result["error"], result["candidate"]) == ("failed", "access_revoked", None), (
+                result
             )
-        ).status_code == 200
-        assert (await client.post("/v1/my/org-membership-requests/example/accept", headers=mei)).status_code == 204
-        personal_scope = (await client.get("/v1/my/org-session", headers=mei)).json()["personal_scope_id"]
-        remembered = await client.post(
-            "/v1/memory/remember",
-            headers=mei,
-            json={
-                "scope_id": personal_scope,
-                "kind": "preference",
-                "text": "Prefer concise SQL queries.",
-            },
-        )
-        assert remembered.status_code == 200, remembered.text
-        memory_ref = remembered.json()["records"][0]["artifact"]
-
-        # 1. Revoke background service grant on personal Scope -> Dream submission is rejected immediately (403).
-        listed = await client.post(
-            "/v1/access/bindings/list",
-            headers=admin,
-            json={
-                "management_resource": {"type": "scope", "scope_id": personal_scope},
-                "subject": {"type": "service", "id": worker_id},
-            },
-        )
-        assert listed.status_code == 200, listed.text
-        bg_binding = next(item for item in listed.json()["items"] if item["state"] == "active")
-        assert (
-            await client.post(
-                "/v1/access/bindings/revoke",
-                headers=admin,
-                json={
-                    "binding_id": bg_binding["binding_id"],
-                    "expected_version": bg_binding["version"],
-                    "idempotency_key": "dream-bg-revoke-1",
-                },
-            )
-        ).status_code == 200
-
-        dream_headers = {**mei, "X-PowerContext-Dream-Contract": "2"}
-        denied = await client.post(
-            f"/v1/scopes/{personal_scope}/dream",
-            headers=dream_headers,
-            json={
-                "operation": "revise_memory",
-                "target": memory_ref,
-                "sources": [],
-                "artifacts": [memory_ref],
-                "idempotency_key": "dream-without-bg",
-            },
-        )
-        assert denied.status_code == 403, denied.text
-
-        # 2. Re-grant background service -> Dream submission succeeds (202 queued).
-        regranted = await client.post(
-            "/v1/access/bindings/create",
-            headers=admin,
-            json={
-                "subject": {"type": "service", "id": worker_id},
-                "resource": {"type": "scope", "scope_id": personal_scope},
-                "role": "scope.contributor",
-                "idempotency_key": "dream-bg-regrant",
-            },
-        )
-        assert regranted.status_code == 201, regranted.text
-        accepted = await client.post(
-            f"/v1/scopes/{personal_scope}/dream",
-            headers=dream_headers,
-            json={
-                "operation": "revise_memory",
-                "target": memory_ref,
-                "sources": [],
-                "artifacts": [memory_ref],
-                "idempotency_key": "dream-with-bg",
-            },
-        )
-        assert accepted.status_code == 202, accepted.text
-        run_id = accepted.json()["run_id"]
-        assert accepted.json()["status"] == "queued"
-
-        # 3. Revoke background service AFTER queuing -> worker fails queued Dream with error="access_revoked".
-        assert (
-            await client.post(
-                "/v1/access/bindings/revoke",
-                headers=admin,
-                json={
-                    "binding_id": regranted.json()["binding_id"],
-                    "expected_version": regranted.json()["version"],
-                    "idempotency_key": "dream-bg-revoke-2",
-                },
-            )
-        ).status_code == 200
-
-        binding_name = FAMILY_BINDINGS["memory"]
-        spec = WorkerSecuritySpec(
-            principal=PrincipalRef(type="service", id=worker_id),
-            deployment_id=settings.access.deployment_id,
-        )
-        from powercontext.builtin.runtime.relational import RelationalContexts
-
-        runtime_cfg = BuiltinConfig(database=config, inference=settings.inference, runtime=settings.runtime)
-        async with open_builtin_runtime(runtime_cfg) as runtime:
-            contexts = runtime._provider
-            assert isinstance(contexts, RelationalContexts)
-            async with (
-                open_worker_security(spec.model_dump(mode="json"), contexts.database) as security,
-            ):
-                assert security is not None
-                async with contexts.database.transaction() as connection:
-                    intent = await ArtifactProcessingIntentRepository().load(connection, personal_scope, binding_name)
-                    assert intent is not None
-                    await claim_intent(connection, personal_scope, binding_name, worker_id)
-                assignment = ArtifactProcessingWorkAssignment(
-                    binding_name=binding_name,
-                    scope_id=personal_scope,
-                    artifact_family="memory",
-                    claimed_request_generation=intent.requested_generation,
-                    worker_id=worker_id,
-                )
-                handled = await process_dream_invocation(
-                    contexts,
-                    assignment,
-                    config=runtime_cfg,
-                    security=security,
-                )
-                assert handled is True
-
-        final_run = await client.get(f"/v1/scopes/{personal_scope}/dream/{run_id}", headers=dream_headers)
-        assert final_run.status_code == 200, final_run.text
-        assert final_run.json()["status"] == "failed"
-        assert final_run.json()["error"] == "access_revoked"
-        assert final_run.json()["completed_at"] is not None
+            assert (await client.get(f"/v1/scopes/{scope}/dream/{run_id}", headers=author)).status_code == 403
 
 
 @pytest.mark.anyio
@@ -1714,3 +1774,233 @@ async def test_managed_scope_ownership_and_eligibility_batch_past_sqlite_bind_li
         assert eligibility is not None
         assert set(await eligibility.managed_scope_ids(scope_ids)) == set()
         assert await eligibility.membership(PrincipalRef(type="user", id="mei"), scope_ids) == {}
+
+
+_BINDING_URL = "/v1/scope-bindings"
+_WORKSPACE = {"integration": "shared", "kind": "workspace", "external_id": "checkout"}
+_SESSION = {"integration": "codex", "kind": "session", "external_id": "conversation"}
+
+
+async def _resolve_host_scope(client, actor, *keys, explicit=None):
+    return await client.post(
+        f"{_BINDING_URL}/resolve",
+        headers=actor,
+        json={"explicit_scope_id": explicit, "binding_keys": list(keys), "allow_default": False},
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["personal", "static", "deployment-admin"])
+async def test_host_bindings_preserve_legacy_admin_workflow_before_and_after_signup(tmp_path, mode):
+    operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+    env = {}
+    if mode == "personal":
+        env = {
+            "POWERCONTEXT_SERVER_AUTH_ENABLED": "false",
+            "POWERCONTEXT_SERVER_AUTH_TOKEN": None,
+            "POWERCONTEXT_SERVER_ACCESS_MODE": "disabled",
+        }
+    identities = {} if mode == "deployment-admin" else None
+    async with running_server(tmp_path, identities=identities, extra_env=env) as client:
+        if mode == "personal":
+            client.headers.pop("Authorization")
+            operator = {}
+        default = (await client.get("/v1/scopes/default")).json()["scope_id"]
+        other = await create_scope(client, "Existing")
+        workspace = {"key": _WORKSPACE, "scope_id": other}
+        session = {"key": _SESSION, "scope_id": default}
+        for binding in (workspace, session):
+            assert (await client.put(_BINDING_URL, json=binding)).status_code == 200
+
+        async def verify_legacy():
+            for keys, target in [([_WORKSPACE], other), ([_SESSION, _WORKSPACE], default)]:
+                resolved = await _resolve_host_scope(client, operator, *keys)
+                assert resolved.status_code == 200, resolved.text
+                assert resolved.json()["scope_id"] == target
+            assert (await client.post(f"{_BINDING_URL}/resolve", json={})).json()["scope_id"] == default
+
+        await verify_legacy()
+        if mode == "static":
+            admin, personal = await _bootstrap_admin(client, operator)
+            assert personal != default
+            await verify_legacy()
+            assert (await _resolve_host_scope(client, operator, explicit=personal)).status_code == 403
+            assert (await _resolve_host_scope(client, admin, _WORKSPACE)).status_code == 403
+            account = (await client.get("/v1/access/me", headers=admin)).json()["principal"]["id"]
+            assert (await _grant(client, operator, other, account)).status_code == 201
+            assert (await _resolve_host_scope(client, admin, _WORKSPACE)).status_code == 200
+            assert (await _resolve_host_scope(client, admin, _SESSION, _WORKSPACE)).status_code == 403
+        assert (await client.put(_BINDING_URL, json={**workspace, "scope_id": default})).status_code == 200
+        for key in (_WORKSPACE, _SESSION):
+            cleared = await client.post(f"{_BINDING_URL}/clear", json={"key": key})
+            assert cleared.json() == {"cleared": True}
+            assert (await _resolve_host_scope(client, operator, key)).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_personal_owner_manages_host_bindings_without_sharing_private_content(tmp_path):
+    async with running_server(tmp_path) as client:
+        admin, own = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        user, member = await _join_organization(client, admin)
+        personal = (await client.get("/v1/my/org-session", headers=user)).json()["personal_scope_id"]
+        resolved = await _resolve_host_scope(client, user, explicit=personal)
+        assert resolved.status_code == 200, resolved.text
+        assert resolved.json()["scope_id"] == personal
+        assert (await _resolve_host_scope(client, admin, explicit=personal)).status_code == 403
+        assert (
+            await _grant(
+                client, user, personal, (await client.get("/v1/access/me", headers=admin)).json()["principal"]["id"]
+            )
+        ).status_code == 403
+        assert (await client.get("/v1/server-info", headers=user)).status_code == 403
+        assert (await _resolve_host_scope(client, user, explicit="missing")).status_code == 403
+        assert (await client.put("/v1/scopes/default", headers=user, json={"scope_id": personal})).status_code == 403
+        authorized = (await _bindings(client, user, personal)).json()["items"]
+        grants = [item for item in authorized if item["subject"]["id"] == member["account_id"]]
+        assert {item["role"] for item in grants} == {"scope.admin", "scope.contributor", "scope.reviewer"}
+        for item in grants:
+            assert (await _revoke(client, user, item)).status_code == 403
+        for key in (_WORKSPACE, _SESSION):
+            binding = {"key": key, "scope_id": personal}
+            assert (await client.put(_BINDING_URL, headers=user, json=binding)).status_code == 200
+            assert (
+                await client.put(_BINDING_URL, headers=admin, json={"key": key, "scope_id": own})
+            ).status_code == 403
+            assert (await client.post(f"{_BINDING_URL}/clear", headers=admin, json={"key": key})).status_code == 403
+            assert (await _resolve_host_scope(client, user, key)).json()["scope_id"] == personal
+            assert (await client.post(f"{_BINDING_URL}/clear", headers=user, json={"key": key})).json()["cleared"]
+        stale = {"key": _SESSION, "scope_id": personal}
+        assert (await client.put(_BINDING_URL, headers=user, json=stale)).status_code == 200
+        assert (await client.put(_BINDING_URL, json=stale)).status_code == 403
+        assert (await client.delete(f"/v1/orgs/example/members/{member['id']}", headers=admin)).status_code == 204
+        assert (await client.post(f"{_BINDING_URL}/clear", headers=user, json={"key": _SESSION})).status_code == 403
+        assert (await _resolve_host_scope(client, _headers(ADMIN_AUTHORIZATION_VALUE), _SESSION)).status_code == 403
+        assert (await client.post(f"{_BINDING_URL}/clear", json={"key": _SESSION})).json() == {"cleared": True}
+        assert (await _resolve_host_scope(client, user, explicit=personal)).status_code == 403
+
+
+@pytest.mark.anyio
+async def test_host_binding_management_requires_both_targets_and_current_team(tmp_path):
+    async with running_server(tmp_path) as client:
+        owner, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        manager, _ = await _join_organization(client, owner, "manager@example.test", kind="admin")
+        actor, member = await _join_organization(client, owner)
+        team = await _create_entity(client, owner, "teams", "Team")
+        project = (await _create_entity(client, owner))["scope_id"]
+        path = f"/v1/orgs/example/members/{member['id']}/team"
+        assert (await client.put(path, headers=owner, json={"team_id": team["team_id"]})).status_code == 204
+        for scope in (project, team["scope_id"]):
+            assert (await _grant(client, owner, scope, member["account_id"])).status_code == 201
+        old = {"key": _WORKSPACE, "scope_id": project}
+        new = {"key": _WORKSPACE, "scope_id": team["scope_id"]}
+        assert (await client.put(_BINDING_URL, headers=manager, json=old)).status_code == 200
+        assert (await _resolve_host_scope(client, manager, _WORKSPACE)).status_code == 403
+        assert (await _resolve_host_scope(client, actor, _WORKSPACE)).json()["scope_id"] == project
+        assert (await client.put(_BINDING_URL, headers=actor, json=new)).status_code == 403
+        assert (await _grant(client, owner, team["scope_id"], member["account_id"], "scope.admin")).status_code == 201
+        assert (await client.put(_BINDING_URL, headers=actor, json=new)).status_code == 403
+        assert (await _resolve_host_scope(client, actor, _WORKSPACE)).json()["scope_id"] == project
+        grant = await _grant(client, owner, project, member["account_id"], "scope.admin")
+        assert grant.status_code == 201
+        assert (await client.put(_BINDING_URL, headers=actor, json=new)).status_code == 200
+        assert (await _revoke(client, owner, grant.json())).status_code == 200
+        assert (await client.put(_BINDING_URL, headers=actor, json=old)).status_code == 403
+        assert (await _resolve_host_scope(client, actor, _WORKSPACE)).json()["scope_id"] == team["scope_id"]
+        assert (await client.put(path, headers=owner, json={"team_id": None})).status_code == 204
+        assert (await _resolve_host_scope(client, actor, _WORKSPACE)).status_code == 403
+        clear = f"{_BINDING_URL}/clear"
+        assert (await client.post(clear, headers=actor, json={"key": _WORKSPACE})).status_code == 403
+        assert (await client.post(clear, headers=manager, json={"key": _WORKSPACE})).json()["cleared"]
+
+
+@pytest.mark.anyio
+async def test_automatic_pin_keeps_readable_workspace_usable_without_granting_write(tmp_path):
+    host = HostProfile(
+        "codex",
+        "test-agent",
+        "powercontext.codex",
+        "prompt_id",
+        DiagnosticThrottle("test.json"),
+        BootstrapState("PC_BOOTSTRAP", "PC_DATA"),
+    )
+    async with running_server(tmp_path) as client:
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        owner, _ = await _bootstrap_admin(client, operator)
+        reader, member = await _join_organization(client, owner)
+        scope = await create_scope(client, "Existing")
+        workspace = {"key": workspace_binding_key(host, str(tmp_path)), "scope_id": scope}
+        assert (await client.put(_BINDING_URL, json=workspace)).status_code == 200
+        assert (await _grant(client, operator, scope, member["account_id"])).status_code == 201
+
+        async def resolve(actor):
+            settings = ScopeBindingSettings(str(client.base_url).rstrip("/"), actor["Authorization"], None, 5)
+            return await asyncio.to_thread(
+                resolve_scope_id,
+                host,
+                str(tmp_path),
+                session_id="active",
+                settings=settings,
+                deadline=monotonic() + 10,
+                persist_session=True,
+            )
+
+        key = session_binding_key(host, "active")
+        assert await resolve(reader) == scope
+        assert (await _resolve_host_scope(client, operator, key)).status_code == 404
+        empty = await client.post(f"{_BINDING_URL}/clear", headers=reader, json={"key": key})
+        assert empty.json() == {"cleared": False}
+        assert (await client.put(_BINDING_URL, headers=reader, json={"key": key, "scope_id": scope})).status_code == 403
+        assert await resolve(operator) == scope
+        assert (await _resolve_host_scope(client, reader, key)).json()["scope_id"] == scope
+
+
+@pytest.mark.anyio
+async def test_binding_race_cannot_overwrite_another_owners_target(tmp_path):
+    replica_dir = tmp_path / "replica"
+    replica_dir.mkdir()
+    shared = {
+        "POWERCONTEXT_SERVER_DATABASE": json.dumps({
+            "kind": "sqlite",
+            "url": f"sqlite+aiosqlite:///{tmp_path / 'shared.db'}",
+        })
+    }
+    async with (
+        running_server(tmp_path, extra_env=shared) as client,
+        running_server(replica_dir, extra_env=shared) as replica,
+    ):
+        first, own = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        second, _ = await _join_organization(client, first)
+        personal = (await client.get("/v1/my/org-session", headers=second)).json()["personal_scope_id"]
+        actors = [(client, first, own), (replica, second, personal)]
+        results = await asyncio.gather(
+            *(
+                server.put(_BINDING_URL, headers=actor, json={"key": _SESSION, "scope_id": scope})
+                for server, actor, scope in actors
+            )
+        )
+        assert sorted(result.status_code for result in results) == [200, 403]
+        for (server, actor, scope), result in zip(actors, results, strict=True):
+            resolved = await _resolve_host_scope(server, actor, _SESSION)
+            assert resolved.status_code == result.status_code
+            if result.is_success:
+                assert resolved.json()["scope_id"] == scope
+
+
+@pytest.mark.anyio
+async def test_subject_binding_still_requires_deployment_authority(tmp_path):
+    async with running_server(tmp_path) as client:
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        admin, _ = await _bootstrap_admin(client, operator)
+        account = (await client.get("/v1/access/me", headers=admin)).json()["principal"]["id"]
+        scope = await create_scope(client, "Existing")
+        for role in ("scope.viewer", "scope.admin"):
+            assert (await _grant(client, operator, scope, account, role)).status_code == 201
+        key = {"integration": "subject", "kind": "user", "external_id": "shared-source"}
+        payload = {"key": key, "scope_id": scope}
+        assert (await client.put(_BINDING_URL, headers=admin, json=payload)).status_code == 403
+        assert (await client.put(_BINDING_URL, json=payload)).status_code == 200
+        assert (await _resolve_host_scope(client, admin, _SESSION, key)).status_code == 403
+        clear = f"{_BINDING_URL}/clear"
+        assert (await client.post(clear, headers=admin, json={"key": key})).status_code == 403
+        assert (await _resolve_host_scope(client, operator, key)).json()["scope_id"] == scope
+        assert (await client.post(clear, json={"key": key})).json() == {"cleared": True}

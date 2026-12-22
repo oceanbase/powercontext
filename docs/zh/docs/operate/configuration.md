@@ -264,7 +264,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 - **内置外部 Authorization 适配器**：
   - `CasbinAuthorizationProvider`：基于嵌入式 Casbin 与 canonical Binding Store，同时作为 decision provider 与 `relationships`，支持 point/batch check、安全资源过滤、过期与 CAS。
   - `AuthZenAuthorizationProvider`：对接 OpenID AuthZEN 1.0 `evaluation`/`evaluations` 的只读决策适配器，配置 `multi_requirement_check=true`、`relationship_management=false`、`safe_resource_filtering=false`（仅接受 HTTPS 或回环 HTTP，拒绝 URL 内嵌凭据）。
-- **后台与 Dream 权限**：后台处理优先使用 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`（缺省回退静态 Principal），须对目标 Scope 具备 `scope.contribute` 及现有 Artifact 写权限；`enforced` 启用后台时要求认证/授权 Provider 可在子进程重建。Dream 在 Worker 内重建原请求者权限，Candidate 归属仍为原请求者。自定义 Source Registry 须为启用 Family 提供自定义 binding 或设 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES=[]`。
+- **后台与 Dream 权限**：由 Source 触发的自动后台处理优先使用 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`（缺省回退静态 Principal），须对目标 Scope 具备 `scope.contribute` 及现有 Artifact 写权限；`enforced` 启用后台时要求认证/授权 Provider 可在子进程重建。所有显式 Dream 请求均由 Worker 在生成前和提交结果前校验原请求者的当前权限，Candidate 归属原请求者。后台服务身份无需为 Dream 另行取得 `scope.contribute`。自定义 Source Registry 须为启用 Family 提供自定义 binding 或设 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES=[]`。
 - **明文 HTTP 与远端 Skill 例外**：TCP 明文 HTTP 仅在回环地址（`localhost`、`::1`、`127.0.0.0/8`）受信任；绑定非回环且未开鉴权时须显式设置 `POWERCONTEXT_SERVER_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=true`。Python Client/CLI 遵循相同规则（UDS/ASGI 等安全传输标签须显式传入 `http_client` 并设 `trust_transport_security=True`）。受保护内网测试远端 Skill 时须双端开启明文例外（切勿用于公网）：
 
 ```bash

@@ -69,7 +69,7 @@ opencode
 
 Each OpenCode session resolves an explicit `POWERCONTEXT_OPENCODE_SCOPE_ID`, its durable Session binding, the
 checkout's cross-host `shared` workspace binding (real Git root path) ahead of OpenCode's legacy directory binding,
-then the Server default. The resolved Scope is fixed to the Session so resume keeps the same boundary. Binding a
+then the Server default. A saved Session binding keeps the same Scope on resume. Binding a
 checkout once through `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` or another host's workspace helper
 applies in OpenCode across subdirectories and symlinks, and in a linked Git worktree that has no workspace binding of
 its own, the main checkout's binding applies. Clearing a checkout binding from the CLI or any host removes `shared` for
@@ -131,13 +131,16 @@ is off, the plugin sends the Session's Scope, the one its `pc_*` tools use, as `
 request to that provider. The gateway then prepares, checks, and captures each turn in that Scope instead of
 `PC_GATEWAY_DEFAULT_SCOPE`. Requests to any other provider carry no Scope header, so name only the gateway's provider:
 while recall is off, a provider named here by mistake receives the Session's Scope ID in that header.
-A Session keeps the Scope it resolved
-first, so all of its requests select the same Scope, also after a resume. Even with recall and capture both off, the
+A saved Session binding takes precedence over the workspace when resuming a Session.
+Even with recall and capture both off, the
 plugin resolves the Scope each time OpenCode reports that the Session was created or updated, which can happen several
 times in one turn, and whenever it needs the Scope and has none cached, for example after a restart or a failed
 resolution. Each resolution sends `POST /v1/scope-bindings/resolve` and, unless `POWERCONTEXT_OPENCODE_SCOPE_ID` is
-set, writes the result as the Session binding with `PUT /v1/scope-bindings`. The Session binding takes precedence over
-the workspace binding, so every later resolution returns the Scope of the first one. When the variable is unset or the
+set, attempts to save the result with `PUT /v1/scope-bindings`. If automatic Session binding returns `403 forbidden`,
+the host uses the resolved Scope without saving a new binding. Without a saved Session binding, later resolution
+can follow a changed workspace. Explicit binding commands still report errors.
+
+When the variable is unset or the
 plugin cannot resolve the Session's Scope, the request carries no Scope header and the gateway uses
 `PC_GATEWAY_DEFAULT_SCOPE`; with the variable unset, set that default to the Scope the plugin resolves.
 The plugin sets the header itself, so do not also add it to the provider's configuration. A Scope whose ID the header

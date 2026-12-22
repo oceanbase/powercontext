@@ -43,14 +43,20 @@ export class UnavailableError extends ClientError {
 export class RequestTimeoutError extends UnavailableError {}
 
 export class InvalidResponseError extends ClientError {
-  constructor(readonly path: string, requestId?: string) {
+  readonly path: string
+
+  constructor(path: string, requestId?: string) {
     super(`response from ${path} violated the API schema`, requestId)
+    this.path = path
   }
 }
 
 export class UnknownOperationError extends ClientError {
-  constructor(readonly operationId: string) {
+  readonly operationId: string
+
+  constructor(operationId: string) {
     super(`unknown PowerContext operation: ${operationId}`)
+    this.operationId = operationId
   }
 }
 

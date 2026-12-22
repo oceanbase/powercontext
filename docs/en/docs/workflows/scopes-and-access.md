@@ -91,6 +91,17 @@ through `/v1/access/bindings`. This includes restoring access after the last dir
 Organization administrators cannot demote or remove themselves. Their organization role alone grants no
 memory access, content editing, review, or Artifact sharing privileges.
 
+The owner of a new personal Scope receives `scope.admin`, `scope.contributor`, and `scope.reviewer`.
+These grants follow membership and cannot be transferred or removed through the Access API.
+
+Workspace and Session keys are shared across callers. Resolution stops at the first match, even if access is denied.
+The caller needs `scope.read` on the selected Scope. For independent Scopes, `server.observe` still permits
+descriptor inspection. Creating or clearing a binding requires `scope.admin` or organization administration
+for a team or project. Rebinding requires management of both targets. Deployment administrators retain control
+of independent bindings and can clear stale keys without reading personal content. The deployment default
+still requires `server.admin` to change. Binding management does not grant permission to write content.
+Key kinds other than `workspace` and `session` still require `server.observe` to resolve and `server.admin` to modify.
+
 A project creator receives `scope.admin` and `scope.contributor`. A new team starts without members.
 Assign people to the team before granting them roles. Any active organization member can administer a
 project with an explicit `scope.admin` grant. Team administration through that grant requires current team
@@ -100,10 +111,19 @@ Demotion removes organization-wide authority and preserves valid direct grants. 
 that team's bindings while preserving project access. Removal from the organization revokes the member's
 bindings across its managed Scopes. Rejoining does not restore revoked grants.
 
-To run background processing on a managed Scope, grant `scope.contributor` on that Scope to the service identity
+On a managed Scope, the original Artifact owner needs a current `scope.contributor` grant to exercise owner
+permissions. Returning to a team or receiving only `scope.admin` does not restore content access. A viewer
+grant or an explicit Artifact share still permits its own reads. Restoring `scope.contributor` lets the owner
+edit the original Artifact again. Independent Scopes retain their existing ownership rules.
+
+To run automatic Source processing on a managed Scope, grant `scope.contributor` on that Scope to the service identity
 configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker checks the current Access grant and
 Scope ownership when it runs. Direct HTTP requests from the same service identity still follow the usual organization
 eligibility checks.
+
+Explicit Dream requests use the original requester's current permissions on both managed and standalone Scopes.
+Revoking the requester's required access before commit prevents publication. Revoking only the service grant
+blocks automatic processing and leaves the requester's Dream authorization intact.
 
 For the membership, team, and project interfaces, see [RFC 2857](https://github.com/oceanbase/powercontext/pull/2857).
 

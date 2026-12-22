@@ -147,6 +147,9 @@ class RelationalScopeEligibility:
                     select(
                         grant.scope_id,
                         func.max(case((grant.role == AccessRole.SCOPE_ADMIN.value, 1), else_=0)).label("scope_admin"),
+                        func.max(case((grant.role == AccessRole.SCOPE_CONTRIBUTOR.value, 1), else_=0)).label(
+                            "contributor"
+                        ),
                     )
                     .where(
                         grant.scope_id.in_(batch),
@@ -186,6 +189,7 @@ class RelationalScopeEligibility:
                     member.kind,
                     direct_roles.c.scope_id.is_not(None).label("project_role"),
                     direct_roles.c.scope_admin,
+                    direct_roles.c.contributor,
                     project_owner.label("project_owner"),
                     team_owner.label("team_owner"),
                     owner.scope_id.label("owned_scope_id"),
@@ -198,27 +202,28 @@ class RelationalScopeEligibility:
     async def check(
         self,
         subject: PrincipalRef,
-        checks: Sequence[tuple[AccessAction, ResourceRef]],
+        checks: Sequence[tuple[AccessAction, ResourceRef, bool]],
         *,
         background: bool = False,
     ) -> tuple[bool, ...]:
-        scope_ids = tuple({resource.scope_id for _, resource in checks if resource.scope_id is not None})
+        scope_ids = tuple({resource.scope_id for _, resource, _ in checks if resource.scope_id is not None})
         memberships = await self.membership(subject, scope_ids)
         if background:
             return tuple(
                 (assignment := memberships.get(resource.scope_id)) is None or _active_scope(assignment)
-                for _, resource in checks
+                for _, resource, _ in checks
             )
         return tuple(
             _eligible(
                 memberships.get(resource.scope_id),
                 scope_management=action is AccessAction.SCOPE_ADMIN,
+                ownership_only=ownership_only,
             )
-            for action, resource in checks
+            for action, resource, ownership_only in checks
         )
 
     async def organization_binding_roles(
-        self, actor: PrincipalRef, subject: AccessSubjectRef | None, resource: ResourceRef
+        self, actor: PrincipalRef, subject: AccessSubjectRef | None, resource: ResourceRef, *, mutation: bool = False
     ) -> tuple[AccessRole, ...]:
         """Extra authority over Scope bindings only. Content actions still require Access."""
         if resource.type is not AccessResourceType.SCOPE or resource.scope_id is None:
@@ -227,6 +232,9 @@ class RelationalScopeEligibility:
         if manager is None or not _active_scope(manager):
             return ()
         if manager["owner_kind"] == "personal":
+            # Membership owns the personal grants. Losing one cannot be repaired by another member.
+            if mutation and subject is not None and not self._is_background_service(subject):
+                raise AccessDeniedError
             if (
                 subject is not None
                 and self._is_background_service(subject)
@@ -273,10 +281,16 @@ class RelationalScopeEligibility:
         return recipient.type == "service" and recipient.id == self.background_principal_id
 
 
-def _eligible(assignment, *, scope_management: bool = False, granting: bool = False) -> bool:
+def _eligible(
+    assignment, *, scope_management: bool = False, granting: bool = False, ownership_only: bool = False
+) -> bool:
     if assignment is None:
         return True
     if not _active_scope(assignment) or assignment["member_state"] != "active":
+        return False
+    # Read grants and explicit shares already authorize their own actions. A retained owner
+    # relation alone must not restore access after transfer or expand a read-only grant.
+    if ownership_only and not assignment["contributor"]:
         return False
     # Deployment roles cannot substitute for a direct management grant.
     if scope_management and not assignment["scope_admin"]:

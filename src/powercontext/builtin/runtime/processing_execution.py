@@ -57,7 +57,7 @@ class ScopeInvocation:
         self.dirty_generation: int | None = None
         self.authorize_transaction = authorize_transaction
 
-    async def guard_claim(self, connection: AsyncConnection) -> StoredArtifactProcessingIntent:
+    async def guard(self, connection: AsyncConnection) -> StoredArtifactProcessingIntent:
         work = self.assignment
         try:
             # Locks the intent row and fails unless this invocation still holds its claim.
@@ -73,10 +73,6 @@ class ScopeInvocation:
             raise ValueError("processor invocation has no accepted request")  # noqa: TRY003
         if intent.handled_generation >= work.claimed_request_generation:
             raise InvocationAlreadyHandled
-        return intent
-
-    async def guard(self, connection: AsyncConnection) -> StoredArtifactProcessingIntent:
-        intent = await self.guard_claim(connection)
         if self.authorize_transaction is None:
             await require_unmanaged_scope(connection, self.assignment.scope_id)
         else:
@@ -99,19 +95,5 @@ class ScopeInvocation:
             clean_generation=None if remaining_work else self.dirty_generation,
             dream=dream,
             # Success ends the claim and the stored report in the statement that acknowledges.
-            claim_token=work.worker_id,
-        )
-
-    async def complete_denied(self, connection: AsyncConnection, *, remaining_work: bool, dream: bool = False) -> None:
-        """Acknowledge an invocation after recording terminal access-denied failure under the active claim."""
-        await self.guard_claim(connection)
-        work = self.assignment
-        await self.intents.acknowledge(
-            connection,
-            work.scope_id,
-            work.binding_name,
-            work.claimed_request_generation,
-            clean_generation=None if remaining_work else self.dirty_generation,
-            dream=dream,
             claim_token=work.worker_id,
         )

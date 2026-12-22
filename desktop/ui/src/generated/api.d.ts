@@ -735,7 +735,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve an explicit durable or default Scope binding
-         * @description Inspect the Server-owned Scope selection for the current host identity before an operation that needs a binding. Reuse the returned Scope. Do not guess a Scope from the repository, branch, directory, or prompt, and do not change bindings while diagnosing availability. No resolvable binding, or an unknown explicit Scope ID, returns 404 scope_not_found. A persisted durable or default binding whose target is missing returns 409 scope_binding_target_missing with details.scope_id. Resolution stops at that binding without falling back or creating a replacement Scope. Operator repair is required; clients must not treat this conflict as an unprovisioned identity.
+         * @description Inspect the Server-owned Scope selection for the current host identity before an operation that needs a binding. Reuse the returned Scope. Do not guess a Scope from the repository, branch, directory, or prompt, and do not change bindings while diagnosing availability. No resolvable binding, or an authorized but unknown explicit Scope ID, returns 404 scope_not_found. A persisted durable or default binding whose target is missing returns 409 scope_binding_target_missing with details.scope_id to Server observers. Resolution stops at that binding without falling back or creating a replacement Scope. Operator repair is required; clients must not treat this conflict as an unprovisioned identity. Resolution requires scope.read on the selected target. For independent Scopes, server.observe also permits inspecting the descriptor. Denial never falls through to another key or the default. Key lists containing kinds other than workspace and session also require server.observe unless an explicit Scope wins.
          */
         post: operations["resolve_scope_binding"];
         delete?: never;
@@ -754,7 +754,7 @@ export interface paths {
         get?: never;
         /**
          * Persist an external identity to Scope binding
-         * @description Bind the host identity to an existing Scope only when the user explicitly requests a work-boundary change. Respect host-controlled identity fields. Do not switch Scope to work around a missing result or failed Memory operation.
+         * @description Bind the host identity to an existing Scope only when the user explicitly requests a work-boundary change. Respect host-controlled identity fields. Do not switch Scope to work around a missing result or failed Memory operation. Manage the target with scope.admin or organization management authority for its team or project. Changing an existing binding requires management of both Scopes. Keys are shared across callers. Key kinds other than workspace and session also require server.admin.
          */
         put: operations["set_scope_binding"];
         post?: never;
@@ -775,7 +775,7 @@ export interface paths {
         put?: never;
         /**
          * Remove one durable external Scope binding
-         * @description Clear an existing host Scope binding only when the user explicitly requests that configuration change. Do not clear bindings for routine recall, retry, or diagnostics. Clearing a binding does not erase the Scope or its content.
+         * @description Clear an existing host Scope binding only when the user explicitly requests that configuration change. Do not clear bindings for routine recall, retry, or diagnostics. Clearing a binding does not erase the Scope or its content. Requires management of the bound Scope. Deployment administrators can also remove stale host mappings without gaining content access. An absent key returns cleared=false. Key kinds other than workspace and session also require server.admin.
          */
         post: operations["clear_scope_binding"];
         delete?: never;

@@ -146,7 +146,6 @@ from powercontext.builtin.dream.application import DreamApplication
 from powercontext.builtin.dream.service import (
     CandidateAttester,
     DreamAuthorizer,
-    DreamBackgroundAuthorizer,
     DreamService,
 )
 from powercontext.builtin.evidence.resolver import (
@@ -4765,7 +4764,6 @@ class BuiltinRuntime:
         self,
         *,
         dream: DreamAuthorizer,
-        dream_background: DreamBackgroundAuthorizer | None = None,
         review: ScopedEvidenceAuthorizer,
         context: AuthorizationContext,
         attest_candidate: CandidateAttester,
@@ -4796,7 +4794,6 @@ class BuiltinRuntime:
         self._review_authorization_context = context
         if self._dream_service is not None:
             self._dream_service.authorize = dream
-            self._dream_service.authorize_background = dream_background
             self._dream_service.authorization_context = context
             self._dream_service.attest_candidate = attest_candidate
             self._dream_service.authorize_candidate = authorize_candidate
