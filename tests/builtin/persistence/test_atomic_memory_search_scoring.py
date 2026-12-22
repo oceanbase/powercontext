@@ -247,30 +247,35 @@ def test_atomic_backend_sql_returns_raw_separately_without_changing_legacy_order
 
 
 @pytest.mark.parametrize("floor", [None, 0.0, 0.6, 1.0])
-def test_oceanbase_explicit_similarity_limits_the_qualified_vectors(floor: float | None) -> None:
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
+def test_oceanbase_explicit_similarity_limits_the_qualified_vectors(floor: float | None, mode, monkeypatch) -> None:
     profile = EmbeddingProfile(profile_id="search-scores", model="fixture", dimension=3)
+    index = OceanBaseAtomicMemoryIndex(profile)
+    monkeypatch.setattr(index, "_supports_native_fts", AsyncMock(return_value=False))
     execute = AsyncMock(return_value=SimpleNamespace(mappings=lambda: []))
     connection = cast(AsyncConnection, SimpleNamespace(dialect=SimpleNamespace(name="mysql"), execute=execute))
     admission = None if floor is None else replace(DEFAULT_ADMISSION_FLOOR, min_semantic_similarity=floor)
     request = AtomicMemorySearchRequest(
         "needle",
         AtomicMemoryIndexFilter(),
-        mode="vector",
+        mode=mode,
         limit=7,
         query_vector=(1.0, 0.0, 0.0),
         embedding_profile=profile,
         admission=admission,
         require_exact_vector_limit=floor is not None,
     )
-    asyncio.run(OceanBaseAtomicMemoryIndex(profile).search(connection, "project", request))
+    asyncio.run(index.search(connection, "project", request))
 
+    execute.assert_awaited_once()
     args = execute.call_args.args
     sql, parameters = str(args[0]), args[1]
     assert parameters["result_limit"] == 7
+    assert ("UNION ALL" in sql) == (mode == "hybrid")
     if floor is None:
         assert "APPROXIMATE LIMIT :result_limit" in sql
         assert parameters["min_semantic_similarity"] == DEFAULT_ADMISSION_FLOOR.min_semantic_similarity
     else:
         assert "APPROXIMATE" not in sql
-        assert sql.index(">= :min_semantic_similarity") < sql.index("LIMIT :result_limit")
+        assert sql.index(">= :min_semantic_similarity") < sql.rindex("LIMIT :result_limit")
         assert parameters["min_semantic_similarity"] == floor

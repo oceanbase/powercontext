@@ -37,7 +37,12 @@ from powercontext.builtin.persistence.migrations.pinned import finish, pinned
 from powercontext.builtin.runtime.atomic_memory_processing import related_window_match
 from powercontext.builtin.tags import TagFilter
 from tests.e2e.atomic_memory_migration_backend import MigrationBackend, migration_index, migration_profile
-from tests.e2e.test_atomic_memory_vector_index import Embedding, _initialize_related_authority
+from tests.e2e.test_atomic_memory_vector_index import (
+    DIRECTIONS,
+    DirectedEmbedding,
+    Embedding,
+    _initialize_related_authority,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -140,6 +145,68 @@ def test_fts_coverage_keeps_distinct_terms_and_filters_before_limits(migration_b
                 }
                 await index.delete(connection, "scope", "recoverable")
                 assert not await index.probe_recoverable(connection, "scope", request, lower)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("require_exact_vector_limit", [False, True])
+def test_hybrid_search_preserves_both_filtered_rankings_in_one_mysql_read(
+    migration_backend: MigrationBackend, require_exact_vector_limit: bool
+):
+    async def scenario():
+        model = DirectedEmbedding()
+        index = migration_index(migration_backend.config, model.profile)
+        preparer = AtomicMemoryProjectionPublisher(index, embedding_model=model)
+        async with migration_profile(migration_backend.config, load_vector_extension=True) as profile:
+            async with profile.database.transaction() as connection:
+                await index.initialize(connection)
+                projections = []
+                for identity, tag, body in (
+                    ("text-only", "keep", "Deploy invoices invoices invoices."),
+                    ("both", "keep", "Between releases invoices are archived."),
+                    ("vector-only", "keep", "Billing archive."),
+                    ("filtered", "other", "Billing invoices invoices invoices invoices."),
+                ):
+                    projections.append(
+                        AtomicMemoryProjection(
+                            artifact_ref=ArtifactRef(family="atomic-memory", artifact_id=identity, revision=1),
+                            state_version=0,
+                            prepared=await preparer.prepare(AtomicMemoryContent(kind="fact", text=body)),
+                            tag_keys=(tag,),
+                        )
+                    )
+                await index.replace_many(connection, "scope", projections)
+            request = AtomicMemorySearchRequest(
+                query="invoices",
+                filters=AtomicMemoryIndexFilter(tag_filter=TagFilter(tags=("keep",), match="all")),
+                mode="hybrid",
+                query_vector=DIRECTIONS["billing"],
+                embedding_profile=model.profile,
+                admission=AdmissionFloor(min_semantic_similarity=0.7),
+                require_exact_vector_limit=require_exact_vector_limit,
+            )
+            statement_count = 0
+
+            def count_statement(*_args):
+                nonlocal statement_count
+                statement_count += 1
+
+            async with profile.database.transaction(consistent_snapshot=True) as connection:
+                for limit in (1, 2, 20000):
+                    bounded = replace(request, limit=limit)
+                    lexical = await index.search(connection, "scope", replace(bounded, mode="fts"))
+                    semantic = await index.search(connection, "scope", replace(bounded, mode="vector"))
+                    assert len(lexical.fts) == len(semantic.vector) == min(limit, 2)
+                    statement_count = 0
+                    event.listen(connection.sync_connection, "after_cursor_execute", count_statement)
+                    try:
+                        hybrid = await index.search(connection, "scope", bounded)
+                    finally:
+                        event.remove(connection.sync_connection, "after_cursor_execute", count_statement)
+                    if connection.dialect.name == "mysql":
+                        assert statement_count == 1
+                    assert hybrid.fts == lexical.fts
+                    assert hybrid.vector == semantic.vector
 
     asyncio.run(scenario())
 
