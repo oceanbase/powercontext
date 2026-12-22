@@ -335,6 +335,24 @@ def test_worker_retries_missing_citations_only_for_ambiguous_sources(tmp_path, m
     assert sorted(retries) == ([] if sources == 1 else ["global", "probe"])
 
 
+def _planner_assignments(case, history, value, *, retry):
+    (probe,) = value["probes"]
+    targets = {item["title"]: item["candidate_id"] for item in value["historical"]}
+    assert set(targets) == {history["hours"].title, history["fees"].title}
+    probes = [probe["probe_id"]]
+    update = {"probe_ids": probes, "candidate_id": targets[history["hours"].title]}
+    create = {"probe_ids": probes, "create_separately": True}
+    if case == "conflicting-flags":
+        return [update] if retry else [{**update, "create_separately": True}]
+    if case == "two-updates":
+        return [update, {"probe_ids": probes, "candidate_id": targets[history["fees"].title]}]
+    if retry and case == "corrected-create":
+        return [create]
+    if retry and case in ("corrected", "foreign-citation", "rebind"):
+        return [update]
+    return [update, create]
+
+
 def _planner_model(case, history, content, planner_feedback):
     from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
     from pydantic_ai.models.function import FunctionModel
@@ -346,25 +364,22 @@ def _planner_model(case, history, content, planner_feedback):
         if "probes" in value and "evidence" in value:
             output = {"ambiguous": True}
         elif "probes" in value:
-            (probe,) = value["probes"]
-            targets = {item["title"]: item["candidate_id"] for item in value["historical"]}
-            assert set(targets) == {history["hours"].title, history["fees"].title}
             planner_feedback.append(prompts[1:])
-            ids = list(targets.values())
-            if case == "corrected" and len(prompts) > 1:
-                ids = [targets[history["hours"].title]]
-            output = {"items": [{"probe_ids": [probe["probe_id"]], "candidate_id": cid} for cid in ids]}
+            output = {"items": _planner_assignments(case, history, value, retry=len(prompts) > 1)}
         elif "work_id" in value:
-            if case == "corrected":
-                assert value["historical"]["title"] == history["hours"].title
-            else:
+            if case == "corrected-create":
                 assert value.get("historical") is None
-            proposal = {"content": (history["orchid"] if case == "duplicate" else content).model_dump()}
+            else:
+                assert value["historical"]["title"] == history["hours"].title
+            proposal = {"content": content.model_dump()}
             if case == "foreign-citation":
                 proposal["evidence_ids"] = ["evidence-9999"]
             if case == "rebind":
-                proposal["candidate_id"] = "candidate-0001"
-            output = {"proposal": None if case == "empty" else proposal}
+                proposal["candidate_id"] = "candidate-9999"
+            output = {"proposal": proposal}
+        elif "component_id" in value:
+            assert case == "corrected-create"
+            output = {"proposals": value["proposals"]}
         else:
             assert "evidence" in value
             output = {"probes": [{"query": "Beacon", "evidence_ids": [e["evidence_id"] for e in value["evidence"]]}]}
@@ -377,9 +392,10 @@ def _planner_model(case, history, content, planner_feedback):
     ("case", "error"),
     [
         ("corrected", None),
-        ("create", None),
-        ("empty", "invalid_plan"),
-        ("duplicate", "invalid_plan"),
+        ("corrected-create", None),
+        ("conflicting-flags", None),
+        ("update-and-create", "invalid_plan"),
+        ("two-updates", "invalid_plan"),
         ("multi-source", "invalid_plan"),
         ("foreign-citation", "invalid_work_item"),
         ("rebind", "invalid_work_item"),
@@ -391,9 +407,8 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
         database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'planner.db'}"),
         inference=InferenceConfig(generation_model="openai-chat:planner-fixture", generation_max_requests=2),
     )
-    # Only a secondary search for the evolved draft can find the Orchid record.
-    history = {"hours": _content("Beacon hours"), "fees": _content("Beacon fees"), "orchid": _content("Orchid")}
-    content = _content("Beacon hours", "evening") if case == "corrected" else _content("Orchid", "evening")
+    history = {"hours": _content("Beacon hours"), "fees": _content("Beacon fees")}
+    content = _content("Orchid workshop" if case == "corrected-create" else "Beacon hours", "evening")
     planner_feedback = []
 
     async def open_model(*args, **kwargs):
@@ -403,7 +418,10 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
     async def prepare():
         async with composition.open_builtin_contexts(config) as contexts:
             scope = await contexts.get("scope-a")
-            await scope.sources.capture(ContentCapture(source_id="new", content="Beacon now has Orchid evening hours."))
+            text = (
+                "Beacon offers an Orchid workshop." if case == "corrected-create" else "Beacon now has evening hours."
+            )
+            await scope.sources.capture(ContentCapture(source_id="new", content=text))
             if case == "multi-source":
                 await scope.sources.capture(ContentCapture(source_id="other", content="Beacon also opens on Sundays."))
             async with contexts.database.transaction() as conn:
@@ -427,7 +445,7 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
             heads = await topics.browse_current(conn, "scope-a", limit=10)
             cursor = await SourceCursorRepository().load(conn, "scope-a", binding)
             refs = {head.artifact_ref.artifact_id: head.artifact_ref for head in heads}
-            updated = {"hours"} if case == "corrected" else set()
+            updated = {"hours"} if case in ("corrected", "conflicting-flags") else set()
             for key in history.keys() - updated:
                 assert refs.pop(key).revision == 1
             if error:
@@ -438,10 +456,10 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
             topic = (await topics.get_exact(conn, "scope-a", ref)).topic
             assert topic.content == content
             assert [source.source_id for source in topic.lineage.sources] == ["new"]
-            if case == "corrected":
-                assert ref.artifact_id == "hours" and ref.revision == 2
-            else:
+            if case == "corrected-create":
                 assert ref.revision == 1 and not topic.lineage.artifacts
+            else:
+                assert ref.artifact_id == "hours" and ref.revision == 2
 
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
     assignment = asyncio.run(prepare())
@@ -452,5 +470,9 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
     else:
         assert run_topic_memory_worker(spec, assignment).outcome.value == "succeeded"
     first, retry = planner_feedback
-    assert not first and "probe #1" in retry[0]
+    feedback = {
+        "conflicting-flags": "create_separately=false",
+        "two-updates": "at most one matching target",
+    }.get(case, "Never do both")
+    assert not first and feedback in retry[0]
     asyncio.run(verify())

@@ -1201,19 +1201,20 @@ def test_reconciliation_cannot_invent_proposals_or_cite_evidence_outside_its_gro
 
 
 @pytest.mark.parametrize(
-    ("assignments", "feedback", "allow_create"),
+    ("assignments", "feedback"),
     [
-        ((("a", "x"), ("a", "y"), ("b", "x"), ("b", "y")), "probe #1 is assigned", True),
-        ((("a", "x"), ("a", "x"), ("b", "y")), "probe #1 is assigned", False),
-        ((("a", "x"), ("a", "y"), ("b", "x")), "probe #1 is assigned", False),
-        ((("a", "x"), ("a", "y"), ("b", None)), "probe #1 is assigned", False),
-        ((("a", "x"), ("a", "y")), "probe #2 is missing", False),
-        ((("a", "x"), ("b", "private-target")), "candidate listed", False),
-        ((("a", "x"), ("private-probe", "y")), "supplied probe IDs", False),
-        ((("a", "x"), ("b", None)), "create_separately", False),
+        ((("a", "x"), ("a", "y"), ("b", "x"), ("b", "y")), "probe #1 is assigned"),
+        ((("a", "x"), ("a", "x"), ("b", "y")), "probe #1 is assigned"),
+        ((("a", "x"), ("b", "y"), ("b", None)), "probe #2 is assigned"),
+        ((("a", "x"), ("a", None), ("b", "x"), ("b", "y")), "at most one matching target"),
+        ((("a", "x"), ("a", "y"), ("a", None), ("b", "x")), "at most one matching target"),
+        ((("a", "x"), ("a", "y")), "probe #2 is missing"),
+        ((("a", "x"), ("b", "private-target")), "candidate listed"),
+        ((("a", "x"), ("private-probe", "y")), "supplied probe IDs"),
+        ((("a", "x"), ("b", None)), "create_separately"),
     ],
 )
-def test_planner_correction_identifies_the_rule_without_echoing_model_text(assignments, feedback, allow_create) -> None:
+def test_planner_correction_identifies_the_rule_without_echoing_model_text(assignments, feedback) -> None:
     value = TopicMemoryPlannerInput(
         probes=tuple(
             TopicMemoryProbeCandidates(
@@ -1229,7 +1230,6 @@ def test_planner_correction_identifies_the_rule_without_echoing_model_text(assig
         validate_retryable_output(value, output)
     assert feedback in rejected.value.detail
     assert "private-" not in rejected.value.detail
-    assert rejected.value.allow_create is allow_create
     # Stored demonstrations and non-provider outputs must still pass the strict plan contract.
     with pytest.raises(TopicMemoryGenerationError, match="invalid_plan"):
         output.normalized_items(value)
@@ -1675,8 +1675,7 @@ def test_planner_combines_only_updates_to_the_same_selected_target(hits, targets
             for index in range(1, len(hits) + 1)
         )
 
-        proposals, _, create_only = await processor._plan(probes, (), evidence, history)
-        assert not create_only
+        proposals, _ = await processor._plan(probes, (), evidence, history)
         assert proposals == ()
         assert (
             tuple(
@@ -1722,8 +1721,7 @@ def test_planner_keeps_separate_assignments_for_an_update_and_create_from_one_so
         publisher=cast(Any, None),
     )
     evidence = TopicMemoryEvidence(evidence_id="e1", source_type="note", content="Open after noon. Tickets cost 10.")
-    proposals, _, create_only = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
-    assert not create_only
+    proposals, _ = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
     assert [(item.candidate_id, item.evidence_ids) for item in proposals] == [("c1", ("e1",)), (None, ("e1",))]
     assert [item.focus for item in stages.evolver.inputs] == [("Opening hours",), ("Ticket price",)]
 
@@ -1812,13 +1810,12 @@ def test_planner_uses_unbound_components_when_preview_cannot_fit(shared) -> None
             for index in range(1, 4)
         )
 
-        proposals, _, create_only = await processor._plan(
+        proposals, _ = await processor._plan(
             probes,
             (),
             evidence,
             cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
         )
-        assert not create_only
         assert proposals == ()
         assert stages.planner.inputs == []
         evolve_input = cast(TopicMemoryEvolveInput, stages.evolver.inputs[0])
@@ -1877,8 +1874,7 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
             for index in range(1, 21)
         )
 
-        proposals, _, create_only = await processor._plan(probes, history, evidence, {})
-        assert not create_only
+        proposals, _ = await processor._plan(probes, history, evidence, {})
         assert proposals == ()
 
         planner_input = cast(TopicMemoryPlannerInput, stages.planner.inputs[0])

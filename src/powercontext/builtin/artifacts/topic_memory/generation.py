@@ -80,20 +80,31 @@ class TopicMemoryPlanCorrectionError(InvalidInferenceOutputError):
         "An update must use a candidate listed for every probe in its item. "
         "For an independent create, omit candidate_id and set create_separately=true."
     )
+    CONFLICT = (
+        "An item cannot both update and create. Each probe_id must appear exactly once across all items. "
+        "For each probe choose ONE action: UPDATE the same fact with one eligible candidate_id and "
+        "create_separately=false, OR CREATE a different fact without candidate_id and with create_separately=true. "
+        "Never do both for one probe or list alternatives. Group probes for the same fact."
+    )
     MISSING = "Input probe #{} is missing. Assign each supplied probe exactly once."
     REPEATED = (
         "Input probe #{} is assigned more than once. Return one item per probe or group probes. "
         "Choose at most one matching target per probe. For an independent fact, omit candidate_id "
         "and set create_separately=true. Do not update every search hit."
     )
+    UPDATE_OR_CREATE = (
+        "Input probe #{} is assigned more than once. Each probe_id must appear exactly once across all items. "
+        "For each probe choose ONE action: UPDATE the same fact with one eligible candidate_id, "
+        "OR CREATE a different fact without candidate_id and with create_separately=true. "
+        "Never do both for one probe or list alternatives. Group probes for the same fact."
+    )
     SHARED = (
         "An unbound item shares a hit with a selected update. Group probes for the same fact, "
         "or set create_separately=true on an independent create."
     )
 
-    def __init__(self, detail: str, *, allow_create: bool = False) -> None:
+    def __init__(self, detail: str) -> None:
         super().__init__("topic-memory", detail)
-        self.allow_create = allow_create
 
 
 class TopicMemoryReconcileOverflowError(InvalidInferenceOutputError):
@@ -387,21 +398,24 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
             for pid in item.probe_ids:
                 if pid not in probes:
                     raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.UNKNOWN)
-                if item.candidate_id is not None and (
-                    item.create_separately or item.candidate_id not in probes[pid].candidate_ids
-                ):
+                if item.candidate_id is not None and item.candidate_id not in probes[pid].candidate_ids:
                     raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.INELIGIBLE)
                 assigned[pid].append(item.candidate_id)
-        for index, targets in enumerate(assigned.values(), start=1):
-            if not targets:
-                raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.MISSING.format(index))
+
+        # Choosing between operations cannot resolve a choice between historical identities.
+        competing = any(len(set(ids) - {None}) > 1 for ids in assigned.values())
+        if any(item.candidate_id is not None and item.create_separately for item in self.items):
+            rule = TopicMemoryPlanCorrectionError.INELIGIBLE if competing else TopicMemoryPlanCorrectionError.CONFLICT
+            raise TopicMemoryPlanCorrectionError(rule)
+        missing = next((i for i, targets in enumerate(assigned.values(), start=1) if not targets), None)
+        if missing is not None:
+            raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.MISSING.format(missing))
         for index, targets in enumerate(assigned.values(), start=1):
             if len(targets) > 1:
-                # Never discard an unambiguous update, an explicit create, or a repeated identical assignment.
-                ambiguous = all(None not in ids and len(set(ids)) == len(ids) > 1 for ids in assigned.values())
-                raise TopicMemoryPlanCorrectionError(
-                    TopicMemoryPlanCorrectionError.REPEATED.format(index), allow_create=ambiguous
-                )
+                rule = TopicMemoryPlanCorrectionError.REPEATED
+                if not competing and len(targets) == 2 and targets.count(None) == 1:
+                    rule = TopicMemoryPlanCorrectionError.UPDATE_OR_CREATE
+                raise TopicMemoryPlanCorrectionError(rule.format(index))
 
     def checked_items(self, value: TopicMemoryPlannerInput) -> tuple[TopicMemoryPlanItem, ...]:
         probes = {probe.probe_id: probe for probe in value.probes}
