@@ -134,6 +134,8 @@ Worker control results can also be `cursor_conflict`,
 return does not by itself prove business completion. Forced process termination can prevent a child terminal event;
 the supervisor records interruption or failure instead.
 
+The local Runtime emits `artifact_processing.model.paused` at `WARNING` and `artifact_processing.model.resumed` at `INFO`. The `stage` field distinguishes `generation` from `embedding`. The `reason` field identifies `configuration`, `unavailable`, `rate_limit` or `invalid_output`. A Worker attempt with `outcome=deferred` leaves the request pending without recording another failure. Other nodes keep their own model state. A resume event confirms a successful model trial. Check the cursor or review state separately for business completion.
+
 The supervisor emits `artifact_processing.queued` when it puts a Scope into the processing queue,
 `artifact_processing.dispatched` when it has claimed the Scope and starts an attempt, and
 `artifact_processing.attempt.completed` when it finalizes that attempt.
@@ -368,7 +370,7 @@ this local history. A local age of `0` does not prove an empty durable backlog, 
 a stall: processing may still be making verified acknowledgement progress. Use pending evidence, snapshot freshness,
 verified acknowledgement progress, and startup grace together.
 
-Attempt outcomes are `success`, `hold`, `noop`, `failure`, `cancelled`, `blocked`, `cursor_conflict`, `head_conflict`,
+Attempt outcomes are `success`, `hold`, `noop`, `failure`, `cancelled`, `blocked`, `deferred`, `cursor_conflict`, `head_conflict`,
 and `leadership_lost`. Discovery outcomes are `success`, `failure`, `cancelled`, and `leadership_lost`. The duration
 histograms expose `_bucket`, `_count`, and `_sum`; bucket boundaries are 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1,
 2.5, 5, 10, 30, 60, and `+Inf` seconds. `_count` counts attempts/passes, not unique requests or business successes.

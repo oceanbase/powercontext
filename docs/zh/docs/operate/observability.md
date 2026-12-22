@@ -86,6 +86,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 
 - **通用 Outcome**：常用值为 `success`、`failure`、`cancelled`、`noop` 与 `blocked`（准入阻塞）。Worker 控制结果还包括 `cursor_conflict`、`head_conflict`、`leadership_lost`。
 - **有限 Error Category**：不适用时省略，取值为 `authentication`、`authorization`、`configuration`、`rate_limit`、`dependency`、`unavailable`、`timeout`、`not_found`、`conflict`、`invalid_request`、`internal`、`cancelled`、`blocked`。数据库连接失败且错误码为 `storage_connection_unavailable` 时，类别为 `unavailable`。Server Span 在 `powercontext.error.category` 中使用同一词表；`blocked` 与 `cancelled` 不标记为错误 Span 状态。
+- 本地 Runtime 暂停模型调用时以 `WARNING` 输出 `artifact_processing.model.paused`，恢复时以 `INFO` 输出 `artifact_processing.model.resumed`。`stage` 区分 `generation` 和 `embedding`，`reason` 标识 `configuration`、`unavailable`、`rate_limit` 或 `invalid_output`。Worker 的 `outcome=deferred` 表示请求保留待处理，不增加失败计数。其他节点独立判断模型状态。恢复事件表明模型试跑成功，业务完成情况需另查游标或审核状态。
 - **Supervisor 生命周期事件**：把 Scope 放入处理队列时输出 `artifact_processing.queued`，登记该 Scope 并启动 attempt 时输出 `artifact_processing.dispatched`，结束输出 `artifact_processing.attempt.completed`（控制冲突时 `outcome=conflict`）；`outcome=leadership_lost` 表示 attempt 提交时已不再持有该 Scope 的登记，Scope 属于另一次 attempt，本次没有改动任何内容；结束登记的失败报告写不进去时以 `WARNING` 输出 `artifact_processing.claim_release_failed`，登记保留到到期，在此之前不重试该 Scope；子进程返回输出 `artifact_processing.worker.returned`，Supervisor 校验持久化确认后输出 `artifact_processing.worker.acknowledged`（业务完成以此为准）。持久阻塞以 `WARNING` 输出 `artifact_processing.worker.blocked`（含 `source_after` 与已知 `source_through`）；子进程取消时 Supervisor 以 `INFO` 输出 `artifact_processing.failed`（`error_code=worker_cancelled`）。
 
 #### 领域专用事件
@@ -171,7 +172,7 @@ powercontext_server_dependency_state{dependency="artifact_processing_supervisor"
 
 - **Pending 快照机制**：后台每 30 秒独立于 Worker 槽位查询一次 processing intents（超时 2 秒），内存中仅保留 `O(Families)` 聚合快照；重启或 Leader 切换会重置本地观察历史。
 - **本地年龄下界**：`oldest_observed_pending_age_seconds` 仅基于本地最多 1000 个保留 key 计算，用于辅助分析停滞，需结合快照新鲜度、确认进展与启动宽限期综合判断。
-- **Outcome 与直方图桶**：Attempt outcome 为 `success`、`hold`、`noop`、`failure`、`cancelled`、`blocked`、`cursor_conflict`、`head_conflict`、`leadership_lost`；Discovery outcome 为 `success`、`failure`、`cancelled`、`leadership_lost`。耗时桶边界为 `0.005`、`0.01`、`0.025`、`0.05`、`0.1`、`0.25`、`0.5`、`1`、`2.5`、`5`、`10`、`30`、`60`、`+Inf` 秒。
+- **Outcome 与直方图桶**：Attempt outcome 为 `success`、`hold`、`noop`、`failure`、`cancelled`、`blocked`、`deferred`、`cursor_conflict`、`head_conflict`、`leadership_lost`；Discovery outcome 为 `success`、`failure`、`cancelled`、`leadership_lost`。耗时桶边界为 `0.005`、`0.01`、`0.025`、`0.05`、`0.1`、`0.25`、`0.5`、`1`、`2.5`、`5`、`10`、`30`、`60`、`+Inf` 秒。
 
 ### Dashboard 与告警规则
 

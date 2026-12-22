@@ -1,0 +1,267 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Model failures must stop only the affected work and never acknowledge it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from powercontext.builtin.inference.observability import ProviderObservation, current_provider_observer
+from powercontext.builtin.inference.processing_calls import processing_calls
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.tables import SHARED_TABLES
+from powercontext.builtin.runtime import processing_recovery
+from powercontext.builtin.runtime.artifact_processing import (
+    ArtifactProcessingBinding,
+    ArtifactProcessingSupervisor,
+    ArtifactProcessingWorkAssignment,
+    SpawnArtifactProcessingWorkerLauncher,
+)
+from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingModelUsageDelta
+from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, ProcessingRecovery
+from powercontext.builtin.runtime.worker_observability import worker_model_usage_collector
+from tests.builtin.runtime.test_artifact_processing import BINDING, _request, _wait_until
+from tests.builtin.runtime.test_processing_queue import _open_queue
+
+
+def _call(result="success", *, kind="generation", contract="probe", retry_after=None):
+    hooks = processing_calls.get()
+    assert hooks is not None
+    observe, check = hooks
+    assert check is not None
+    check(kind, contract)
+    observe(kind, contract, result, retry_after)
+
+
+def _fail_across_scopes(recovery, reason="unavailable"):
+    for scope in ("a", "b", "a", "c", "b"):
+        with recovery.invocation(scope):
+            _call(reason)
+
+
+def test_cooldown_uses_one_real_task_and_never_reopens_from_stale_or_missing_evidence(monkeypatch, caplog):
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    recovery = ProcessingRecovery()
+    caplog.set_level(logging.INFO)
+    _fail_across_scopes(recovery)
+    with recovery.invocation("d"):
+        with pytest.raises(ProcessingPaused):
+            _call(contract="other")
+        _call(kind="embedding")
+    with ProcessingRecovery().invocation("a"):
+        _call()
+    now += 30
+    with recovery.invocation("empty"):
+        _call(kind="embedding")
+    with recovery.invocation("trial"):
+        _call("unavailable")
+    now += 59
+    with recovery.invocation("d"), pytest.raises(ProcessingPaused):
+        _call()
+    now += 1
+    with recovery.invocation("trial"):
+        _call()
+    with recovery.invocation("after"):
+        _call()
+    from powercontext.server.logging import JsonFormatter, _HumanContextFilter
+
+    events = [getattr(record, "event", "") for record in caplog.records]
+    for record in caplog.records:
+        if getattr(record, "event", "").startswith("artifact_processing.model."):
+            entry = json.loads(JsonFormatter().format(record))
+            assert entry["stage"] == "generation"
+            assert entry["reason"] == "unavailable"
+            _HumanContextFilter().filter(record)
+            assert 'stage="generation"' in record.processing_context
+    assert events.count("artifact_processing.model.paused") == events.count("artifact_processing.model.resumed") == 1
+
+
+def test_recovery_is_exclusive_across_tasks_and_does_not_cancel_inflight_successes(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    recovery = ProcessingRecovery()
+
+    async def scenario():
+        start = asyncio.Event()
+        done = asyncio.Event()
+
+        async def slow_request():
+            with recovery.invocation("inflight"):
+                start.set()
+                await done.wait()
+                _call()
+
+        task = asyncio.create_task(slow_request())
+        await start.wait()
+        _fail_across_scopes(recovery)
+        done.set()
+        await task
+        with recovery.invocation("after"), pytest.raises(ProcessingPaused):
+            _call()
+        nonlocal now
+        now += 30
+        start.clear()
+        done.clear()
+        task = asyncio.create_task(slow_request())
+        await start.wait()
+        with recovery.invocation("other"), pytest.raises(ProcessingPaused):
+            _call()
+        done.set()
+        await task
+        with recovery.invocation("after"):
+            _call()
+
+    asyncio.run(scenario())
+
+
+def test_one_scope_old_samples_and_mixed_causes_do_not_pause_other_work(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    recovery = ProcessingRecovery()
+    for _ in range(8):
+        with recovery.invocation("one"):
+            _call("unavailable")
+    now += 61
+    for scope in ("a", "b", "c", "d"):
+        with recovery.invocation(scope):
+            _call("unavailable")
+    with recovery.invocation("e"):
+        _call("rate_limit", retry_after=50)
+    with recovery.invocation("other"):
+        _call()
+    with recovery.invocation("e"), pytest.raises(ProcessingPaused):
+        _call()
+    now += 50
+    with recovery.invocation("e"):
+        _call()
+
+
+def test_repeated_invalid_output_only_pauses_the_matching_contract():
+    recovery = ProcessingRecovery()
+    _fail_across_scopes(recovery, "invalid_output")
+    with recovery.invocation("other"):
+        _call(contract="revised")
+        _call(kind="embedding")
+        with pytest.raises(ProcessingPaused):
+            _call()
+    with recovery.invocation("other"):
+        _call("configuration", kind="embedding")
+    with recovery.invocation("new"):
+        with pytest.raises(ProcessingPaused):
+            _call(kind="embedding", contract="query")
+        _call(contract="revised")
+
+
+def _worker(assignment: ArtifactProcessingWorkAssignment):
+    if assignment.scope_id == "outage":
+        _call("configuration")
+        raise RuntimeError("upstream rejected the deployment")  # noqa: TRY003
+    # A healthy first stage finished before the paused generation stage.
+    _call(kind="embedding")
+    observer = current_provider_observer()
+    collector = worker_model_usage_collector.get()
+    assert observer is not None and collector is not None
+    observer(ProviderObservation("http", "openai", "embedding", "success", status_code=200))
+    collector.observer()(0, 10, 1, 2)
+    _call()
+    raise AssertionError("a paused call reached the provider")  # noqa: TRY003
+
+
+@pytest.mark.parametrize("kind", ["memory", "database", "redis"])
+def test_local_pause_releases_claim_preserving_request_and_report(tmp_path, kind):
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'pending.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile, _open_queue(kind, tmp_path) as queue:
+            await _request(profile.database, "outage")
+            usage = []
+            providers = []
+            binding = ArtifactProcessingBinding(
+                BINDING,
+                "topic-memory",
+                SpawnArtifactProcessingWorkerLauncher(
+                    _worker, reuse=kind == "memory", collect_model_usage=True, collect_provider_observations=True
+                ),
+                worker_model_usage_observer=usage.append,
+                worker_provider_observer=providers.append,
+                max_workers=1,
+                worker_timeout_seconds=60,
+            )
+            deferred = asyncio.Event()
+
+            def observe(_family, outcome, _duration):
+                if outcome == "deferred":
+                    deferred.set()
+
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(binding,),
+                lease_mode="single-process",
+                queue=queue(),
+                processing_observer=observe,
+                retry_base_seconds=180,
+            ) as supervisor:
+
+                async def failed():
+                    return supervisor.family_status["topic-memory"]["failed"] == 1
+
+                await _wait_until(failed, timeout_seconds=60)
+                await _request(profile.database, "waiting")
+                supervisor.wake()
+                await asyncio.wait_for(deferred.wait(), 60)
+                async with profile.database.transaction() as connection:
+                    schedule = await ArtifactProcessingIntentRepository().schedule(connection, "waiting", BINDING)
+                    assert schedule is not None and schedule.requested_generation > schedule.handled_generation
+                    assert schedule.claim_token is None and schedule.report is None
+                assert supervisor.family_status["topic-memory"]["failed"] == 1
+                assert supervisor.family_status["topic-memory"]["completed"] == 0
+                assert usage[-1] == ArtifactProcessingModelUsageDelta(1, 2)
+                assert providers[-1] is not None
+                assert [(row.key.capability, row.count) for row in providers[-1].rows] == [("embedding", 1)]
+
+    asyncio.run(scenario())
+
+
+def test_only_a_matching_call_can_extend_an_expired_pause(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    recovery = ProcessingRecovery()
+    with recovery.invocation("bad-config"):
+        _call("configuration")
+    now += 30
+    with pytest.raises(ValueError, match="local failure"), recovery.invocation("unrelated"):
+        _call(kind="embedding")
+        raise ValueError("local failure")  # noqa: TRY003
+    with recovery.invocation("trial"):
+        _call("configuration")
+    now += 31
+    with recovery.invocation("after"), pytest.raises(ProcessingPaused):
+        _call()
+    now += 30
+    with recovery.invocation("trial"):
+        hooks = processing_calls.get()
+        assert hooks is not None and hooks[1] is not None
+        hooks[1]("generation", "probe")  # Timeout without a definitive result.
+    with recovery.invocation("after"), pytest.raises(ProcessingPaused):
+        _call()
+    now += 120
+    with recovery.invocation("recovered"):
+        _call()

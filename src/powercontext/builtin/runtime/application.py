@@ -280,6 +280,7 @@ from powercontext.builtin.runtime.prepared_context import (
     PreparedMemoryCandidates,
     PreparedProfileCandidate,
 )
+from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery
 from powercontext.builtin.runtime.protocols import (
     BuiltinTriggers,
     PowerContextProvider,
@@ -4544,6 +4545,7 @@ class BuiltinRuntime:
         self._review_evidence_authorizer: ScopedEvidenceAuthorizer | None = None
         self._review_evidence_batch_authorizer: ScopedEvidenceBatchAuthorizer | None = None
         self._review_authorization_context: AuthorizationContext = nullcontext
+        self._model_recovery = ProcessingRecovery()
         self._generation_slots = asyncio.Semaphore(generation_concurrency)
         self._generation_owners: set[asyncio.Task[Any]] = set()
         self._experience_recall = experience_recall
@@ -4858,10 +4860,13 @@ class BuiltinRuntime:
     ) -> AsyncIterator[None]:
         scope = validate_scope_id(scope_id)
         async with self._scope_operation(scope), self._generation_slot(generation_purpose is not None):
-            with bind_usage_reporter(
-                self.statistics.for_scope(scope).record_model_usage,
-                generation_purpose=generation_purpose,
-                embedding_purpose=embedding_purpose,
+            with (
+                self._model_recovery.invocation(scope) if generation_purpose is not None else nullcontext(),
+                bind_usage_reporter(
+                    self.statistics.for_scope(scope).record_model_usage,
+                    generation_purpose=generation_purpose,
+                    embedding_purpose=embedding_purpose,
+                ),
             ):
                 yield
 

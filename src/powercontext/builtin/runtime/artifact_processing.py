@@ -107,6 +107,14 @@ from powercontext.builtin.runtime.processing_queue import (
     InMemoryArtifactProcessingQueue,
     QueuedScope,
 )
+from powercontext.builtin.runtime.processing_recovery import (
+    Call,
+    Group,
+    Invocation,
+    ProcessingPaused,
+    ProcessingRecovery,
+    current_invocation,
+)
 from powercontext.builtin.runtime.processing_schedule import (
     BLOCKED_CHECK_SECONDS,
     RETRY_BASE_SECONDS,
@@ -225,6 +233,36 @@ def _check_worker_result_size(size: int) -> None:
         raise _InvalidWorkerResultSize
 
 
+@dataclass(frozen=True, slots=True)
+class _WorkerJob:
+    assignment: ArtifactProcessingWorkAssignment
+    paused: frozenset[Group]
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkerReport:
+    result: object
+    calls: tuple[Call, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _DeferredReport:
+    group: Group
+    model_usage: ArtifactProcessingModelUsageDelta | None
+    provider_observations: ProviderObservationReport | None
+
+
+class _WorkerDeferred(ProcessingPaused):
+    def __init__(self, report: _DeferredReport) -> None:
+        super().__init__(report.group)
+        self.report = report
+
+
+def _job(assignment: ArtifactProcessingWorkAssignment) -> _WorkerJob | ArtifactProcessingWorkAssignment:
+    invocation = current_invocation.get()
+    return assignment if invocation is None else _WorkerJob(assignment, invocation.paused)
+
+
 class _WorkerResultSender:
     """Write one framed report over the private socket shared with the parent."""
 
@@ -243,6 +281,11 @@ class _WorkerResultSender:
             # until the child unpickles it, which it may never get to do.
             return _restore_worker_result_sender, (self._channel.share(popen.pid),)
         return type(self), (self._channel,)
+
+    def report(self, result: object, invocation: Invocation | None) -> None:
+        if invocation is not None and invocation.calls:
+            result = _WorkerReport(result, tuple(invocation.calls))
+        self.send(result)
 
     def send(self, result: object) -> None:
         payload = ForkingPickler.dumps(result)
@@ -398,7 +441,7 @@ class SpawnArtifactProcessingWorkerLauncher:
                 args=(
                     entrypoint,
                     sender,
-                    assignment,
+                    _job(assignment),
                     initializer,
                     self._collect_model_usage,
                     self._collect_provider_observations,
@@ -559,11 +602,7 @@ class _SpawnedWorkerHandle:
             raise _WorkerExecutionError(_invalid_worker_result("WorkerResultSize")) from None
         await asyncio.shield(join)
         await self._close()
-        if isinstance(result, ArtifactProcessingWorkerFailure):
-            raise _WorkerExecutionError(result)
-        if not isinstance(result, ArtifactProcessingWorkerCompletion):
-            raise _WorkerExecutionError(_invalid_worker_result(type(result).__name__))
-        return result
+        return _validated_completion(result)
 
     async def _decode_result_after_join(self, join: asyncio.Future[None], payload: bytearray) -> object:
         # Reuse the handle's join thread after it has reaped the child.
@@ -679,7 +718,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         )
 
     async def assign(self, assignment: ArtifactProcessingWorkAssignment, context: dict[str, str] | None) -> None:
-        payload = ForkingPickler.dumps((assignment, context))
+        payload = ForkingPickler.dumps((_job(assignment), context))
         _check_worker_result_size(len(payload))
         loop = asyncio.get_running_loop()
         await loop.sock_sendall(self._receiver, _RESULT_LENGTH.pack(len(payload)))
@@ -719,11 +758,12 @@ class _ReusableHandle(_SpawnedWorkerHandle):
             except _InvalidWorkerResultSize as error:
                 raise _WorkerExecutionError(_invalid_worker_result("WorkerResultSize")) from error
             result = await asyncio.get_running_loop().run_in_executor(self._executor, _decode_worker_result, payload)
+            public_result = result.result if isinstance(result, _WorkerReport) else result
             # A full report can precede the final log export, including on failure.
             # Retire before validation raises so pending records can flush.
             if (
-                not isinstance(result, ArtifactProcessingWorkerCompletion)
-                or result.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED
+                not isinstance(public_result, ArtifactProcessingWorkerCompletion)
+                or public_result.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED
                 or self._jobs >= _MAX_JOBS_PER_CHILD
             ):
                 await _complete_cleanup(asyncio.create_task(self.retire()), propagate_cancellation=True)
@@ -749,6 +789,13 @@ class _ReusableHandle(_SpawnedWorkerHandle):
 
 
 def _validated_completion(result: object) -> ArtifactProcessingWorkerCompletion:
+    if isinstance(result, _WorkerReport):
+        invocation = current_invocation.get()
+        if invocation is not None:
+            invocation.calls.extend(result.calls)
+        result = result.result
+    if isinstance(result, _DeferredReport):
+        raise _WorkerDeferred(result)
     if isinstance(result, ArtifactProcessingWorkerFailure):
         raise _WorkerExecutionError(result)
     if not isinstance(result, ArtifactProcessingWorkerCompletion):
@@ -759,7 +806,7 @@ def _validated_completion(result: object) -> ArtifactProcessingWorkerCompletion:
 def _worker_loop(
     entrypoint: WorkerEntrypoint,
     sender: _WorkerResultSender,
-    assignment: ArtifactProcessingWorkAssignment,
+    assignment: ArtifactProcessingWorkAssignment | _WorkerJob,
     initializer: Callable[[], None] | None,
     collect_model_usage: bool,
     collect_provider_observations: bool,
@@ -852,6 +899,8 @@ class ProcessingObservationSnapshot:
 class _FamilyState:
     binding: ArtifactProcessingBinding
     running: dict[str, _RunningWorker] = field(default_factory=dict)
+    # Recheck a deferred Scope locally without hiding its message from another node.
+    deferred: dict[str, tuple[int, Group]] = field(default_factory=dict)
     # Produce side, meaningful only while this node holds the term.
     queue_size: int = 0
     # When the claims held after control conflicts end. A scan before then keeps the earliest as its deadline.
@@ -868,6 +917,7 @@ class _FamilyState:
     # Consume side.
     consume_pending: bool = True
     next_pop_at: float = 0.0
+    yield_until: float = 0.0
     # Claims that a binding change could not end, by Scope. They are ended with their own token whether or not
     # the Worker has exited since, so their Scopes do not wait for the claims to expire.
     unreleased: dict[str, ArtifactProcessingWorkAssignment] = field(default_factory=dict)
@@ -948,6 +998,7 @@ class ArtifactProcessingSupervisor:
         ):
             raise ValueError("dedicated Supervisor must own exactly its named Family")  # noqa: TRY003
         self._database = database
+        self._model_recovery = ProcessingRecovery()
         self._families = {binding.binding_name: _FamilyState(binding) for binding in bindings}
         self._lease_mode = lease_mode
         self._supervisor_group = supervisor_group
@@ -1396,6 +1447,17 @@ class ArtifactProcessingSupervisor:
         if not requested_first:
             await self._put_requested(state)
 
+    def _locally_deferred(self, state: _FamilyState, row: StoredProcessingSchedule) -> bool:
+        deferred = state.deferred.get(row.scope_id)
+        if deferred is None:
+            return False
+        generation, group = deferred
+        if generation == row.requested_generation and self._model_recovery.waiting(row.scope_id, group):
+            return True
+        # An explicit request can select different work, including Dream on a Source binding.
+        state.deferred.pop(row.scope_id)
+        return False
+
     async def _put_requested(self, state: _FamilyState) -> None:
         """Put the next page of requested Scopes that may run now."""
 
@@ -1431,11 +1493,17 @@ class ArtifactProcessingSupervisor:
                 category = "blocked" if row.report.category == "blocked" else "retry_wait"
                 state.round_counts[category] = state.round_counts.get(category, 0) + 1
                 continue
+            if self._locally_deferred(state, row) and not self._queue.shared:
+                continue
             ready.append(QueuedScope(row.scope_id, row.report_generation))
         if ready:
             await self._queue.put(binding.binding_name, ready, now)
             # A Scope already queued keeps its one message, so count the queue rather than the Scopes offered.
             state.queue_size = await self._queue.size(binding.binding_name)
+            # Give another node a pop interval before this producer consumes its own deferred
+            # messages. Do not renew this grace period while the same queue stays nonempty.
+            if self._queue.shared and any(item.scope_id in state.deferred for item in ready) and not state.yield_until:
+                state.yield_until = loop.time() + self._pop_interval
             state.consume_pending = True
             self._log_queued(binding, ready)
         if len(rows) < limit or state.requested_after >= upper:
@@ -1580,8 +1648,13 @@ class ArtifactProcessingSupervisor:
         binding = state.binding
         loop = asyncio.get_running_loop()
         free = binding.max_workers - self._used_workers(state)
-        if free <= 0 or (not state.consume_pending and loop.time() < state.next_pop_at):
+        if (
+            free <= 0
+            or loop.time() < state.yield_until
+            or (not state.consume_pending and loop.time() < state.next_pop_at)
+        ):
             return
+        state.yield_until = 0.0
         state.consume_pending = False
         state.next_pop_at = loop.time() + self._pop_interval
         items = await self._queue.pop(binding.binding_name, free)
@@ -1637,6 +1710,8 @@ class ArtifactProcessingSupervisor:
                     return None
                 # The message is valid only while the report it was put under is unchanged.
                 if row.report_generation != item.report_generation:
+                    return None
+                if self._locally_deferred(state, row):
                     return None
                 worker_id = str(uuid4())
                 await self._intents.claim(
@@ -1928,7 +2003,12 @@ class ArtifactProcessingSupervisor:
         )
         model_usage: ArtifactProcessingModelUsageDelta | None = None
         provider_observations: ProviderObservationReport | None = None
-        with log_context(_worker_log_fields(assignment)), background as span, _observe_worker_error(span):
+        with (
+            log_context(_worker_log_fields(assignment)),
+            background as span,
+            _observe_worker_error(span),
+            self._model_recovery.invocation(assignment.scope_id),
+        ):
             # Optional adapter capability; unconfigured/custom SDK tracing stays valid.
             with suppress(Exception):
                 trace_id = getattr(span, "trace_id", None)
@@ -2015,6 +2095,15 @@ class ArtifactProcessingSupervisor:
                     if span is not None:
                         span.set_outcome(attempt_outcome)
                     return completion
+            except ProcessingPaused as paused:
+                if isinstance(paused, _WorkerDeferred):
+                    model_usage = paused.report.model_usage
+                    provider_observations = paused.report.provider_observations
+                attempt_outcome = "deferred"
+                if span is not None:
+                    with suppress(Exception):
+                        span.set_outcome(attempt_outcome)
+                raise
             except BaseException as error:
                 attempt_outcome, category = _attempt_failure_observation(error)
                 if category:
@@ -2137,6 +2226,12 @@ class ArtifactProcessingSupervisor:
                 state.pending_observed.pop(scope, None)
                 state.pending_since.pop(scope, None)
                 state.pending_round.pop(scope, None)
+            except ProcessingPaused as paused:
+                observed_outcome = "deferred"
+                if len(state.deferred) >= self._queue_limit:
+                    state.deferred.pop(next(iter(state.deferred)))
+                state.deferred[scope] = (assignment.claimed_request_generation, paused.group)
+                await self._release(state, assignment)
             except ArtifactProcessingClaimLostError:
                 # A successor holds the row. It owns the outcome; this node only frees its slot.
                 observed_outcome = "leadership_lost"
@@ -2216,7 +2311,10 @@ class ArtifactProcessingSupervisor:
                     state.running.pop(scope, None)
                     # A freed slot may take another message, and the Scope may already be due again.
                     state.consume_pending = True
-                    if observed_outcome == "conflict":
+                    if observed_outcome == "deferred":
+                        state.consume_pending = False
+                        state.next_pop_at = asyncio.get_running_loop().time() + self._pop_interval
+                    elif observed_outcome == "conflict":
                         # Its claim is held briefly: scan for it when that ends, not at once.
                         held_until = asyncio.get_running_loop().time() + _CONTROL_CONFLICT_RETRY_SECONDS
                         state.conflict_holds.append(held_until)
@@ -2567,10 +2665,26 @@ class ArtifactProcessingSupervisors:
         await asyncio.gather(*(item.close() for item in self.supervisors))
 
 
+def _initialize_worker(initializer: Callable[[], None] | None) -> None:
+    if initializer is not None:
+        try:
+            initializer()
+        except Exception:
+            log_safely(
+                logger,
+                logging.WARNING,
+                "Worker logging initialization failed; continuing processing",
+                extra={
+                    "event": "observability.worker_logging_failed",
+                    "error_code": "logging_configuration_failed",
+                },
+            )
+
+
 def _run_spawned_worker(
     entrypoint: WorkerEntrypoint,
     sender: _WorkerResultSender,
-    assignment: ArtifactProcessingWorkAssignment,
+    assignment: ArtifactProcessingWorkAssignment | _WorkerJob,
     initializer: Callable[[], None] | None = None,
     collect_model_usage: bool = False,
     collect_provider_observations: bool = False,
@@ -2578,20 +2692,13 @@ def _run_spawned_worker(
     # The built-in entrypoints load their backend after this point. Do not change
     # the launching application's environment or assume it owns BLAS settings.
     set_default_openblas_threads()
+    invocation = None
+    if isinstance(assignment, _WorkerJob):
+        invocation = Invocation(assignment.paused)
+        assignment = assignment.assignment
+
     with log_context(_worker_log_fields(assignment)):
-        if initializer is not None:
-            try:
-                initializer()
-            except Exception:
-                log_safely(
-                    logger,
-                    logging.WARNING,
-                    "Worker logging initialization failed; continuing processing",
-                    extra={
-                        "event": "observability.worker_logging_failed",
-                        "error_code": "logging_configuration_failed",
-                    },
-                )
+        _initialize_worker(initializer)
         started_at = time.perf_counter()
         log_safely(
             logger,
@@ -2604,7 +2711,8 @@ def _run_spawned_worker(
         token = None if collector is None else worker_model_usage_collector.set(collector)
         try:
             with (
-                bind_provider_observer(provider_collector.observe) if provider_collector is not None else nullcontext()
+                bind_provider_observer(provider_collector.observe) if provider_collector is not None else nullcontext(),
+                invocation.bind() if invocation is not None else nullcontext(),
             ):
                 completion = entrypoint(assignment)
             completed = ArtifactProcessingWorkerCompletion() if completion is None else completion
@@ -2612,7 +2720,7 @@ def _run_spawned_worker(
                 completed = replace(completed, model_usage=collector.snapshot())
             if provider_collector is not None and isinstance(completed, ArtifactProcessingWorkerCompletion):
                 completed = replace(completed, provider_observations=provider_collector.snapshot())
-            sender.send(completed)
+            sender.report(completed, invocation)
             log_safely(
                 logger,
                 logging.INFO,
@@ -2628,6 +2736,16 @@ def _run_spawned_worker(
                     ),
                     "duration_ms": max(time.perf_counter() - started_at, 0) * 1000,
                 },
+            )
+        except ProcessingPaused as paused:
+            # Earlier stages may already have made calls before hitting a paused dependency.
+            sender.report(
+                _DeferredReport(
+                    paused.group,
+                    None if collector is None else collector.snapshot(),
+                    None if provider_collector is None else provider_collector.snapshot(),
+                ),
+                invocation,
             )
         except ArtifactProcessingClaimLostError:
             # Another invocation holds the row and owns the outcome. Nothing of this one was committed.
@@ -2673,7 +2791,7 @@ def _run_spawned_worker(
                     **safe_log_fields(diagnostics),
                 },
             )
-            sender.send(
+            sender.report(
                 ArtifactProcessingWorkerFailure(
                     stage=safe_error_attribute(error, "stage", "worker"),
                     error_code=(
@@ -2688,7 +2806,8 @@ def _run_spawned_worker(
                     model_usage=None if collector is None else collector.snapshot(),
                     diagnostics=diagnostics,
                     provider_observations=None if provider_collector is None else provider_collector.snapshot(),
-                )
+                ),
+                invocation,
             )
         finally:
             if token is not None:
@@ -2745,6 +2864,8 @@ def _observe_worker_error(span: RuntimeSpan | None) -> Iterator[None]:
 
 def _attempt_failure_observation(error: BaseException) -> tuple[str, str]:
     """Classify at the owner; never expose custom child codes as metric labels."""
+    if isinstance(error, ProcessingPaused):
+        return "deferred", ""
     if isinstance(error, (ArtifactProcessingLeadershipLostError, ArtifactProcessingClaimLostError)):
         return "leadership_lost", ""
     if isinstance(error, asyncio.CancelledError):

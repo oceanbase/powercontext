@@ -70,6 +70,7 @@ from powercontext.errors import RevisionConflictError
 if TYPE_CHECKING:
     from powercontext.builtin.artifacts.prompt.service import PromptService
     from powercontext.builtin.runtime.processing_execution import ScopeInvocation
+from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery, reject_generated_output
 
 
 class ProfileGenerationInput(BaseModel):
@@ -168,6 +169,7 @@ class RelationalProfileService:
         self.generator = generator
         self.generator_factory: Callable[[], Awaitable[ProfileGenerator | None]] | None = None
         self._prompt_service = prompt_service
+        self.model_recovery: ProcessingRecovery | None = None
         self.operation_context: Callable[[], AbstractAsyncContextManager[Any]] = nullcontext
         self.scheduled_runner: Callable[[str, int], Awaitable[ProfileFlushResult]] | None = None
         self.max_sources = max_sources
@@ -240,17 +242,11 @@ class RelationalProfileService:
         processing: ScopeInvocation | None = None,
         authorize_commit: Callable[[AsyncConnection, Profile | None], Awaitable[None]] | None = None,
     ) -> ProfileFlushResult:
-        async with self.operation_context():
-            if self._prompt_service is None:
-                return await self._flush(
-                    scope_id,
-                    high_watermark=high_watermark,
-                    authorize_snapshot=authorize_snapshot,
-                    on_commit=on_commit,
-                    processing=processing,
-                    authorize_commit=authorize_commit,
-                )
-            async with self._prompt_service.bind(scope_id, "profile.generate"):
+        with self.model_recovery.invocation(scope_id) if self.model_recovery is not None else nullcontext():
+            async with (
+                self.operation_context(),
+                self._prompt_service.bind(scope_id, "profile.generate") if self._prompt_service else nullcontext(),
+            ):
                 return await self._flush(
                     scope_id,
                     high_watermark=high_watermark,
@@ -324,6 +320,7 @@ class RelationalProfileService:
                 except ValueError as error:
                     from powercontext.builtin.inference import InvalidInferenceOutputError
 
+                    reject_generated_output()
                     raise attach_diagnostics(
                         InvalidInferenceOutputError("profile-generate", "invalid Markdown"),
                         ProcessingDiagnostics(

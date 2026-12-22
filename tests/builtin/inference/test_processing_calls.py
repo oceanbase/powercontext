@@ -1,0 +1,280 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Only final, attributable model outcomes may affect processing admission."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import httpx2
+import pytest
+from openai import AsyncOpenAI
+from pydantic import BaseModel
+from pydantic_ai import Embedder
+from pydantic_ai.embeddings import TestEmbeddingModel
+from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.providers.openai import OpenAIProvider
+
+from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.inference import (
+    InferenceBudgetExceededError,
+    InferenceError,
+    InferenceUnavailableError,
+    InvalidInferenceOutputError,
+)
+from powercontext.builtin.inference.budget import EmbeddingBudget
+from powercontext.builtin.inference.minimax import MiniMaxEmbeddingModel
+from powercontext.builtin.inference.models import ConversationTurn
+from powercontext.builtin.inference.processing_calls import bind_processing_calls
+from powercontext.builtin.inference.pydantic_ai import (
+    PydanticAIConversationGenerator,
+    PydanticAIEmbeddingModel,
+    PydanticAIStructuredGenerator,
+)
+from powercontext.builtin.plugins.storage import ServerModels
+from powercontext.builtin.runtime import processing_recovery
+from powercontext.plugins import ChatMessage
+
+
+class _Value(BaseModel):
+    value: str
+
+
+@pytest.mark.parametrize(
+    ("provider_error", "expected"),
+    [
+        (ModelHTTPError(503, "test"), ("unavailable", None)),
+        (ModelHTTPError(429, "test", headers={"retry-after": "57"}), ("rate_limit", 57)),
+        (ModelHTTPError(503, "test", retry_after=3000), ("unavailable", 1800)),
+        (ModelHTTPError(429, "test", {"error": {"code": "insufficient_quota"}}), ("configuration", None)),
+        (ModelHTTPError(401, "test", provider_error_code="invalid_api_key"), ("configuration", None)),
+        (ModelHTTPError(404, "test", provider_error_code="model_not_found"), ("configuration", None)),
+        (
+            ModelHTTPError(400, "test", {"error": {"code": "unsupported_parameter", "param": "temperature"}}),
+            ("configuration", None),
+        ),
+        (ModelHTTPError(400, "test", {"error": {"code": "unsupported_parameter", "param": "tools"}}), None),
+        (ModelHTTPError(403, "test", {"message": "invalid_api_key"}), None),
+        (ModelHTTPError(400, "test", provider_error_code="context_length_exceeded"), None),
+        (ModelHTTPError(503, "test", in_stream=True), None),
+        (ModelConnectionError("test", "no connection", phase="connect"), ("unavailable", None)),
+        (ModelConnectionError("test", "no response", phase="read"), None),
+    ],
+)
+def test_generation_counts_only_confirmed_provider_failures(provider_error, expected) -> None:
+    async def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise provider_error
+
+    generator = PydanticAIStructuredGenerator(
+        model=FunctionModel(respond),
+        instructions="Private instructions",
+        input_type=_Value,
+        output_type=_Value,
+        operation="experience.incubate",
+    )
+    calls = []
+    with bind_processing_calls(lambda *args: calls.append(args)), pytest.raises(InferenceError):
+        asyncio.run(generator.generate(_Value(value="Private input")))
+    assert [(kind, result, delay) for kind, _, result, delay in calls] == (
+        [] if expected is None else [("generation", *expected)]
+    )
+    assert "Private" not in repr(calls)
+
+
+def test_one_terminal_result_after_correction_and_distinct_stage_contracts() -> None:
+    replies = iter(["invalid", '{"value":"corrected"}', "invalid", "invalid"])
+
+    async def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart(next(replies))])
+
+    def generate(stage: str):
+        adapter = PydanticAIStructuredGenerator(
+            model=FunctionModel(respond),
+            instructions="Test",
+            input_type=_Value,
+            output_type=_Value,
+            operation="topic_memory.global",
+            stage=stage,
+        )
+        return asyncio.run(adapter.generate(_Value(value="input")))
+
+    calls = []
+    with bind_processing_calls(lambda *args: calls.append(args)):
+        assert generate("global").usage.requests == 2
+        with pytest.raises(InvalidInferenceOutputError):
+            generate("planner")
+    assert [event[2] for event in calls] == ["success", "invalid_output"]
+    assert calls[0][1] != calls[1][1]
+
+
+def test_paused_conversation_does_not_send_or_emit_and_other_operations_are_untouched() -> None:
+    events = []
+
+    def deny(kind: str, contract: str) -> None:
+        events.append((kind, contract))
+        raise InferenceUnavailableError("generate")
+
+    model = TestModel(custom_output_text='{"value":"ok"}')
+    adapter = PydanticAIConversationGenerator(model=model, operation="atomic_memory.extract")
+    turn = ConversationTurn(instructions="Test", message="Question", check=str)
+    with bind_processing_calls(lambda *args: events.append(args), before=deny):
+        with pytest.raises(InferenceUnavailableError):
+            asyncio.run(adapter.generate(turn))
+        assert model.last_model_request_parameters is None
+        for op in ("memory.write-gate", "memory.rerank"):
+            generation = PydanticAIStructuredGenerator(
+                model=model, instructions="Test", input_type=_Value, output_type=_Value, operation=op
+            )
+            assert asyncio.run(generation.generate(_Value(value="input"))).output.value == "ok"
+    assert len(events) == 1 and events[0][0] == "generation"
+    with bind_processing_calls(lambda *args: events.append(args)):
+        assert asyncio.run(adapter.generate(turn)).usage.requests == 1
+    assert events[-1] == (*events[0], "success", None)
+
+
+def test_embedding_preflight_and_terminal_outcome_cover_the_full_batch() -> None:
+    def adapter(dimensions: int) -> PydanticAIEmbeddingModel:
+        return PydanticAIEmbeddingModel(
+            embedder=Embedder(TestEmbeddingModel(dimensions=dimensions)),
+            profile=EmbeddingProfile(profile_id="test", model="test", dimension=2),
+            batch_size=1,
+            budget=EmbeddingBudget(max_input_tokens_per_text=4),
+        )
+
+    attempts, calls = [], []
+    with bind_processing_calls(lambda *args: calls.append(args), before=lambda *args: attempts.append(args)):
+        with pytest.raises(InferenceBudgetExceededError):
+            asyncio.run(adapter(2).embed(("x", "oversized" * 8)))
+        assert not attempts
+        result = asyncio.run(adapter(2).embed(("x", "y")))
+        assert result.usage.requests == 2
+        with pytest.raises(InvalidInferenceOutputError):
+            asyncio.run(adapter(3).embed_query(("x",)))
+    assert [event[:2] for event in calls] == attempts
+    assert [(event[0], event[2]) for event in calls] == [("embedding", "success"), ("embedding", "invalid_output")]
+    assert calls[0][1] != calls[1][1]
+
+
+def test_managed_plugin_generation_preserves_raw_provider_failures() -> None:
+    error = ModelHTTPError(503, "test", {"text": "Private"})
+
+    async def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise error
+
+    settings = SimpleNamespace(generation_timeout_seconds=30.0, generation_model_settings={})
+    models = ServerModels(None, FunctionModel(respond), settings)
+    calls = []
+    with bind_processing_calls(lambda *args: calls.append(args)), pytest.raises(ModelHTTPError) as raised:
+        asyncio.run(models.generate([ChatMessage(role="user", content="Private")]))
+    assert raised.value is error
+    assert len(calls) == 1 and calls[0][2] == "unavailable" and "Private" not in repr(calls)
+
+
+def test_native_embedding_honors_retry_after_and_excludes_unclassified_business_errors() -> None:
+    replies = iter([
+        httpx2.Response(429, headers={"Retry-After": "49"}),
+        httpx2.Response(200, json={"base_resp": {"status_code": 2013, "status_msg": "Private"}}),
+        httpx2.Response(200, json={"vectors": [[0.6, 0.8]]}),
+    ])
+    calls = []
+
+    async def run() -> None:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: next(replies))) as client:
+            model = MiniMaxEmbeddingModel(
+                base_url="https://provider.example/v1",
+                model="embo-01",
+                profile=EmbeddingProfile(profile_id="test", model="test", dimension=2),
+                http_client=client,
+            )
+            with bind_processing_calls(lambda *args: calls.append(args)):
+                with pytest.raises(InferenceUnavailableError):
+                    await model.embed(("first",))
+                with pytest.raises(InferenceUnavailableError):
+                    await model.embed(("second",))
+                assert (await model.embed(("third",))).vectors[0] == pytest.approx((0.6, 0.8))
+
+    asyncio.run(run())
+    assert [(kind, result, delay) for kind, _, result, delay in calls] == [
+        ("embedding", "rate_limit", 49.0),
+        ("embedding", "success", None),
+    ]
+
+
+def test_http_service_outage_suppresses_new_requests_until_a_real_trial(monkeypatch) -> None:
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    controller = processing_recovery.ProcessingRecovery()
+    sent = 0
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal sent
+        sent += 1
+        if sent <= 5:
+            return httpx2.Response(503, json={"error": {"message": "service unavailable"}})
+        return httpx2.Response(
+            200,
+            json={
+                "id": "recovered",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "test",
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": '{"value":"ok"}'}, "finish_reason": "stop"}
+                ],
+            },
+        )
+
+    async def run() -> None:
+        nonlocal now
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            sdk = AsyncOpenAI(api_key="test", http_client=client, max_retries=0)
+            adapter = PydanticAIStructuredGenerator(
+                model=OpenAIChatModel("test", provider=OpenAIProvider(openai_client=sdk)),
+                instructions="Test",
+                input_type=_Value,
+                output_type=_Value,
+                operation="profile.generate",
+            )
+            value = _Value(value="input")
+            for scope in ("a", "b", "c", "a", "b"):
+                with controller.invocation(scope), pytest.raises(InferenceUnavailableError):
+                    await adapter.generate(value)
+            with controller.invocation("next"), pytest.raises(processing_recovery.ProcessingPaused):
+                await adapter.generate(value)
+            assert sent == 5
+            now += 30
+            for scope in ("trial", "resumed"):
+                with controller.invocation(scope):
+                    assert (await adapter.generate(value)).output.value == "ok"
+            assert sent == 7
+
+    asyncio.run(run())
+
+
+def test_per_request_plugin_option_does_not_pause_other_generators() -> None:
+    async def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(400, "test", {"error": {"code": "unsupported_parameter", "param": "max_tokens"}})
+
+    settings = SimpleNamespace(generation_timeout_seconds=30.0, generation_model_settings={})
+    models = ServerModels(None, FunctionModel(respond), settings)
+    calls = []
+    with bind_processing_calls(lambda *args: calls.append(args)), pytest.raises(ModelHTTPError):
+        asyncio.run(models.generate([ChatMessage(role="user", content="Private")], max_tokens=500))
+    assert not calls

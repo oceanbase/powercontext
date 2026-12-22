@@ -144,6 +144,7 @@ from powercontext.builtin.runtime.processing_contracts import (
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
 from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, InMemoryArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery
 from powercontext.builtin.runtime.processing_registry import (
     canonical_processing_manifest,
     dream_operations,
@@ -939,6 +940,7 @@ async def open_builtin_runtime(  # noqa: C901
                 config,
                 contexts,
                 processing_bindings,
+                model_recovery=runtime._model_recovery,
                 tracing=tracing,
                 dispatch_processing=dispatch_processing,
                 recovery=_archive_recovery,
@@ -946,6 +948,7 @@ async def open_builtin_runtime(  # noqa: C901
             )
         )
         contexts.profiles.operation_context = runtime._operation
+        contexts.profiles.model_recovery = runtime._model_recovery
         if config.handoff_report.enabled:
             from powercontext.builtin.handoff_report.adapters import RuntimeHandoffReadAdapter
             from powercontext.builtin.handoff_report.application import HandoffReportApplication
@@ -1210,6 +1213,7 @@ async def _open_artifact_processing_supervisor(
     contexts: RelationalContexts,
     bindings: Sequence[ArtifactProcessingBinding],
     *,
+    model_recovery: ProcessingRecovery | None = None,
     tracing: RuntimeTracing | None = None,
     dispatch_processing: bool = True,
     recovery: bool = False,
@@ -1228,20 +1232,20 @@ async def _open_artifact_processing_supervisor(
     async with AsyncExitStack() as resources:
         supervisors = []
         for name, group in groups:
-            supervisor = await resources.enter_async_context(
-                ArtifactProcessingSupervisor(
-                    database=contexts.database,
-                    bindings=group,
-                    supervisor_group=name,
-                    lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
-                    leases=contexts.repositories.processing_leases,
-                    binding_states=contexts.repositories.processing_binding_states,
-                    **artifact_processing_queue_options(config.runtime, contexts.database),
-                    tracing=tracing,
-                    processing_observer=processing_observer,
-                )
+            supervisor = ArtifactProcessingSupervisor(
+                database=contexts.database,
+                bindings=group,
+                supervisor_group=name,
+                lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
+                leases=contexts.repositories.processing_leases,
+                binding_states=contexts.repositories.processing_binding_states,
+                **artifact_processing_queue_options(config.runtime, contexts.database),
+                tracing=tracing,
+                processing_observer=processing_observer,
             )
-            supervisors.append(supervisor)
+            if model_recovery is not None:
+                supervisor._model_recovery = model_recovery
+            supervisors.append(await resources.enter_async_context(supervisor))
         yield ArtifactProcessingSupervisors(tuple(supervisors))
 
 
@@ -1707,6 +1711,7 @@ async def _dream_generator(
                 limits=limits,
                 model_settings=model_settings,
                 name=f"artifact_dreaming_{spec.operation}",
+                operation=f"artifact_dreaming_{spec.operation}",
                 # Anthropic's native schema cannot express the recursive JSON in Prompt demonstrations.
                 prefer_native_output=not (provider == "anthropic" and spec.operation == "revise_prompt"),
             )
@@ -1726,6 +1731,7 @@ async def _dream_generator(
                 limits=limits,
                 model_settings=model_settings,
                 name="artifact_dreaming",
+                operation="artifact_dreaming",
             )
         ),
     )
@@ -1997,12 +2003,13 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                 LLMExperienceCandidatePipeline,
             )
 
+            incubation_limits = settings.generation_limits("experience.incubate")
             experience_generator = PydanticAIStructuredGenerator(
                 model=generation_model,
                 instructions=EXPERIENCE_INCUBATION_INSTRUCTIONS,
                 input_type=ExperienceIncubationInput,
                 output_type=ExperienceIncubationOutput,
-                limits=settings.generation_limits("experience.incubate"),
+                limits=incubation_limits,
                 model_settings=generation_request_settings,
                 name="experience_incubation",
                 prompt_key="experience.incubate",
@@ -2025,6 +2032,7 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
             generated_incubation = LLMExperienceCandidatePipeline(
                 UsageReportingStructuredGenerator(experience_generator)
             )
+            generated_incubation.timeout_seconds = incubation_limits.timeout_seconds
 
     if full_runtime and generation_model is not None and generation_provider_model is not None:
         from powercontext.builtin.artifacts.experience import (

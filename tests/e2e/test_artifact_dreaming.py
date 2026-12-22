@@ -3553,3 +3553,41 @@ def test_source_positions_share_one_root_without_losing_their_locations(database
             assert run.input_manifest.root_groups[0].independence == "unknown"
 
     asyncio.run(scenario())
+
+
+def test_deferred_dream_retains_original_allowance_and_deadline(tmp_path):
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+
+    class PausedGenerator(Generator):
+        paused = True
+
+        async def generate(self, value):
+            if self.paused:
+                raise ProcessingPaused(("generation", ""))
+            return await super().generate(value)
+
+    async def scenario():
+        generator = PausedGenerator()
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'paused.db'}")
+        async with open_builtin_runtime(
+            config(database), candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()), dream_generator=generator
+        ) as runtime:
+            scope, _, citation = await seed(runtime)
+            service = runtime.dream.for_scope(scope)
+            accepted = await service.create(
+                CreateDreamRunRequest(operation="refine_experience", artifacts=(citation,), idempotency_key="deferred")
+            )
+            with pytest.raises(ProcessingPaused):
+                await process_pending(runtime)
+            request = GetDreamRunRequest(run_id=accepted.run_id)
+            pending = await service.get(request)
+            assert pending.status == "queued"
+            assert pending.started_at is None
+            assert pending.attempt_count == pending.usage.model_calls == 0
+            generator.paused = False
+            await process_pending(runtime)
+            complete = await service.get(request)
+            assert complete.status == "succeeded"
+            assert complete.attempt_count == complete.usage.model_calls == 1
+
+    asyncio.run(scenario())

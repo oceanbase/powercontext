@@ -83,7 +83,10 @@ def run_family_worker(
 
 
 class _LazyExperienceIncubation:
-    def __init__(self, load: Callable[[], Awaitable[ExperienceCandidatePipeline | None]]) -> None:
+    def __init__(
+        self, load: Callable[[], Awaitable[ExperienceCandidatePipeline | None]], *, timeout_seconds: float
+    ) -> None:
+        self.timeout_seconds = timeout_seconds
         self._load = load
         self._pipeline: ExperienceCandidatePipeline | None = None
 
@@ -152,7 +155,11 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
             return experience
 
         memory = None
-        experience = _LazyExperienceIncubation(load_experience) if uses_generation and family == "experience" else None
+        experience = None
+        if uses_generation and family == "experience":
+            experience = _LazyExperienceIncubation(
+                load_experience, timeout_seconds=inference.generation_limits("experience.incubate").timeout_seconds
+            )
         decision_model = None
         memory_write_gate = None
         embedding = None

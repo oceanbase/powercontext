@@ -927,3 +927,35 @@ def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled
             await manager.__aexit__(None, None, None)
 
     asyncio.run(scenario())
+
+
+def test_paused_deployment_preserves_the_window_and_its_attempts():
+    from powercontext.builtin.runtime.processing_recovery import Invocation, ProcessingPaused
+
+    async def scenario():
+        manager, profile, _, topics = await _repositories()
+        try:
+            sources, assignment = await _capture(profile)
+            fake = _FastProbe("unavailable")
+            processor = _processor(profile, sources, topics, fake)
+            with pytest.raises(RuntimeError, match="provider unavailable"):
+                await processor.process(assignment)
+            before = await _row(profile)
+            assert before["attempts"] == 1
+            fake.failure = None
+            with Invocation(frozenset({("generation", "")})).bind(), pytest.raises(ProcessingPaused):
+                await processor.process(assignment)
+            assert await _row(profile) == before
+            assert fake.calls == 1
+            await _assert_unpublished(profile, topics)
+            # Zero probes need neither reconciliation nor embedding. Neither
+            # dependency can prevent committing the valid empty result.
+            processor._stage_contracts = {"probe": "probe", "reconcile": "optional"}
+            with Invocation(frozenset({("generation", "optional"), ("embedding", "")})).bind():
+                await processor.process(assignment)
+            assert (await _cursor(profile)).cursor.sequence == 1
+            assert await _row(profile) is None
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())

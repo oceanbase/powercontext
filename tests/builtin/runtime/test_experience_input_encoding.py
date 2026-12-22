@@ -27,13 +27,22 @@ from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from powercontext.builtin.artifacts.experience import ExperienceContent
+from powercontext.builtin.artifacts.experience import (
+    MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS,
+    MAX_EXPERIENCE_INCUBATION_SOURCES,
+    ExperienceContent,
+)
 from powercontext.builtin.artifacts.generation import (
     ArtifactGenerationInput,
     GenerationEvidence,
     GenerationEvidenceKind,
 )
-from powercontext.builtin.inference.errors import InferencePrivacyError, InvalidInferenceOutputError
+from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
+    InferencePrivacyError,
+    InferenceUnavailableError,
+    InvalidInferenceOutputError,
+)
 from powercontext.builtin.inference.input_encoding import INPUT_ENCODING_SCHEMA, INPUT_ENCODING_SCHEMA_V2, decode_input
 from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
@@ -51,7 +60,7 @@ from powercontext.builtin.runtime import (
     composition,
     open_builtin_runtime,
 )
-from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
+from powercontext.builtin.runtime.config import GenerationOperationBudgetConfig, InferenceConfig, RuntimeConfig
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
@@ -551,5 +560,158 @@ def test_configured_incubation_encoding_preserves_task_outcome_refs_and_cursor(c
             assert candidate.result_artifact is None
             assert not (await runtime.experience.for_scope(scope).incubate(limit=3)).processed
             assert len(prompts) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("oversize_case", [False, True])
+def test_incubation_only_sends_complete_prefixes_and_retains_the_tail(
+    controlled_model, oversize_case, tmp_path
+) -> None:
+    sent: list[list[str]] = []
+
+    async def respond(messages, info):
+        document = json.loads(_restored(_prompt(messages), "experience.incubate"))
+        ids = [item["evidence_id"] for item in document["evidence"]]
+        sent.append(ids)
+        output = {"candidates": [{"proposal": _proposal().model_dump(), "evidence_ids": ids}]}
+        return ModelResponse(parts=[TextPart(json.dumps(output))])
+
+    controlled_model(respond)
+
+    async def scenario() -> None:
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'prefix.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_operation_budgets={
+                    "experience.incubate": GenerationOperationBudgetConfig(input_tokens_limit=12_000)
+                },
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="Incubate", summary="Incubate", idempotency_key="incubation-prefix")
+                )
+            ).scope_id
+            # Two complete cases fit. Four collectively exceed the request budget.
+            normal = "Test passed. " * 1_200
+            third = "x" * (MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 1) if oversize_case else normal
+            receipts = await runtime.sources.for_scope(scope).capture_many(
+                tuple(
+                    CaptureSource(source_id=f"task-{index}", content=content, metadata={"kind": "task-outcome"})
+                    for index, content in enumerate((normal, normal, third, normal))
+                )
+            )
+            consumer = runtime.experience.for_scope(scope)
+            prefix = await consumer.incubate()
+            assert (prefix.previous_cursor, prefix.current_cursor, prefix.high_watermark) == (0, 2, 4)
+            assert sent == [["source:content/task-0", "source:content/task-1"]]
+            inbox = await runtime.review.for_scope(scope).list(ListCandidatesRequest(family="experience"))
+            assert len(inbox.candidates) == 1
+            assert inbox.candidates[0].status == "pending"
+            assert inbox.candidates[0].sources == tuple(item.source_ref for item in receipts[:2])
+            if oversize_case:
+                with pytest.raises(InferenceBudgetExceededError) as failure:
+                    await consumer.incubate()
+                assert failure.value.requests_sent == 0
+                assert len(sent) == 1
+            else:
+                tail = await consumer.incubate()
+                assert (tail.previous_cursor, tail.current_cursor) == (2, 4)
+                assert sent[1] == ["source:content/task-2", "source:content/task-3"]
+
+    asyncio.run(scenario())
+
+
+def test_large_incubation_window_counts_only_task_outcomes_against_the_schema(controlled_model, tmp_path) -> None:
+    counts: list[int] = []
+
+    async def respond(messages, info):
+        document = json.loads(_restored(_prompt(messages), "experience.incubate"))
+        counts.append(len(document["evidence"]))
+        return ModelResponse(parts=[TextPart('{"candidates":[]}')])
+
+    controlled_model(respond)
+
+    async def scenario() -> None:
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'large.db'}"),
+            inference=InferenceConfig(generation_model="test"),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="Incubate", summary="Incubate", idempotency_key="case-count")
+                )
+            ).scope_id
+            maximum = MAX_EXPERIENCE_INCUBATION_SOURCES
+            await runtime.sources.for_scope(scope).capture_many(
+                tuple(
+                    CaptureSource(
+                        source_id=f"task-{index}",
+                        content="OK",
+                        metadata={"kind": "prompt" if index == 0 else "task-outcome"},
+                    )
+                    for index in range(maximum + 2)
+                )
+            )
+            consumer = runtime.experience.for_scope(scope)
+            prefix = await consumer.incubate(limit=maximum + 2)
+            assert prefix.current_cursor == maximum + 1
+            assert (await consumer.incubate()).current_cursor == maximum + 2
+            assert counts == [maximum, 1]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reject_in_review", [False, True])
+def test_incubation_pauses_only_for_repeated_model_evidence_failures(
+    controlled_model, reject_in_review, tmp_path
+) -> None:
+    sent = 0
+
+    async def respond(messages, info):
+        nonlocal sent
+        sent += 1
+        evidence = "source:content/task" if reject_in_review else "source:content/unavailable"
+        output = {"candidates": [{"proposal": _proposal().model_dump(), "evidence_ids": [evidence]}]}
+        return ModelResponse(parts=[TextPart(json.dumps(output))])
+
+    async def reject_commit(connection, candidates):
+        raise InvalidInferenceOutputError("experience-incubate", "review rejected this write")
+
+    controlled_model(respond)
+
+    async def scenario() -> None:
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'evidence.db'}"),
+            inference=InferenceConfig(generation_model="test"),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            for index in range(5):
+                scope = (
+                    await runtime.scopes.create(
+                        ScopeDraft(title="Evidence", summary="Evidence", idempotency_key=f"evidence-{index}")
+                    )
+                ).scope_id
+                await runtime.sources.for_scope(scope).capture(
+                    CaptureSource(source_id="task", content="Migration passed", metadata={"kind": "task-outcome"})
+                )
+                consumer = runtime.experience.for_scope(scope)
+                with pytest.raises(InvalidInferenceOutputError):
+                    await consumer.incubate(on_commit=reject_commit if reject_in_review else None)
+            if reject_in_review:
+                result = await consumer.incubate()
+                assert (result.previous_cursor, result.current_cursor, result.candidate_count) == (0, 1, 1)
+                assert sent == 6
+            else:
+                with pytest.raises(InferenceUnavailableError):
+                    await consumer.incubate()
+                assert sent == 5
 
     asyncio.run(scenario())

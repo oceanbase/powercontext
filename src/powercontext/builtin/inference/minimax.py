@@ -29,6 +29,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
 import httpx2
@@ -51,6 +53,12 @@ from powercontext.builtin.inference.observability import (
     observe_http_client,
 )
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
+from powercontext.builtin.inference.processing_calls import (
+    CallResult,
+    embedding_contract,
+    processing_model_call,
+    transient_failure,
+)
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -139,9 +147,16 @@ class MiniMaxEmbeddingModel:
         if not texts:
             return EmbeddingResult(vectors=())
 
-        with self._provider_observations.operation():
+        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
+        input_type = "query" if embedding_type == _MINIMAX_QUERY_TYPE else "document"
+        with (
+            processing_model_call(
+                "embedding", lambda: embedding_contract(self.profile, input_type), _processing_failure
+            ),
+            self._provider_observations.operation(),
+        ):
             try:
-                result = await self._embed_batches(texts, embedding_type=embedding_type)
+                result = await self._embed_batches(batches, embedding_type=embedding_type)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -151,8 +166,7 @@ class MiniMaxEmbeddingModel:
                 raise mapped from error
             return result
 
-    async def _embed_batches(self, texts: tuple[str, ...], *, embedding_type: str) -> EmbeddingResult:
-        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
+    async def _embed_batches(self, batches: tuple[tuple[str, ...], ...], *, embedding_type: str) -> EmbeddingResult:
         vectors: list[tuple[float, ...]] = []
         requests = 0
         input_tokens: int | None = 0
@@ -253,6 +267,26 @@ def is_minimax_embedding(base_url: str | None, model: str | None) -> bool:
 
 
 __all__ = ["MiniMaxEmbeddingModel", "is_minimax_embedding"]
+
+
+def _processing_failure(error: Exception) -> tuple[CallResult, float | None] | None:
+    """Ignore ambiguous native business errors and post-send connection failures."""
+    if isinstance(error, InvalidInferenceOutputError):
+        return "invalid_output", None
+    cause = error.__cause__
+    if isinstance(cause, httpx2.ConnectError):
+        return "unavailable", None
+    if not isinstance(cause, httpx2.HTTPStatusError):
+        return None
+    delay = None
+    header = cause.response.headers.get("Retry-After")
+    if header:
+        try:
+            delay = float(header)
+        except ValueError:
+            with suppress(ValueError, TypeError, OverflowError):
+                delay = (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds()
+    return transient_failure(cause.response.status_code, delay)
 
 
 def _map_embedding_error(error: Exception, timeout: float) -> InferenceError | None:

@@ -92,6 +92,7 @@ from powercontext.builtin.inference import (
     embed_unique,
 )
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+from powercontext.builtin.inference.processing_calls import embedding_contract, generation_contract
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
@@ -121,6 +122,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.builtin.runtime.processing_recovery import current_invocation, reject_generated_output
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -542,6 +544,7 @@ class TopicMemoryProcessor:
         self._id_factory = (lambda: str(uuid4())) if id_factory is None else id_factory
         self._prompt_refs: Mapping[str, ArtifactRef] = prompt_refs or {}
         self._used_stages: set[str] = set()
+        self._stage_contracts: dict[str, str] = {}
 
     def _used_prompt_refs(self) -> tuple[ArtifactRef, ...]:
         """Custom Prompt revisions of the stages this run actually invoked, in a stable order."""
@@ -556,6 +559,16 @@ class TopicMemoryProcessor:
                 refs.append(reference)
         return tuple(refs)
 
+    async def _check_probe_admission(self, assignment: TopicMemoryWindowAssignment) -> None:
+        # Only Probe is mandatory. A valid zero-probe result needs no other
+        # stages or embeddings. Check optional dependencies at their own reservation.
+        invocation = current_invocation.get()
+        probe = self._stage_contracts.get("probe", "")
+        if invocation and (("generation", "") in invocation.paused or ("generation", probe) in invocation.paused):
+            stored = await self._read_window(assignment)
+            if any(is_generation_eligible(item.value) for item in stored):
+                invocation.check("generation", probe)
+
     async def process(
         self,
         assignment: TopicMemoryWindowAssignment,
@@ -568,6 +581,7 @@ class TopicMemoryProcessor:
             or not 0 <= assignment.source_after < assignment.source_through <= assignment.wave_target
         ):
             raise TopicMemoryGenerationError("invalid_window")
+        await self._check_probe_admission(assignment)
         budget = TopicMemoryWorkBudget(
             self._database,
             scope_id=assignment.scope_id,
@@ -592,7 +606,7 @@ class TopicMemoryProcessor:
                     evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
                     projected = await _project_window(stored, self._sources)
                     proposals, candidates = (
-                        await self._generate(assignment.scope_id, projected) if projected else ((), {})
+                        await self._generate_checked(assignment.scope_id, projected) if projected else ((), {})
                     )
                     operations = await self._prepare_operations(assignment.scope_id, proposals, candidates, evidence)
                 try:
@@ -633,6 +647,9 @@ class TopicMemoryProcessor:
         return ArtifactProcessingWorkerCompletion()
 
     async def _reserve_stage(self, value: BaseModel, stage: str) -> None:
+        invocation = current_invocation.get()
+        if invocation is not None:
+            invocation.check("generation", self._stage_contracts.get(stage, ""))
         self._used_stages.add(stage)
         if not self._stages.fits(value, stage):
             raise self._input_budget_error(value, stage, input_item_count=_topic_memory_item_count(value))
@@ -719,6 +736,9 @@ class TopicMemoryProcessor:
                 seen.update(pending)
         with self._usage(purpose, embedding=True):
             if requests:
+                invocation = current_invocation.get()
+                if invocation and invocation.paused:
+                    invocation.check("embedding", embedding_contract(model.profile, "document"))
                 await self._reserve(requests=requests, tokens=tokens)
             try:
                 result = await embed_unique(model, tuple(text for texts in groups for text in texts), cache=cache)
@@ -751,6 +771,20 @@ class TopicMemoryProcessor:
         ):
             raise TopicMemoryGenerationError("source_window_changed")
         return stored
+
+    async def _generate_checked(
+        self, scope_id: str, evidence: tuple[TopicMemoryEvidence, ...]
+    ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
+        try:
+            return await self._generate(scope_id, evidence)
+        except TopicMemoryGenerationError as error:
+            # These checks run serially on the generated result. A storage or
+            # publication error with the same code never passes this boundary.
+            if error.code in {"invalid_reconciliation", "invalid_evidence", "invalid_work_item"} or (
+                error.code == "invalid_plan" and "planner" in self._used_stages
+            ):
+                reject_generated_output()
+            raise
 
     async def _generate(
         self,
@@ -985,6 +1019,9 @@ class TopicMemoryProcessor:
         vectors: dict[str, EmbeddingVector] = {}
         if self._embedding_model is not None and semantic_queries:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_RECALL, embedding=True):
+                invocation = current_invocation.get()
+                if invocation and invocation.paused:
+                    invocation.check("embedding", embedding_contract(self._embedding_model.profile, "query"))
                 # Charge every probe conservatively, including duplicates and unused provider slots.
                 await self._reserve(
                     requests=len(semantic_queries),
@@ -2015,6 +2052,7 @@ async def _topic_memory_processor(
             await resources.enter_async_context(contexts.prompts.bind(scope_id, key))
 
         fixed_prompts: dict[str, str] = {}
+        stage_contracts: dict[str, str] = {}
         stage_input_tokens_limits: dict[str, int] = {}
         prompt_refs: dict[str, ArtifactRef] = {}
 
@@ -2041,6 +2079,9 @@ async def _topic_memory_processor(
                 allow_continuations=False,
             )
             selection = current_prompt(prompt_key)
+            stage_contracts[stage_name] = generation_contract(
+                prompt_key, stage_name, input_type, output_type, selection
+            )
             if selection is not None and selection.artifact is not None:
                 prompt_refs[stage_name] = selection.artifact
             selected_instructions = instructions if selection is None else selection.compiled_instructions
@@ -2161,6 +2202,7 @@ async def _topic_memory_processor(
             prompt_refs=prompt_refs,
             tracing=tracing,
         )
+        processor._stage_contracts = stage_contracts
         try:
             yield TopicMemoryScopeProcessor(
                 contexts.database,
