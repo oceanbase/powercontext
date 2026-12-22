@@ -506,12 +506,15 @@ def _signal_and_verify_closed_admission(process, address, bypass, body, path):
 
 @pytest.mark.parametrize("mode", ["normal", "unsent", "expiry", "fallback", "earlier_request"])
 def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary, mode):
-    request_budget_s = 5
     drain_budget_s = 4
     exit_budget_s = 6
+    # Only earlier_request exercises request-deadline expiry before drain; keep
+    # other modes' request budget comfortably beyond drain_budget_s + tolerance
+    # so expiry cannot pass by hitting the request deadline.
+    request_budget_s = 5 if mode == "earlier_request" else 30
     provider = _Provider("openai-chat")
     provider.hold = True
-    provider.hold_timeout = 10
+    provider.hold_timeout = 15
     thread = Thread(target=provider.serve_forever)
     thread.start()
     endpoint = f"http://127.0.0.1:{provider.server_port}/provider"

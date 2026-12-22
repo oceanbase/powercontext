@@ -48,9 +48,9 @@ impl ShutdownBudgets {
         if drain.is_zero() || exit.is_zero() {
             return Err("shutdown drain and exit timeouts must be positive");
         }
-        if drain > exit {
+        if drain >= exit {
             return Err(
-                "PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS must not exceed PC_GATEWAY_SHUTDOWN_EXIT_SECONDS",
+                "PC_GATEWAY_SHUTDOWN_EXIT_SECONDS must exceed PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS",
             );
         }
         Ok(Self { drain, exit })
@@ -467,6 +467,7 @@ mod tests {
             }
         );
         assert!(ShutdownBudgets::new(Duration::ZERO, Duration::from_secs(5)).is_err());
+        assert!(ShutdownBudgets::new(Duration::from_secs(5), Duration::from_secs(5)).is_err());
         assert!(ShutdownBudgets::new(Duration::from_secs(6), Duration::from_secs(5)).is_err());
         let budgets = ShutdownBudgets::new(Duration::from_secs(3), Duration::from_secs(5)).unwrap();
         let signal =

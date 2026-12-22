@@ -562,9 +562,7 @@ async fn main() {
             .any(|(_, subscription)| subscription.is_none());
     let request_timeout = parse_timeout_seconds(
         "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
-        std::env::var("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS")
-            .ok()
-            .as_deref(),
+        std::env::var_os("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS").as_deref(),
         connection::DEFAULT_REQUEST_TIMEOUT_SECONDS,
     )
     .unwrap_or_else(|reason| {
@@ -573,9 +571,7 @@ async fn main() {
     });
     let shutdown_drain = parse_timeout_seconds(
         "PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS",
-        std::env::var("PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS")
-            .ok()
-            .as_deref(),
+        std::env::var_os("PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS").as_deref(),
         shutdown::DEFAULT_DRAIN_SECONDS,
     )
     .unwrap_or_else(|reason| {
@@ -584,9 +580,7 @@ async fn main() {
     });
     let shutdown_exit = parse_timeout_seconds(
         "PC_GATEWAY_SHUTDOWN_EXIT_SECONDS",
-        std::env::var("PC_GATEWAY_SHUTDOWN_EXIT_SECONDS")
-            .ok()
-            .as_deref(),
+        std::env::var_os("PC_GATEWAY_SHUTDOWN_EXIT_SECONDS").as_deref(),
         shutdown::DEFAULT_EXIT_SECONDS,
     )
     .unwrap_or_else(|reason| {
@@ -901,23 +895,24 @@ const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 
 fn parse_timeout_seconds(
     name: &str,
-    raw: Option<&str>,
+    raw: Option<&std::ffi::OsStr>,
     default_seconds: u64,
 ) -> Result<Duration, String> {
-    match raw {
-        None => Ok(Duration::from_secs(default_seconds)),
-        Some(value) => {
-            let seconds = value.parse::<u64>().map_err(|_| {
-                format!("{name} must be an integer between 1 and {MAX_TIMEOUT_SECONDS}")
-            })?;
-            if !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds) {
-                return Err(format!(
-                    "{name} must be an integer between 1 and {MAX_TIMEOUT_SECONDS}"
-                ));
-            }
-            Ok(Duration::from_secs(seconds))
-        }
+    let Some(raw) = raw else {
+        return Ok(Duration::from_secs(default_seconds));
+    };
+    let Some(value) = raw.to_str() else {
+        return Err(format!("{name} must be valid UTF-8"));
+    };
+    let seconds = value
+        .parse::<u64>()
+        .map_err(|_| format!("{name} must be an integer between 1 and {MAX_TIMEOUT_SECONDS}"))?;
+    if !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds) {
+        return Err(format!(
+            "{name} must be an integer between 1 and {MAX_TIMEOUT_SECONDS}"
+        ));
     }
+    Ok(Duration::from_secs(seconds))
 }
 
 fn gateway_credentials(
@@ -1311,21 +1306,45 @@ mod injection_default_tests {
     #[test]
     fn timeout_seconds_parser_keeps_defaults_and_rejects_invalid_values() {
         use super::parse_timeout_seconds;
+        use std::ffi::OsStr;
+        #[cfg(unix)]
+        use std::os::unix::ffi::OsStrExt;
         use std::time::Duration;
+
         assert_eq!(
             parse_timeout_seconds("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", None, 180).unwrap(),
             Duration::from_secs(180)
         );
         assert_eq!(
-            parse_timeout_seconds("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", Some("4"), 180).unwrap(),
+            parse_timeout_seconds(
+                "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                Some(OsStr::new("4")),
+                180,
+            )
+            .unwrap(),
             Duration::from_secs(4)
         );
         for invalid in ["", "0", "-1", "4.5", " 4", "4 ", "86401", "abc"] {
             assert!(
-                parse_timeout_seconds("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", Some(invalid), 180)
-                    .is_err(),
+                parse_timeout_seconds(
+                    "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                    Some(OsStr::new(invalid)),
+                    180,
+                )
+                .is_err(),
                 "{invalid:?} should be rejected"
             );
+        }
+        #[cfg(unix)]
+        {
+            let err = parse_timeout_seconds(
+                "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                Some(OsStr::from_bytes(b"\xff")),
+                180,
+            )
+            .unwrap_err();
+            assert!(err.contains("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS"), "{err}");
+            assert!(err.contains("UTF-8"), "{err}");
         }
     }
 
