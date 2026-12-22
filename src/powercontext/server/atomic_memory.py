@@ -14,12 +14,14 @@
 
 """HTTP adapters for the Atomic Memory Runtime application."""
 
+from dataclasses import replace
 from typing import Annotated, Any
 
 from fastapi import Depends, Header, Path, Request, Response
 
 from powercontext.artifacts import ArtifactLineage, ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent, AtomicMemoryRead, AtomicMemoryStateValue
+from powercontext.builtin.artifacts.search import DEFAULT_ADMISSION_FLOOR, lexical_search_score
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
 from powercontext.builtin.tags import TagFilter
 from powercontext.http._generated import models, operations
@@ -53,6 +55,57 @@ def _scoped(application, scope_id):
     if atomic is None:
         raise BaseOperationNotSupportedError("artifact_family", "atomic-memory", "runtime application")
     return atomic.for_scope(scope_id)
+
+
+def _search_admission(request):
+    """Raise only the vector floor of one request; the lexical floors keep their defaults."""
+
+    if request.min_similarity is None:
+        return None
+    return replace(DEFAULT_ADMISSION_FLOOR, min_semantic_similarity=request.min_similarity)
+
+
+def _channel_scores(item) -> dict[str, Any] | None:
+    observations = item.hit.channel_scores or {}
+    scores: dict[str, Any] = {}
+    if "text" in item.matched_by and "text" in observations:
+        raw = observations["text"]
+        scores["text"] = {
+            "relevance": lexical_search_score(raw.raw, raw.metric)[0],
+            "raw": raw.raw,
+            "metric": raw.metric,
+        }
+    similarity = item.relevance
+    if similarity is not None:
+        scores["vector"] = {"similarity": similarity, "distance": item.hit.distance}
+    return scores or None
+
+
+def _search_hit(item) -> dict[str, Any]:
+    hit = {
+        "memory": {
+            "artifact": item.hit.artifact_ref.model_dump(mode="json"),
+            "kind": item.hit.kind,
+            "text": item.hit.text,
+            "state": "active",
+            "state_version": item.hit.state_version,
+            "merged_into_id": None,
+        },
+        "score": float(item.hit.score),
+        "matched_by": list(item.matched_by),
+    }
+    scores = _channel_scores(item)
+    return hit if scores is None else {**hit, "scores": scores}
+
+
+def _search_response(result) -> models.SearchAtomicMemoryResponse:
+    rerank = result.rerank
+    return models.SearchAtomicMemoryResponse.model_validate({
+        "mode": result.mode,
+        "fusion": "rrf",
+        "reranked": rerank is not None and not rerank.used_fallback,
+        "hits": [_search_hit(item) for item in result.hits],
+    })
 
 
 def add_atomic_memory_routes(  # noqa: C901
@@ -131,25 +184,9 @@ def add_atomic_memory_routes(  # noqa: C901
             kind=request.kind,
             tag_filter=_tag_filter(request),
             context=execution_context(http_request, "search_atomic_memory"),
+            admission=_search_admission(request),
         )
-        return models.SearchAtomicMemoryResponse.model_validate({
-            "mode": result.mode,
-            "hits": [
-                {
-                    "memory": {
-                        "artifact": item.hit.artifact_ref.model_dump(mode="json"),
-                        "kind": item.hit.kind,
-                        "text": item.hit.text,
-                        "state": "active",
-                        "state_version": item.hit.state_version,
-                        "merged_into_id": None,
-                    },
-                    "score": float(item.hit.score),
-                    "matched_by": list(item.matched_by),
-                }
-                for item in result.hits
-            ],
-        })
+        return _search_response(result)
 
     async def merge_atomic_memories(
         request: models.MergeAtomicMemoryRequest,
@@ -252,4 +289,5 @@ def add_atomic_memory_routes(  # noqa: C901
         (operations.PREVIEW_ATOMIC_MEMORY_RESTORATION, preview_atomic_memory_restoration),
         (operations.RESTORE_ATOMIC_MEMORY, restore_atomic_memory),
     ):
-        add_route(app, operation, endpoint)
+        # Search omits a channel that did not match a hit, instead of serializing it as null.
+        add_route(app, operation, endpoint, response_model_exclude_unset=operation is operations.SEARCH_ATOMIC_MEMORY)
