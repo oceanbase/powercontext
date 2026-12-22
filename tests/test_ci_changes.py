@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from pathlib import Path
 
 import ci_changes
 import pytest
+import yaml
 from ci_changes import select_suites
 
 ROOT = Path(__file__).parents[1]
@@ -100,7 +102,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["e2e/bub/scenarios/new.json"], {"harness"}),
         (["tests/e2e/test_runtime_server.py"], {"tests", "oceanbase_acceptance"}),
         (["tests/e2e/test_server_metrics_oceanbase.py"], {"tests", "oceanbase_acceptance"}),
-        (["tests/e2e/test_portable_archive.py"], {"tests", "oceanbase_acceptance"}),
+        (["tests/e2e/test_portable_archive.py"], {"tests", "oceanbase_acceptance", "windows_portability"}),
         (["tests/e2e/test_atomic_memory_read_snapshot.py"], {"tests", "database", "oceanbase_acceptance"}),
         (["tests/builtin/runtime/test_recall_sufficiency.py"], {"tests"}),
         (["tests/builtin/runtime/test_statistics.py"], {"tests"}),
@@ -184,7 +186,19 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         ),
         (
             ["integrations/agent-plugin/powercontext/skills/powercontext-project-context/SKILL.md"],
-            {"tests", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode", "kimi", "skill_guidance"},
+            {
+                "tests",
+                "windows_portability",
+                "dify",
+                "hermes",
+                "dsh",
+                "pi",
+                "opencode",
+                "openclaw",
+                "zcode",
+                "kimi",
+                "skill_guidance",
+            },
         ),
     ],
 )
@@ -294,8 +308,47 @@ def test_non_src_precision_fixes_avoid_false_positive_suites() -> None:
     assert {s for s, on in select_suites(["tests/test_api_contract.py"], RULES).items() if on} == {"tests"}
     assert {s for s, on in select_suites(["tests/test_api_generation.py"], RULES).items() if on} == {"tests"}
     assert {s for s, on in select_suites(["tests/test_server.py"], RULES).items() if on} == {"tests"}
-    assert {s for s, on in select_suites(["tests/claude_code_plugin/conftest.py"], RULES).items() if on} == {"tests"}
+    assert {s for s, on in select_suites(["tests/claude_code_plugin/conftest.py"], RULES).items() if on} == {
+        "tests",
+        "windows_portability",
+    }
     assert len(ci_changes.test_matrix("pull_request", ["tests/claude_code_plugin/conftest.py"], RULES)["include"]) == 4
+
+
+def test_windows_unit_portability_inputs_retain_windows_validation() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/master.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["windows-unit-portability"]["steps"]
+    referenced_tests = {
+        match.group(0) for step in steps for match in re.finditer(r"tests/[A-Za-z0-9_./-]+\.py", step.get("run", ""))
+    }
+    assert "tests/test_system_cli.py" in referenced_tests
+    assert "tests/test_opencode_cli.py" in referenced_tests
+    for path in sorted(referenced_tests):
+        selected = select_suites([path], RULES)
+        assert selected["windows_portability"], f"{path} must trigger windows_portability"
+
+    for input_path in (
+        "src/powercontext/cli/opencode.py",
+        "src/powercontext/cli/openclaw.py",
+        "src/powercontext/cli/guidance.py",
+        "src/powercontext/cli/zcode.py",
+        "src/powercontext/cli/archive.py",
+        "src/powercontext/cli/native_transport.py",
+        "src/powercontext/cli/transport.py",
+        "src/powercontext/paths.py",
+        "src/powercontext/builtin/code/application.py",
+        "src/powercontext/builtin/portability/bundle.py",
+        "src/powercontext/builtin/artifacts/skill/package.py",
+        "src/powercontext_service_bootstrap/__main__.py",
+        "integrations/minimax/plugins/powercontext/README.md",
+        "integrations/claude-code/plugins/powercontext/hooks/session_start.py",
+        "integrations/codex/plugins/powercontext/hooks/session_binding.py",
+        "tests/install_support.py",
+        "tests/git_worktree_support.py",
+    ):
+        assert select_suites([input_path], RULES)["windows_portability"], (
+            f"{input_path} must trigger windows_portability"
+        )
 
 
 def git(repository: Path, *arguments: str) -> str:
@@ -420,7 +473,7 @@ def test_changed_shared_input_requires_its_consumers_in_result_gate(repository, 
         ("tests/e2e/test_bub_service_chain.py", {"tests", "bub"}),
         ("tests/e2e/test_codex_host_service_chain.py", {"tests", "codex"}),
         ("tests/e2e/host_models/responses.py", {"tests", "codex", "pi", "kimi", "zcode"}),
-        ("integrations/codex/plugins/powercontext/hooks/recall.py", {"tests", "codex"}),
+        ("integrations/codex/plugins/powercontext/hooks/recall.py", {"tests", "codex", "windows_portability"}),
         ("tests/e2e/test_claude_code_host_service_chain.py", {"tests", "claude_code"}),
         ("tests/e2e/host_models/messages.py", {"tests", "codex", "claude_code"}),
         ("tests/e2e/host_models/script.py", {"tests", "codex", "claude_code", "pi", "kimi", "zcode"}),
@@ -428,7 +481,10 @@ def test_changed_shared_input_requires_its_consumers_in_result_gate(repository, 
         ("tests/e2e/test_gateway_http1_lifecycle.py", {"tests", "gateway"}),
         ("tests/e2e/test_server_uds.py", {"tests", "pi", "kimi", "zcode"}),
         ("tests/e2e/test_zcode_gateway_chain.py", {"tests", "zcode"}),
-        ("integrations/claude-code/plugins/powercontext/hooks/user_prompt_submit.py", {"tests", "claude_code"}),
+        (
+            "integrations/claude-code/plugins/powercontext/hooks/user_prompt_submit.py",
+            {"tests", "claude_code", "windows_portability"},
+        ),
         (".claude-plugin/marketplace.json", {"tests", "claude_code"}),
         ("tests/e2e/cross_host_work_continuity/fixtures/task.py", {"tests", "zcode"}),
     ],

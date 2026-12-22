@@ -77,12 +77,42 @@ tests = [
 ]
 windows_portability = [
   "src/powercontext/builtin/runtime/**", "src/powercontext_integration_lifecycle/**",
-  "tests/test_windows_worker.py", "tests/builtin/runtime/test_artifact_processing.py",
+  "src/powercontext_service_bootstrap/**", "src/powercontext/paths.py",
+  "src/powercontext/builtin/code/**", "src/powercontext/builtin/portability/**",
+  "src/powercontext/builtin/artifacts/skill/**",
+  "src/powercontext/cli/guidance.py", "src/powercontext/cli/opencode.py",
+  "src/powercontext/cli/openclaw.py", "src/powercontext/cli/zcode.py",
+  "src/powercontext/cli/archive.py", "src/powercontext/cli/native_transport.py",
+  "src/powercontext/cli/transport.py",
+  "integrations/minimax/**", "integrations/zcode/plugins/powercontext/**",
+  "integrations/claude-code/plugins/powercontext/hooks/session_start.py",
+  "integrations/claude-code/plugins/powercontext/hooks/user_prompt_submit.py",
+  "integrations/claude-code/plugins/powercontext/claude_code_host.py",
+  "integrations/claude-code/plugins/powercontext/claude_code_settings.py",
+  "integrations/claude-code/plugins/powercontext/powercontext_lifecycle/**",
+  "integrations/codex/plugins/powercontext/hooks/session_binding.py",
+  "integrations/codex/plugins/powercontext/hooks/recall.py",
+  "integrations/codex/plugins/powercontext/settings.py",
+  "integrations/codex/plugins/powercontext/powercontext_lifecycle/**",
+  "tests/builtin/runtime/test_artifact_processing.py",
   "tests/e2e/test_worker_logging.py", "tests/e2e/test_database_bootstrap.py",
   "tests/test_upgrade_release_gate.py", "tests/e2e/test_access_ownership_migration.py",
   "tests/e2e/test_ownership_maintenance_dispatch.py", "tests/e2e/test_owner_recovery_http.py",
   "tests/e2e/test_candidate_ownership_migration.py",
-  "tests/claude_code_plugin/test_bootstrap.py", "tests/codex_plugin/test_bootstrap.py",
+  "tests/claude_code_plugin/conftest.py", "tests/claude_code_plugin/test_bootstrap.py",
+  "tests/codex_plugin/conftest.py", "tests/codex_plugin/test_bootstrap.py",
+  "tests/builtin/test_native_code.py", "tests/builtin/test_native_code_multilanguage.py",
+  "tests/e2e/test_native_code_multilanguage.py",
+  "tests/test_system_cli.py",
+  "tests/test_guidance_installation.py", "tests/test_opencode_installation.py",
+  "tests/test_cli_zcode.py", "tests/test_setup_rollback.py",
+  "tests/builtin/portability/test_bundle.py", "tests/test_archive_cli.py",
+  "tests/e2e/test_portable_archive.py", "tests/builtin/persistence/contract.py",
+  "tests/builtin/artifacts/skill/test_package.py", "tests/builtin/runtime/test_external_skills.py",
+  "tests/test_cli.py", "tests/test_openclaw_cli.py", "tests/test_cli_minimax.py",
+  "tests/test_opencode_cli.py", "tests/install_support.py",
+  "tests/test_service.py", "tests/test_service_bootstrap.py", "tests/test_service_environment.py",
+  "tests/test_git_worktree.py", "tests/git_worktree_support.py",
 ]
 evaluation = ["evaluation/**"]
 database = [
@@ -286,7 +316,7 @@ patterns = [
   "scripts/integration_guidance*", "scripts/evaluate_integration_guidance.py", "integrations/agent-plugin/**",
   "tests/test_integration_guidance*", "tests/test_guidance*", "tests/test_setup_rollback.py",
 ]
-suites = ["tests", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode", "kimi"]
+suites = ["tests", "windows_portability", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode", "kimi"]
 
 # The TypeScript lifecycle source is copied into these plugins, as JavaScript for Kimi Code and ZCode; ZCode and Cindy
 # also run the Pi and DSH plugins.

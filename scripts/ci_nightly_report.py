@@ -34,10 +34,16 @@ TRACKER_LABEL = "ci:nightly-failure"
 TRACKER_LABEL_COLOR = "b60205"
 TRACKER_LABEL_DESCRIPTION = "Automated tracking for scheduled Nightly Main CI failures"
 TRACKER_MARKER = "<!-- powercontext-nightly-ci-tracker -->"
+RUN_MARKER_RE = re.compile(
+    r"<!--\s*powercontext-nightly-run(?::(?P<kind>failure|recovery))?:\s*(?P<run_id>\d+):(?P<attempt>\d+)\s*-->"
+)
 
 
-def run_marker(run_id: int, attempt: int) -> str:
-    return f"<!-- powercontext-nightly-run: {run_id}:{attempt} -->"
+def run_marker(run_id: int, attempt: int, *, kind: str = "failure") -> str:
+    if kind not in {"failure", "recovery"}:
+        message = f"Unsupported run marker kind: {kind}"
+        raise ValueError(message)
+    return f"<!-- powercontext-nightly-run:{kind}: {run_id}:{attempt} -->"
 
 
 def api(path: str, *, paginate: bool = False) -> Any:
@@ -275,13 +281,13 @@ def _render_failure_details(report: dict[str, Any], *, heading: str) -> str:
 
 
 def render_failure_issue_body(report: dict[str, Any]) -> str:
-    marker = run_marker(report["run_id"], report["attempt"])
+    marker = run_marker(report["run_id"], report["attempt"], kind="failure")
     details = _render_failure_details(report, heading="## Nightly CI 失败详情")
     return f"{TRACKER_MARKER}\n{marker}\n\n{details}\n"
 
 
 def render_failure_comment(report: dict[str, Any]) -> str:
-    marker = run_marker(report["run_id"], report["attempt"])
+    marker = run_marker(report["run_id"], report["attempt"], kind="failure")
     date = nightly_date(report)
     details = _render_failure_details(report, heading=f"## {date} Nightly CI 仍未恢复")
     return f"{marker}\n\n{details}\n"
@@ -289,7 +295,7 @@ def render_failure_comment(report: dict[str, Any]) -> str:
 
 def render_recovery_comment(report: dict[str, Any]) -> str:
     run = report.get("run", {})
-    marker = run_marker(report["run_id"], report["attempt"])
+    marker = run_marker(report["run_id"], report["attempt"], kind="recovery")
     date = nightly_date(report)
     lines = [
         marker,
@@ -335,11 +341,24 @@ def find_open_tracker_issues(repository: str) -> list[dict[str, Any]]:
     return sorted(issues, key=lambda item: int(item["number"]))
 
 
-def already_recorded(repository: str, issue: dict[str, Any], marker: str) -> bool:
-    if marker in (issue.get("body") or ""):
-        return True
+def _issue_texts(repository: str, issue: dict[str, Any]) -> list[str]:
+    texts = [issue.get("body") or ""]
     pages = api(f"repos/{repository}/issues/{issue['number']}/comments?per_page=100", paginate=True)
-    return any(marker in (comment.get("body") or "") for page in pages for comment in page)
+    texts.extend(comment.get("body") or "" for page in pages for comment in page)
+    return texts
+
+
+def _recorded_markers(texts: list[str]) -> list[tuple[str, int, int]]:
+    markers: list[tuple[str, int, int]] = []
+    for text in texts:
+        for match in RUN_MARKER_RE.finditer(text):
+            kind = match.group("kind") or "failure"
+            markers.append((kind, int(match.group("run_id")), int(match.group("attempt"))))
+    return markers
+
+
+def already_recorded(repository: str, issue: dict[str, Any], marker: str) -> bool:
+    return any(marker in text for text in _issue_texts(repository, issue))
 
 
 def sync_nightly_issue(report: dict[str, Any], *, source_event: str = "") -> str:
@@ -351,23 +370,37 @@ def sync_nightly_issue(report: dict[str, Any], *, source_event: str = "") -> str
     repository = report["repository"]
     conclusion = report.get("run", {}).get("conclusion") or "unknown"
     verified_green = conclusion == "success" and not report.get("errors")
-    marker = run_marker(report["run_id"], report["attempt"])
+    run_id = int(report["run_id"])
+    attempt = int(report["attempt"])
+    current = (run_id, attempt)
     open_issues = find_open_tracker_issues(repository)
 
     if verified_green:
         if not open_issues:
             return "noop_green"
         comment = render_recovery_comment(report)
+        closed_any = False
         for issue in open_issues:
             number = issue["number"]
-            if not already_recorded(repository, issue, marker):
+            markers = _recorded_markers(_issue_texts(repository, issue))
+            failure_runs = [
+                (recorded_run, recorded_attempt)
+                for kind, recorded_run, recorded_attempt in markers
+                if kind == "failure"
+            ]
+            latest_failure = max(failure_runs) if failure_runs else None
+            if latest_failure is not None and current < latest_failure:
+                continue
+            if ("recovery", run_id, attempt) not in markers:
                 api_write("POST", f"repos/{repository}/issues/{number}/comments", {"body": comment})
             api_write("PATCH", f"repos/{repository}/issues/{number}", {"state": "closed", "state_reason": "completed"})
-        return "closed"
+            closed_any = True
+        return "closed" if closed_any else "skipped_stale_green"
 
     if open_issues:
         tracker = open_issues[0]
-        if already_recorded(repository, tracker, marker):
+        markers = _recorded_markers(_issue_texts(repository, tracker))
+        if ("failure", run_id, attempt) in markers:
             return "skipped_duplicate"
         api_write(
             "POST",

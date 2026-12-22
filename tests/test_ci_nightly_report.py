@@ -332,9 +332,119 @@ def test_sync_nightly_issue_closes_only_on_verified_green_and_skips_manual_runs(
     green = _make_report(run_id=504, attempt=1, conclusion="success", started_at="2026-12-22T18:00:00Z")
     assert ci_nightly_report.sync_nightly_issue(green) == "closed"
     assert writes[0][0:2] == ("POST", "repos/example/repo/issues/100/comments")
+    assert ci_nightly_report.run_marker(504, 1, kind="recovery") in writes[0][2]["body"]
     assert "已恢复通过" in writes[0][2]["body"]
     assert writes[1] == (
         "PATCH",
         "repos/example/repo/issues/100",
         {"state": "closed", "state_reason": "completed"},
     )
+
+
+def test_sync_nightly_issue_does_not_close_newer_failure_on_delayed_green_rerun(monkeypatch):
+    writes: list[tuple[str, str, dict[str, Any]]] = []
+    comments_store: list[dict[str, Any]] = []
+    open_issues: list[dict[str, Any]] = []
+
+    def fake_api(path, *, paginate=False):
+        if "/issues?state=open" in path:
+            return [list(open_issues)]
+        if "/issues/100/comments" in path:
+            return [list(comments_store)]
+        pytest.fail(f"Unexpected api call: {path}")
+
+    def fake_write(method, path, payload):
+        writes.append((method, path, payload))
+        if method == "POST" and path.endswith("/issues"):
+            open_issues.append({"number": 100, "body": payload["body"]})
+            return {"number": 100}
+        if method == "POST" and path.endswith("/comments"):
+            comments_store.append({"body": payload["body"]})
+        if method == "PATCH" and path.endswith("/issues/100") and payload.get("state") == "closed":
+            open_issues.clear()
+        return {}
+
+    monkeypatch.setattr(ci_nightly_report, "api", fake_api)
+    monkeypatch.setattr(ci_nightly_report, "api_write", fake_write)
+
+    # Scheduled run 504 fails and opens tracker #100.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=504, attempt=1)) == "created"
+    writes.clear()
+
+    # Delayed green rerun of older run 503 attempt 2 arrives out of order: must NOT close #100.
+    stale_green = _make_report(run_id=503, attempt=2, conclusion="success", started_at="2026-12-20T18:00:00Z")
+    assert ci_nightly_report.sync_nightly_issue(stale_green) == "skipped_stale_green"
+    assert writes == []
+    assert len(open_issues) == 1
+
+    # A newer failed attempt (504 attempt 2) updates tracker #100; older green 504 attempt 1 is also stale.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=504, attempt=2)) == "commented"
+    writes.clear()
+    stale_attempt = _make_report(run_id=504, attempt=1, conclusion="success")
+    assert ci_nightly_report.sync_nightly_issue(stale_attempt) == "skipped_stale_green"
+    assert writes == []
+    assert len(open_issues) == 1
+
+    # A newer green rerun of run 504 (attempt 3) supersedes 504:2 and closes tracker #100.
+    fresh_green = _make_report(run_id=504, attempt=3, conclusion="success")
+    assert ci_nightly_report.sync_nightly_issue(fresh_green) == "closed"
+    assert writes[0][0:2] == ("POST", "repos/example/repo/issues/100/comments")
+    assert ci_nightly_report.run_marker(504, 3, kind="recovery") in writes[0][2]["body"]
+    assert writes[1] == (
+        "PATCH",
+        "repos/example/repo/issues/100",
+        {"state": "closed", "state_reason": "completed"},
+    )
+    assert open_issues == []
+
+
+def test_sync_nightly_issue_deduplicates_failure_and_recovery_markers_separately(monkeypatch):
+    writes: list[tuple[str, str, dict[str, Any]]] = []
+    comments_store: list[dict[str, Any]] = []
+    open_issue = {
+        "number": 100,
+        "body": f"{ci_nightly_report.TRACKER_MARKER}\n{ci_nightly_report.run_marker(501, 1, kind='failure')}",
+    }
+
+    def fake_api(path, *, paginate=False):
+        if "/issues?state=open" in path:
+            return [[open_issue]]
+        if "/issues/100/comments" in path:
+            return [list(comments_store)]
+        pytest.fail(f"Unexpected api call: {path}")
+
+    def fake_write(method, path, payload):
+        writes.append((method, path, payload))
+        if method == "POST" and path.endswith("/comments"):
+            comments_store.append({"body": payload["body"]})
+        return {}
+
+    monkeypatch.setattr(ci_nightly_report, "api", fake_api)
+    monkeypatch.setattr(ci_nightly_report, "api_write", fake_write)
+
+    # Attempt 503:1 succeeds in Main, but initial reporting is incomplete -> records failure marker only.
+    incomplete = _make_report(run_id=503, attempt=1, conclusion="success", errors=["Incomplete jobs pagination"])
+    assert ci_nightly_report.sync_nightly_issue(incomplete) == "commented"
+    assert len(writes) == 1
+    assert ci_nightly_report.run_marker(503, 1, kind="failure") in writes[0][2]["body"]
+    assert all(call[0] != "PATCH" for call in writes)
+
+    # Retrying reporting for the same 503:1 with complete data must still post recovery evidence and close.
+    writes.clear()
+    complete = _make_report(run_id=503, attempt=1, conclusion="success", errors=[])
+    assert ci_nightly_report.sync_nightly_issue(complete) == "closed"
+    assert writes[0][0:2] == ("POST", "repos/example/repo/issues/100/comments")
+    assert ci_nightly_report.run_marker(503, 1, kind="recovery") in writes[0][2]["body"]
+    assert "已恢复通过" in writes[0][2]["body"]
+    assert writes[1] == (
+        "PATCH",
+        "repos/example/repo/issues/100",
+        {"state": "closed", "state_reason": "completed"},
+    )
+
+    # A second recovery sync for 503:1 while still open deduplicates the recovery comment and only patches state.
+    writes.clear()
+    assert ci_nightly_report.sync_nightly_issue(complete) == "closed"
+    assert writes == [
+        ("PATCH", "repos/example/repo/issues/100", {"state": "closed", "state_reason": "completed"}),
+    ]
