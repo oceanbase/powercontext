@@ -65,6 +65,7 @@ from powercontext.builtin.artifacts.skill import (
     SkillGenerationOutput,
 )
 from powercontext.builtin.artifacts.topic_memory.generation import (
+    TOPIC_MEMORY_BOUND_DECISIONS,
     TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS,
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS,
     TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS,
@@ -317,11 +318,11 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
             "The server binds the union of the supplied evidence_ids."
         ),
         "reconcile": (
-            "Return each bound proposal_id once without its candidate_id. Omit proposal_id for new proposals. "
+            f"{TOPIC_MEMORY_BOUND_DECISIONS} Omit proposal_id for new proposals. "
             f"{TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS} "
             "New proposals may select a supplied unbound candidate_id. "
             f"{TOPIC_MEMORY_MATCH_INSTRUCTIONS} "
-            f"Preserve historical updates and never merge two distinct historical identities. {citations}"
+            f"Never merge two distinct historical identities. {citations}"
         ),
     }
     return tuple(

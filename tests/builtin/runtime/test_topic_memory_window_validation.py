@@ -177,7 +177,7 @@ def test_window_validation_preserves_lineage_and_cursor(case: str) -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["paraphrases", "independent", "limited-budget"])
+@pytest.mark.parametrize("case", ["paraphrases", "independent", "limited-budget", "keep-history", "keep-secondary"])
 def test_shared_search_hits_compare_creates_without_replacing_history(case: str) -> None:
     async def scenario() -> None:
         manager, profile, sources, topics = await _repositories()
@@ -193,9 +193,12 @@ def test_shared_search_hits_compare_creates_without_replacing_history(case: str)
             )
 
         try:
-            # Only the probes match the existing membership record. No draft shares search terms.
+            # Only the secondary-hit case also matches the membership record through the draft content.
             texts = ("Full rail fare reimbursement", "Train tickets covered entirely")
-            if case != "paraphrases":
+            combine = case in {"paraphrases", "keep-history", "keep-secondary"}
+            if case == "keep-secondary":
+                texts = ("Beacon membership reimbursement", "Membership dues refunded")
+            elif not combine:
                 texts = (texts[0], "Bicycle storage available")
             async with profile.database.transaction() as conn:
                 notes = [
@@ -227,18 +230,25 @@ def test_shared_search_hits_compare_creates_without_replacing_history(case: str)
                 for i, text in enumerate(texts, 1)
             )
             result = drafts
-            if case == "paraphrases":
+            if combine:
                 result = (drafts[0].model_copy(update={"evidence_ids": ("evidence-0001", "evidence-0002")}),)
+            # The planner can mistake a membership for a reimbursement policy. Keep its original revision.
+            target = "candidate-0001" if case == "keep-history" else None
+            keep = ("candidate-0001",) if case in {"keep-history", "keep-secondary"} else ()
+            reconciled = TopicMemoryReconcileOutput(proposals=result, keep_candidate_ids=keep)
             stages = _stages(
                 probe=TopicMemoryProbeOutput(
                     probes=tuple(TopicMemoryProbe(query="Beacon", evidence_ids=draft.evidence_ids) for draft in drafts)
                 ),
                 global_output=TopicMemoryGlobalOutput(ambiguous=True),
                 planner=TopicMemoryPlannerOutput(
-                    items=tuple(TopicMemoryPlanItem(probe_ids=(pid,)) for pid in ("probe-0001", "probe-0002"))
+                    items=(
+                        TopicMemoryPlanItem(probe_ids=("probe-0001",), candidate_id=target),
+                        TopicMemoryPlanItem(probe_ids=("probe-0002",), create_separately=target is not None),
+                    )
                 ),
                 evolve=tuple(TopicMemoryEvolveOutput(proposal=draft) for draft in drafts),
-                reconcile=None if case == "limited-budget" else (TopicMemoryReconcileOutput(proposals=result),),
+                reconcile=None if case == "limited-budget" else (reconciled,),
             )
             if case == "limited-budget":
                 stages = replace(stages, stage_input_tokens_limits={"reconcile": 1})
@@ -246,7 +256,7 @@ def test_shared_search_hits_compare_creates_without_replacing_history(case: str)
             assert (await processor(stages).process(window)).outcome.value == "succeeded"
             if case != "limited-budget":
                 (request,) = stages.reconciler.inputs
-                assert request.historical == ()
+                assert tuple(slot.candidate_id for slot in request.historical) == keep
                 assert tuple(draft.content for draft in request.proposals) == tuple(draft.content for draft in drafts)
             async with profile.database.transaction() as conn:
                 after = await SourceCursorRepository().load(conn, "scope-a", binding)
@@ -258,8 +268,9 @@ def test_shared_search_hits_compare_creates_without_replacing_history(case: str)
                     if head.artifact_ref != history.artifact_ref
                 ]
             assert after is not None and after.cursor.sequence == 3
-            if case == "paraphrases":
+            if combine:
                 (combined,) = created
+                assert combined.content == drafts[0].content
                 assert combined.lineage.sources == (notes[1].ref, notes[2].ref)
             else:
                 assert {topic.content.title: topic.lineage.sources for topic in created} == {
@@ -336,12 +347,21 @@ def test_worker_retries_missing_citations_only_for_ambiguous_sources(tmp_path, m
 
 
 def _planner_assignments(case, history, value, *, retry):
-    (probe,) = value["probes"]
+    probe = value["probes"][0]
     targets = {item["title"]: item["candidate_id"] for item in value["historical"]}
     assert set(targets) == {history["hours"].title, history["fees"].title}
     probes = [probe["probe_id"]]
     update = {"probe_ids": probes, "candidate_id": targets[history["hours"].title]}
     create = {"probe_ids": probes, "create_separately": True}
+    if case == "shared-hit":
+        return [update, {"probe_ids": [value["probes"][1]["probe_id"]]}]
+    if case == "unknown-probe":
+        return [update, create, {"probe_ids": ["probe-9999"]}]
+    if case == "missing-probe":
+        # Conflicting actions on the first probe must not hide the missing second probe.
+        return [{**update, "create_separately": True}]
+    if case == "ineligible-target":
+        return [update, create, {**update, "candidate_id": "candidate-9999"}]
     if case == "conflicting-flags":
         return [update] if retry else [{**update, "create_separately": True}]
     if case == "two-updates":
@@ -351,6 +371,22 @@ def _planner_assignments(case, history, value, *, retry):
     if retry and case in ("corrected", "foreign-citation", "rebind"):
         return [update]
     return [update, create]
+
+
+def _reconcile_unbound_draft(case, history, value):
+    (draft,) = value["proposals"]
+    assert draft.get("candidate_id") is None
+    if case == "empty-reconciliation":
+        return []
+    if case == "foreign-reconcile":
+        return [{**draft, "candidate_id": "candidate-9999"}]
+    if case in ("corrected-create", "two-updates"):
+        return [draft]
+    if case == "lost-citation":
+        assert len(draft["evidence_ids"]) == 2
+        draft = {**draft, "evidence_ids": draft["evidence_ids"][:1]}
+    targets = {item["title"]: item["candidate_id"] for item in value["historical"]}
+    return [{**draft, "candidate_id": targets[history["hours"].title]}]
 
 
 def _planner_model(case, history, content, planner_feedback):
@@ -367,22 +403,25 @@ def _planner_model(case, history, content, planner_feedback):
             planner_feedback.append(prompts[1:])
             output = {"items": _planner_assignments(case, history, value, retry=len(prompts) > 1)}
         elif "work_id" in value:
-            if case == "corrected-create":
-                assert value.get("historical") is None
-            else:
+            if case in ("corrected", "conflicting-flags", "foreign-citation", "rebind"):
                 assert value["historical"]["title"] == history["hours"].title
+            else:
+                assert value.get("historical") is None
             proposal = {"content": content.model_dump()}
+            if case in ("multi-source", "lost-citation"):
+                proposal["evidence_ids"] = [e["evidence_id"] for e in value["evidence"]]
             if case == "foreign-citation":
                 proposal["evidence_ids"] = ["evidence-9999"]
             if case == "rebind":
                 proposal["candidate_id"] = "candidate-9999"
-            output = {"proposal": proposal}
+            output = {"proposal": None if case == "empty-evolution" else proposal}
         elif "component_id" in value:
-            assert case == "corrected-create"
-            output = {"proposals": value["proposals"]}
+            output = {"proposals": _reconcile_unbound_draft(case, history, value)}
         else:
             assert "evidence" in value
-            output = {"probes": [{"query": "Beacon", "evidence_ids": [e["evidence_id"] for e in value["evidence"]]}]}
+            queries = ["Beacon", "Beacon hours"] if case in ("shared-hit", "missing-probe") else ["Beacon"]
+            ids = [e["evidence_id"] for e in value["evidence"]]
+            output = {"probes": [{"query": query, "evidence_ids": ids} for query in queries]}
         return ModelResponse(parts=[TextPart(json.dumps(output))], usage=RequestUsage(input_tokens=1, output_tokens=1))
 
     return FunctionModel(respond)
@@ -394,9 +433,17 @@ def _planner_model(case, history, content, planner_feedback):
         ("corrected", None),
         ("corrected-create", None),
         ("conflicting-flags", None),
-        ("update-and-create", "invalid_plan"),
-        ("two-updates", "invalid_plan"),
-        ("multi-source", "invalid_plan"),
+        ("update-and-create", None),
+        ("two-updates", None),
+        ("multi-source", None),
+        ("shared-hit", None),
+        ("unknown-probe", "invalid_plan"),
+        ("missing-probe", "invalid_plan"),
+        ("ineligible-target", "invalid_plan"),
+        ("empty-evolution", "invalid_plan"),
+        ("empty-reconciliation", "invalid_plan"),
+        ("lost-citation", "invalid_plan"),
+        ("foreign-reconcile", "identity_merge"),
         ("foreign-citation", "invalid_work_item"),
         ("rebind", "invalid_work_item"),
     ],
@@ -408,7 +455,8 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
         inference=InferenceConfig(generation_model="openai-chat:planner-fixture", generation_max_requests=2),
     )
     history = {"hours": _content("Beacon hours"), "fees": _content("Beacon fees")}
-    content = _content("Orchid workshop" if case == "corrected-create" else "Beacon hours", "evening")
+    creates = case in ("corrected-create", "two-updates")
+    content = _content("Orchid workshop" if creates else "Beacon hours", "evening")
     planner_feedback = []
 
     async def open_model(*args, **kwargs):
@@ -418,11 +466,9 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
     async def prepare():
         async with composition.open_builtin_contexts(config) as contexts:
             scope = await contexts.get("scope-a")
-            text = (
-                "Beacon offers an Orchid workshop." if case == "corrected-create" else "Beacon now has evening hours."
-            )
+            text = "Beacon offers an Orchid workshop." if creates else "Beacon now has evening hours."
             await scope.sources.capture(ContentCapture(source_id="new", content=text))
-            if case == "multi-source":
+            if case in ("multi-source", "lost-citation"):
                 await scope.sources.capture(ContentCapture(source_id="other", content="Beacon also opens on Sundays."))
             async with contexts.database.transaction() as conn:
                 for key, draft in history.items():
@@ -445,18 +491,19 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
             heads = await topics.browse_current(conn, "scope-a", limit=10)
             cursor = await SourceCursorRepository().load(conn, "scope-a", binding)
             refs = {head.artifact_ref.artifact_id: head.artifact_ref for head in heads}
-            updated = {"hours"} if case in ("corrected", "conflicting-flags") else set()
+            updated = set() if error or creates else {"hours"}
             for key in history.keys() - updated:
                 assert refs.pop(key).revision == 1
             if error:
                 assert cursor is None and not refs
                 return
-            assert cursor is not None and cursor.cursor.sequence == 1
+            expected_sources = ["new", "other"] if case == "multi-source" else ["new"]
+            assert cursor is not None and cursor.cursor.sequence == len(expected_sources)
             (ref,) = refs.values()
             topic = (await topics.get_exact(conn, "scope-a", ref)).topic
             assert topic.content == content
-            assert [source.source_id for source in topic.lineage.sources] == ["new"]
-            if case == "corrected-create":
+            assert [source.source_id for source in topic.lineage.sources] == expected_sources
+            if creates:
                 assert ref.revision == 1 and not topic.lineage.artifacts
             else:
                 assert ref.artifact_id == "hours" and ref.revision == 2
@@ -473,6 +520,10 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
     feedback = {
         "conflicting-flags": "create_separately=false",
         "two-updates": "at most one matching target",
+        "shared-hit": "shares a hit",
+        "unknown-probe": "supplied probe IDs",
+        "missing-probe": "probe #2 is missing",
+        "ineligible-target": "candidate listed",
     }.get(case, "Never do both")
     assert not first and feedback in retry[0]
     asyncio.run(verify())

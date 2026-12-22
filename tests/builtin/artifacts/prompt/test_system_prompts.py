@@ -121,6 +121,8 @@ def test_topic_matching_rules_survive_guidance_overrides(
     assert "create a separate Topic without a candidate_id" in instructions
     if key == "topic_memory.reconcile":
         assert "bound proposal_id once" in instructions
+        assert "keep_candidate_ids" in instructions
+        assert "preserve the new facts and citations in other results" in instructions
         assert "When new drafts agree on subject, action, conditions and outcome" in instructions
         assert "return one Topic with the union of their evidence_ids" in instructions
         assert "Keep distinct matters separate." in instructions
@@ -129,10 +131,10 @@ def test_topic_matching_rules_survive_guidance_overrides(
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "05ea76f9428106da7cf78a64727c99da59aeecdc3be0325e5ec8c3d376d6cec9"),
-        ("coding", "custom", "4bb632cbba2cc841c07f099addd5b9e757d23be2747fa35be577abbb75d78301"),
-        ("conversation", "auto", "9e511d42eaa3a3ec35cf92dd6d91abbbc3bec3047d5ce39b272ef10b47371fde"),
-        ("conversation", "custom", "d5c046c18643a04c2c7e3888889c268b5184593aa71334d8eae06cb8934e20ab"),
+        ("coding", "auto", "d5710373a98de39210622d8885a33aff7da823239c5ca6da4ec4ce2f1ae9e205"),
+        ("coding", "custom", "2847c4a9850e0781b261a563b2004a6c9ab0a30a99d92289b68b1e80420b4b37"),
+        ("conversation", "auto", "998de756954c6ef8f0a4d0e41925a40a4b30802221b1f10893e90d37112f5cd5"),
+        ("conversation", "custom", "77e27ae58317b011116a7310b8639d7bda2691154460a56df32e1a307d430353"),
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:

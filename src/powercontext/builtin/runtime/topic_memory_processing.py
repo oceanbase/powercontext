@@ -52,6 +52,7 @@ from powercontext.builtin.artifacts.topic_memory.admission import TopicMemoryCon
 from powercontext.builtin.artifacts.topic_memory.generation import (
     MAX_TOPIC_MEMORY_STAGE_ITEMS,
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
+    TopicMemoryAssignmentConflict,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
@@ -69,6 +70,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryProbeInput,
     TopicMemoryProbeOutput,
     TopicMemoryProposal,
+    TopicMemoryReconcileBindingError,
     TopicMemoryReconcileInput,
     TopicMemoryReconcileOutput,
     TopicMemoryReconcileOverflowError,
@@ -781,12 +783,17 @@ class TopicMemoryProcessor:
                 drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
                 proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
                 return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
-        proposals, initial_hits = await self._plan(
+        proposals, initial_hits, required_evidence = await self._plan(
             probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
         )
-        return await self._coordinate(
+        coordinated, candidates = await self._coordinate(
             scope_id, proposals, candidates, evidence, initial_hits=initial_hits, internal_ids=internal_ids
         )
+        if required_evidence and not required_evidence.issubset(
+            eid for proposal in coordinated for eid in proposal.evidence_ids
+        ):
+            raise TopicMemoryGenerationError("invalid_plan")
+        return coordinated, candidates
 
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
         batches = self._evidence_batches(evidence, "probe")
@@ -1079,7 +1086,8 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         *,
         internal_ids: set[str] | None = None,
-    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...]]:
+    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...], frozenset[str]]:
+        required_evidence: frozenset[str] = frozenset()
         known_ids = set() if internal_ids is None else internal_ids
         known_ids.update(item.probe_id for item in probes)
         planner_input = _bounded_planner_input(probes, planner_history)
@@ -1087,6 +1095,10 @@ class TopicMemoryProcessor:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 try:
                     plan = (await self._stages.planner.generate(planner_input)).output
+                except TopicMemoryAssignmentConflict:
+                    # Discard only the assignments. A regrouped draft cannot lose a probed source to a NOOP.
+                    required_evidence = frozenset(eid for probe in probes for eid in probe.evidence_ids)
+                    plan = _deterministic_plan(probes)
                 except TopicMemoryPlanCorrectionError as error:
                     raise TopicMemoryGenerationError("invalid_plan") from error
         else:
@@ -1190,7 +1202,7 @@ class TopicMemoryProcessor:
                 # A source can support different work items. Only the item's probes identify its search hits.
                 initial_hits.append(frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids))
         drafts = self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
-        return drafts, tuple(initial_hits)
+        return drafts, tuple(initial_hits), required_evidence
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1327,6 +1339,8 @@ class TopicMemoryProcessor:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 try:
                     output = (await self._stages.reconciler.generate(reconcile_input)).output
+                except TopicMemoryReconcileBindingError as error:
+                    raise TopicMemoryGenerationError("identity_merge") from error
                 except TopicMemoryReconcileOverflowError as error:
                     # Keep the Window's original failure code when structured retries run out.
                     raise TopicMemoryGenerationError("invalid_reconciliation") from error

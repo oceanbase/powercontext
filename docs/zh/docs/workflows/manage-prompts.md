@@ -101,9 +101,16 @@ Scope 的 Prompt 编辑、审查和回滚继续使用 `powercontext.prompt.v1`�
 
 ## Topic Memory 内容要求
 
-Topic Memory 内置阶段指令使用 `v2`，Auto 和自定义生成均需满足以下契约：
+Topic Memory 各阶段的 Prompt 定义版本为 `v2`，内置指令版本为 `v3`。Auto 和自定义生成都必须基于所提供
+材料输出具体业务内容，更新时保留仍然有效的历史信息，并将不透明 ID 限制在路由字段内。数量限制为上限，
+无需凑满。`probe` 和 `global` 可返回空结果，`evolve` 可返回 `proposal: null`。`temporary` 和
+`reduction` 仍需返回非空结果并保留证据。
 
-- **内容与更新**：基于所提供材料输出具体业务内容，更新时保留仍然有效的历史信息，并将不透明 ID 限制在路由字段内。
-- **数量与空值**：数量限制为上限，无需凑满。`probe`/`global` 可返回空结果，`evolve` 可返回 `proposal: null`；`temporary` 和 `reduction` 仍需遵守非空及证据保留契约。
-- **示例准入校验**：包含可识别占位模板或纯协调说明输出的自定义示例会被拒绝并返回 `prompt_definition_incompatible`（包括推理前解析已有自定义 revision 的场景），持久化 Prompt revision 保持不变。
-- **运行时检查**：自定义 Prompt 无法关闭运行时内容准入；仅提供指令的自定义 Prompt 仍受支持，其输出需通过与 Auto 相同的检查。
+在 `topic_memory.reconcile` 中，对每个已绑定目标执行一次更新，或将其 `candidate_id` 在可选数组
+`keep_candidate_ids` 中列出一次，保留原主题。保留已绑定目标时，其他结果必须覆盖对应草稿的全部证据 ID。
+数组也可以列出本组提供的未绑定历史候选。这仅表示保留该候选，不能代替对已绑定目标的决定。
+不得列出重复编号、本组未提供的编号或已选作更新的目标。
+
+包含可识别占位模板或纯协调说明输出的自定义示例会被拒绝并返回 `prompt_definition_incompatible`，
+推理前解析已有自定义版本时也会检查。已存储的 Prompt 版本保持不变。自定义 Prompt 无法关闭运行时内容
+准入。仅提供指令的自定义 Prompt 仍受支持，其输出需通过与 Auto 相同的检查。

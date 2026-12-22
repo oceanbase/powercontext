@@ -69,6 +69,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryProbeInput,
     TopicMemoryProbeOutput,
     TopicMemoryProposal,
+    TopicMemoryReconcileBindingError,
     TopicMemoryReconcileInput,
     TopicMemoryReconcileOutput,
     TopicMemoryReconcileOverflowError,
@@ -1076,9 +1077,70 @@ def test_reconciliation_preserves_bound_updates_without_requiring_both_routing_f
         inputs[1],
         inputs[0].model_copy(update={"candidate_id": None, "proposal_id": "p3"}),
     )
-    for invalid in (swapped, swapped_drafts, (inputs[0],), (inputs[0], inputs[0], inputs[1])):
+    conflict = inputs[0].model_copy(update={"content": _content("other")})
+    for invalid in (swapped, swapped_drafts, (inputs[0],), (inputs[0], conflict, inputs[1])):
         with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
             TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
+
+
+def test_reconciliation_can_keep_a_bound_target_only_with_an_explicit_decision_and_covered_evidence() -> None:
+    update = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("dining"), evidence_ids=("e1",))
+    create = TopicMemoryProposal(content=_content("travel"), evidence_ids=("e2",))
+    other = TopicMemoryHistoricalSlot(candidate_id="c2", **_content("local routes").model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(update, create), historical=(other,))
+    combined = TopicMemoryProposal(content=_content("travel and dining"), evidence_ids=("e1", "e2"))
+    # An explicit no-op on a visible secondary hit must not produce another write.
+    for kept in (("c1",), ("c1", "c2")):
+        output = TopicMemoryReconcileOutput(proposals=(combined,), keep_candidate_ids=kept)
+        validate_retryable_output(group, output)
+        assert output.normalized_proposals(group) == (combined,)
+
+    for keep, proposals in (
+        (("c1", "c1"), (combined,)),
+        (("c2",), (combined,)),
+        (("c2",), (update, create.model_copy(update={"candidate_id": "c2"}))),
+        (("c1", "unknown"), (combined,)),
+        (("c1",), (combined, update)),
+        (("c1",), (combined, update.model_copy(update={"candidate_id": None}))),
+        (("c1",), (create,)),
+        (("c1",), ()),
+    ):
+        invalid = TopicMemoryReconcileOutput(proposals=proposals, keep_candidate_ids=keep)
+        with pytest.raises(TopicMemoryReconcileBindingError):
+            validate_retryable_output(group, invalid)
+        with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+            invalid.normalized_proposals(group)
+
+
+@pytest.mark.parametrize("bound", [False, True], ids=["secondary-hit", "explicit-binding"])
+def test_keep_cannot_transfer_a_rejected_draft_to_another_historical_topic(bound: bool) -> None:
+    kept = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("dining"), evidence_ids=("e1",))
+    other = TopicMemoryProposal(
+        proposal_id="p2", candidate_id="c2" if bound else None, content=_content("travel"), evidence_ids=("e1",)
+    )
+    create = TopicMemoryProposal(content=_content("recipes"), evidence_ids=("e1",))
+    history = TopicMemoryHistoricalSlot(candidate_id="c2", **other.content.model_dump())
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(kept, other, create), historical=(history,))
+    moved = TopicMemoryProposal(
+        proposal_id="p2" if bound else None,
+        candidate_id="c2",
+        content=kept.content,
+        evidence_ids=("e1",) if bound else (),
+    )
+    output = TopicMemoryReconcileOutput(proposals=(moved,), keep_candidate_ids=("c1",))
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        output.normalized_proposals(group)
+
+    # A third bound target can retain its identical draft, but cannot authorize the transfer to c2.
+    third = kept.model_copy(update={"proposal_id": "p3", "candidate_id": "c3"})
+    extended = group.model_copy(update={"proposals": (*group.proposals, third)})
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        output.model_copy(update={"proposals": (moved, third)}).normalized_proposals(extended)
+
+    # An independently matching draft still allows the same update, including a secondary match.
+    duplicate = other.model_copy(update={"content": kept.content})
+    matching = group.model_copy(update={"proposals": (kept, duplicate, create)})
+    assert output.normalized_proposals(matching) == (moved.model_copy(update={"evidence_ids": ("e1",)}),)
 
 
 def test_candidate_only_reconciliation_rejects_swapped_updates_but_allows_reordering() -> None:
@@ -1200,11 +1262,25 @@ def test_reconciliation_cannot_invent_proposals_or_cite_evidence_outside_its_gro
             TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
 
 
+def test_planner_collapses_identical_actions_before_requesting_a_correction() -> None:
+    value = TopicMemoryPlannerInput(
+        probes=tuple(
+            TopicMemoryProbeCandidates(probe_id=pid, query=pid, evidence_ids=("e1",), candidate_ids=("x",))
+            for pid in ("hours", "fees")
+        )
+    )
+    update = TopicMemoryPlanItem(probe_ids=("hours",), candidate_id="x")
+    create = TopicMemoryPlanItem(probe_ids=("fees",), create_separately=True)
+    output = TopicMemoryPlannerOutput(items=(update, create, update, create))
+    validate_retryable_output(value, output)
+    assert output.normalized_items(value) == (update, create)
+
+
 @pytest.mark.parametrize(
     ("assignments", "feedback"),
     [
         ((("a", "x"), ("a", "y"), ("b", "x"), ("b", "y")), "probe #1 is assigned"),
-        ((("a", "x"), ("a", "x"), ("b", "y")), "probe #1 is assigned"),
+        ((("a", "x"), ("a", "x"), ("a", "y"), ("b", "y")), "probe #1 is assigned"),
         ((("a", "x"), ("b", "y"), ("b", None)), "probe #2 is assigned"),
         ((("a", "x"), ("a", None), ("b", "x"), ("b", "y")), "at most one matching target"),
         ((("a", "x"), ("a", "y"), ("a", None), ("b", "x")), "at most one matching target"),
@@ -1235,6 +1311,23 @@ def test_planner_correction_identifies_the_rule_without_echoing_model_text(assig
         output.normalized_items(value)
 
 
+def test_reconciliation_collapses_exact_repeats_before_checking_the_group_limit() -> None:
+    update = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("Port"), evidence_ids=("e1",))
+    create = TopicMemoryProposal(content=_content("Startup"), evidence_ids=("e2",))
+    group = TopicMemoryReconcileInput(component_id="group", proposals=(update, create))
+    output = TopicMemoryReconcileOutput(proposals=(create, update, create, update))
+    validate_retryable_output(group, output)
+    assert output.normalized_proposals(group) == (create, update)
+
+    for change in ({"proposal_id": "p2"}, {"content": create.content}, {"evidence_ids": ("e2",)}):
+        distinct = update.model_copy(update=change)
+        excess = TopicMemoryReconcileOutput(proposals=(create, update, distinct))
+        with pytest.raises(TopicMemoryReconcileOverflowError):
+            validate_retryable_output(group, excess)
+        with pytest.raises(TopicMemoryGenerationError, match="invalid_reconciliation"):
+            excess.normalized_proposals(group)
+
+
 def test_reconciliation_overflow_feedback_counts_drafts_and_preserves_bindings() -> None:
     update = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("Port"), evidence_ids=("e1",))
     create = TopicMemoryProposal(content=_content("Startup"), evidence_ids=("e2",))
@@ -1253,13 +1346,18 @@ def test_reconciliation_overflow_feedback_counts_drafts_and_preserves_bindings()
     validate_retryable_output(group, corrected)
     assert corrected.normalized_proposals(group) == (update, create)
 
-    # A shorter response still cannot drop a bound update or move it to another supplied target.
+    # A missing binding can be corrected within the stage, but cannot be silently dropped.
+    missing = TopicMemoryReconcileOutput(proposals=(create,))
+    with pytest.raises(TopicMemoryReconcileBindingError, match="keep_candidate_ids"):
+        validate_retryable_output(group, missing)
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        missing.normalized_proposals(group)
+
     wrong_target = update.model_copy(update={"candidate_id": history.candidate_id})
-    for correction in ((), (wrong_target, create)):
-        output = TopicMemoryReconcileOutput(proposals=correction)
-        validate_retryable_output(group, output)
-        with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
-            output.normalized_proposals(group)
+    output = TopicMemoryReconcileOutput(proposals=(wrong_target, create))
+    validate_retryable_output(group, output)
+    with pytest.raises(TopicMemoryGenerationError, match="identity_merge"):
+        output.normalized_proposals(group)
 
     unbound = group.model_copy(update={"proposals": (create,)})
     empty = TopicMemoryReconcileOutput()
@@ -1566,6 +1664,12 @@ def test_global_structural_ambiguity_falls_back_to_lightweight_planner(
                     evidence_ids=("evidence-0001",),
                     candidate_ids=("candidate-0001",),
                 ),
+                TopicMemoryProbeCandidates(
+                    probe_id="probe-0002",
+                    query="second",
+                    evidence_ids=("evidence-0002",),
+                    candidate_ids=("candidate-0001",),
+                ),
             ),
             TopicMemoryPlannerOutput(
                 items=(
@@ -1573,7 +1677,7 @@ def test_global_structural_ambiguity_falls_back_to_lightweight_planner(
                     TopicMemoryPlanItem(probe_ids=("probe-0001",), candidate_id="candidate-0001"),
                 )
             ),
-            id="duplicate-assignment-even-for-matching-targets",
+            id="duplicate-assignment-cannot-mask-missing-probe",
         ),
     ],
 )
@@ -1675,7 +1779,7 @@ def test_planner_combines_only_updates_to_the_same_selected_target(hits, targets
             for index in range(1, len(hits) + 1)
         )
 
-        proposals, _ = await processor._plan(probes, (), evidence, history)
+        proposals, _, _ = await processor._plan(probes, (), evidence, history)
         assert proposals == ()
         assert (
             tuple(
@@ -1721,7 +1825,7 @@ def test_planner_keeps_separate_assignments_for_an_update_and_create_from_one_so
         publisher=cast(Any, None),
     )
     evidence = TopicMemoryEvidence(evidence_id="e1", source_type="note", content="Open after noon. Tickets cost 10.")
-    proposals, _ = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
+    proposals, _, _ = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
     assert [(item.candidate_id, item.evidence_ids) for item in proposals] == [("c1", ("e1",)), (None, ("e1",))]
     assert [item.focus for item in stages.evolver.inputs] == [("Opening hours",), ("Ticket price",)]
 
@@ -1810,7 +1914,7 @@ def test_planner_uses_unbound_components_when_preview_cannot_fit(shared) -> None
             for index in range(1, 4)
         )
 
-        proposals, _ = await processor._plan(
+        proposals, _, _ = await processor._plan(
             probes,
             (),
             evidence,
@@ -1874,7 +1978,7 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
             for index in range(1, 21)
         )
 
-        proposals, _ = await processor._plan(probes, history, evidence, {})
+        proposals, _, _ = await processor._plan(probes, history, evidence, {})
         assert proposals == ()
 
         planner_input = cast(TopicMemoryPlannerInput, stages.planner.inputs[0])

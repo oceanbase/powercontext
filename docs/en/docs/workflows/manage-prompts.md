@@ -82,10 +82,17 @@ traces expose the effective entry ID and version. Deployment guidance text stays
 
 ## Topic Memory content requirements
 
-Topic Memory's built-in stage instructions use version `v2`. Auto and custom generation must produce concrete
-business content supported by supplied material, preserve still-valid history on updates, and keep opaque IDs in
-routing fields. Counts are upper bounds, not quotas. Probe/global may return empty results and evolve may return
-`proposal: null`; temporary and reduction stages retain their existing non-empty evidence-preservation contracts.
+Topic Memory stages use Prompt definition version `v2` and built-in instructions version `v3`. Auto and custom
+generation must produce concrete business content supported by supplied material, preserve still-valid history
+on updates and keep opaque IDs in routing fields. Counts are upper bounds. Probe/global may return empty
+results and evolve may return `proposal: null`. Temporary and reduction stages still require nonempty results
+that preserve the evidence.
+
+In `topic_memory.reconcile`, update each bound target once or list its `candidate_id` once in the optional
+`keep_candidate_ids` array to leave that Topic unchanged. When keeping a bound target, the other results
+must cover all evidence IDs from its draft. The array may also list an unbound historical candidate from
+the group. This only leaves that candidate unchanged. You must still account for every bound target.
+Do not list duplicate IDs, IDs outside the group or targets selected for update.
 
 Custom demonstrations that teach recognizable placeholder or coordination-only output are rejected with
 `prompt_definition_incompatible`, including when an existing custom revision is resolved for inference. Stored Prompt

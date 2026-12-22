@@ -339,8 +339,9 @@ following rules:
 - an UpdateWorkItem binds exactly one target ArtifactRef held by the server;
 - a CreateWorkItem binds no historical target.
 
-If a plan omits or repeats a Probe, includes an unknown Probe, selects an ineligible target or leaves a
-shared match unresolved, the Planner sends the violated rule back within its existing structured-output
+After schema validation the server removes exact duplicate Work Items before checking assignments.
+If a plan omits or repeats a Probe, includes an unknown Probe, selects an ineligible target or leaves
+a shared match unresolved, the Planner sends the violated rule back within its existing structured-output
 request budget. For missing or repeated Probes, the feedback identifies the position in the input. Each
 corrected plan must pass the same checks.
 
@@ -351,11 +352,16 @@ Probe creates a separate Topic. If the Planner assigns the hours Probe to both a
 choose one. The Planner must also correct an item that specifies both `candidate_id` and
 `create_separately=true`. If any Probe is assigned to competing historical targets, the feedback asks
 the Planner to resolve the target instead of treating it as a binary choice between updating and creating.
-If the plan is still invalid when the request budget runs out, the Window fails with
-`invalid_plan`. The server leaves the Cursor and stored Topics unchanged.
 
-If the planning input exceeds its own budget, the server groups overlapping matches and leaves the groups
-unbound. A search hit alone cannot authorize an update. New drafts still go through secondary retrieval.
+When the correction budget runs out, a plan with a missing or unknown Probe or an ineligible target
+fails the Window with `invalid_plan`, leaving the Cursor and stored Topics unchanged. If every Probe is
+present and all references are valid but assignments conflict, repeat or leave shared matches unresolved,
+the server discards the assignments and groups Probes whose candidate sets overlap. It uses the same
+grouping when the planning input exceeds its own budget.
+The groups have no bound targets. Drafts still go through secondary retrieval, reconciliation where
+needed and final validation. Grouping alone authorizes neither an update nor a create.
+After an assignment conflict, the final results must cite every evidence ID referenced by the Probes.
+Otherwise the Window fails with `invalid_plan`. Ordinary planning and budget-only grouping still allow NOOP.
 
 When Work Items share evidence, the server can include each item's Probe queries in the optional `focus` field
 of the Evolve input. If different items use the same query, the server includes bounded Probe keywords to
@@ -418,14 +424,27 @@ Reconcile is instructed to consolidate new drafts that agree on subject, action,
 citing the union of their evidence IDs, and to keep distinct matters separate. The server keeps temporary
 IDs of unbound creates for validation and omits them from the Reconcile request and its token estimate.
 Generated Prompt demonstrations retain these IDs so unchanged outputs can inherit their drafts' citations.
-The result count cannot exceed the group's input draft count. Historical candidates do not raise this limit.
-If a response passes schema validation but exceeds the limit, Reconcile tells the model the maximum count
-and asks it to omit unchanged history. This uses the existing structured-output retry budget. If retries
-run out, the Window fails without publishing or advancing the Cursor. The same checks apply to every response.
+After schema validation the server removes exact duplicate proposals. The remaining proposal count
+cannot exceed the group's input draft count. Historical candidates do not raise this limit.
 
-Each bound update must survive exactly once, identified by its proposal ID or historical target ID.
-When supplied together, both must match the original binding.
-Reconciliation can direct new drafts to unbound historical Topics in the group.
+Reconcile must account for every bound target exactly once. It updates matching targets. If a draft
+concerns a different fact, Reconcile can leave the target unchanged by listing its `candidate_id` in
+`keep_candidate_ids` (KEEP). KEEP writes no Revision. Other validated results in the group must preserve
+the new information and collectively cite every evidence ID from the draft.
+
+KEEP can also list an unbound historical candidate supplied in the group. This leaves the candidate
+unchanged and does not satisfy any bound target's decision. Omitting a bound target never implies KEEP.
+The server rejects duplicate IDs, IDs outside the group and targets selected for both KEEP and update.
+
+If a response exceeds the count limit, Reconcile tells the model the maximum count and asks it to omit
+unchanged history. Missing decisions and invalid KEEP selections also receive targeted feedback within
+the existing structured-output retry budget. If retries run out, the Window fails without publishing or
+advancing the Cursor. The same checks apply to every response.
+
+An update can identify a binding by proposal ID or historical target ID. When supplied together, both
+must match the original binding.
+If a result matches only kept drafts in both content and evidence set, the server rejects writing it
+verbatim to another historical Topic. Reconciliation can direct new drafts to unbound historical Topics in the group.
 When either ID of a bound update is omitted, the server compares
 its content and evidence set with those of all input drafts, including new drafts. If there are exact
 matches but none is the bound draft, the server rejects the update.
@@ -499,7 +518,8 @@ requirements and their examples follow the runtime admission policy.
 - In Probe, Global, Temporary, Evolve and Reconcile, a result can omit `evidence_ids` if the stage sees only one
   distinct evidence ID. With multiple IDs, only Reconcile can inherit citations from a unique unchanged draft
   with the same binding. Reduce derives their union after verifying complete `covered_indices`.
-- Reconcile can identify a bound update by either `proposal_id` or `candidate_id`. The server assigns new draft IDs.
+- Reconcile identifies bound updates by `proposal_id` or `candidate_id`. The optional `keep_candidate_ids`
+  array defaults to empty. The server assigns new draft IDs.
 
 Budgets account for the selected instructions and schemas. Auto compilation, other Artifact families, direct
 generic writes and stored Topic revisions retain their existing contracts.

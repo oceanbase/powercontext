@@ -107,6 +107,21 @@ class TopicMemoryPlanCorrectionError(InvalidInferenceOutputError):
         super().__init__("topic-memory", detail)
 
 
+class TopicMemoryAssignmentConflict(TopicMemoryPlanCorrectionError):
+    """All probes and targets are valid, but their assignments cannot be used."""
+
+
+class TopicMemoryReconcileBindingError(InvalidInferenceOutputError):
+    """A bound update needs an explicit decision before the group can be committed."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "topic-memory",
+            "For each bound draft return its proposal_id once, or put its candidate_id once in keep_candidate_ids "
+            "to leave history unchanged. Never do both. Preserve its evidence in the remaining results.",
+        )
+
+
 class TopicMemoryReconcileOverflowError(InvalidInferenceOutputError):
     """Give the model the group limit without echoing any draft or historical content."""
 
@@ -114,7 +129,7 @@ class TopicMemoryReconcileOverflowError(InvalidInferenceOutputError):
         super().__init__(
             "topic-memory",
             f"Return at most {limit} {'proposal' if limit == 1 else 'proposals'}. Omit unchanged history. "
-            "Keep bound updates and citations. Create separate Topics for unrelated facts.",
+            "Account for bound updates and citations. Create separate Topics for unrelated facts.",
         )
 
 
@@ -382,8 +397,18 @@ class TopicMemoryPlannerInput(_TopicMemoryStageModel):
     historical: tuple[TopicMemoryHistoricalPreview, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
 
 
+_StageItem = TypeVar("_StageItem", TopicMemoryPlanItem, TopicMemoryProposal)
+
+
+def _distinct_items(items: tuple[_StageItem, ...]) -> tuple[_StageItem, ...]:
+    # Stage outputs are bounded to 20 entries. Compare the entire typed item, including routing and evidence.
+    return tuple(item for index, item in enumerate(items) if item not in items[:index])
+
+
 class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
     items: tuple[TopicMemoryPlanItem, ...] = Field(min_length=1, max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
+
+    _deduplicate = field_validator("items")(_distinct_items)
 
     def normalized_items(self, value: TopicMemoryPlannerInput) -> tuple[TopicMemoryPlanItem, ...]:
         """Combine compatible updates before generating a full replacement for any target."""
@@ -402,20 +427,21 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
                     raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.INELIGIBLE)
                 assigned[pid].append(item.candidate_id)
 
+        missing = next((i for i, targets in enumerate(assigned.values(), start=1) if not targets), None)
+        if missing is not None:
+            raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.MISSING.format(missing))
+
         # Choosing between operations cannot resolve a choice between historical identities.
         competing = any(len(set(ids) - {None}) > 1 for ids in assigned.values())
         if any(item.candidate_id is not None and item.create_separately for item in self.items):
             rule = TopicMemoryPlanCorrectionError.INELIGIBLE if competing else TopicMemoryPlanCorrectionError.CONFLICT
-            raise TopicMemoryPlanCorrectionError(rule)
-        missing = next((i for i, targets in enumerate(assigned.values(), start=1) if not targets), None)
-        if missing is not None:
-            raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.MISSING.format(missing))
+            raise TopicMemoryAssignmentConflict(rule)
         for index, targets in enumerate(assigned.values(), start=1):
             if len(targets) > 1:
                 rule = TopicMemoryPlanCorrectionError.REPEATED
                 if not competing and len(targets) == 2 and targets.count(None) == 1:
                     rule = TopicMemoryPlanCorrectionError.UPDATE_OR_CREATE
-                raise TopicMemoryPlanCorrectionError(rule.format(index))
+                raise TopicMemoryAssignmentConflict(rule.format(index))
 
     def checked_items(self, value: TopicMemoryPlannerInput) -> tuple[TopicMemoryPlanItem, ...]:
         probes = {probe.probe_id: probe for probe in value.probes}
@@ -437,7 +463,7 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
         # Search hits and sources can overlap. Require an explicit decision
         # before splitting off a create that also matched a selected update.
         if not unbound_matches.isdisjoint(updates):
-            raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.SHARED)
+            raise TopicMemoryAssignmentConflict(TopicMemoryPlanCorrectionError.SHARED)
         if len(items) == len(self.items):
             return self.items
         return tuple(
@@ -569,16 +595,26 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
             return None
         return draft
 
-    def check_inferred_binding(self, result: TopicMemoryProposal, reference: str | None) -> None:
-        """Do not transfer a different draft verbatim when restoring a bound update."""
-        if reference is None or (result.proposal_id is not None and result.candidate_id is not None):
+    def check_draft_binding(self, result: TopicMemoryProposal, reference: str | None, kept: tuple[str, ...]) -> None:
+        """A rejected match cannot transfer its draft verbatim to another historical target."""
+        inferred = reference is not None and (result.proposal_id is None or result.candidate_id is None)
+        if not inferred and (not kept or result.candidate_id is None):
             return
         evidence = set(result.evidence_ids)
         matches = [
             draft for draft in self.proposals if draft.content == result.content and set(draft.evidence_ids) == evidence
         ]
-        # A demonstration can reuse a bound proposal ID on an unbound create.
-        if matches and not any(draft.candidate_id is not None and draft.proposal_id == reference for draft in matches):
+        if not matches:
+            return
+        # A second-pass target may receive an unbound draft, never a different target's kept draft.
+        if not inferred and not any(draft.candidate_id in kept for draft in matches):
+            return
+        if reference is None:
+            eligible = any(draft.candidate_id is None for draft in matches)
+        else:
+            # A demonstration can reuse a bound proposal ID on an unbound create.
+            eligible = any(draft.candidate_id is not None and draft.proposal_id == reference for draft in matches)
+        if not eligible:
             raise TopicMemoryGenerationError("identity_merge")
 
     def bind_result_evidence(
@@ -598,17 +634,50 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
 
 class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
     proposals: tuple[TopicMemoryProposal, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
+    keep_candidate_ids: tuple[str, ...] = Field(
+        default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS, exclude_if=lambda ids: not ids
+    )
+
+    _deduplicate = field_validator("proposals")(_distinct_items)
+
+    def check_decisions(self, value: TopicMemoryReconcileInput) -> dict[str, str]:
+        bound = {
+            item.proposal_id: item.candidate_id
+            for item in value.proposals
+            if item.proposal_id is not None and item.candidate_id is not None
+        }
+        kept = set(self.keep_candidate_ids)
+        updates = {
+            bound.get(item.proposal_id, item.candidate_id) if item.proposal_id else item.candidate_id
+            for item in self.proposals
+        }
+        # Some models also list untouched search hits. They carry no draft and need no evidence.
+        targets = set(bound.values())
+        allowed = targets | {slot.candidate_id for slot in value.historical}
+        if len(kept) != len(self.keep_candidate_ids) or not kept <= allowed or kept & updates:
+            raise TopicMemoryReconcileBindingError()
+        if not targets <= kept | updates:
+            raise TopicMemoryReconcileBindingError()
+        if kept & targets:
+            # A rejected match must not silently drop its source material.
+            required = {eid for draft in value.proposals if draft.candidate_id in kept for eid in draft.evidence_ids}
+            eligible = {eid for draft in value.proposals for eid in draft.evidence_ids}
+            for item in self.proposals:
+                draft = value.unchanged_draft(item) if not item.evidence_ids else None
+                required.difference_update((draft or bind_evidence(item, eligible)).evidence_ids)
+            if required:
+                raise TopicMemoryReconcileBindingError()
+        return bound
 
     def normalized_proposals(self, value: TopicMemoryReconcileInput) -> tuple[TopicMemoryProposal, ...]:
         """Preserve bound updates while leaving new operations for server numbering."""
         if len(self.proposals) > len(value.proposals) or any(not item.evidence_ids for item in value.proposals):
             raise TopicMemoryGenerationError("invalid_reconciliation")
         evidence = {eid for item in value.proposals for eid in item.evidence_ids}
-        bound = {
-            item.proposal_id: item.candidate_id
-            for item in value.proposals
-            if item.proposal_id is not None and item.candidate_id is not None
-        }
+        try:
+            bound = self.check_decisions(value)
+        except TopicMemoryReconcileBindingError as error:
+            raise TopicMemoryGenerationError("identity_merge") from error
         by_target = {target: reference for reference, target in bound.items()}
         if len(by_target) != sum(item.candidate_id is not None for item in value.proposals):
             raise TopicMemoryGenerationError("identity_merge")
@@ -631,7 +700,7 @@ class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
                     raise TopicMemoryGenerationError("identity_merge")
                 selected.add(target)
             proposal = value.bind_result_evidence(item, target, evidence)
-            value.check_inferred_binding(proposal, reference)
+            value.check_draft_binding(proposal, reference, self.keep_candidate_ids)
             if target is None:
                 content = proposal.content
                 key = (content.title, content.summary, content.detail, frozenset(proposal.evidence_ids))
@@ -639,8 +708,6 @@ class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
                     continue
                 creates.add(key)
             normalized.append(proposal.model_copy(update={"candidate_id": target, "proposal_id": reference}))
-        if not by_target.keys() <= selected:
-            raise TopicMemoryGenerationError("identity_merge")
         return tuple(normalized)
 
 
@@ -666,6 +733,8 @@ def validate_retryable_output(value: BaseModel, output: BaseModel) -> None:
         missing = len(evidence) > 1 and any(
             not item.evidence_ids and value.unchanged_draft(item) is None for item in output.proposals
         )
+        if not missing:
+            output.check_decisions(value)
     else:
         return
     if missing:
@@ -768,9 +837,13 @@ TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS = (
     "When new drafts agree on subject, action, conditions and outcome, return one Topic with the union of their "
     "evidence_ids. Keep distinct matters separate."
 )
+TOPIC_MEMORY_BOUND_DECISIONS = (
+    "Return each bound proposal_id once without candidate_id. For a wrong match instead list its candidate_id "
+    "in keep_candidate_ids and preserve the new facts and citations in other results. Omit unused search hits."
+)
 TOPIC_MEMORY_RECONCILE_INSTRUCTIONS = (
     TOPIC_MEMORY_CONTENT_INSTRUCTIONS
-    + f"""Never merge two historical identities. Return each bound proposal_id once without candidate_id.
+    + f"""Never merge two historical identities. {TOPIC_MEMORY_BOUND_DECISIONS}
 {TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS}
 Omit proposal_id for new drafts. They may be dropped or use a supplied unbound candidate_id.
 {TOPIC_MEMORY_MATCH_INSTRUCTIONS}
@@ -869,6 +942,7 @@ def validate_topic_memory_stage_capacity(
 
 __all__ = [
     "MAX_TOPIC_MEMORY_STAGE_ITEMS",
+    "TOPIC_MEMORY_BOUND_DECISIONS",
     "TOPIC_MEMORY_CONSOLIDATION_INSTRUCTIONS",
     "TOPIC_MEMORY_CONTENT_INSTRUCTIONS",
     "TOPIC_MEMORY_EVOLVE_FOCUS_INSTRUCTIONS",
@@ -881,6 +955,7 @@ __all__ = [
     "TOPIC_MEMORY_REDUCTION_INSTRUCTIONS",
     "TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS",
     "BudgetedTopicMemoryGenerator",
+    "TopicMemoryAssignmentConflict",
     "TopicMemoryEvidence",
     "TopicMemoryEvolveInput",
     "TopicMemoryEvolveOutput",
@@ -898,6 +973,7 @@ __all__ = [
     "TopicMemoryProbeInput",
     "TopicMemoryProbeOutput",
     "TopicMemoryProposal",
+    "TopicMemoryReconcileBindingError",
     "TopicMemoryReconcileInput",
     "TopicMemoryReconcileOutput",
     "TopicMemoryReconcileOverflowError",

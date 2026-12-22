@@ -521,6 +521,21 @@ def test_reconcile_create_cannot_impersonate_a_bound_draft_with_the_same_id(rout
     definition.validate(_content(case))
 
 
+def test_reconcile_demonstrations_can_keep_history_only_when_new_evidence_is_retained() -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.reconcile")
+    case = _case("topic_memory.reconcile")
+    create = case["input"]["proposals"][0]
+    update = dict(create, proposal_id="p1", candidate_id="c1", evidence_ids=["e2"])
+    case["input"]["proposals"].append(update)
+    case["expected_output"] = {"keep_candidate_ids": ["c1"], "proposals": [dict(create, evidence_ids=["e1", "e2"])]}
+    definition.validate(_content(case))
+
+    case["expected_output"]["proposals"] = [create]
+    with pytest.raises(PromptError) as caught:
+        definition.validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+
+
 def test_reconcile_demonstrations_may_bind_unbound_proposals_to_supplied_history() -> None:
     definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.reconcile")
     unbound = {
@@ -552,7 +567,7 @@ def test_reconcile_demonstrations_may_bind_unbound_proposals_to_supplied_history
         ("topic_memory.probe", "Omit evidence_ids only if the entire input has a single ID."),
         ("topic_memory.planner", "Partition every supplied probe exactly once"),
         ("topic_memory.reduce", "The server binds the union of the supplied evidence_ids"),
-        ("topic_memory.reconcile", "never merge two distinct historical identities"),
+        ("topic_memory.reconcile", "Never merge two distinct historical identities"),
     ],
 )
 def test_custom_prompts_retain_stage_operation_contracts(key: str, contract: str) -> None:
