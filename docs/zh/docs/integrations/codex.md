@@ -82,7 +82,7 @@ approval_mode = "approve"
 
 ### Scope 解析与 Worktree 绑定
 
-- **优先级与绑定**：Session 启动时按 `POWERCONTEXT_CODEX_SCOPE_ID` -> 已有 Session binding -> 持久化 workspace binding -> Server 默认 Scope 顺序固定 Scope。`PreToolUse` 将该绑定注入所有数据类 MCP 工具（参数传入 `null` 等同于省略，Server 级控制面调用无 Scope 限制）。
+- **优先级与绑定**：Session 启动时按 `POWERCONTEXT_CODEX_SCOPE_ID` -> 已有 Session binding -> 持久化 workspace binding -> Server 默认 Scope 顺序解析 Scope。自动保存 Session 绑定收到 `403 forbidden` 时，宿主沿用本次解析结果，不新增绑定。没有已保存的 Session 绑定时，后续解析可能随工作目录改绑而变化。手动绑定命令仍会报告错误。`PreToolUse` 将该绑定注入所有数据类 MCP 工具（参数传入 `null` 等同于省略，Server 级控制面调用无 Scope 限制）。
 - **重试范围**：遇到传输故障或 HTTP 502、503、504 时，仅当原有 HTTP 时间预算剩余超过 800 毫秒时，`PreToolUse` 才会等待 300 毫秒。等待结束后，若剩余时间仍超过 500 毫秒，则重试一次只读 Scope 查询。两次查询使用相同的绑定键和截止时间。Hook 不重试 MCP 工具调用或绑定写入。
 - **拒绝与降级**：无法解析绑定、载荷不完整或 Hook 报错时直接拒绝调用；仅当 Hook 进程未能启动或超过 10 秒超时未返回时，Codex 才按自身参数执行（仍受已保存凭据权限约束）。
 

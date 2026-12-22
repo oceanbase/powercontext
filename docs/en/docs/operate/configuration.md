@@ -180,6 +180,9 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_DATABASE_URL` | user data SQLite file | SQLAlchemy async URL for SQLite or OceanBase; do not set for seekdb |
 | `POWERCONTEXT_SERVER_DATABASE_PATH` | user data `seekdb` directory | Embedded seekdb path; used only when `DATABASE_KIND=seekdb` |
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB database name; explicitly set `test` to retain legacy data |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | Maximum connections each OceanBase or seekDB engine keeps for reuse (positive integer) |
+| `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | Additional connections each engine may open when its pool is full (nonnegative integer) |
+| `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | Seconds to wait for a free OceanBase or seekDB connection when all slots are busy (positive, finite, fractional seconds allowed) |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | Milliseconds a business connection waits for SQLite's single write lock before raising; it does not govern usage accounting, which has its own bounded budget |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Inactive scope compositions retained by the Runtime; in-flight scopes are never evicted |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
@@ -419,8 +422,11 @@ be reconstructed in a child process, even when automatic schedules are disabled:
 The built-in provider supports this reconstruction. Injected providers and model objects remain usable by synchronous
 SDK/Server operations with background capabilities disabled (`ARTIFACT_PROCESSING_FAMILIES=[]`).
 
-Dream reconstructs the original requester's current permissions inside Experience/Skill Workers, and Candidate ownership
-remains with that requester. Background service Principal permissions do not replace that identity. An OceanBase split
+For every explicit Dream request, the Worker checks the original requester's current permissions before generation
+and again before committing the result. The requester retains Candidate ownership. The background service Principal
+needs no separate `scope.contribute` grant for Dream.
+
+An OceanBase split
 deployment can declare `ARTIFACT_PROCESSING_FAMILIES=["experience","skill"]` on a model-free API process and declare the same
 capabilities with model configuration on the background process; automatic schedules may reference only declared Families.
 SQLite uses `all`. Dream pins its model identity on first execution, and disabling automatic schedules does not prevent
@@ -786,6 +792,41 @@ Choose a name without backticks, such as `team_context`.
 Full OceanBase Server deployments require a prepared database and explicit Server schema maintenance before startup;
 database auto-provisioning does not replace that admission contract.
 See [Install and run](../get-started/install-and-run.md) for custom names, permissions, and old seekDB data handling.
+
+### OceanBase and seekDB connection pools
+
+Parallel retrieval can use several connections per request. Each OceanBase or seekDB engine that PowerContext creates
+opens connections on demand, up to `pool_size + max_overflow` (32 by default). When sizing the deployment, add the
+limits of all engines across all processes, including background workers. SQLite and externally supplied engines keep
+their own pool settings.
+
+Estimate pool capacity from the target request rate (QPS) and mean request latency in seconds.
+
+1. **Estimate concurrent requests per worker.** At 600 QPS spread evenly across 3 replicas with 2 workers each,
+   each worker receives `600 ÷ (3 × 2) = 100` QPS. At 0.08 seconds per request, expect `100 × 0.08 = 8`
+   requests in flight on average.
+2. **Allow for overlapping reads.** With two overlapping reads per request, budget for 16 connections.
+   Allow 2 more for background work sharing that pool. Starting with 20 reusable connections and no overflow
+   leaves 2 spare.
+3. **Check the deployment total.** With one engine per worker, the ceiling is `20 × 2 × 3 = 120` connections.
+   Two separate background engines capped at 10 each bring the total to 140. If the database allows 160
+   connections, that leaves 20 for other clients and administration.
+
+Averages do not predict bursts. Under representative peak load, check pool wait times, the rate of new
+connections and p95 request latency before changing the limits.
+
+For a short request deadline, reserve time for queries and response delivery. For example, set a 250 ms pool
+wait before starting the Server as shown below. In the Python SDK, set `pool_size=20`, `max_overflow=0` and
+`pool_timeout=0.25` on `OceanBaseConfig` or `SeekDBConfig`. This timeout covers each wait for a free slot.
+Connection establishment, SQL execution and the overall request need separate deadlines.
+
+```bash
+export POWERCONTEXT_SERVER_DATABASE_POOL_SIZE=20
+export POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW=0
+export POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25
+```
+
+To use SQLAlchemy's standard pool limits, set `pool_size=5`, `max_overflow=10` and `pool_timeout=30`.
 
 ### Embeddings and SQLite vector search
 

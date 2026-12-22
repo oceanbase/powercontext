@@ -256,9 +256,6 @@ _SERVER_WIDE_WITHOUT_CONTENT = frozenset({
     "get_default_scope",
     "set_default_scope",
     "resolve_scope_selection",
-    "resolve_scope_binding",
-    "set_scope_binding",
-    "clear_scope_binding",
     "register_source_definition",
     # Plugin descriptors, and per-Scope processing positions of a plugin's Supervisor binding.
     "list_plugins",
@@ -281,6 +278,9 @@ _SERVER_WIDE_WITHOUT_CONTENT = frozenset({
 # Authenticated operations that return no Scope content. Organization handlers separately enforce membership
 # and administrative permissions for organization metadata and credentials.
 _AUTHENTICATED_WITHOUT_CONTENT = frozenset({
+    "resolve_scope_binding",
+    "set_scope_binding",
+    "clear_scope_binding",
     "get_plugin_openapi",
     "pc_source_runners",
     "sync_source_runner",

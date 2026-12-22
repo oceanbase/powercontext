@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from functools import partial
 from typing import TYPE_CHECKING
 
 from powercontext.builtin.dream.generation import DreamGeneratorFactory
@@ -42,7 +41,7 @@ async def process_dream_invocation(
     if security is not None:
         from powercontext.builtin.authz.dream import DreamAuthorization
 
-        access = DreamAuthorization(security.access)
+        access = DreamAuthorization(security.requester_access)
     service = contexts.dream(
         None,
         budget=config.runtime.dream_budget,
@@ -52,9 +51,10 @@ async def process_dream_invocation(
         attest_candidate=None if access is None else access.attest_candidate,
         processing=ScopeInvocation(
             assignment,
-            authorize_transaction=None
-            if security is None
-            else partial(security.authorize_transaction, scope_id=assignment.scope_id),
+            authorize_transaction=None if access is None else access.require_deployment,
         ),
     )
-    return await service.execute(generator_factory=generator_factory)
+    return await service.execute(
+        generator_factory=generator_factory,
+        authorize_sources=None if security is None else security.authorize_transaction,
+    )

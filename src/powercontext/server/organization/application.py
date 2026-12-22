@@ -267,24 +267,22 @@ class OrganizationApplication:
         )
         # A new team has no members. Its organizer manages assignments through the organization.
         if kind in {"personal", "project"}:
-            await self.access.grant_new_scope(
-                connection,
-                principal,
-                scope.scope_id,
-                role=AccessRole.SCOPE_CONTRIBUTOR,
-                context=context,
-                operation="organization-contribute",
-                reason="Organization scope allocation",
-            )
-            await self.access.grant_new_scope(
-                connection,
-                principal,
-                scope.scope_id,
-                role=AccessRole.SCOPE_REVIEWER if kind == "personal" else AccessRole.SCOPE_ADMIN,
-                context=context,
-                operation="organization",
-                reason="Organization scope allocation",
-            )
+            roles = [
+                (AccessRole.SCOPE_CONTRIBUTOR, "organization-contribute"),
+                (AccessRole.SCOPE_ADMIN, "organization-admin" if kind == "personal" else "organization"),
+            ]
+            if kind == "personal":
+                roles.append((AccessRole.SCOPE_REVIEWER, "organization"))
+            for role, operation in roles:
+                await self.access.grant_new_scope(
+                    connection,
+                    principal,
+                    scope.scope_id,
+                    role=role,
+                    context=context,
+                    operation=operation,
+                    reason="Organization scope allocation",
+                )
         if self._background_principal is not None:
             await self.access.grant_new_scope(
                 connection,
@@ -746,7 +744,8 @@ class OrganizationApplication:
             expired = await _expired_invites(connection, org["org_id"])
         accounts = await self.identities.account_snapshot()
         views = list(await asyncio.gather(*(self._member_view(org, member, accounts) for member in rows)))
-        for view in views:
+        for view, member in zip(views, rows, strict=True):
+            view["personal_scope_id"] = member["personal_scope_id"] if member["state"] == "active" else None
             if view["state"] == "invited" and view["account_id"] is None and view["id"] in expired:
                 view.update(state="expired", updated_at=expired[view["id"]])
         return views

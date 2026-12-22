@@ -142,7 +142,9 @@ confirmation. To inspect proposed content without writing, ask to `preview the h
 renders the proposed fields in chat and calls no write tool. Discussing Handoff design does not authorize a write.
 
 At Session start, Codex resolves Scope in this order: an explicit `POWERCONTEXT_CODEX_SCOPE_ID`, an existing Session
-binding, a host-managed workspace binding, and the Server's default Scope. The selected Scope is fixed to the Session.
+binding, a host-managed workspace binding, and the Server's default Scope.
+If automatic Session binding returns `403 forbidden`, the host uses the resolved Scope without saving a new binding.
+Without a saved Session binding, later resolution can follow a changed workspace. Explicit binding commands still report errors.
 Repository and directory identities are lookup inputs only; they never generate a Scope ID. The prompt hook uses the
 binding for recall and capture, while `PreToolUse` injects it into data-plane tools so Agent input cannot redirect a
 read or write. The host must create or bind a different Scope when the Session changes work boundaries.
@@ -179,8 +181,8 @@ workspace binding and Codex's legacy workspace binding for that checkout, which 
 other PowerContext host (hosts that still have older per-host bindings fall back to them); re-bind with
 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`.
 
-`POWERCONTEXT_CODEX_SCOPE_ID` still takes precedence. A Session that already started keeps the Session binding written
-at startup. A new Session in that Git root uses the workspace binding when no explicit variable and no earlier Session
+`POWERCONTEXT_CODEX_SCOPE_ID` still takes precedence. A Session keeps any binding saved at startup.
+A new Session in that Git root uses the workspace binding when no explicit variable and no earlier Session
 binding apply. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding, so a
 checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate Scope; binding and
 clearing there change only the worktree's own binding. `powercontext session import` follows the same rule while the

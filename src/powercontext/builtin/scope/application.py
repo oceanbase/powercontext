@@ -55,6 +55,7 @@ from powercontext.builtin.scope.models import (
 from powercontext.builtin.scope.repository import ScopeRepository
 
 ScopeIdFactory = Callable[[], str]
+BindingAuthorization = Callable[[AsyncConnection, str], Awaitable[None]]
 _CROCKFORD = "0123456789abcdefghjkmnpqrstvwxyz"
 _DEFAULT_IDEMPOTENCY_KEY = "powercontext.default-scope.v1"
 
@@ -299,30 +300,50 @@ class ScopeApplication:
             await self._repository.set_default(connection, scope_id)
             return scope
 
-    async def bind(self, key: ScopeBindingKey, scope_id: str, /) -> ScopeBinding:
+    async def bind(
+        self, key: ScopeBindingKey, scope_id: str, /, *, authorize: BindingAuthorization | None = None
+    ) -> ScopeBinding:
         async with self._write_lock:
             try:
-                return await self._bind(key, scope_id)
-            except IntegrityError:
-                async with self._database.transaction() as connection:
-                    await self._repository.lock_write_transaction(connection)
-                    if await self._repository.binding(connection, key) is None:
-                        raise
-                    await self._required(connection, scope_id)
-                    return await self._repository.set_binding(connection, key, scope_id)
+                return await self._bind(key, scope_id, authorize)
+            except IntegrityError as conflict:
+                # Another replica inserted or moved this key. Check its new target before retrying.
+                return await self._bind(key, scope_id, authorize, conflict=conflict)
 
-    async def _bind(self, key: ScopeBindingKey, scope_id: str) -> ScopeBinding:
+    async def _bind(
+        self,
+        key: ScopeBindingKey,
+        scope_id: str,
+        authorize: BindingAuthorization | None,
+        *,
+        conflict: IntegrityError | None = None,
+    ) -> ScopeBinding:
         async with self._database.transaction() as connection:
             await self._repository.lock_write_transaction(connection)
+            previous = await self._repository.binding(connection, key)
+            if conflict is not None and previous is None:
+                raise conflict
+            if authorize is not None:
+                await authorize(connection, scope_id)
+                if previous is not None and previous.scope_id != scope_id:
+                    await authorize(connection, previous.scope_id)
             await self._required(connection, scope_id)
-            return await self._repository.set_binding(connection, key, scope_id)
+            if previous is None:
+                return await self._repository.ensure_binding(connection, key, scope_id)
+            return await self._repository.set_binding(connection, previous, scope_id)
 
     async def binding(self, key: ScopeBindingKey, /) -> ScopeBinding | None:
         async with self._database.transaction() as connection:
             return await self._repository.binding(connection, key)
 
-    async def clear_binding(self, key: ScopeBindingKey, /) -> bool:
+    async def clear_binding(self, key: ScopeBindingKey, /, *, authorize: BindingAuthorization | None = None) -> bool:
         async with self._write_lock, self._database.transaction() as connection:
+            await self._repository.lock_write_transaction(connection)
+            previous = await self._repository.binding(connection, key, for_update=True)
+            if previous is None:
+                return False
+            if authorize is not None:
+                await authorize(connection, previous.scope_id)
             return await self._repository.clear_binding(connection, key)
 
     async def resolve_binding(

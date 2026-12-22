@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
 from uuid import uuid4
 
 from anyio import CancelScope
@@ -106,6 +106,7 @@ class AuthorizedResourceFilter:
     complete: bool
     policy_revision: str | None
     max_direct_resource_keys: int
+    ownership_only: frozenset[ResourceRef] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +211,7 @@ class BindingSearchRequest:
     cursor: str | None = None
     limit: int = 100
     visible_roles: tuple[AccessRole, ...] = ()
+    scope_services_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,19 +513,27 @@ def _derive_authorized_resource_filter(
             binding, request.action, request.resource_type
         ):
             parents[resource.key] = resource
+    ownership_only: set[ResourceRef] = set()
     if (
         request.resource_type is AccessResourceType.ARTIFACT
         and request.action in ROLE_ACTIONS[AccessRole.ARTIFACT_OWNER]
     ):
+        # Match point decisions: an explicit share or inherited grant takes precedence over ownership.
+        granted_scopes = {parent.scope_id for parent in parents.values()}
+        server_grant = None in granted_scopes
         for resource in owned_resources:
             if request.family is None or resource.family == request.family:
-                exact[resource.key] = resource
+                key = resource.key
+                if key not in exact and not server_grant and resource.scope_id not in granted_scopes:
+                    ownership_only.add(resource)
+                exact[key] = resource
     return AuthorizedResourceFilter(
         exact_resources=tuple(exact[key] for key in sorted(exact)),
         parent_constraints=tuple(parents[key] for key in sorted(parents)),
         complete=True,
         policy_revision=policy_revision,
         max_direct_resource_keys=_MAX_AUTHORIZED_FILTER_IDENTITIES,
+        ownership_only=frozenset(ownership_only),
     )
 
 
@@ -637,6 +647,11 @@ class BuiltinAuthorizationProvider:
         )
 
 
+def _uses_ownership(resource: ResourceRef, decision: AccessDecision) -> bool:
+    # Both built-in and Casbin decisions prefer a matching binding over the immutable owner relation.
+    return resource.type is AccessResourceType.ARTIFACT and decision.allowed and decision.matched_binding_id is None
+
+
 def _require_allowed(decision: AccessDecision) -> None:
     if not decision.allowed and decision.reason_code == "artifact-owner-pending":
         raise AccessUnavailableError("artifact_owner_pending")
@@ -663,13 +678,22 @@ class ScopeEligibility(Protocol):
     async def check(
         self,
         subject: PrincipalRef,
-        checks: Sequence[tuple[AccessAction, ResourceRef]],
+        checks: Sequence[tuple[AccessAction, ResourceRef, bool]],
         *,
         background: bool = False,
     ) -> tuple[bool, ...]: ...
 
+    async def organization_binding_search(
+        self, actor: PrincipalRef, request: BindingSearchRequest
+    ) -> BindingSearchRequest | None: ...
+
     async def organization_binding_roles(
-        self, actor: PrincipalRef, subject: AccessSubjectRef | None, resource: ResourceRef
+        self,
+        actor: PrincipalRef,
+        subject: AccessSubjectRef | None,
+        resource: ResourceRef,
+        *,
+        operation: Literal["host", "grant", "revoke"],
     ) -> tuple[AccessRole, ...]: ...
 
     async def validate_grant(
@@ -1190,7 +1214,7 @@ class AccessControlService:
             (eligible,) = await _access_call(
                 self.scope_eligibility.check(
                     actor,
-                    ((action, resource),),
+                    ((action, resource, _uses_ownership(resource, decision)),),
                     background=actor == self._background_principal,
                 )
             )
@@ -1237,7 +1261,10 @@ class AccessControlService:
             eligible = await _access_call(
                 self.scope_eligibility.check(
                     actor,
-                    checks,
+                    tuple(
+                        (action, resource, _uses_ownership(resource, decision))
+                        for (action, resource), decision in zip(checks, decisions, strict=True)
+                    ),
                     background=actor == self._background_principal,
                 )
             )
@@ -1378,7 +1405,9 @@ class AccessControlService:
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
         if self.scope_eligibility is not None:
             eligible = await _access_call(
-                self.scope_eligibility.check(principal, tuple((action, item) for item in resources))
+                self.scope_eligibility.check(
+                    principal, tuple((action, item, item in authorized_filter.ownership_only) for item in resources)
+                )
             )
             resources = tuple(item for item, allowed in zip(resources, eligible, strict=True) if allowed)
         return resources, authorized_filter.policy_revision
@@ -1395,12 +1424,10 @@ class AccessControlService:
         actor = _required_principal(principal)
         resource = request.management_resource
         policy = self.scope_eligibility
-        organization_roles = (
-            await _access_call(policy.organization_binding_roles(actor, request.subject, resource)) if policy else ()
-        )
-        if organization_roles and (request.role is None or request.role in organization_roles):
+        scoped = await _access_call(policy.organization_binding_search(actor, request)) if policy else None
+        if scoped is not None:
+            request = scoped
             policy_revision = None
-            visible_roles = organization_roles
         else:
             checks = await self._scope_management_checks(
                 resource, _binding_list_checks(resource, deployment_id=self.deployment_id)
@@ -1415,10 +1442,9 @@ class AccessControlService:
                 and decisions[0].allowed
                 and not any(decision.allowed for decision in decisions[1:])
             )
-            visible_roles = (
-                (AccessRole.HANDOFF_VIEWER, AccessRole.HANDOFF_RECEIVER) if delegate_only else request.visible_roles
-            )
-        query = _binding_query_identity(request, visible_roles=visible_roles)
+            if delegate_only:
+                request = replace(request, visible_roles=(AccessRole.HANDOFF_VIEWER, AccessRole.HANDOFF_RECEIVER))
+        query = _binding_query_identity(request)
         after = self._decode_scoped_cursor(
             request.cursor,
             actor=actor,
@@ -1427,9 +1453,7 @@ class AccessControlService:
             policy_revision=policy_revision,
         )
         rows = await _access_call(
-            self._relationship_reader().list_bindings(
-                replace(request, cursor=after, limit=request.limit + 1, visible_roles=visible_roles)
-            )
+            self._relationship_reader().list_bindings(replace(request, cursor=after, limit=request.limit + 1))
         )
         items = rows[: request.limit]
         next_cursor = (
@@ -1651,6 +1675,35 @@ class AccessControlService:
         # A target check composes Access policy (including inherited roles) with organization eligibility.
         return tuple(check for check in checks if check[0] is not AccessAction.SERVER_ADMIN)
 
+    async def require_host_binding_read(
+        self, actor: PrincipalRef, scope_id: str, *, context: AccessAuditContext
+    ) -> None:
+        """Keep legacy descriptor inspection separate from managed content access."""
+        decision = await self.check(actor, AccessAction.SCOPE_READ, ResourceRef.scope(scope_id), context=context)
+        if decision.allowed:
+            return
+        if self.scope_eligibility is not None and await _access_call(self.scope_eligibility.manages(scope_id)):
+            _require_allowed(decision)
+        await self.require(actor, AccessAction.SERVER_OBSERVE, ResourceRef.server(self.deployment_id), context=context)
+
+    async def require_host_binding_management(
+        self, actor: PrincipalRef, scope_id: str, *, clearing: bool, context: AccessAuditContext
+    ) -> None:
+        """Authorize one endpoint of a host mapping, including organization recovery authority."""
+        resource = ResourceRef.scope(scope_id)
+        policy = self.scope_eligibility
+        if policy is not None and AccessRole.SCOPE_ADMIN in await _access_call(
+            policy.organization_binding_roles(actor, None, resource, operation="host")
+        ):
+            return
+        decision = await self.check(actor, AccessAction.SCOPE_ADMIN, resource, context=context)
+        if decision.allowed:
+            return
+        # A deployment administrator can remove a stale key after its personal owner leaves.
+        if not clearing and policy is not None and await _access_call(policy.manages(scope_id)):
+            _require_allowed(decision)
+        await self.require(actor, AccessAction.SERVER_ADMIN, ResourceRef.server(self.deployment_id), context=context)
+
     async def _require_binding_management(
         self,
         actor: PrincipalRef,
@@ -1658,10 +1711,12 @@ class AccessControlService:
         resource: ResourceRef,
         role: AccessRole,
         context: AccessAuditContext,
+        *,
+        operation: Literal["grant", "revoke"] = "grant",
     ) -> None:
         policy = self.scope_eligibility
         if policy is not None and role in await _access_call(
-            policy.organization_binding_roles(actor, subject, resource)
+            policy.organization_binding_roles(actor, subject, resource, operation=operation)
         ):
             return
         checks = await self._scope_management_checks(
@@ -1747,7 +1802,9 @@ class AccessControlService:
             if decision.allowed:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
-        await self._require_binding_management(actor, binding.subject, binding.resource, binding.role, context)
+        await self._require_binding_management(
+            actor, binding.subject, binding.resource, binding.role, context, operation="revoke"
+        )
         revoked = await _access_call(
             self._relationship_writer().revoke_binding(
                 binding_id,
@@ -2239,18 +2296,17 @@ def _binding_list_checks(
     return _administrative_checks(resource, deployment_id=deployment_id)
 
 
-def _binding_query_identity(
-    request: BindingSearchRequest,
-    *,
-    visible_roles: tuple[AccessRole, ...],
-) -> dict[str, object]:
-    return {
+def _binding_query_identity(request: BindingSearchRequest) -> dict[str, object]:
+    query: dict[str, object] = {
         "management_resource": request.management_resource.key,
         "role": None if request.role is None else request.role.value,
         "state": None if request.state is None else request.state.value,
         "subject": None if request.subject is None else [request.subject.type, request.subject.id],
-        "visible_roles": [role.value for role in visible_roles],
+        "visible_roles": [role.value for role in request.visible_roles],
     }
+    if request.scope_services_only:
+        query["scope_services_only"] = True
+    return query
 
 
 def _audit_query_identity(request: AuditSearchRequest) -> dict[str, object]:

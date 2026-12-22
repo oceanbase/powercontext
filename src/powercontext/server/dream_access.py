@@ -40,7 +40,6 @@ class DreamAccess(DreamAuthorization):
     def bind(self, runtime: BuiltinRuntime) -> None:
         runtime.configure_evidence_authorization(
             dream=self.authorize,
-            dream_background=self.authorize_background,
             review=self.review,
             review_many=self.review_many,
             context=self.access.defer_decision_audit,
