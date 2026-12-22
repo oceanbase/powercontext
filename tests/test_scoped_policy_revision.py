@@ -24,8 +24,11 @@ from powercontext.builtin.authz import (
     AccessAction,
     AccessAuditContext,
     AccessConflictError,
+    AccessDeniedError,
+    AccessInvalidRequestError,
     AccessResourceType,
     AccessRole,
+    AuditSearchRequest,
     BindingSearchRequest,
     CreateBinding,
     PrincipalRef,
@@ -113,7 +116,7 @@ def test_prefetch_tracks_the_checked_scopes_and_inherited_server_authority(tmp_p
     asyncio.run(scenario())
 
 
-def test_cross_scope_owners_and_server_lists_keep_a_complete_revision(open_access):
+def test_cross_scope_owners_invalidate_resource_discovery(open_access):
     async def scenario():
         async with open_access(SQLiteConfig(), bootstrap_administrators=(ADMIN,)) as service:
             repository = service.relationships
@@ -153,14 +156,59 @@ def test_cross_scope_owners_and_server_lists_keep_a_complete_revision(open_acces
             with pytest.raises(AccessConflictError, match="older policy revision"):
                 await discover(page.next_cursor)
             assert (await discover()).total == 3
-            query = BindingSearchRequest(management_resource=ResourceRef.server(), limit=1)
-            bindings = await service.list_bindings(ADMIN, query, context=AUDIT)
-            assert bindings.next_cursor
-            await service.create_binding(ADMIN, CreateBinding(BOB, A, AccessRole.SCOPE_VIEWER, "viewer"), context=AUDIT)
-            with pytest.raises(AccessConflictError, match="older policy revision"):
-                await service.list_bindings(ADMIN, replace(query, cursor=bindings.next_cursor), context=AUDIT)
             after = await service.require(ALICE, AccessAction.ARTIFACT_READ, owned, context=AUDIT)
             assert before.policy_revision is not None and after.policy_revision == before.policy_revision
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("listing", ["bindings", "audit"])
+def test_server_pages_follow_server_authority_across_scope_writes(open_access, listing):
+    async def scenario():
+        async with open_access(SQLiteConfig(), bootstrap_administrators=(ADMIN,)) as service:
+            server = ResourceRef.server()
+            grant = await service.create_binding(
+                ADMIN, CreateBinding(ALICE, server, AccessRole.SERVER_ADMIN, "alice-admin"), context=AUDIT
+            )
+            await service.create_binding(ADMIN, CreateBinding(BOB, A, AccessRole.SCOPE_VIEWER, "view-a"), context=AUDIT)
+
+            async def page(cursor=None, actor=ALICE):
+                if listing == "bindings":
+                    query = BindingSearchRequest(management_resource=server, cursor=cursor, limit=1)
+                    return await service.list_bindings(actor, query, context=AUDIT)
+                audit = AuditSearchRequest(resource=server, cursor=cursor, limit=1)
+                return await service.list_audit(actor, audit, context=AUDIT)
+
+            first = await page()
+            assert first.next_cursor
+            await service.create_binding(ADMIN, CreateBinding(BOB, B, AccessRole.SCOPE_VIEWER, "view-b"), context=AUDIT)
+            await service.establish_artifact_owner(
+                ResourceRef.artifact("a", family="skill", artifact_id="new"),
+                BOB,
+                idempotency_key="owner",
+                context=AUDIT,
+            )
+            second = await page(first.next_cursor)
+            assert second.items and second.items != first.items
+            with pytest.raises(AccessInvalidRequestError):
+                await page(first.next_cursor, actor=ADMIN)
+
+            await service.create_binding(
+                ADMIN, CreateBinding(BOB, server, AccessRole.SERVER_ADMIN, "bob-admin"), context=AUDIT
+            )
+            with pytest.raises(AccessConflictError, match="older policy revision"):
+                await page(first.next_cursor)
+            fresh = await page()
+            assert fresh.next_cursor
+            await service.revoke_binding(
+                ADMIN,
+                grant.binding_id,
+                expected_version=grant.version,
+                idempotency_key="revoke-alice-admin",
+                context=AUDIT,
+            )
+            with pytest.raises(AccessDeniedError):
+                await page(fresh.next_cursor)
 
     asyncio.run(scenario())
 

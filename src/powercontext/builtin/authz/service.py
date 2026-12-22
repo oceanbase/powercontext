@@ -1200,17 +1200,6 @@ class AccessControlService:
         )
         return AuthorizedResourcePage(items=items, total=len(ordered), next_cursor=next_cursor)
 
-    async def _management_revision(self, decisions: Sequence[AccessDecision], boundary: ResourceRef) -> str | None:
-        """A Server-wide page includes all Scopes even though its admin check does not."""
-        from powercontext.builtin.authz.repository import RelationalAccessRepository
-
-        revision = next((decision.policy_revision for decision in decisions if decision.allowed), None)
-        if boundary.type is AccessResourceType.SERVER and type(self.relationships) is RelationalAccessRepository:
-            # Keep the decision's own membership/provider stamp in addition to
-            # the local collection version. Only an all-Scopes list needs this scan.
-            return f"{revision}:{await _access_call(self.relationships.policy_revision())}"
-        return revision
-
     async def list_bindings(
         self,
         principal: PrincipalRef | None,
@@ -1223,7 +1212,7 @@ class AccessControlService:
         actor = _required_principal(principal)
         checks = _binding_list_checks(request.management_resource, deployment_id=self.deployment_id)
         decisions = await self.require_any(actor, checks, context=context)
-        policy_revision = await self._management_revision(decisions, request.management_resource)
+        policy_revision = next(decision.policy_revision for decision in decisions if decision.allowed)
         delegate_only = (
             request.management_resource.type is AccessResourceType.SCOPE
             and decisions[0].allowed
@@ -1285,7 +1274,7 @@ class AccessControlService:
         else:
             raise AccessInvalidRequestError("action-resource")
         decisions = await self.require_any(actor, checks, context=context)
-        policy_revision = await self._management_revision(decisions, request.resource)
+        policy_revision = next(decision.policy_revision for decision in decisions if decision.allowed)
         query = _audit_query_identity(request)
         decoded_after = self._decode_scoped_cursor(
             request.cursor,
