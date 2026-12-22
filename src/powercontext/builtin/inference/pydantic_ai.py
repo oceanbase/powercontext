@@ -614,9 +614,6 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                 if mapped is not None and raw_usage:
                     prior = approved_usage(raw_usage)
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-                elif rejected is not None and rejected.usage is None and run_usage.requests:
-                    # An exhausted output check still received the billed responses, including corrections.
-                    rejected.usage = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
                 elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
                     prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
                     if isinstance(mapped, InferenceBudgetExceededError):

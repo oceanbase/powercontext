@@ -219,30 +219,6 @@ def test_structured_generator_binds_schema_and_usage() -> None:
     asyncio.run(scenario())
 
 
-def test_exhausted_structured_output_correction_preserves_reported_usage() -> None:
-    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        return ModelResponse(
-            parts=[TextPart('{"value":"invalid"}')], usage=RequestUsage(input_tokens=12, output_tokens=3)
-        )
-
-    def check(question: Question, answer: Answer) -> None:
-        raise InvalidInferenceOutputError("test", "invalid assignment")
-
-    generator = PydanticAIStructuredGenerator(
-        model=FunctionModel(respond),
-        instructions="Return one value.",
-        input_type=Question,
-        output_type=Answer,
-        output_check=check,
-        limits=InferenceLimits(max_requests=2),
-    )
-    with pytest.raises(InvalidInferenceOutputError, match="invalid assignment") as rejected:
-        asyncio.run(generator.generate(Question("evidence")))
-    usage = rejected.value.usage
-    assert usage is not None
-    assert (usage.requests, usage.input_tokens, usage.output_tokens) == (2, 24, 6)
-
-
 def test_structured_generator_passes_explicit_model_settings() -> None:
     observed_temperatures: list[float | None] = []
 
