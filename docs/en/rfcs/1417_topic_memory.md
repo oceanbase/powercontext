@@ -359,18 +359,26 @@ present and all references are valid but assignments conflict, repeat or leave s
 the server regroups the Probes without binding any targets. By default it groups Probes whose candidate
 sets overlap. This is also the rule when the planning input exceeds its own budget.
 
-After an assignment conflict, if different Probes each name a single historical target and these targets
-differ, the server prepares a separate Work Item per target. Other Probes still group by overlapping hits.
-This can require extra Evolve calls. The rejected plan cannot authorize writes. Secondary retrieval determines
-which historical Topics are eligible. When multiple targets are available in the same group, Reconcile can
-use its existing correction budget to check for missing independent updates.
+After an assignment conflict, if at least two Probes propose updates and together name at least two
+distinct historical targets, the server groups single-target Probes by target and gives each Probe with
+competing targets its own unbound Work Item. Probes without a proposed update still group by overlapping
+hits. This can require extra Evolve calls. The rejected plan cannot authorize writes. Secondary retrieval
+determines which historical Topics are eligible.
+
+For example, if the hours Probe names both the schedule and the fee while the fee Probe names only the
+fee, the server prepares two drafts. The fee Probe supplies the evidence required for the fee update.
+For a target named only by competing Probes, all those Probes must agree on its evidence IDs. If the
+evidence is ambiguous or the proposed updates require more targets than the available update drafts,
+the Window fails with `invalid_plan`. When multiple targets are available in the same group, Reconcile
+can use its existing correction budget to check for missing independent updates.
 
 The final result after a conflict must cover every evidence ID cited by the Probes. Each independent
 update must cite its own supporting evidence, even when both corrections came from one Source. Updating
 the fee alone cannot satisfy a separate change in opening hours. If the Planner matched unrelated history,
 Reconcile may explicitly keep that target in `keep_candidate_ids` when the same group confirms another
 independent update. Each such rejection needs a distinct new Topic in the group with the same evidence
-IDs after normalization. Creating new Topics for all corrections leaves the original records stale.
+IDs after normalization. An exact copy of an update does not count as a separate Topic. Creating new
+Topics for all corrections leaves the original records stale.
 Missing coverage fails the Window with `invalid_plan` and leaves the Cursor and stored Topics unchanged.
 Ordinary planning and budget-only grouping still allow NOOP.
 

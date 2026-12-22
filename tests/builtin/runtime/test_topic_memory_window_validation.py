@@ -538,16 +538,20 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
 
 def _conflicting_reconciliation(result, changes, value, targets, feedback):
     corrected = result == "corrected" and any("separate corrections" in prompt for prompt in feedback)
+    retained = "fees" if result == "fees-only" else "hours"
     proposals = [
         {"candidate_id": targets[item.title], "content": item.model_dump()}
         for key, item in changes.items()
-        if key == "hours" or result in ("both", "swapped-citations") or corrected
+        if key == retained or result in ("both", "swapped-citations") or corrected
     ]
     if result == "keep-all":
         return {
             "proposals": [{"content": item.model_dump()} for item in changes.values()],
             "keep_candidate_ids": list(targets.values()),
         }
+    if result == "duplicate-update":
+        proposals.append({"content": changes["hours"].model_dump()})
+        return {"proposals": proposals, "keep_candidate_ids": [targets["Beacon fees"]]}
     if result == "hours-and-create":
         proposals.append({"content": _content("Orchid workshop").model_dump()})
     if result == "keep-and-create":
@@ -565,7 +569,21 @@ def _conflicting_reconciliation(result, changes, value, targets, feedback):
     return {"proposals": proposals}
 
 
-def _conflicting_updates_model(result, changes, combined, focused):
+def _conflicting_plan(conflict, probes, targets):
+    items = [{"probe_ids": [p["probe_id"]], "candidate_id": targets[p["query"]]} for p in probes]
+    # Repeat the conflict even after Planner feedback.
+    if conflict == "create":
+        items.append({"probe_ids": items[0]["probe_ids"]})
+    else:
+        items.append({**items[0], "candidate_id": items[1]["candidate_id"]})
+        if conflict == "both-compete":
+            items.append({**items[1], "candidate_id": items[0]["candidate_id"]})
+        if conflict == "extra-target":
+            items.append({**items[0], "candidate_id": targets["Beacon parking"]})
+    return {"items": items}
+
+
+def _conflicting_updates_model(result, changes, combined, focused, conflict):
     from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
     from pydantic_ai.models.function import FunctionModel
     from pydantic_ai.usage import RequestUsage
@@ -585,9 +603,7 @@ def _conflicting_updates_model(result, changes, combined, focused):
                 targets[changes["workshop"].title] = targets["Beacon fees"]
             else:
                 assert all(set(probe["candidate_ids"]) == set(targets.values()) for probe in value["probes"])
-            items = [{"probe_ids": [p["probe_id"]], "candidate_id": targets[p["query"]]} for p in value["probes"]]
-            # The model repeats the hours assignment as a create even after correction.
-            output = {"items": [*items, {"probe_ids": items[0]["probe_ids"]}]}
+            output = _conflicting_plan(conflict, value["probes"], targets)
         elif "work_id" in value:
             assert value.get("historical") is None
             focus = tuple(value.get("focus", ()))
@@ -611,21 +627,7 @@ def _beacon_topic(name, fact):
     return TopicMemoryContent(title=f"Beacon {name}", summary=fact, detail=fact)
 
 
-@pytest.mark.parametrize(
-    "result",
-    [
-        "both",
-        "corrected",
-        "hours-only",
-        "hours-and-create",
-        "swapped-citations",
-        "hours-and-keep",
-        "keep-and-create",
-        "keep-two-one-create",
-        "keep-all",
-    ],
-)
-def test_planner_conflict_preserves_independent_updates(tmp_path, monkeypatch, result) -> None:
+def _beacon_corrections(conflict, result):
     history = {
         "hours": _beacon_topic("hours", "Beacon closes at 4pm."),
         "fees": _beacon_topic("fees", "Beacon costs two dollars."),
@@ -639,14 +641,44 @@ def test_planner_conflict_preserves_independent_updates(tmp_path, monkeypatch, r
         workshop = _beacon_topic("Orchid workshop fees", "Beacon offers an Orchid workshop with separate fees.")
         changes = {"hours": changes["hours"], "workshop": workshop}
         text = f"{changes['hours'].summary} {workshop.summary}"
-    if result == "keep-two-one-create":
+    if result == "keep-two-one-create" or conflict == "extra-target":
         history["parking"] = _beacon_topic("parking", "Beacon has outdoor parking.")
+    if result == "keep-two-one-create":
         changes["parking"] = _beacon_topic("parking", "Beacon has underground parking.")
         text += " " + changes["parking"].summary
+    return history, changes, text
+
+
+@pytest.mark.parametrize(
+    ("conflict", "result"),
+    [
+        ("create", "both"),
+        ("create", "corrected"),
+        ("create", "hours-only"),
+        ("create", "hours-and-create"),
+        ("create", "swapped-citations"),
+        ("create", "hours-and-keep"),
+        ("create", "keep-and-create"),
+        ("create", "keep-two-one-create"),
+        ("create", "keep-all"),
+        ("competing", "both"),
+        ("competing", "corrected"),
+        ("competing", "hours-only"),
+        ("competing", "fees-only"),
+        ("competing", "duplicate-update"),
+        ("competing", "swapped-citations"),
+        ("both-compete", "both"),
+        ("both-compete", "fees-only"),
+        ("both-compete", "swapped-citations"),
+        ("extra-target", "hours-only"),
+    ],
+)
+def test_planner_conflict_preserves_independent_updates(tmp_path, monkeypatch, conflict, result) -> None:
+    history, changes, text = _beacon_corrections(conflict, result)
     focused = set()
     succeeds = result in ("both", "corrected", "keep-and-create")
 
-    model = _conflicting_updates_model(result, changes, _beacon_topic("hours and fees", text), focused)
+    model = _conflicting_updates_model(result, changes, _beacon_topic("hours and fees", text), focused, conflict)
     other_text = None
     if result == "swapped-citations":
         text, other_text = changes["hours"].summary, changes["fees"].summary
@@ -680,5 +712,5 @@ def test_planner_conflict_preserves_independent_updates(tmp_path, monkeypatch, r
                 assert [source.source_id for source in revised.lineage.sources] == ["new"]
 
     asyncio.run(verify())
-    if other_text is None:
+    if other_text is None and conflict != "extra-target":
         assert focused == {(item.title,) for item in changes.values()}

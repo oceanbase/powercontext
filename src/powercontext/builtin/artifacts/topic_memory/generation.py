@@ -125,12 +125,12 @@ class TopicMemoryAssignmentConflict(TopicMemoryPlanCorrectionError):
 
     def __init__(self, detail: str, assigned: Mapping[str, list[str | None]]) -> None:
         super().__init__(detail)
-        # An UPDATE and a CREATE can conflict even when the probe names just one historical target.
-        self.single_targets: dict[str, str] = {}
+        # Keep competing UPDATEs for coverage checks, without authorizing any of them.
+        self.update_targets: dict[str, frozenset[str]] = {}
         for pid, assignments in assigned.items():
-            targets = {target for target in assignments if target is not None}
-            if len(targets) == 1:
-                self.single_targets[pid] = targets.pop()
+            targets = frozenset(target for target in assignments if target is not None)
+            if targets:
+                self.update_targets[pid] = targets
 
 
 class TopicMemoryReconcileBindingError(InvalidInferenceOutputError):
@@ -658,6 +658,12 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
         return result.model_copy(update={"evidence_ids": draft.evidence_ids})
 
 
+def replacement_creates(proposals: tuple[TopicMemoryProposal, ...]) -> tuple[TopicMemoryProposal, ...]:
+    """A copy of an update cannot carry a separate correction for a rejected match."""
+    updated = [item.content for item in proposals if item.candidate_id is not None]
+    return tuple(item for item in proposals if item.candidate_id is None and item.content not in updated)
+
+
 class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
     proposals: tuple[TopicMemoryProposal, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
     keep_candidate_ids: tuple[str, ...] = Field(
@@ -705,8 +711,7 @@ class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
         if missing == targets:
             raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.NO_UPDATES)
         # A rejected plan can also name a wrong match. KEEP needs a separate place for the new facts.
-        creates = sum(item.candidate_id is None for item in self.proposals)
-        if missing.issubset(self.keep_candidate_ids) and creates >= len(missing):
+        if missing.issubset(self.keep_candidate_ids) and len(replacement_creates(self.proposals)) >= len(missing):
             return
         raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.INDEPENDENT.format(len(targets)))
 
@@ -1025,6 +1030,7 @@ __all__ = [
     "TopicMemoryTemporaryInput",
     "TopicMemoryTemporaryOutput",
     "bind_evidence",
+    "replacement_creates",
     "topic_memory_stage_budget",
     "topic_memory_stage_fixed_prompt",
     "validate_retryable_output",

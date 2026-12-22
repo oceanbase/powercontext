@@ -79,6 +79,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
     bind_evidence,
+    replacement_creates,
     topic_memory_stage_fixed_prompt,
     validate_retryable_output,
 )
@@ -1100,7 +1101,7 @@ class TopicMemoryProcessor:
                 try:
                     plan = (await self._stages.planner.generate(planner_input)).output
                 except TopicMemoryAssignmentConflict as conflict:
-                    plan, coverage = _recover_conflicting_plan(probes, conflict.single_targets)
+                    plan, coverage = _recover_conflicting_plan(probes, conflict.update_targets)
                 except TopicMemoryPlanCorrectionError as error:
                     raise TopicMemoryGenerationError("invalid_plan") from error
         else:
@@ -1739,7 +1740,7 @@ class _FallbackCoverage:
         rejected = self.updates.keys() & set(kept)
         if not rejected or not any(item.candidate_id in self.updates for item in results if item.candidate_id):
             return
-        creates = Counter(frozenset(item.evidence_ids) for item in results if item.candidate_id is None)
+        creates = Counter(frozenset(item.evidence_ids) for item in replacement_creates(results))
         required = Counter(frozenset(self.updates[target]) for target in rejected)
         if required <= creates:
             self.kept.update(rejected)
@@ -1754,24 +1755,41 @@ class _FallbackCoverage:
 
 
 def _recover_conflicting_plan(
-    probes: tuple[TopicMemoryProbeCandidates, ...], single_targets: Mapping[str, str]
+    probes: tuple[TopicMemoryProbeCandidates, ...], update_targets: Mapping[str, frozenset[str]]
 ) -> tuple[TopicMemoryPlannerOutput, _FallbackCoverage]:
     evidence = frozenset(eid for probe in probes for eid in probe.evidence_ids)
-    if len(set(single_targets.values())) < 2:
+    targets = {target for choices in update_targets.values() for target in choices}
+    if len(update_targets) < 2 or len(targets) < 2:
         return _deterministic_plan(probes), _FallbackCoverage(evidence)
 
-    # Separate distinct proposed updates without granting write authority from a rejected plan.
+    # Keep a competing probe separate so a shared hit cannot absorb an independent correction.
     groups: dict[str, list[str]] = {}
     updates: dict[str, set[str]] = {}
+    competing: list[TopicMemoryProbeCandidates] = []
     remaining: list[TopicMemoryProbeCandidates] = []
     for probe in probes:
-        target = single_targets.get(probe.probe_id)
-        if target is None:
+        choices = update_targets.get(probe.probe_id)
+        if not choices:
             remaining.append(probe)
-            continue
-        groups.setdefault(target, []).append(probe.probe_id)
-        updates.setdefault(target, set()).update(probe.evidence_ids)
+        elif len(choices) > 1:
+            competing.append(probe)
+        else:
+            (target,) = choices
+            groups.setdefault(target, []).append(probe.probe_id)
+            updates.setdefault(target, set()).update(probe.evidence_ids)
+
+    # A rejected plan cannot bind a draft. Require coverage only when the supporting
+    # evidence is unambiguous, and never ask a single draft to cover multiple updates.
+    if len(targets) > len(groups) + len(competing):
+        raise TopicMemoryGenerationError("invalid_plan")
+    for target in targets - updates.keys():
+        supports = {frozenset(p.evidence_ids) for p in competing if target in update_targets[p.probe_id]}
+        if len(supports) != 1:
+            raise TopicMemoryGenerationError("invalid_plan")
+        updates[target] = set(supports.pop())
+
     items = tuple(TopicMemoryPlanItem(probe_ids=tuple(ids)) for ids in groups.values())
+    items += tuple(TopicMemoryPlanItem(probe_ids=(probe.probe_id,)) for probe in competing)
     if remaining:
         items += _deterministic_plan(tuple(remaining)).items
     return TopicMemoryPlannerOutput(items=items), _FallbackCoverage(evidence, updates)
