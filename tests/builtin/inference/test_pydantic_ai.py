@@ -219,6 +219,63 @@ def test_structured_generator_binds_schema_and_usage() -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("conversation", [False, True])
+@pytest.mark.parametrize(
+    ("source", "expected_input"),
+    [("sdk", 20), ("provider", 22), ("error", 23), ("provider-and-error", 22)],
+)
+def test_exhausted_output_corrections_report_usage_once(conversation: bool, source: str, expected_input: int) -> None:
+    from powercontext.builtin.inference.models import ConversationTurn, InferenceUsage
+    from powercontext.builtin.inference.pydantic_ai import PydanticAIConversationGenerator
+    from powercontext.builtin.inference.usage import (
+        UsageReportingStructuredGenerator,
+        bind_usage_reporter,
+        record_approved_usage,
+    )
+    from powercontext.builtin.statistics import ModelUsagePurpose
+
+    reported = []
+
+    async def report(purpose, operation, usage):
+        reported.append((usage.requests, usage.input_tokens, usage.output_tokens))
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if source in {"provider", "provider-and-error"}:
+            record_approved_usage(InferenceUsage(requests=1, input_tokens=11, output_tokens=4))
+        return ModelResponse(
+            parts=[TextPart('{"value":"invalid"}')], usage=RequestUsage(input_tokens=10, output_tokens=4)
+        )
+
+    def reject(*args) -> None:
+        error = InvalidInferenceOutputError("test", "invalid assignment")
+        if source in {"error", "provider-and-error"}:
+            error.usage = InferenceUsage(requests=2, input_tokens=23, output_tokens=8)
+        raise error
+
+    model = FunctionModel(respond)
+    limits = InferenceLimits(max_requests=2)
+    with (
+        bind_usage_reporter(report, generation_purpose=ModelUsagePurpose.TOPIC_MEMORY_GENERATION),
+        pytest.raises(InvalidInferenceOutputError, match="invalid assignment"),
+    ):
+        if conversation:
+            turns = PydanticAIConversationGenerator(model=model, limits=limits)
+            turn = ConversationTurn(instructions="Return one value.", message="evidence", check=reject)
+            asyncio.run(UsageReportingStructuredGenerator(turns).generate(turn))
+        else:
+            structured = PydanticAIStructuredGenerator(
+                model=model,
+                instructions="Return one value.",
+                input_type=Question,
+                output_type=Answer,
+                output_check=reject,
+                limits=limits,
+            )
+            asyncio.run(UsageReportingStructuredGenerator(structured).generate(Question("evidence")))
+
+    assert reported == [(2, expected_input, 8)]
+
+
 def test_structured_generator_passes_explicit_model_settings() -> None:
     observed_temperatures: list[float | None] = []
 
