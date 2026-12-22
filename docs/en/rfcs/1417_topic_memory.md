@@ -339,6 +339,20 @@ following rules:
 - an UpdateWorkItem binds exactly one target ArtifactRef held by the server;
 - a CreateWorkItem binds no historical target.
 
+If a plan omits or repeats a Probe, includes an unknown Probe, selects an ineligible target or leaves a
+shared match unresolved, the Planner sends the violated rule back within its existing structured-output
+request budget. For missing or repeated Probes, the feedback identifies the position in the input. Each
+corrected plan must pass the same checks.
+
+When that budget runs out, the server can still try one independent CREATE if there is exactly one
+Source in the projected evidence and the final plan assigns **every** Probe to multiple distinct eligible
+targets. It discards all proposed bindings and runs Evolve on the evidence without historical content.
+Secondary retrieval still checks for an exact copy among the retrieved Topics. The draft cannot be
+reassigned by Reconcile. An empty draft, an exact copy, an invalid citation or an attempted update
+fails the Window without advancing the Cursor. A separate Topic can fragment a real update, so this
+fallback excludes mixed assignments, missing Probes and repeated assignments to the same target.
+All calls count against the existing request and token limits.
+
 If the planning input exceeds its own budget, the server groups overlapping matches and leaves the groups
 unbound. A search hit alone cannot authorize an update. New drafts still go through secondary retrieval.
 

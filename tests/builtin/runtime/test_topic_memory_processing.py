@@ -60,6 +60,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryGlobalOutput,
     TopicMemoryHistoricalPreview,
     TopicMemoryHistoricalSlot,
+    TopicMemoryPlanCorrectionError,
     TopicMemoryPlanItem,
     TopicMemoryPlannerInput,
     TopicMemoryPlannerOutput,
@@ -1199,6 +1200,41 @@ def test_reconciliation_cannot_invent_proposals_or_cite_evidence_outside_its_gro
             TopicMemoryReconcileOutput(proposals=invalid).normalized_proposals(group)
 
 
+@pytest.mark.parametrize(
+    ("assignments", "feedback", "allow_create"),
+    [
+        ((("a", "x"), ("a", "y"), ("b", "x"), ("b", "y")), "probe #1 is assigned", True),
+        ((("a", "x"), ("a", "x"), ("b", "y")), "probe #1 is assigned", False),
+        ((("a", "x"), ("a", "y"), ("b", "x")), "probe #1 is assigned", False),
+        ((("a", "x"), ("a", "y"), ("b", None)), "probe #1 is assigned", False),
+        ((("a", "x"), ("a", "y")), "probe #2 is missing", False),
+        ((("a", "x"), ("b", "private-target")), "candidate listed", False),
+        ((("a", "x"), ("private-probe", "y")), "supplied probe IDs", False),
+        ((("a", "x"), ("b", None)), "create_separately", False),
+    ],
+)
+def test_planner_correction_identifies_the_rule_without_echoing_model_text(assignments, feedback, allow_create) -> None:
+    value = TopicMemoryPlannerInput(
+        probes=tuple(
+            TopicMemoryProbeCandidates(
+                probe_id=pid, query="private-query", evidence_ids=("e1",), candidate_ids=("x", "y")
+            )
+            for pid in ("a", "b")
+        )
+    )
+    output = TopicMemoryPlannerOutput(
+        items=tuple(TopicMemoryPlanItem(probe_ids=(pid,), candidate_id=target) for pid, target in assignments)
+    )
+    with pytest.raises(TopicMemoryPlanCorrectionError) as rejected:
+        validate_retryable_output(value, output)
+    assert feedback in rejected.value.detail
+    assert "private-" not in rejected.value.detail
+    assert rejected.value.allow_create is allow_create
+    # Stored demonstrations and non-provider outputs must still pass the strict plan contract.
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_plan"):
+        output.normalized_items(value)
+
+
 def test_reconciliation_overflow_feedback_counts_drafts_and_preserves_bindings() -> None:
     update = TopicMemoryProposal(proposal_id="p1", candidate_id="c1", content=_content("Port"), evidence_ids=("e1",))
     create = TopicMemoryProposal(content=_content("Startup"), evidence_ids=("e2",))
@@ -1639,7 +1675,8 @@ def test_planner_combines_only_updates_to_the_same_selected_target(hits, targets
             for index in range(1, len(hits) + 1)
         )
 
-        proposals, _ = await processor._plan(probes, (), evidence, history)
+        proposals, _, create_only = await processor._plan(probes, (), evidence, history)
+        assert not create_only
         assert proposals == ()
         assert (
             tuple(
@@ -1685,7 +1722,8 @@ def test_planner_keeps_separate_assignments_for_an_update_and_create_from_one_so
         publisher=cast(Any, None),
     )
     evidence = TopicMemoryEvidence(evidence_id="e1", source_type="note", content="Open after noon. Tickets cost 10.")
-    proposals, _ = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
+    proposals, _, create_only = asyncio.run(processor._plan(probes, (), (evidence,), {"c1": history}))
+    assert not create_only
     assert [(item.candidate_id, item.evidence_ids) for item in proposals] == [("c1", ("e1",)), (None, ("e1",))]
     assert [item.focus for item in stages.evolver.inputs] == [("Opening hours",), ("Ticket price",)]
 
@@ -1774,12 +1812,13 @@ def test_planner_uses_unbound_components_when_preview_cannot_fit(shared) -> None
             for index in range(1, 4)
         )
 
-        proposals, _ = await processor._plan(
+        proposals, _, create_only = await processor._plan(
             probes,
             (),
             evidence,
             cast(Any, {"candidate-0001": object(), "candidate-0002": object()}),
         )
+        assert not create_only
         assert proposals == ()
         assert stages.planner.inputs == []
         evolve_input = cast(TopicMemoryEvolveInput, stages.evolver.inputs[0])
@@ -1838,7 +1877,8 @@ def test_planner_bounds_twenty_legal_cjk_previews_before_provider_call() -> None
             for index in range(1, 21)
         )
 
-        proposals, _ = await processor._plan(probes, history, evidence, {})
+        proposals, _, create_only = await processor._plan(probes, history, evidence, {})
+        assert not create_only
         assert proposals == ()
 
         planner_input = cast(TopicMemoryPlannerInput, stages.planner.inputs[0])

@@ -72,6 +72,30 @@ class TopicMemoryGenerationError(RuntimeError):
         super().__init__(f"Topic Memory generation failed: {code}")
 
 
+class TopicMemoryPlanCorrectionError(InvalidInferenceOutputError):
+    """A bounded instruction for the Planner, without any model-supplied text."""
+
+    UNKNOWN = "Use only the supplied probe IDs, each exactly once."
+    INELIGIBLE = (
+        "An update must use a candidate listed for every probe in its item. "
+        "For an independent create, omit candidate_id and set create_separately=true."
+    )
+    MISSING = "Input probe #{} is missing. Assign each supplied probe exactly once."
+    REPEATED = (
+        "Input probe #{} is assigned more than once. Return one item per probe or group probes. "
+        "Choose at most one matching target per probe. For an independent fact, omit candidate_id "
+        "and set create_separately=true. Do not update every search hit."
+    )
+    SHARED = (
+        "An unbound item shares a hit with a selected update. Group probes for the same fact, "
+        "or set create_separately=true on an independent create."
+    )
+
+    def __init__(self, detail: str, *, allow_create: bool = False) -> None:
+        super().__init__("topic-memory", detail)
+        self.allow_create = allow_create
+
+
 class TopicMemoryReconcileOverflowError(InvalidInferenceOutputError):
     """Give the model the group limit without echoing any draft or historical content."""
 
@@ -352,19 +376,42 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
 
     def normalized_items(self, value: TopicMemoryPlannerInput) -> tuple[TopicMemoryPlanItem, ...]:
         """Combine compatible updates before generating a full replacement for any target."""
+        try:
+            return self.checked_items(value)
+        except TopicMemoryPlanCorrectionError as error:
+            raise TopicMemoryGenerationError("invalid_plan") from error
+
+    def _check_assignments(self, probes: Mapping[str, TopicMemoryProbeCandidates]) -> None:
+        assigned: dict[str, list[str | None]] = {pid: [] for pid in probes}
+        for item in self.items:
+            for pid in item.probe_ids:
+                if pid not in probes:
+                    raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.UNKNOWN)
+                if item.candidate_id is not None and (
+                    item.create_separately or item.candidate_id not in probes[pid].candidate_ids
+                ):
+                    raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.INELIGIBLE)
+                assigned[pid].append(item.candidate_id)
+        for index, targets in enumerate(assigned.values(), start=1):
+            if not targets:
+                raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.MISSING.format(index))
+        for index, targets in enumerate(assigned.values(), start=1):
+            if len(targets) > 1:
+                # Never discard an unambiguous update, an explicit create, or a repeated identical assignment.
+                ambiguous = all(None not in ids and len(set(ids)) == len(ids) > 1 for ids in assigned.values())
+                raise TopicMemoryPlanCorrectionError(
+                    TopicMemoryPlanCorrectionError.REPEATED.format(index), allow_create=ambiguous
+                )
+
+    def checked_items(self, value: TopicMemoryPlannerInput) -> tuple[TopicMemoryPlanItem, ...]:
         probes = {probe.probe_id: probe for probe in value.probes}
-        assigned = [pid for item in self.items for pid in item.probe_ids]
-        if len(assigned) != len(probes) or set(assigned) != probes.keys():
-            raise TopicMemoryGenerationError("invalid_plan")
+        self._check_assignments(probes)
         unbound_matches: set[str] = set()
         updates: dict[str, list[str]] = {}
         items: list[TopicMemoryPlanItem] = []
         for item in self.items:
             target = item.candidate_id
-            if target is not None:
-                if item.create_separately or any(target not in probes[pid].candidate_ids for pid in item.probe_ids):
-                    raise TopicMemoryGenerationError("invalid_plan")
-            elif not item.create_separately:
+            if target is None and not item.create_separately:
                 unbound_matches.update(hit for pid in item.probe_ids for hit in probes[pid].candidate_ids)
 
             # Preserve each create and the first position of each update.
@@ -376,7 +423,7 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
         # Search hits and sources can overlap. Require an explicit decision
         # before splitting off a create that also matched a selected update.
         if not unbound_matches.isdisjoint(updates):
-            raise TopicMemoryGenerationError("invalid_plan")
+            raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.SHARED)
         if len(items) == len(self.items):
             return self.items
         return tuple(
@@ -584,7 +631,10 @@ class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
 
 
 def validate_retryable_output(value: BaseModel, output: BaseModel) -> None:
-    """Request corrections for excess proposals and missing citations within the stage's retry budget."""
+    """Request corrections within the stage's structured-output retry budget."""
+    if isinstance(value, TopicMemoryPlannerInput) and isinstance(output, TopicMemoryPlannerOutput):
+        output.checked_items(value)
+        return
     if isinstance(value, TopicMemoryProbeInput) and isinstance(output, TopicMemoryProbeOutput):
         missing = len(value.evidence) > 1 and any(not item.evidence_ids for item in output.probes)
     elif isinstance(value, (TopicMemoryGlobalInput, TopicMemoryTemporaryInput)) and isinstance(
@@ -825,6 +875,7 @@ __all__ = [
     "TopicMemoryGlobalOutput",
     "TopicMemoryHistoricalPreview",
     "TopicMemoryHistoricalSlot",
+    "TopicMemoryPlanCorrectionError",
     "TopicMemoryPlanItem",
     "TopicMemoryPlannerInput",
     "TopicMemoryPlannerOutput",

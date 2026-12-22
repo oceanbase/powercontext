@@ -60,6 +60,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryGlobalOutput,
     TopicMemoryHistoricalPreview,
     TopicMemoryHistoricalSlot,
+    TopicMemoryPlanCorrectionError,
     TopicMemoryPlanItem,
     TopicMemoryPlannerInput,
     TopicMemoryPlannerOutput,
@@ -780,11 +781,17 @@ class TopicMemoryProcessor:
                 drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
                 proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
                 return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
-        proposals, initial_hits = await self._plan(
+        proposals, initial_hits, create_only = await self._plan(
             probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
         )
         return await self._coordinate(
-            scope_id, proposals, candidates, evidence, initial_hits=initial_hits, internal_ids=internal_ids
+            scope_id,
+            proposals,
+            candidates,
+            evidence,
+            initial_hits=initial_hits,
+            internal_ids=internal_ids,
+            create_only=create_only,
         )
 
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
@@ -1078,13 +1085,24 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         *,
         internal_ids: set[str] | None = None,
-    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...]]:
+    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...], bool]:
         known_ids = set() if internal_ids is None else internal_ids
         known_ids.update(item.probe_id for item in probes)
         planner_input = _bounded_planner_input(probes, planner_history)
+        create_only = False
         if self._stages.fits(planner_input, "planner"):
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                plan = (await self._stages.planner.generate(planner_input)).output
+                try:
+                    plan = (await self._stages.planner.generate(planner_input)).output
+                except TopicMemoryPlanCorrectionError as error:
+                    # Only the exhausted Planner check can authorize this path. Use the original evidence
+                    # once, without giving Evolve or Reconcile any authority to replace a historical Topic.
+                    if not error.allow_create or len(evidence) != 1:
+                        raise TopicMemoryGenerationError("invalid_plan") from error
+                    create_only = True
+                    plan = TopicMemoryPlannerOutput(
+                        items=(TopicMemoryPlanItem(probe_ids=tuple(probe.probe_id for probe in probes)),)
+                    )
         else:
             plan = _deterministic_plan(probes)
         items = plan.normalized_items(planner_input)
@@ -1186,7 +1204,9 @@ class TopicMemoryProcessor:
                 # A source can support different work items. Only the item's probes identify its search hits.
                 initial_hits.append(frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids))
         drafts = self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
-        return drafts, tuple(initial_hits)
+        if create_only and not drafts:
+            raise TopicMemoryGenerationError("invalid_plan")
+        return drafts, tuple(initial_hits), create_only
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1196,6 +1216,7 @@ class TopicMemoryProcessor:
         evidence: tuple[TopicMemoryEvidence, ...],
         *,
         initial_hits: tuple[frozenset[str], ...] = (),
+        create_only: bool = False,
         internal_ids: Iterable[str] = (),
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
         known_ids = set(internal_ids)
@@ -1263,6 +1284,13 @@ class TopicMemoryProcessor:
             for key, publication in zip(added, publications, strict=True):
                 candidates[known[key]] = publication
         known_ids.update(candidates)
+        if create_only:
+            # A secondary hit cannot settle an ambiguous assignment. Refuse an exact duplicate
+            # instead of silently consuming the Source or writing a second copy.
+            (draft,) = proposals
+            if any(draft.content == match.topic.content for match in candidates.values()):
+                raise TopicMemoryGenerationError("invalid_plan")
+            return self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids), candidates
         secondary_candidates: list[frozenset[str]] = []
         for hits, proposal in zip(searches, proposals, strict=True):
             scored = {
@@ -2038,7 +2066,7 @@ async def _topic_memory_processor(
                 budget=stage_allowance,
                 operation=prompt_key,
                 stage=stage_name,
-                output_check=validate_retryable_output if stage_name not in ("planner", "reduce") else None,
+                output_check=validate_retryable_output if stage_name != "reduce" else None,
             )
             bounded = BudgetedTopicMemoryGenerator(
                 raw,
