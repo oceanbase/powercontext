@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 import socket
 import struct
@@ -343,12 +342,7 @@ def _start_owned_spawn_process(process: _OwnedSpawnProcess, owner: _SpawnStartOw
         _spawn_start_owners.pop(process_id, None)
 
 
-def _reuse_job_limit() -> int:
-    # Keep this benchmark variable outside the public Server settings.
-    value = os.environ.get("PC_EXPERIMENT_WORKER_REUSE_LIMIT", "8")
-    if value not in {"8", "32", "128"}:
-        raise ValueError("PC_EXPERIMENT_WORKER_REUSE_LIMIT must be 8, 32 or 128")  # noqa: TRY003
-    return int(value)
+_DEFAULT_REUSE_MAX_JOBS = 128
 
 
 class SpawnArtifactProcessingWorkerLauncher:
@@ -370,10 +364,13 @@ class SpawnArtifactProcessingWorkerLauncher:
         collect_model_usage: bool = False,
         collect_provider_observations: bool = False,
         reuse: bool = False,
+        max_jobs: int = _DEFAULT_REUSE_MAX_JOBS,
     ) -> None:
+        if max_jobs < 1:
+            raise ValueError("max_jobs must be positive")  # noqa: TRY003
         self._idle: list[_ReusableHandle] = []
         self._reuse = reuse
-        self._max_jobs = _reuse_job_limit() if reuse else 1
+        self._max_jobs = max_jobs if reuse else 1
         self._entrypoint = entrypoint
         self._initializer = initializer
         self._entrypoint_wrapper = entrypoint_wrapper
