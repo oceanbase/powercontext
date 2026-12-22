@@ -19,19 +19,33 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Select, delete, func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import DBAPIError
 from typing_extensions import override
 
+from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.errors import InvalidRepositoryArgumentError
+from powercontext.builtin.persistence.errors import InvalidRepositoryArgumentError, PersistenceError
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_QUEUE_TABLE
 from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, QueuedScope
 
-# Several nodes read the same head of the queue; reading more than is wanted leaves each of them
-# rows that the others did not take.
+# Without locking reads, several nodes read the same head. Leave some rows for a node outpaced by another.
 _POP_OVERREAD = 2
+
+
+class _SkipLockedUnavailable(Exception):
+    """The server rejected the locking SELECT before any rows were deleted."""
+
+
+def _oldest_messages(binding_name: str) -> Select[tuple[str, int, datetime]]:
+    table = ARTIFACT_PROCESSING_QUEUE_TABLE
+    return (
+        select(table.c.scope_id, table.c.report_generation, table.c.put_at)
+        .where(table.c.binding_name == binding_name)
+        .order_by(table.c.put_at, table.c.scope_id)
+    )
 
 
 class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
@@ -44,6 +58,7 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
 
     def __init__(self, database: AsyncDatabase) -> None:
         self._database = database
+        self._skip_locked = database.engine.dialect.name == "mysql"
 
     @override
     async def put(self, binding_name: str, items: Sequence[QueuedScope], put_at: datetime) -> None:
@@ -76,16 +91,15 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
     async def pop(self, binding_name: str, limit: int) -> tuple[QueuedScope, ...]:
         if limit <= 0:
             return ()
+        if self._skip_locked:
+            try:
+                return await self._pop_available(binding_name, limit)
+            except _SkipLockedUnavailable:
+                # Older MySQL-compatible servers can still consume with conditional deletes.
+                self._skip_locked = False
         table = ARTIFACT_PROCESSING_QUEUE_TABLE
         async with self._database.transaction() as connection:
-            head = (
-                await connection.execute(
-                    select(table.c.scope_id, table.c.report_generation, table.c.put_at)
-                    .where(table.c.binding_name == binding_name)
-                    .order_by(table.c.put_at, table.c.scope_id)
-                    .limit(limit * _POP_OVERREAD)
-                )
-            ).all()
+            head = (await connection.execute(_oldest_messages(binding_name).limit(limit * _POP_OVERREAD))).all()
         if not head:
             return ()
         taken: list[QueuedScope] = []
@@ -107,6 +121,35 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
                 if removed.rowcount == 1:
                     taken.append(QueuedScope(scope_id, report_generation, put_at))
         return tuple(taken)
+
+    async def _pop_available(self, binding_name: str, limit: int) -> tuple[QueuedScope, ...]:
+        table = ARTIFACT_PROCESSING_QUEUE_TABLE
+        statement = _oldest_messages(binding_name).with_for_update(skip_locked=True)
+        async with self._database.transaction() as connection:
+            # OceanBase 4.3.5 applies LIMIT before skipping locked rows. Widen a short read to get past
+            # a competing batch, even for a one-slot consumer. Bound both the work and the extra locks.
+            for extra in (0, 8, 32):
+                try:
+                    head = (await connection.execute(statement.limit(limit + extra))).all()
+                except DBAPIError as error:
+                    if error.connection_invalidated or mysql_error_code(error) not in {1064, 1235}:
+                        raise
+                    raise _SkipLockedUnavailable from error
+                if len(head) >= limit:
+                    break
+            if not head:
+                return ()
+            # The row locks pin each message's generation and put time until commit.
+            taken = tuple(QueuedScope(*row) for row in head[:limit])
+            removed = await connection.execute(
+                delete(table).where(
+                    table.c.binding_name == binding_name,
+                    table.c.scope_id.in_([item.scope_id for item in taken]),
+                )
+            )
+            if removed.rowcount != len(taken):
+                raise PersistenceError("locked queue messages changed during pop")  # noqa: TRY003
+        return taken
 
     @override
     async def size(self, binding_name: str) -> int:
