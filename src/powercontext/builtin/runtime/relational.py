@@ -339,6 +339,7 @@ class _ScopedServices:
     experience_index: ExperienceIndex
     candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None
     experience_pipeline: ExperienceCandidatePipeline | None
+    experience_pipeline_factory: Callable[[], Awaitable[ExperienceCandidatePipeline | None]] | None
     experience_generator: ExperienceGenerator | None
     skill_generator: SkillGenerator | None
     handoff_pipeline: HandoffGenerationPipeline | None
@@ -814,7 +815,7 @@ class RelationalContexts:
         self._candidate_pipeline = candidate_pipeline
         self.memory_extraction = candidate_pipeline is not None
         self._experience_pipeline = experience_pipeline
-        self.experience_incubation = experience_pipeline is not None
+        self.experience_pipeline_factory: Callable[[], Awaitable[ExperienceCandidatePipeline | None]] | None = None
         self._experience_generator = experience_generator
         self.experience_generation = experience_generator is not None
         self._skill_generator = skill_generator
@@ -832,6 +833,10 @@ class RelationalContexts:
         self._handoff_artifact_id = handoff_artifact_id
         self._tracing = tracing
         self._scope_states: dict[str, _ScopeState] = {}
+
+    @property
+    def experience_incubation(self) -> bool:
+        return self._experience_pipeline is not None or self.experience_pipeline_factory is not None
 
     @property
     def handoff_artifact_id(self) -> str:
@@ -1721,7 +1726,7 @@ class RelationalContexts:
             services = replace(
                 services, auto_approve_experience=automatic_approval, approval_security=approval_security
             )
-        if services.experience_pipeline is None:
+        if not self.experience_incubation:
             raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
         return await _RelationalExperienceIncubator(
             services=services,
@@ -1772,6 +1777,7 @@ class RelationalContexts:
             experience_index=self.experience_index,
             candidate_pipeline=self._candidate_pipeline,
             experience_pipeline=self._experience_pipeline,
+            experience_pipeline_factory=self.experience_pipeline_factory,
             experience_generator=self._experience_generator,
             skill_generator=self._skill_generator,
             handoff_pipeline=self._handoff_pipeline,
@@ -2043,12 +2049,19 @@ class _RelationalExperienceIncubator:
                     candidate_count=0,
                 )
 
-            pipeline = self._services.experience_pipeline
-            if pipeline is None:
-                raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
             action = transition.actions[0]
-            async with generation_deadline("experience.incubate", getattr(pipeline, "timeout_seconds", None)):
-                eligible_rows, plans, through = await _incubate_experience_prefix(pipeline, rows, action)
+            if rows:
+                # Cold model setup uses the worker timeout. Only generation and
+                # its prefix reselections share the operation deadline.
+                pipeline = self._services.experience_pipeline
+                if pipeline is None and self._services.experience_pipeline_factory is not None:
+                    pipeline = await self._services.experience_pipeline_factory()
+                if pipeline is None:
+                    raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
+                async with generation_deadline("experience.incubate", getattr(pipeline, "timeout_seconds", None)):
+                    eligible_rows, plans, through = await _incubate_experience_prefix(pipeline, rows, action)
+            else:
+                eligible_rows, plans, through = (), (), action.through
             if not eligible_rows:
                 async with commit_lock, self._services.database.transaction() as connection:
                     if processing is not None:

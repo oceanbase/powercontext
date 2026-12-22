@@ -195,6 +195,72 @@ def test_one_pass_uses_the_bound_reconciliation_system_prompt(tmp_path: Path, mo
         assert user_guidance not in instructions
 
 
+@pytest.mark.parametrize(("prompt_key", "failed_turn"), [("atomic_memory.reconcile", 1), ("atomic_memory.extract", 2)])
+def test_invalid_one_pass_replies_pause_only_the_combined_prompt(tmp_path, monkeypatch, prompt_key, failed_turn):
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.runtime import CaptureSource, InferenceConfig, open_builtin_runtime
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+    from powercontext.builtin.scope import ScopeDraft
+
+    guidance = "Retain exact rollout quantities."
+    calls = []
+
+    def respond(messages, info) -> ModelResponse:
+        reconciling = any(
+            isinstance(part, UserPromptPart) and "existing_memories" in part.content
+            for message in messages
+            for part in message.parts
+        )
+        turn = 2 if reconciling else 1
+        calls.append(turn)
+        reply = '{"items":[]}' if turn == 1 else '{"operations":[]}'
+        if guidance in info.instructions and turn == failed_turn:
+            reply = "invalid"
+        return ModelResponse(parts=[TextPart(reply)])
+
+    async def open_model(*args, **kwargs):
+        model = FunctionModel(respond)
+        return model, model
+
+    monkeypatch.setattr("powercontext.builtin.runtime.composition._open_pydantic_ai_model", open_model)
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'prompt-recovery.db'}"),
+        inference=InferenceConfig(generation_model="test:prompt"),
+        runtime=RuntimeConfig(atomic_memory_processing_mode="one_pass", atomic_memory_related_mode="fts"),
+    )
+
+    async def scenario() -> None:
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+
+            async def flush(name, *, custom):
+                assert runtime.scopes is not None and runtime.atomic_memory is not None
+                scope = await runtime.scopes.create(ScopeDraft(title=name, summary="Rollout", idempotency_key=name))
+                await runtime.sources.for_scope(scope.scope_id).capture(
+                    CaptureSource(source_id="budget", content=BUDGET_100, metadata={})
+                )
+                if custom:
+                    content = PromptContent(
+                        schema_version="powercontext.prompt.v1", mode="custom", instructions=guidance, demonstrations=()
+                    )
+                    await runtime.records.for_scope(scope.scope_id).create_artifact(
+                        "prompt", ArtifactWrite(content=content.model_dump(mode="json"), prompt_key=prompt_key)
+                    )
+                return await runtime.atomic_memory.for_scope(scope.scope_id).flush(limit=1)
+
+            for i in range(5):
+                with pytest.raises(InvalidInferenceOutputError):
+                    await flush(f"custom-{i}", custom=True)
+            assert calls.count(failed_turn) == 10  # Five failures including one correction each.
+            assert (await flush("default", custom=False)).current_cursor == 1
+            with pytest.raises(ProcessingPaused):
+                await flush("still-paused", custom=True)
+            assert calls.count(failed_turn) == 11
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("recovery", ["clear", "restore"])
 def test_missing_deployment_entry_blocks_dispatch_and_recovers(tmp_path: Path, recovery: str) -> None:
     key = "atomic_memory.reconcile"

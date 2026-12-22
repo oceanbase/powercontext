@@ -419,6 +419,69 @@ def test_acknowledgement_lock_conflict_has_matching_spans_and_metric(tmp_path):
         tracing.shutdown()
 
 
+def test_deferred_work_outlives_queue_and_observation_turnover(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from powercontext.builtin.runtime import RuntimeConfig, processing_recovery
+    from tests.builtin.runtime.test_processing_recovery import _call
+
+    monkeypatch.setattr(processing, "_PENDING_OBSERVATION_LIMIT", 2)
+
+    async def scenario():
+        now = 100.0
+        monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+        recovery = processing_recovery.ProcessingRecovery(
+            RuntimeConfig(model_recovery_failure_threshold=1, model_recovery_min_scopes=1)
+        )
+        with recovery.invocation("outage"):
+            _call("invalid_output", kind="embedding", contract="query")
+        generated = Counter()
+
+        async def process(work):
+            if work.scope_id == "healthy" or work.claimed_request_generation > 1:
+                return
+            _call()
+            generated[work.scope_id] += 1
+            _call(kind="embedding", contract="query")
+
+        async with _profile(tmp_path, "paused-backlog") as profile:
+            for scope in ("a", "b", "c", "d"):
+                await _request(profile.database, "binding", scope)
+            launcher = _Launcher(profile.database, on_work=process)
+            observed = _ObservedIntents()
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("binding", "extension", launcher),),
+                lease_mode="single-process",
+                intents=observed,
+                model_recovery=recovery,
+                queue_limit=1,
+                pop_interval_seconds=0.01,
+                scan_interval_seconds=0.01,
+            ) as supervisor:
+                await _wait(lambda: len(generated) == 4)
+                # A new Scope and a new request on a deferred Scope can use healthy dependencies.
+                await _request(profile.database, "binding", "healthy")
+                await _request(profile.database, "binding", "a")
+                supervisor.wake("binding")
+                await _wait(lambda: supervisor.family_status["extension"]["completed"] == 2)
+                # The query pause expires while a later deployment pause still blocks it.
+                now += 10
+                with recovery.invocation("outage"):
+                    _call("configuration", kind="embedding", contract="document")
+                now += 21
+                await observed.more_request_scans(8)
+                assert generated == Counter({"a": 1, "b": 1, "c": 1, "d": 1})
+                for scope in ("b", "c", "d"):
+                    row = await _schedule(profile.database, "binding", scope)
+                    assert row.handled_generation == 0 and row.claim_token is None and row.report is None
+                now += 10
+                await _wait(lambda: supervisor.family_status["extension"]["completed"] == 5)
+                assert generated == Counter({"a": 1, "b": 2, "c": 2, "d": 2})
+
+    asyncio.run(scenario())
+
+
 def test_failed_scope_waits_for_its_backoff_and_does_not_starve_other_scopes(tmp_path, monkeypatch):
     monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
 

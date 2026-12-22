@@ -24,6 +24,7 @@ import struct
 import sys
 import time
 import traceback as traceback_module
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
@@ -32,6 +33,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
+from itertools import islice
 from multiprocessing.context import SpawnProcess, get_spawning_popen
 from multiprocessing.process import BaseProcess
 from multiprocessing.reduction import ForkingPickler
@@ -40,7 +42,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
@@ -75,7 +77,7 @@ from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingLeaseRepository,
     database_utc_now,
 )
-from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
+from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_INTENTS_TABLE, ARTIFACT_PROCESSING_LEASES_TABLE
 from powercontext.builtin.processing_diagnostics import (
     MIGRATION_FAILURE_CODES,
     ProcessingDiagnostics,
@@ -247,14 +249,14 @@ class _WorkerReport:
 
 @dataclass(frozen=True, slots=True)
 class _DeferredReport:
-    group: Group
+    requested: Group
     model_usage: ArtifactProcessingModelUsageDelta | None
     provider_observations: ProviderObservationReport | None
 
 
 class _WorkerDeferred(ProcessingPaused):
     def __init__(self, report: _DeferredReport) -> None:
-        super().__init__(report.group)
+        super().__init__(report.requested)
         self.report = report
 
 
@@ -906,8 +908,10 @@ class ProcessingObservationSnapshot:
 class _FamilyState:
     binding: ArtifactProcessingBinding
     running: dict[str, _RunningWorker] = field(default_factory=dict)
-    # Recheck a deferred Scope locally without hiding its message from another node.
-    deferred: dict[str, tuple[int, Group]] = field(default_factory=dict)
+    # Keep one entry per locally deferred request until its dependency recovers
+    # or the request disappears. Queue and telemetry limits cannot evict live work.
+    deferred: OrderedDict[str, tuple[int, Group, int]] = field(default_factory=OrderedDict)
+    next_deferred_check_at: float = 0.0
     # Produce side, meaningful only while this node holds the term.
     queue_size: int = 0
     # When the claims held after control conflicts end. A scan before then keeps the earliest as its deadline.
@@ -1459,12 +1463,45 @@ class ArtifactProcessingSupervisor:
         deferred = state.deferred.get(row.scope_id)
         if deferred is None:
             return False
-        generation, group = deferred
-        if generation == row.requested_generation and self._model_recovery.waiting(row.scope_id, group):
-            return True
-        # An explicit request can select different work, including Dream on a Source binding.
-        state.deferred.pop(row.scope_id)
-        return False
+        generation, group, seen = deferred
+        if generation != row.requested_generation:
+            # An explicit request can select different work, including Dream on a Source binding.
+            del state.deferred[row.scope_id]
+            return False
+        if seen != state.scan_round:
+            state.deferred[row.scope_id] = (generation, group, state.scan_round)
+            state.deferred.move_to_end(row.scope_id)
+        # An expired cooldown admits a trial. Keep the other queued deferrals
+        # until claim time in case that trial is still running or fails.
+        return self._model_recovery.waiting(row.scope_id, group)
+
+    async def _prune_deferrals(self, state: _FamilyState) -> None:
+        if self._fence is not None:
+            # A complete leader scan moves still-pending rows (including peer
+            # claims) behind any requests that disappeared since the last pass.
+            while state.deferred and next(iter(state.deferred.values()))[2] != state.scan_round:
+                state.deferred.popitem(last=False)
+            return
+
+        # Standbys never scan the backlog. Check one page of their own keys
+        # against the intent rows so completions by healthy peers free space.
+        now = asyncio.get_running_loop().time()
+        if not state.deferred or now < state.next_deferred_check_at:
+            return
+        state.next_deferred_check_at = now + self._scan_interval
+        scopes = tuple(islice(state.deferred, _DISCOVERY_PAGE_SIZE))
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE.c
+        async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS), self._database.transaction() as connection:
+            rows = await connection.execute(
+                select(table.scope_id, table.requested_generation).where(
+                    table.binding_name == state.binding.binding_name, table.scope_id.in_(scopes), table.is_requested
+                )
+            )
+            pending = dict(rows.tuples().all())
+        for scope in scopes:
+            generation, group, _ = state.deferred.pop(scope)
+            if pending.get(scope) == generation:
+                state.deferred[scope] = (generation, group, state.scan_round)
 
     async def _put_requested(self, state: _FamilyState) -> None:
         """Put the next page of requested Scopes that may run now."""
@@ -1494,6 +1531,7 @@ class ArtifactProcessingSupervisor:
         for row in rows:
             state.requested_after = row.pending_sequence
             self._observe_pending(state, row.scope_id, row.requested_generation)
+            deferred = self._locally_deferred(state, row)
             if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
                 state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
                 continue
@@ -1501,7 +1539,7 @@ class ArtifactProcessingSupervisor:
                 category = "blocked" if row.report.category == "blocked" else "retry_wait"
                 state.round_counts[category] = state.round_counts.get(category, 0) + 1
                 continue
-            if self._locally_deferred(state, row) and not self._queue.shared:
+            if deferred and not self._queue.shared:
                 continue
             ready.append(QueuedScope(row.scope_id, row.report_generation))
         if ready:
@@ -1523,6 +1561,7 @@ class ArtifactProcessingSupervisor:
             state.scan_counts, state.round_counts = state.round_counts, {}
             retained = {key for key, seen in state.pending_round.items() if seen == state.scan_round}
             retained |= state.running.keys()
+            await self._prune_deferrals(state)
             state.scan_round += 1
             state.pending_observed = {key: seen for key, seen in state.pending_observed.items() if key in retained}
             state.pending_since = {key: since for key, since in state.pending_since.items() if key in retained}
@@ -1665,6 +1704,8 @@ class ArtifactProcessingSupervisor:
         state.yield_until = 0.0
         state.consume_pending = False
         state.next_pop_at = loop.time() + self._pop_interval
+        if self._fence is None:
+            await self._prune_deferrals(state)
         items = await self._queue.pop(binding.binding_name, free)
         # The room they leave lets the next scan page follow its short delay.
         state.queue_size = max(0, state.queue_size - len(items))
@@ -1685,6 +1726,7 @@ class ArtifactProcessingSupervisor:
                 continue
             if binding.work_block is not None and not await self._pass_block_check(state, running):
                 continue
+            state.deferred.pop(item.scope_id, None)
             running.task = asyncio.create_task(
                 self._execute(binding, running), name=f"artifact-worker-{running.assignment.worker_id}"
             )
@@ -1710,6 +1752,7 @@ class ArtifactProcessingSupervisor:
                 row = await self._intents.schedule(connection, scope, binding.binding_name, for_update=True)
                 now = await database_utc_now(connection)
                 if row is None or row.requested_generation <= row.handled_generation:
+                    state.deferred.pop(scope, None)
                     state.pending_observed.pop(scope, None)
                     state.pending_since.pop(scope, None)
                     state.pending_round.pop(scope, None)
@@ -2236,9 +2279,7 @@ class ArtifactProcessingSupervisor:
                 state.pending_round.pop(scope, None)
             except ProcessingPaused as paused:
                 observed_outcome = "deferred"
-                if len(state.deferred) >= max(self._queue_limit, _PENDING_OBSERVATION_LIMIT):
-                    state.deferred.pop(next(iter(state.deferred)))
-                state.deferred[scope] = (assignment.claimed_request_generation, paused.group)
+                state.deferred[scope] = (assignment.claimed_request_generation, paused.requested, state.scan_round)
                 await self._release(state, assignment)
             except ArtifactProcessingClaimLostError:
                 # A successor holds the row. It owns the outcome; this node only frees its slot.
@@ -2749,7 +2790,7 @@ def _run_spawned_worker(
             # Earlier stages may already have made calls before hitting a paused dependency.
             sender.report(
                 _DeferredReport(
-                    paused.group,
+                    paused.requested,
                     None if collector is None else collector.snapshot(),
                     None if provider_collector is None else provider_collector.snapshot(),
                 ),

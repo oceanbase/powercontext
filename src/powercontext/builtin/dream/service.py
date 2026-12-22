@@ -102,7 +102,7 @@ from powercontext.builtin.review.models import Candidate, CandidateStatus
 from powercontext.builtin.review.service import ReviewService
 from powercontext.builtin.runtime.processing_contracts import processing_error_code
 from powercontext.builtin.runtime.processing_execution import InvocationAlreadyHandled, ScopeInvocation
-from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, reject_generated_output
 from powercontext.builtin.tags import TagPreconditionError
 
 DreamPermission = Literal["read", "contribute", "write", "write_tags"]
@@ -481,6 +481,7 @@ class DreamService:
         except DreamError as error:
             if error.code != "invalid_generation_output":
                 raise
+            reject_generated_output()
             raise attach_diagnostics(
                 error,
                 ProcessingDiagnostics(
@@ -891,6 +892,10 @@ def _supported_plan(record: DreamRecord, plan: DreamPlan, resolved: ResolvedEvid
             catalog=record.run.operation == "revise_tags",
         )
     except EvidenceResolutionError as error:
+        # Only reject IDs against the evidence supplied to the model. The commit
+        # rechecks evidence separately and can fail for reasons outside generation.
+        if error.code == "invalid_generation_output":
+            reject_generated_output()
         if error.code != "needs_evidence":
             raise
         return DreamPlan(

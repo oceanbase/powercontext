@@ -45,8 +45,8 @@ class ProcessingPaused(InferenceUnavailableError):
     """Local deferral. The original accepted request still owns the work."""
 
     def __init__(self, group: Group, *, requested: Group | None = None) -> None:
-        # The Supervisor waits on the matching pause. The window must remember
-        # the specific call it needed even when the entire deployment was paused.
+        # A deployment pause can lift before the contract pause or vice versa.
+        # Remember which call must be admitted before retrying this work.
         self.group = group
         self.requested = requested or group
         super().__init__("generate" if group[0] == "generation" else "embed")
@@ -148,14 +148,18 @@ class ProcessingRecovery:
         self._max_cooldown = runtime.model_recovery_max_cooldown_seconds
         self._recent: OrderedDict[Group, deque[tuple[float, str, CallResult]]] = OrderedDict()
         self._paused: dict[Group, _Pause] = {}
+        self._recovered_at: OrderedDict[Group, float] = OrderedDict()
         self._retry_after: OrderedDict[tuple[str, CallKind], float] = OrderedDict()
 
     def waiting(self, scope: str, group: Group) -> bool:
         now = time.monotonic()
-        pause = self._paused.get(group)
-        return self._retry_after.get((scope, group[0]), 0) > now or (
-            pause is not None and (pause.probing or pause.until > now)
-        )
+        if self._retry_after.get((scope, group[0]), 0) > now:
+            return True
+        for key in ((group[0], ""), group):
+            pause = self._paused.get(key)
+            if pause is not None and (pause.probing or pause.until > now):
+                return True
+        return False
 
     @contextmanager
     def invocation(self, scope: str) -> Iterator[None]:
@@ -194,10 +198,7 @@ class ProcessingRecovery:
                 self._retry_after.move_to_end((scope, call.kind))
                 if len(self._retry_after) > _MAX_SCOPES:
                     self._retry_after.popitem(last=False)
-            if call.result == "configuration" and key not in self._paused:
-                self._pause(key, call, now)
-            else:
-                self._record(scope, key, call, now)
+            self._record(scope, key, call, now)
             if call.contract:
                 # A provider failure also interrupts a run of invalid responses for this contract.
                 self._record(scope, (call.kind, call.contract), call, now)
@@ -215,13 +216,25 @@ class ProcessingRecovery:
                 continue
             if not invocation.awaiting_worker_report and all(c.result == "success" for c in results):
                 del self._paused[group]
+                # Workers report batches. Use the successful call's time, not the
+                # report's arrival, so genuinely newer failures still count.
+                self._recovered_at[group] = max(c.at for c in results)
+                self._recovered_at.move_to_end(group)
+                if len(self._recovered_at) > _MAX_GROUPS:
+                    # Keep both deployment boundaries: configuration errors never age out.
+                    del self._recovered_at[next(key for key in self._recovered_at if key[1])]
                 _transition(group, pause.reason, paused=False)
             else:
                 pause.delay = min(self._max_cooldown, 2 * pause.delay)
                 pause.until = now + max(pause.delay, max((c.retry_after or 0 for c in results), default=0))
 
     def _record(self, scope: str, group: Group, call: Call, now: float) -> None:
-        if call.result is None or group in self._paused or now - call.at > self._window_seconds:
+        if call.result is None or group in self._paused or call.at < self._recovered_at.get(group, 0):
+            return
+        if call.result == "configuration" and not group[1]:
+            self._pause(group, call, now)
+            return
+        if now - call.at > self._window_seconds:
             return
         samples = self._recent.setdefault(group, deque(maxlen=self._failure_threshold))
         self._recent.move_to_end(group)

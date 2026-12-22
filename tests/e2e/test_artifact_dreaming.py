@@ -1549,12 +1549,27 @@ def test_review_rechecks_memory_and_revision_omission_preserves_citations(databa
     asyncio.run(scenario())
 
 
-def test_unknown_model_evidence_fails_without_a_candidate(database: DatabaseConfig) -> None:
+@pytest.mark.parametrize("invalid", ["evidence", "intent"])
+def test_invalid_dream_plan_fails_without_a_candidate_and_pauses_generation(database: DatabaseConfig, invalid) -> None:
+    from powercontext.builtin.inference.processing_calls import processing_model_call
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+
+    class ManagedGenerator(Generator):
+        async def generate(self, value):
+            with processing_model_call("generation", lambda: value.operation, lambda _: None):
+                result = await super().generate(value)
+                if invalid == "intent":
+                    # A refinement is well-formed, but this run has no target to refine.
+                    result.output = result.output.model_copy(update={"intent": "refine"})
+                return result
+
     async def scenario() -> None:
+        settings = RuntimeConfig(model_recovery_failure_threshold=1, model_recovery_min_scopes=1)
+        generator = ManagedGenerator(unknown_id=invalid == "evidence")
         async with open_builtin_runtime(
-            config(database),
+            BuiltinConfig(database=database, runtime=settings),
             candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()),
-            dream_generator=Generator(unknown_id=True),
+            dream_generator=generator,
         ) as runtime:
             scope, _, citation = await seed(runtime)
             accepted = await runtime.dream.for_scope(scope).create(
@@ -1568,6 +1583,15 @@ def test_unknown_model_evidence_fails_without_a_candidate(database: DatabaseConf
             run = await runtime.dream.for_scope(scope).get(GetDreamRunRequest(run_id=accepted.run_id))
             assert (run.status, run.error) == ("failed", "invalid_generation_output")
             assert (await runtime.review.for_scope(scope).list(ListCandidatesRequest())).candidates == ()
+            service = runtime.dream.for_scope(scope)
+            next_run = await service.create(
+                CreateDreamRunRequest(operation="refine_experience", artifacts=(citation,), idempotency_key="next")
+            )
+            with pytest.raises(ProcessingPaused):
+                await process_pending(runtime)
+            pending = await service.get(GetDreamRunRequest(run_id=next_run.run_id))
+            assert (pending.status, pending.usage.model_calls) == ("queued", 0)
+            assert len(generator.inputs) == 1
 
     asyncio.run(scenario())
 

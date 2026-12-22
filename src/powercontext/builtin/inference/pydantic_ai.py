@@ -67,6 +67,7 @@ from powercontext.builtin.inference.observability import (
 )
 from powercontext.builtin.inference.processing_calls import (
     CallResult,
+    bounded_retry_after,
     embedding_contract,
     generation_contract,
     processing_model_call,
@@ -285,7 +286,7 @@ def _generation_call(
     operation: str,
     input_type: type,
     output_type: type,
-    selection: ResolvedPrompt | None,
+    selections: tuple[ResolvedPrompt | None, ...],
     stage: str | None = None,
 ) -> Iterator[_GenerationResponseEvidence]:
     """Apply processing admission before starting provider observations or an Agent run."""
@@ -295,7 +296,7 @@ def _generation_call(
         with (
             processing_model_call(
                 "generation",
-                lambda: generation_contract(operation, stage, input_type, output_type, selection),
+                lambda: generation_contract(operation, stage, input_type, output_type, *selections),
                 lambda error: processing_provider_failure(error, evidence),
             )
             if operation in _PROCESSING_OPERATIONS or operation.startswith("artifact_dreaming")
@@ -382,11 +383,11 @@ def processing_provider_failure(
     """Identify provider facts across normalized adapters and direct plugin calls."""
     if isinstance(error, InvalidInferenceOutputError):
         diagnostics = diagnostics_of(error)
-        if diagnostics is not None and diagnostics.reason is ProcessingFailureReason.USAGE_LIMIT:
+        if (diagnostics is not None and diagnostics.reason is ProcessingFailureReason.USAGE_LIMIT) or (
+            evidence is not None and evidence.latest is None
+        ):
             return None
-        if evidence is None or evidence.latest is not None:
-            return "invalid_output", None
-        return None
+        return "invalid_output", None
 
     # Structured adapters normalize provider failures. Direct plugin calls keep
     # the original exception. Never traverse an arbitrary chain of local errors.
@@ -398,10 +399,13 @@ def processing_provider_failure(
     if isinstance(provider, ModelConnectionError):
         return ("unavailable", None) if provider.phase == "connect" else None
     status = provider.status_code if isinstance(provider, ModelHTTPError) else None
-    if isinstance(provider, ModelContextWindowExceededError) or status in {408, 504}:
+    if status in {408, 504}:
         return None
+    if _looks_like_context_overflow(provider):
+        # A confirmed rejection interrupts an outage streak without proving recovery.
+        return "input_rejected", bounded_retry_after(provider.retry_after)
     if _confirmed_configuration_error(provider, static_parameters=static_parameters):
-        return "configuration", None
+        return "configuration", bounded_retry_after(provider.retry_after)
     if isinstance(provider, ModelRateLimitError):
         status = 429
     elif isinstance(provider, (ModelUnavailableError, ModelServerError)):
@@ -686,7 +690,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
             self._exchange_operation,
             self._input_type,
             self._output_type,
-            selection,
+            (selection,),
             self._stage,
         ) as evidence:
             run_usage = RunUsage()
@@ -873,9 +877,10 @@ async def _run_bounded(
 
     run_usage = RunUsage()
     raw_usage: list[InferenceUsage] = []
-    with _generation_call(
-        provider, operation, ConversationTurn, ConversationReply, current_prompt(operation)
-    ) as evidence:
+    # Both turns of one-pass Atomic Memory share the combined instructions.
+    keys = ("atomic_memory.extract", "atomic_memory.reconcile")
+    selections = tuple(current_prompt(key) for key in keys) if operation in keys else (current_prompt(operation),)
+    with _generation_call(provider, operation, ConversationTurn, ConversationReply, selections) as evidence:
         try:
             with collect_approved_usage() as raw_usage:
                 result = await asyncio.wait_for(
@@ -1253,8 +1258,7 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
         # words, so the body-based check keeps classifying a limit Pydantic AI did not tag as one.
         reason = (
             ProcessingFailureReason.CONTEXT_OVERFLOW
-            if isinstance(error, ModelContextWindowExceededError)
-            or (isinstance(error, ModelHTTPError) and _looks_like_context_overflow(error))
+            if _looks_like_context_overflow(error)
             else ProcessingFailureReason.CONFIGURATION
         )
         return attach_diagnostics(
@@ -1350,17 +1354,21 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
     return None
 
 
-def _looks_like_context_overflow(error: ModelHTTPError) -> bool:
+def _looks_like_context_overflow(error: ModelAPIError) -> bool:
     """Classify only when the provider's own response names a context limit."""
 
-    if error.status_code not in {400, 413, 422}:
+    if isinstance(error, ModelContextWindowExceededError):
+        return True
+    if not isinstance(error, ModelHTTPError) or error.status_code not in {400, 413, 422}:
         return False
+    limit_codes = ("context_length_exceeded", "context_window_exceeded")
+    if error.provider_error_code in limit_codes:
+        return True
     details = error.body
     if isinstance(details, dict):
         details = details.get("error", details)
     if isinstance(details, dict):
-        code = details.get("code")
-        if isinstance(code, str) and code in {"context_length_exceeded", "context_window_exceeded"}:
+        if details.get("code") in limit_codes:
             return True
         details = details.get("message")
     if not isinstance(details, str):

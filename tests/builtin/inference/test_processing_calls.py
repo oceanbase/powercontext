@@ -25,7 +25,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 from pydantic_ai import Embedder
 from pydantic_ai.embeddings import TestEmbeddingModel
-from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
+from pydantic_ai.exceptions import ModelConnectionError, ModelContextWindowExceededError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -65,6 +65,10 @@ class _Value(BaseModel):
         (ModelHTTPError(429, "test", headers={"retry-after": "57"}), ("rate_limit", 57)),
         (ModelHTTPError(503, "test", retry_after=3000), ("unavailable", 1800)),
         (ModelHTTPError(429, "test", {"error": {"code": "insufficient_quota"}}), ("configuration", None)),
+        (
+            ModelHTTPError(429, "test", provider_error_code="insufficient_quota", retry_after=3000),
+            ("configuration", 1800),
+        ),
         (ModelHTTPError(401, "test", provider_error_code="invalid_api_key"), ("configuration", None)),
         (ModelHTTPError(404, "test", provider_error_code="model_not_found"), ("configuration", None)),
         (
@@ -73,7 +77,9 @@ class _Value(BaseModel):
         ),
         (ModelHTTPError(400, "test", {"error": {"code": "unsupported_parameter", "param": "tools"}}), None),
         (ModelHTTPError(403, "test", {"message": "invalid_api_key"}), None),
-        (ModelHTTPError(400, "test", provider_error_code="context_length_exceeded"), None),
+        (ModelHTTPError(400, "test", provider_error_code="context_length_exceeded"), ("input_rejected", None)),
+        (ModelHTTPError(422, "test", {"error": {"code": "context_window_exceeded"}}), ("input_rejected", None)),
+        (ModelContextWindowExceededError("test", "Private input"), ("input_rejected", None)),
         (ModelHTTPError(503, "test", in_stream=True), None),
         (ModelConnectionError("test", "no connection", phase="connect"), ("unavailable", None)),
         (ModelConnectionError("test", "no response", phase="read"), None),
@@ -218,7 +224,39 @@ def test_native_embedding_honors_retry_after_and_excludes_unclassified_business_
     ]
 
 
-def test_http_service_outage_suppresses_new_requests_until_a_real_trial(monkeypatch) -> None:
+def test_upstream_context_rejections_interrupt_an_outage_streak() -> None:
+    replies = iter([503, 400] * 4 + [503, 200])
+
+    async def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        status = next(replies)
+        if status == 400:
+            raise ModelHTTPError(400, "test", {"error": {"code": "context_length_exceeded"}})
+        if status == 503:
+            raise ModelHTTPError(503, "test")
+        return ModelResponse(parts=[TextPart('{"value":"ok"}')])
+
+    async def run() -> None:
+        controller = processing_recovery.ProcessingRecovery()
+        adapter = PydanticAIStructuredGenerator(
+            model=FunctionModel(respond),
+            instructions="Test",
+            input_type=_Value,
+            output_type=_Value,
+            operation="profile.generate",
+        )
+        for scope in range(9):
+            with controller.invocation(str(scope)), pytest.raises(InferenceError):
+                await adapter.generate(_Value(value="input"))
+        with controller.invocation("next"):
+            assert (await adapter.generate(_Value(value="input"))).output.value == "ok"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("status", "failures", "cooldown"), [(503, 5, 30), (429, 1, 120)])
+def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
+    monkeypatch, status, failures, cooldown
+) -> None:
     now = 100.0
     monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
     controller = processing_recovery.ProcessingRecovery()
@@ -227,7 +265,11 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(monkeypa
     def respond(_request: httpx2.Request) -> httpx2.Response:
         nonlocal sent
         sent += 1
-        if sent <= 5:
+        if sent <= failures:
+            if status == 429:
+                return httpx2.Response(
+                    429, json={"error": {"code": "insufficient_quota"}}, headers={"Retry-After": "120"}
+                )
             return httpx2.Response(503, json={"error": {"message": "service unavailable"}})
         return httpx2.Response(
             200,
@@ -257,13 +299,14 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(monkeypa
                 ).generation_budget("profile.generate"),
             )
             value = _Value(value="input")
-            for scope in ("a", "b", "c", "a", "b"):
+            for scope in ("a", "b", "c", "a", "b")[:failures]:
                 with controller.invocation(scope), pytest.raises(InferenceUnavailableError):
                     await adapter.generate(value)
+            now += cooldown - 1
             with controller.invocation("next"), pytest.raises(processing_recovery.ProcessingPaused):
                 await adapter.generate(value)
-            assert sent == 5
-            now += 30
+            assert sent == failures
+            now += 1
             oversized = _Value(value="oversized " * 5_000)
             with controller.invocation("too-large"), pytest.raises(InferenceBudgetExceededError):
                 await adapter.generate(oversized)
@@ -271,11 +314,11 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(monkeypa
                 # A shorter prefix can reach the provider on this same trial.
                 with pytest.raises(InferenceBudgetExceededError):
                     await adapter.generate(oversized)
-                assert sent == 5
+                assert sent == failures
                 assert (await adapter.generate(value)).output.value == "ok"
             with controller.invocation("resumed"):
                 assert (await adapter.generate(value)).output.value == "ok"
-            assert sent == 7
+            assert sent == failures + 2
 
     asyncio.run(run())
 

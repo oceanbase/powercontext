@@ -281,6 +281,52 @@ def test_repeated_invalid_output_only_pauses_the_matching_contract():
         _call(contract="revised")
 
 
+@pytest.mark.parametrize("reason", ["configuration", "unavailable", "invalid_output"])
+def test_late_failures_cannot_reopen_a_recovered_group(monkeypatch, reason):
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    recovery = ProcessingRecovery()
+
+    async def scenario():
+        nonlocal now
+        observed = asyncio.Event()
+        release = asyncio.Event()
+
+        async def delayed_report():
+            with recovery.invocation("slow"):
+                _call(reason)
+                observed.set()
+                await release.wait()
+
+        task = asyncio.create_task(delayed_report())
+        await observed.wait()
+        if reason == "configuration":
+            with recovery.invocation("outage"):
+                _call(reason)
+        else:
+            _fail_across_scopes(recovery, reason)
+        with recovery.invocation("blocked"), pytest.raises(ProcessingPaused):
+            _call()
+        now += 31
+        with recovery.invocation("trial"):
+            _call()
+        now += 1
+        if reason != "configuration":
+            for scope in ("a", "b", "c", "d"):
+                with recovery.invocation(scope):
+                    _call(reason)
+        release.set()
+        await task
+
+        # Only a failure observed after recovery can complete the new streak.
+        with recovery.invocation("new"):
+            _call(reason)
+        with recovery.invocation("blocked"), pytest.raises(ProcessingPaused):
+            _call()
+
+    asyncio.run(scenario())
+
+
 def _worker(assignment: ArtifactProcessingWorkAssignment):
     if assignment.scope_id == "outage":
         _call("configuration")

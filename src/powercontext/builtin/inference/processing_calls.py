@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
 
 CallKind = Literal["generation", "embedding"]
-CallResult = Literal["success", "unavailable", "rate_limit", "configuration", "invalid_output"]
+CallResult = Literal["success", "unavailable", "rate_limit", "configuration", "invalid_output", "input_rejected"]
 CallObserver = Callable[[CallKind, str, CallResult, float | None], None]
 CallGate = Callable[[CallKind, str], Callable[[], None] | None]
 
@@ -48,21 +48,21 @@ def bind_processing_calls(observer: CallObserver, *, before: CallGate | None = N
 
 
 def generation_contract(
-    operation: str, stage: str | None, input_type: type, output_type: type, prompt: ResolvedPrompt | None
+    operation: str, stage: str | None, input_type: type, output_type: type, *prompts: ResolvedPrompt | None
 ) -> str:
     """Identify one deployed schema and prompt selection without Scope, text or model data."""
     # Within a runtime the classes are fixed. The compiled digest includes the selected
     # prompt definition, input and output schemas, system prompt version and demonstrations.
-    parts = (
+    parts = [
         operation,
         stage or "",
         input_type.__module__,
         input_type.__qualname__,
         output_type.__module__,
         output_type.__qualname__,
-        prompt.compiled_digest if prompt else "",
-        prompt.selected_version if prompt else "",
-    )
+    ]
+    for prompt in prompts:
+        parts.extend((prompt.compiled_digest, prompt.selected_version) if prompt else ("", ""))
     return sha256("\0".join(parts).encode()).hexdigest()[:32]
 
 
@@ -72,13 +72,16 @@ def embedding_contract(profile: EmbeddingProfile, input_type: str) -> str:
     return sha256("\0".join(parts).encode()).hexdigest()[:32]
 
 
+def bounded_retry_after(retry_after: float | None) -> float | None:
+    return min(retry_after, 1800.0) if retry_after is not None and isfinite(retry_after) and retry_after > 0 else None
+
+
 def transient_failure(status: int | None, retry_after: float | None) -> tuple[CallResult, float | None] | None:
     """Only count explicit throttling or service failures. Timeouts have an uncertain outcome."""
-    delay = min(retry_after, 1800.0) if retry_after is not None and isfinite(retry_after) and retry_after > 0 else None
     if status == 429:
-        return "rate_limit", delay
+        return "rate_limit", bounded_retry_after(retry_after)
     if status is not None and 500 <= status < 600 and status != 504:
-        return "unavailable", delay
+        return "unavailable", bounded_retry_after(retry_after)
     return None
 
 
