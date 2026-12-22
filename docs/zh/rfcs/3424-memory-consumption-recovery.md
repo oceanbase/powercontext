@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：记忆消费的故障分级、阻断与恢复"
+title: "RFC 3424：记忆消费的故障分级、阻断与恢复"
 description: "复用现有消费游标、调度退避和恢复入口，在本地暂停异常模型调用，并保持各类记忆的提交与审核规则。"
 ---
 
 - Proposal Name: `memory_consumption_recovery`
 - Start Date: 2026-12-22
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3424](https://github.com/oceanbase/powercontext/pull/3424)
 
 # Summary
 

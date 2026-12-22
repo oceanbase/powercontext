@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Failure classification, blocking, and recovery for memory consumption"
+title: "RFC 3424: Failure classification, blocking, and recovery for memory consumption"
 description: "Reuse existing consumer cursors, scheduler backoff, and recovery operations to pause failing model calls locally while preserving each memory family's commit and review rules."
 ---
 
 - Proposal Name: `memory_consumption_recovery`
 - Start Date: 2026-12-22
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3424](https://github.com/oceanbase/powercontext/pull/3424)
 
 # Summary
 
