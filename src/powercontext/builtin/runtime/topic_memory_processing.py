@@ -783,16 +783,20 @@ class TopicMemoryProcessor:
                 drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
                 proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
                 return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
-        proposals, initial_hits, required_evidence = await self._plan(
+        proposals, initial_hits, coverage = await self._plan(
             probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
         )
         coordinated, candidates = await self._coordinate(
-            scope_id, proposals, candidates, evidence, initial_hits=initial_hits, internal_ids=internal_ids
+            scope_id,
+            proposals,
+            candidates,
+            evidence,
+            initial_hits=initial_hits,
+            coverage=coverage,
+            internal_ids=internal_ids,
         )
-        if required_evidence and not required_evidence.issubset(
-            eid for proposal in coordinated for eid in proposal.evidence_ids
-        ):
-            raise TopicMemoryGenerationError("invalid_plan")
+        if coverage is not None:
+            coverage.validate(coordinated)
         return coordinated, candidates
 
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
@@ -1086,8 +1090,8 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         *,
         internal_ids: set[str] | None = None,
-    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...], frozenset[str]]:
-        required_evidence: frozenset[str] = frozenset()
+    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...], _FallbackCoverage | None]:
+        coverage = None
         known_ids = set() if internal_ids is None else internal_ids
         known_ids.update(item.probe_id for item in probes)
         planner_input = _bounded_planner_input(probes, planner_history)
@@ -1095,10 +1099,8 @@ class TopicMemoryProcessor:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 try:
                     plan = (await self._stages.planner.generate(planner_input)).output
-                except TopicMemoryAssignmentConflict:
-                    # Discard only the assignments. A regrouped draft cannot lose a probed source to a NOOP.
-                    required_evidence = frozenset(eid for probe in probes for eid in probe.evidence_ids)
-                    plan = _deterministic_plan(probes)
+                except TopicMemoryAssignmentConflict as conflict:
+                    plan, coverage = _recover_conflicting_plan(probes, conflict.single_targets)
                 except TopicMemoryPlanCorrectionError as error:
                     raise TopicMemoryGenerationError("invalid_plan") from error
         else:
@@ -1202,7 +1204,7 @@ class TopicMemoryProcessor:
                 # A source can support different work items. Only the item's probes identify its search hits.
                 initial_hits.append(frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids))
         drafts = self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
-        return drafts, tuple(initial_hits), required_evidence
+        return drafts, tuple(initial_hits), coverage
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1212,6 +1214,7 @@ class TopicMemoryProcessor:
         evidence: tuple[TopicMemoryEvidence, ...],
         *,
         initial_hits: tuple[frozenset[str], ...] = (),
+        coverage: _FallbackCoverage | None = None,
         internal_ids: Iterable[str] = (),
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
         known_ids = set(internal_ids)
@@ -1324,6 +1327,9 @@ class TopicMemoryProcessor:
             reconcile_input = TopicMemoryReconcileInput(
                 component_id=f"component-{group[0] + 1:04d}",
                 proposals=members,
+                independent_targets=frozenset()
+                if coverage is None
+                else frozenset(coverage.updates).intersection(history_ids),
                 historical=tuple(
                     _historical_slot(candidate_id, candidates[candidate_id]) for candidate_id in history_ids
                 ),
@@ -1339,13 +1345,18 @@ class TopicMemoryProcessor:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 try:
                     output = (await self._stages.reconciler.generate(reconcile_input)).output
+                except TopicMemoryPlanCorrectionError as error:
+                    raise TopicMemoryGenerationError("invalid_plan") from error
                 except TopicMemoryReconcileBindingError as error:
                     raise TopicMemoryGenerationError("identity_merge") from error
                 except TopicMemoryReconcileOverflowError as error:
                     # Keep the Window's original failure code when structured retries run out.
                     raise TopicMemoryGenerationError("invalid_reconciliation") from error
             known_ids.update(item.proposal_id for item in output.proposals if item.proposal_id is not None)
-            for item in output.normalized_proposals(reconcile_input):
+            results = output.normalized_proposals(reconcile_input)
+            if coverage is not None:
+                coverage.record_kept_updates(results, output.keep_candidate_ids)
+            for item in results:
                 if item.proposal_id is None:
                     # Allocate outside the original range, including IDs of other components.
                     proposal_id = f"proposal-{len(proposals) + len(coordinated) + 1:04d}"
@@ -1715,6 +1726,55 @@ def _overlapping_groups(hits: Sequence[frozenset[str]]) -> list[tuple[int, ...]]
         pending.difference_update(component)
         groups.append(tuple(sorted(component)))
     return groups
+
+
+@dataclass(frozen=True, slots=True)
+class _FallbackCoverage:
+    evidence: frozenset[str]
+    updates: dict[str, set[str]] = field(default_factory=dict)
+    kept: set[str] = field(default_factory=set)
+
+    def record_kept_updates(self, results: tuple[TopicMemoryProposal, ...], kept: tuple[str, ...]) -> None:
+        # A create can replace only one explicitly rejected match with the same evidence.
+        rejected = self.updates.keys() & set(kept)
+        if not rejected or not any(item.candidate_id in self.updates for item in results if item.candidate_id):
+            return
+        creates = Counter(frozenset(item.evidence_ids) for item in results if item.candidate_id is None)
+        required = Counter(frozenset(self.updates[target]) for target in rejected)
+        if required <= creates:
+            self.kept.update(rejected)
+
+    def validate(self, proposals: tuple[TopicMemoryProposal, ...]) -> None:
+        if not self.evidence.issubset(eid for proposal in proposals for eid in proposal.evidence_ids):
+            raise TopicMemoryGenerationError("invalid_plan")
+        # Several corrections can cite one Source. Evidence alone cannot distinguish the updates.
+        actual = {item.candidate_id: item.evidence_ids for item in proposals}
+        if any(not self.updates[key].issubset(actual.get(key, ())) for key in self.updates.keys() - self.kept):
+            raise TopicMemoryGenerationError("invalid_plan")
+
+
+def _recover_conflicting_plan(
+    probes: tuple[TopicMemoryProbeCandidates, ...], single_targets: Mapping[str, str]
+) -> tuple[TopicMemoryPlannerOutput, _FallbackCoverage]:
+    evidence = frozenset(eid for probe in probes for eid in probe.evidence_ids)
+    if len(set(single_targets.values())) < 2:
+        return _deterministic_plan(probes), _FallbackCoverage(evidence)
+
+    # Separate distinct proposed updates without granting write authority from a rejected plan.
+    groups: dict[str, list[str]] = {}
+    updates: dict[str, set[str]] = {}
+    remaining: list[TopicMemoryProbeCandidates] = []
+    for probe in probes:
+        target = single_targets.get(probe.probe_id)
+        if target is None:
+            remaining.append(probe)
+            continue
+        groups.setdefault(target, []).append(probe.probe_id)
+        updates.setdefault(target, set()).update(probe.evidence_ids)
+    items = tuple(TopicMemoryPlanItem(probe_ids=tuple(ids)) for ids in groups.values())
+    if remaining:
+        items += _deterministic_plan(tuple(remaining)).items
+    return TopicMemoryPlannerOutput(items=items), _FallbackCoverage(evidence, updates)
 
 
 def _deterministic_plan(probes: tuple[TopicMemoryProbeCandidates, ...]) -> TopicMemoryPlannerOutput:

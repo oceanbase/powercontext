@@ -34,6 +34,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
 from powercontext.builtin.inference import (
@@ -73,7 +74,7 @@ class TopicMemoryGenerationError(RuntimeError):
 
 
 class TopicMemoryPlanCorrectionError(InvalidInferenceOutputError):
-    """A bounded instruction for the Planner, without any model-supplied text."""
+    """A bounded instruction to correct a plan, without any model-supplied text."""
 
     UNKNOWN = "Use only the supplied probe IDs, each exactly once."
     INELIGIBLE = (
@@ -98,6 +99,18 @@ class TopicMemoryPlanCorrectionError(InvalidInferenceOutputError):
         "OR CREATE a different fact without candidate_id and with create_separately=true. "
         "Never do both for one probe or list alternatives. Group probes for the same fact."
     )
+    NO_UPDATES = (
+        "Check the drafts for separate corrections to distinct historical Topics. "
+        "Return each matching update as a separate proposal with its own candidate_id. "
+        "Keep only facts relevant to that Topic. Do not combine different matters or create a new Topic "
+        "for a correction. Never update unrelated history."
+    )
+    INDEPENDENT = (
+        "The drafts contain separate corrections. Return at least {} independent proposals. "
+        "Match each fact only to history about the same matter. For each non-match, create a separate Topic "
+        "with its own evidence. In this correction, list ALL unchanged historical candidate IDs in "
+        "keep_candidate_ids. Never update unrelated history."
+    )
     SHARED = (
         "An unbound item shares a hit with a selected update. Group probes for the same fact, "
         "or set create_separately=true on an independent create."
@@ -109,6 +122,15 @@ class TopicMemoryPlanCorrectionError(InvalidInferenceOutputError):
 
 class TopicMemoryAssignmentConflict(TopicMemoryPlanCorrectionError):
     """All probes and targets are valid, but their assignments cannot be used."""
+
+    def __init__(self, detail: str, assigned: Mapping[str, list[str | None]]) -> None:
+        super().__init__(detail)
+        # An UPDATE and a CREATE can conflict even when the probe names just one historical target.
+        self.single_targets: dict[str, str] = {}
+        for pid, assignments in assigned.items():
+            targets = {target for target in assignments if target is not None}
+            if len(targets) == 1:
+                self.single_targets[pid] = targets.pop()
 
 
 class TopicMemoryReconcileBindingError(InvalidInferenceOutputError):
@@ -417,7 +439,7 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
         except TopicMemoryPlanCorrectionError as error:
             raise TopicMemoryGenerationError("invalid_plan") from error
 
-    def _check_assignments(self, probes: Mapping[str, TopicMemoryProbeCandidates]) -> None:
+    def _check_assignments(self, probes: Mapping[str, TopicMemoryProbeCandidates]) -> dict[str, list[str | None]]:
         assigned: dict[str, list[str | None]] = {pid: [] for pid in probes}
         for item in self.items:
             for pid in item.probe_ids:
@@ -435,17 +457,18 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
         competing = any(len(set(ids) - {None}) > 1 for ids in assigned.values())
         if any(item.candidate_id is not None and item.create_separately for item in self.items):
             rule = TopicMemoryPlanCorrectionError.INELIGIBLE if competing else TopicMemoryPlanCorrectionError.CONFLICT
-            raise TopicMemoryAssignmentConflict(rule)
+            raise TopicMemoryAssignmentConflict(rule, assigned)
         for index, targets in enumerate(assigned.values(), start=1):
             if len(targets) > 1:
                 rule = TopicMemoryPlanCorrectionError.REPEATED
                 if not competing and len(targets) == 2 and targets.count(None) == 1:
                     rule = TopicMemoryPlanCorrectionError.UPDATE_OR_CREATE
-                raise TopicMemoryAssignmentConflict(rule.format(index))
+                raise TopicMemoryAssignmentConflict(rule.format(index), assigned)
+        return assigned
 
     def checked_items(self, value: TopicMemoryPlannerInput) -> tuple[TopicMemoryPlanItem, ...]:
         probes = {probe.probe_id: probe for probe in value.probes}
-        self._check_assignments(probes)
+        assigned = self._check_assignments(probes)
         unbound_matches: set[str] = set()
         updates: dict[str, list[str]] = {}
         items: list[TopicMemoryPlanItem] = []
@@ -463,7 +486,7 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
         # Search hits and sources can overlap. Require an explicit decision
         # before splitting off a create that also matched a selected update.
         if not unbound_matches.isdisjoint(updates):
-            raise TopicMemoryAssignmentConflict(TopicMemoryPlanCorrectionError.SHARED)
+            raise TopicMemoryAssignmentConflict(TopicMemoryPlanCorrectionError.SHARED, assigned)
         if len(items) == len(self.items):
             return self.items
         return tuple(
@@ -568,6 +591,9 @@ class TopicMemoryReconcileInput(_TopicMemoryStageModel):
     proposals: tuple[TopicMemoryProposal, ...] = Field(min_length=1, max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
     historical: tuple[TopicMemoryHistoricalSlot, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
 
+    # A server-side check only. The rejected plan must not tell the model which targets to pick.
+    independent_targets: SkipJsonSchema[frozenset[str]] = Field(default=frozenset(), exclude=True)
+
     @field_serializer("proposals", mode="wrap", when_used="json")
     def serialize_drafts(
         self,
@@ -669,6 +695,21 @@ class TopicMemoryReconcileOutput(_TopicMemoryStageModel):
                 raise TopicMemoryReconcileBindingError()
         return bound
 
+    def check_independent_updates(self, value: TopicMemoryReconcileInput) -> None:
+        targets = value.independent_targets
+        if not 1 < len(targets) <= len(value.proposals):
+            return
+        missing = targets.difference(item.candidate_id for item in self.proposals)
+        if not missing:
+            return
+        if missing == targets:
+            raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.NO_UPDATES)
+        # A rejected plan can also name a wrong match. KEEP needs a separate place for the new facts.
+        creates = sum(item.candidate_id is None for item in self.proposals)
+        if missing.issubset(self.keep_candidate_ids) and creates >= len(missing):
+            return
+        raise TopicMemoryPlanCorrectionError(TopicMemoryPlanCorrectionError.INDEPENDENT.format(len(targets)))
+
     def normalized_proposals(self, value: TopicMemoryReconcileInput) -> tuple[TopicMemoryProposal, ...]:
         """Preserve bound updates while leaving new operations for server numbering."""
         if len(self.proposals) > len(value.proposals) or any(not item.evidence_ids for item in value.proposals):
@@ -735,6 +776,7 @@ def validate_retryable_output(value: BaseModel, output: BaseModel) -> None:
         )
         if not missing:
             output.check_decisions(value)
+            output.check_independent_updates(value)
     else:
         return
     if missing:

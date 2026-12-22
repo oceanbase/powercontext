@@ -427,6 +427,41 @@ def _planner_model(case, history, content, planner_feedback):
     return FunctionModel(respond)
 
 
+def _planner_window(tmp_path, monkeypatch, model, history, text, *, other_text=None):
+    binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'planner.db'}"),
+        inference=InferenceConfig(generation_model="openai-chat:planner-fixture", generation_max_requests=2),
+    )
+
+    async def open_model(*args, **kwargs):
+        return model, model
+
+    async def prepare():
+        async with composition.open_builtin_contexts(config) as contexts:
+            scope = await contexts.get("scope-a")
+            await scope.sources.capture(ContentCapture(source_id="new", content=text))
+            if other_text:
+                await scope.sources.capture(ContentCapture(source_id="other", content=other_text))
+            async with contexts.database.transaction() as conn:
+                for key, draft in history.items():
+                    await contexts.repositories.topic_memories.publish_create(
+                        conn, "scope-a", key, TopicMemoryDraft(content=draft), prepare_topic_memory_projection(draft)
+                    )
+                await hold_claim(conn, "scope-a", binding, "worker-a")
+                intent = await ArtifactProcessingIntentRepository().request(conn, "scope-a", binding)
+            return ArtifactProcessingWorkAssignment(
+                binding_name=binding,
+                scope_id="scope-a",
+                artifact_family="topic-memory",
+                claimed_request_generation=intent.requested_generation,
+                worker_id="worker-a",
+            )
+
+    monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
+    return TopicMemoryWorkerSpec(config=config), asyncio.run(prepare())
+
+
 @pytest.mark.parametrize(
     ("case", "error"),
     [
@@ -450,43 +485,18 @@ def _planner_model(case, history, content, planner_feedback):
 )
 def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path, monkeypatch, case, error) -> None:
     binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
-    config = BuiltinConfig(
-        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'planner.db'}"),
-        inference=InferenceConfig(generation_model="openai-chat:planner-fixture", generation_max_requests=2),
-    )
     history = {"hours": _content("Beacon hours"), "fees": _content("Beacon fees")}
     creates = case in ("corrected-create", "two-updates")
     content = _content("Orchid workshop" if creates else "Beacon hours", "evening")
     planner_feedback = []
 
-    async def open_model(*args, **kwargs):
-        model = _planner_model(case, history, content, planner_feedback)
-        return model, model
-
-    async def prepare():
-        async with composition.open_builtin_contexts(config) as contexts:
-            scope = await contexts.get("scope-a")
-            text = "Beacon offers an Orchid workshop." if creates else "Beacon now has evening hours."
-            await scope.sources.capture(ContentCapture(source_id="new", content=text))
-            if case in ("multi-source", "lost-citation"):
-                await scope.sources.capture(ContentCapture(source_id="other", content="Beacon also opens on Sundays."))
-            async with contexts.database.transaction() as conn:
-                for key, draft in history.items():
-                    await contexts.repositories.topic_memories.publish_create(
-                        conn, "scope-a", key, TopicMemoryDraft(content=draft), prepare_topic_memory_projection(draft)
-                    )
-                await hold_claim(conn, "scope-a", binding, "worker-a")
-                intent = await ArtifactProcessingIntentRepository().request(conn, "scope-a", binding)
-            return ArtifactProcessingWorkAssignment(
-                binding_name=binding,
-                scope_id="scope-a",
-                artifact_family="topic-memory",
-                claimed_request_generation=intent.requested_generation,
-                worker_id="worker-a",
-            )
+    text = "Beacon offers an Orchid workshop." if creates else "Beacon now has evening hours."
+    model = _planner_model(case, history, content, planner_feedback)
+    other_text = "Beacon also opens on Sundays." if case in ("multi-source", "lost-citation") else None
+    spec, assignment = _planner_window(tmp_path, monkeypatch, model, history, text, other_text=other_text)
 
     async def verify():
-        async with composition.open_builtin_contexts(config) as contexts, contexts.database.transaction() as conn:
+        async with composition.open_builtin_contexts(spec.config) as contexts, contexts.database.transaction() as conn:
             topics = contexts.repositories.topic_memories
             heads = await topics.browse_current(conn, "scope-a", limit=10)
             cursor = await SourceCursorRepository().load(conn, "scope-a", binding)
@@ -508,9 +518,6 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
             else:
                 assert ref.artifact_id == "hours" and ref.revision == 2
 
-    monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
-    assignment = asyncio.run(prepare())
-    spec = TopicMemoryWorkerSpec(config=config)
     if error:
         with pytest.raises(TopicMemoryGenerationError, match=error):
             run_topic_memory_worker(spec, assignment)
@@ -527,3 +534,151 @@ def test_worker_corrects_repeated_planner_targets_or_preserves_history(tmp_path,
     }.get(case, "Never do both")
     assert not first and feedback in retry[0]
     asyncio.run(verify())
+
+
+def _conflicting_reconciliation(result, changes, value, targets, feedback):
+    corrected = result == "corrected" and any("separate corrections" in prompt for prompt in feedback)
+    proposals = [
+        {"candidate_id": targets[item.title], "content": item.model_dump()}
+        for key, item in changes.items()
+        if key == "hours" or result in ("both", "swapped-citations") or corrected
+    ]
+    if result == "keep-all":
+        return {
+            "proposals": [{"content": item.model_dump()} for item in changes.values()],
+            "keep_candidate_ids": list(targets.values()),
+        }
+    if result == "hours-and-create":
+        proposals.append({"content": _content("Orchid workshop").model_dump()})
+    if result == "keep-and-create":
+        proposals.append({"content": changes["workshop"].model_dump()})
+    if result == "keep-two-one-create":
+        proposals.append({"content": changes["fees"].model_dump()})
+        return {"proposals": proposals, "keep_candidate_ids": [targets["Beacon fees"], targets["Beacon parking"]]}
+    if result == "swapped-citations":
+        citations = {draft["content"]["title"]: draft["evidence_ids"] for draft in value["proposals"]}
+        proposals[0]["evidence_ids"] = citations[changes["fees"].title]
+        proposals[1]["evidence_ids"] = citations[changes["hours"].title]
+        assert proposals[0]["evidence_ids"] != proposals[1]["evidence_ids"]
+    if result in ("hours-and-keep", "keep-and-create"):
+        return {"proposals": proposals, "keep_candidate_ids": [targets["Beacon fees"]]}
+    return {"proposals": proposals}
+
+
+def _conflicting_updates_model(result, changes, combined, focused):
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_ai.usage import RequestUsage
+
+    by_focus = {(item.title,): item for item in changes.values()}
+    by_evidence = {}
+
+    async def respond(messages, info):
+        prompts = [part.content for message in messages for part in message.parts if isinstance(part, UserPromptPart)]
+        assert all("independent_targets" not in prompt for prompt in prompts)
+        value = json.loads(prompts[0])
+        targets = {item["title"]: item["candidate_id"] for item in value.get("historical") or ()}
+        if "probes" in value and "evidence" in value:
+            output = {"ambiguous": True}
+        elif "probes" in value:
+            if result == "keep-and-create":
+                targets[changes["workshop"].title] = targets["Beacon fees"]
+            else:
+                assert all(set(probe["candidate_ids"]) == set(targets.values()) for probe in value["probes"])
+            items = [{"probe_ids": [p["probe_id"]], "candidate_id": targets[p["query"]]} for p in value["probes"]]
+            # The model repeats the hours assignment as a create even after correction.
+            output = {"items": [*items, {"probe_ids": items[0]["probe_ids"]}]}
+        elif "work_id" in value:
+            assert value.get("historical") is None
+            focus = tuple(value.get("focus", ()))
+            focused.add(focus)
+            draft = by_focus.get(focus) or by_evidence.get(value["evidence"][0]["evidence_id"], combined)
+            output = {"proposal": {"content": draft.model_dump()}}
+        elif "component_id" in value:
+            output = _conflicting_reconciliation(result, changes, value, targets, prompts[1:])
+        elif result == "swapped-citations":
+            ids = (source["evidence_id"] for source in value["evidence"])
+            by_evidence.update(zip(ids, changes.values(), strict=True))
+            output = {"probes": [{"query": item.title, "evidence_ids": [eid]} for eid, item in by_evidence.items()]}
+        else:
+            output = {"probes": [{"query": item.title} for item in changes.values()]}
+        return ModelResponse(parts=[TextPart(json.dumps(output))], usage=RequestUsage(input_tokens=1, output_tokens=1))
+
+    return FunctionModel(respond)
+
+
+def _beacon_topic(name, fact):
+    return TopicMemoryContent(title=f"Beacon {name}", summary=fact, detail=fact)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "both",
+        "corrected",
+        "hours-only",
+        "hours-and-create",
+        "swapped-citations",
+        "hours-and-keep",
+        "keep-and-create",
+        "keep-two-one-create",
+        "keep-all",
+    ],
+)
+def test_planner_conflict_preserves_independent_updates(tmp_path, monkeypatch, result) -> None:
+    history = {
+        "hours": _beacon_topic("hours", "Beacon closes at 4pm."),
+        "fees": _beacon_topic("fees", "Beacon costs two dollars."),
+    }
+    changes = {
+        "hours": _beacon_topic("hours", "Beacon closes at 7pm."),
+        "fees": _beacon_topic("fees", "Beacon costs five dollars."),
+    }
+    text = "Beacon now closes at 7pm and costs five dollars."
+    if result == "keep-and-create":
+        workshop = _beacon_topic("Orchid workshop fees", "Beacon offers an Orchid workshop with separate fees.")
+        changes = {"hours": changes["hours"], "workshop": workshop}
+        text = f"{changes['hours'].summary} {workshop.summary}"
+    if result == "keep-two-one-create":
+        history["parking"] = _beacon_topic("parking", "Beacon has outdoor parking.")
+        changes["parking"] = _beacon_topic("parking", "Beacon has underground parking.")
+        text += " " + changes["parking"].summary
+    focused = set()
+    succeeds = result in ("both", "corrected", "keep-and-create")
+
+    model = _conflicting_updates_model(result, changes, _beacon_topic("hours and fees", text), focused)
+    other_text = None
+    if result == "swapped-citations":
+        text, other_text = changes["hours"].summary, changes["fees"].summary
+    spec, assignment = _planner_window(tmp_path, monkeypatch, model, history, text, other_text=other_text)
+    if succeeds:
+        assert run_topic_memory_worker(spec, assignment).outcome.value == "succeeded"
+    else:
+        with pytest.raises(TopicMemoryGenerationError, match="invalid_plan"):
+            run_topic_memory_worker(spec, assignment)
+
+    async def verify():
+        async with composition.open_builtin_contexts(spec.config) as contexts, contexts.database.transaction() as conn:
+            topics = contexts.repositories.topic_memories
+            heads = await topics.browse_current(conn, "scope-a", limit=10)
+            cursor = await SourceCursorRepository().load(conn, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+            refs = {head.artifact_ref.artifact_id: head.artifact_ref for head in heads}
+            if result == "keep-and-create":
+                assert refs.pop("fees").revision == 1
+                (created,) = refs.keys() - {"hours"}
+                refs["workshop"] = refs.pop(created)
+                assert set(refs) == set(changes)
+            else:
+                assert set(refs) == set(history)
+            if not succeeds:
+                assert cursor is None and all(ref.revision == 1 for ref in refs.values())
+                return
+            assert cursor is not None and cursor.cursor.sequence == 1
+            for key, ref in refs.items():
+                revised = (await topics.get_exact(conn, "scope-a", ref)).topic
+                assert ref.revision == (1 if key == "workshop" else 2) and revised.content == changes[key]
+                assert [source.source_id for source in revised.lineage.sources] == ["new"]
+
+    asyncio.run(verify())
+    if other_text is None:
+        assert focused == {(item.title,) for item in changes.values()}

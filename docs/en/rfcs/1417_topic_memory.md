@@ -356,12 +356,23 @@ the Planner to resolve the target instead of treating it as a binary choice betw
 When the correction budget runs out, a plan with a missing or unknown Probe or an ineligible target
 fails the Window with `invalid_plan`, leaving the Cursor and stored Topics unchanged. If every Probe is
 present and all references are valid but assignments conflict, repeat or leave shared matches unresolved,
-the server discards the assignments and groups Probes whose candidate sets overlap. It uses the same
-grouping when the planning input exceeds its own budget.
-The groups have no bound targets. Drafts still go through secondary retrieval, reconciliation where
-needed and final validation. Grouping alone authorizes neither an update nor a create.
-After an assignment conflict, the final results must cite every evidence ID referenced by the Probes.
-Otherwise the Window fails with `invalid_plan`. Ordinary planning and budget-only grouping still allow NOOP.
+the server regroups the Probes without binding any targets. By default it groups Probes whose candidate
+sets overlap. This is also the rule when the planning input exceeds its own budget.
+
+After an assignment conflict, if different Probes each name a single historical target and these targets
+differ, the server prepares a separate Work Item per target. Other Probes still group by overlapping hits.
+This can require extra Evolve calls. The rejected plan cannot authorize writes. Secondary retrieval determines
+which historical Topics are eligible. When multiple targets are available in the same group, Reconcile can
+use its existing correction budget to check for missing independent updates.
+
+The final result after a conflict must cover every evidence ID cited by the Probes. Each independent
+update must cite its own supporting evidence, even when both corrections came from one Source. Updating
+the fee alone cannot satisfy a separate change in opening hours. If the Planner matched unrelated history,
+Reconcile may explicitly keep that target in `keep_candidate_ids` when the same group confirms another
+independent update. Each such rejection needs a distinct new Topic in the group with the same evidence
+IDs after normalization. Creating new Topics for all corrections leaves the original records stale.
+Missing coverage fails the Window with `invalid_plan` and leaves the Cursor and stored Topics unchanged.
+Ordinary planning and budget-only grouping still allow NOOP.
 
 When Work Items share evidence, the server can include each item's Probe queries in the optional `focus` field
 of the Evolve input. If different items use the same query, the server includes bounded Probe keywords to
