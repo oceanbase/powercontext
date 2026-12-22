@@ -110,9 +110,19 @@ whether it can reuse stored vectors.
 
 ## How Search and Prepare use the two vectors
 
-Search and Prepare use one query vector for two lookups. Each vector channel selects its own candidates, applies
-the similarity threshold and ranks its matches. Hybrid retrieval adds the text ranking. Each `(artifact_id, revision)`
-appears once within the Scope, with a contribution from every matching channel that has positive weight.
+Search and Prepare use one query vector to search problems and solutions separately. Hybrid retrieval adds the text
+ranking. For example, in `vector` mode with rankings `[A, C]` and `[B, C]`, C ranks second in both and wins under
+the default equal weights. Taking only the top match from each channel for `limit=1` would discard C before fusion.
+
+- **Search** takes up to `min(100, max(32, 4 × limit))` candidates per channel in `vector` and `hybrid` modes.
+  With `limit=1`, each channel can contribute up to 32 candidates. With `limit=200`, a single matching channel
+  can yield at most 100 results. If channels match different Experiences, the combined results can exceed 100.
+- **Prepare** uses a candidate budget of 8 per Scope, giving each channel up to 32 candidates. It keeps up to 8
+  after fusion in each Scope and up to 8 across Scopes, then includes at most 2 Experiences in context by default.
+
+The text channel takes the highest-ranked candidates that pass lexical admission. Each vector channel retrieves
+its nearest neighbors, then applies the similarity threshold. Only admitted candidates enter fusion. Each
+`(artifact_id, revision)` appears once within a Scope.
 
 ## Similarity and final score
 
@@ -121,7 +131,9 @@ clamped to `[-1, 1]`. For example, Euclidean distances (L2) of `0.4` to the prob
 similarities of `0.92` and `0.28`. Only the problem qualifies at the default threshold
 `admission.min_semantic_similarity = 0.3`. Equality also qualifies. Text search evaluates matching terms independently.
 
-**How Search and Prepare score results.** Vector and hybrid retrieval use reciprocal rank fusion (RRF).
+**How Search and Prepare score results.** Both follow [RFC 1858](1858-artifact-search.md). Experience supplies
+each channel’s admitted ranking and weight. The Artifact framework selects and runs the fusion algorithm for both
+paths. The current default is reciprocal rank fusion (RRF).
 Search in `vector` mode weights both rankings equally by default. In both hybrid
 Search and hybrid Prepare, text receives `recall_fts_weight` and the two vector rankings split `recall_vector_weight`
 equally. The default ratio is `2:1:1`.
@@ -171,8 +183,10 @@ Following [RFC 1803](1803-artifact-search-projections.md), OceanBase and seekDB 
 vector table alone, filtering by Scope, channel, and model profile. Removing inactive vectors at write time keeps
 them from displacing eligible candidates. After fusion, search loads the exact revisions of the selected results in a batch.
 
-SQLite requests one extra candidate per vector channel. If the distances on both sides of a cutoff tie, it computes
-exact distances for that channel in the Scope and orders by distance, then Experience ID, before applying the limit.
+SQLite orders every vector ranking by ascending L2 distance, breaking all ties by ascending Experience ID,
+including ties entirely within the candidate pool. Each channel requests one extra neighbor to detect a tie
+across the cutoff. If the boundary distances tie, SQLite computes exact distances for all vectors in that
+channel and Scope, applies the same ordering, then takes the top candidates.
 
 With a model configured, approval, direct writes, cross-Scope publication, merges, and restores generate both vectors
 before opening the publication transaction. If generation fails, the previous version remains in place. The transaction
@@ -206,8 +220,11 @@ The worker holds no database transaction while waiting for the model.
 
 **Protecting concurrent writes.** Suppose computation starts for revision 3 and a user publishes revision 4 before
 the model responds. The worker locks the current record in the write transaction, rechecks its revision, governance
-state and inputs, and discards the result for revision 3. Revision 4 already has vectors from publication. When a pair
-is still needed, both vectors and the progress cursor commit together, even if the model took two requests.
+state and inputs, and discards the result for revision 3. Revision 4 already has vectors from publication.
+
+**Committing a pair.** As with a single Topic, the worker keeps each Experience intact when grouping writes into
+transactions. Even with `commit_max_vectors=1`, both vectors and the progress cursor commit in one transaction.
+The model may still receive two separate requests.
 
 **Enabling retrieval.** After the scan, the worker verifies all active Experiences and their vectors. Once completion
 commits, the Server updates its in-memory readiness state. Subsequent Prepare calls can use hybrid recall. Search and
