@@ -25,6 +25,8 @@ powercontext doctor codex
 
 `setup` 会将仓库注册为 Codex marketplace，安装 PowerContext 插件，预构建插件 Python 环境并创建用户数据目录。该命令可安全重复执行，并应与 Server 使用相同的 `--ref`。
 
+使用 `--source /path/to/powercontext` 从本地仓库的标准单插件市场安装时，setup 会将市场清单和插件复制到 `$CODEX_HOME/powercontext/marketplace`，并向 Codex 注册这份专用副本。已有安装可用相同来源重跑 setup 完成迁移。源码更新后也需重跑 setup 刷新副本。Codex 从副本重建缓存时会保留自定义端口在内的 MCP 地址和凭据助手配置。原仓库保持不变，凭据仍单独存放。Git 市场和多插件共享市场的行为保持不变。
+
 ### 运行环境与启动超时配置
 
 - **Python 与 `uv` 环境**：插件 Hook 与 MCP 凭据助手均通过 `PATH` 中的 `uv` 运行。在 `setup` 时构建环境可避免首次会话延迟；请使用与启动 Codex 时一致的 `UV_PYTHON` 运行 `setup`（或在启动 Codex 时不设置 `UV_PYTHON`），避免首轮 `SessionStart` 重建环境导致首轮缺少 MCP 工具。若插件通过其他方式修改过，`doctor codex` 会将 `plugin_runtime` 报告为 `degraded`，重跑 `setup` 即可恢复。

@@ -1470,6 +1470,103 @@ def test_setup_codex_uses_an_absolute_local_marketplace_without_a_ref(
     ) in [call.args for call in run_codex.call_args_list]
 
 
+@pytest.fixture
+def local_codex_marketplace(tmp_path: Path, monkeypatch):
+    """Model Codex copying the registered source over the cache on each plugin add."""
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_API_TOKEN", "test-only-token")
+    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
+    monkeypatch.setattr(system_cli, "which", lambda _: "/usr/bin/uv")
+    checkout = (tmp_path / "checkout").resolve()
+    manifest = Path(".agents/plugins/marketplace.json")
+    package = Path("integrations/codex/plugins/powercontext")
+    (checkout / manifest).parent.mkdir(parents=True)
+    shutil.copyfile(CODEX_PLUGIN.parents[3] / manifest, checkout / manifest)
+    (checkout / package).mkdir(parents=True)
+    original = (CODEX_PLUGIN / ".mcp.json").read_bytes()
+    (checkout / package / ".mcp.json").write_bytes(original)
+    (checkout / package / ".env").write_text("ignored")
+    cache = tmp_path / "codex/plugins/cache/powercontext/powercontext/0.1.0"
+    registry = {"powercontext": checkout}
+    record = {
+        "name": "powercontext",
+        "installed": True,
+        "enabled": True,
+        "marketplaceName": "powercontext",
+        "version": "0.1.0",
+    }
+
+    def native(*args):
+        match args:
+            case ("plugin", "marketplace", "list"):
+                return {
+                    "marketplaces": [
+                        {"name": name, "root": str(root), "marketplaceSource": {"sourceType": "local"}}
+                        for name, root in registry.items()
+                    ]
+                }
+            case ("plugin", "marketplace", "remove", name):
+                del registry[name]
+                return {}
+            case ("plugin", "marketplace", "add", directory):
+                assert registry.setdefault("powercontext", Path(directory)) == Path(directory)
+                return {"marketplaceName": "powercontext"}
+            case ("plugin", "add", "powercontext@powercontext"):
+                shutil.rmtree(cache, ignore_errors=True)
+                shutil.copytree(registry["powercontext"] / package, cache)
+                return record
+            case ("plugin", "list"):
+                source = {"source": "local", "path": str(registry["powercontext"] / package)}
+                return {"installed": [{**record, "source": source}] if record["installed"] else []}
+            case ("plugin", "remove", "powercontext@powercontext"):
+                record["installed"] = False
+                return {}
+            case _:
+                raise AssertionError(args)
+
+    monkeypatch.setattr(system_cli, "_run_codex_json", native)
+    return checkout, registry, native, cache
+
+
+def test_codex_local_setup_restores_registration_on_failure(local_codex_marketplace, monkeypatch) -> None:
+    checkout, registry, native, _ = local_codex_marketplace
+
+    def fail_migration(*args):
+        if args[:3] == ("plugin", "marketplace", "add") and Path(args[3]) != checkout:
+            message = "registration failed"
+            raise SetupError(message)
+        return native(*args)
+
+    monkeypatch.setattr(system_cli, "_run_codex_json", fail_migration)
+    with pytest.raises(SetupError, match="registration failed"):
+        install_plugin("codex", source=str(checkout), server_url="http://127.0.0.1:17429")
+    assert registry == {"powercontext": checkout}
+
+
+def test_codex_local_setup_survives_cache_rebuild(local_codex_marketplace) -> None:
+    checkout, registry, native, cache = local_codex_marketplace
+    source = checkout / "integrations/codex/plugins/powercontext/.mcp.json"
+    original = source.read_bytes()
+    for port in (17429, 18080):
+        endpoint = f"http://127.0.0.1:{port}"
+        install_plugin("codex", source=str(checkout), server_url=endpoint)
+        configured = (cache / ".mcp.json").read_bytes()
+        native("plugin", "add", "powercontext@powercontext")
+        rebuilt = (cache / ".mcp.json").read_bytes()
+        entry = json.loads(rebuilt)["mcpServers"]["powercontext"]
+        assert entry["url"] == f"{endpoint}/mcp/"
+        assert "mcp_headers.py" in entry["http_headers_helper"]
+        assert b"test-only-token" not in rebuilt
+        assert configured == rebuilt
+        assert not (cache / ".env").exists()
+        assert source.read_bytes() == original
+
+    managed = registry["powercontext"]
+    system_cli.CodexInstaller().remove()
+    assert not managed.exists()
+    assert source.read_bytes() == original
+
+
 def test_setup_claude_code_installs_and_reports_connection_settings(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:

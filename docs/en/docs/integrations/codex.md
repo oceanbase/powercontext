@@ -26,6 +26,12 @@ The command adds the repository as a Codex marketplace, installs the PowerContex
 environment, and creates the user data directory. It is safe to run again. Pass the same `--ref` used to install the
 PowerContext tool.
 
+With `--source /path/to/powercontext` and the repository's standard single-plugin marketplace, setup registers a
+private copy of the manifest and plugin under `$CODEX_HOME/powercontext/marketplace`. Rerun setup with the same
+source to migrate an existing registration or pick up checkout changes. When Codex rebuilds its cache from this
+copy, the MCP URL and credential helper survive, including a custom port. The checkout stays unchanged and the
+credential stays in its separate file. Git marketplaces and shared marketplaces keep their existing behavior.
+
 The plugin's hooks and its MCP credential helper run through `uv` from `PATH`, so setup needs `uv` and, on a first
 install, access to the package index. Building the environment at setup keeps the first session from building it
 while Codex starts the hooks and MCP together. uv rebuilds the environment when `UV_PYTHON` names a different

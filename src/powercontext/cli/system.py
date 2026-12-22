@@ -20,8 +20,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from contextlib import suppress
 from dataclasses import dataclass
@@ -537,36 +539,45 @@ def _codex_plugin_runtime_diagnostic(plugin: dict[str, Any]) -> Diagnostic:
     )
 
 
-def _codex_endpoint_updates(marketplace: str, plugin_version: str, server_url: str) -> dict[Path, bytes]:
-    """Keep the installed native MCP and Hook endpoint and saved credential source identical."""
-
+def _codex_endpoint_updates(record: dict[str, Any], server_url: str) -> dict[Path, bytes]:
+    """Update the cache and its managed source without copying unrelated cache settings back to the source."""
     from powercontext.cli.authorization import credential_path
 
-    path = _codex_plugin_root(marketplace, plugin_version) / ".mcp.json"
+    root = _codex_plugin_root(_required_string(record, "marketplaceName"), _required_string(record, "version"))
+    paths = [root / ".mcp.json"]
+    managed = _codex_marketplace_dir()
+    package = managed / _CODEX_PACKAGE
+    match record.get("source"):
+        case {"source": "local", "path": str(path)} if Path(path).resolve() == package:
+            if (managed / _CODEX_MARKER).is_file():
+                paths.append(package / ".mcp.json")
+
+    # Codex filters the helper environment, including CODEX_HOME. Both copies must run the installed helper.
+    helper = [
+        "uv",
+        "run",
+        "--frozen",
+        "--quiet",
+        "--project",
+        str(root.resolve()),
+        "python",
+        str((root / "mcp_headers.py").resolve()),
+        "--credential-file",
+        str(credential_path("codex").absolute()),
+    ]
+    command = subprocess.list2cmdline(helper) if sys.platform == "win32" else shlex.join(helper)
+    return {path: _codex_mcp_config(path, server_url, command) for path in paths}
+
+
+def _codex_mcp_config(path: Path, server_url: str, command: str) -> bytes:
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
         entry = config["mcpServers"][PLUGIN_NAME]
         if not isinstance(entry, dict) or entry.get("type") != "http":
             raise ValueError("Expected an HTTP MCP server")  # noqa: TRY003, TRY301
         entry["url"] = server_url.rstrip("/") + "/mcp/"
-        # Codex filters the helper environment, including CODEX_HOME. Pass only the
-        # absolute credential path; the helper shares the Hook's URL-bound reader.
-        helper = [
-            "uv",
-            "run",
-            "--frozen",
-            "--quiet",
-            "--project",
-            str(path.parent.resolve()),
-            "python",
-            str((path.parent / "mcp_headers.py").resolve()),
-            "--credential-file",
-            str(credential_path("codex").absolute()),
-        ]
-        entry["http_headers_helper"] = (
-            subprocess.list2cmdline(helper) if sys.platform == "win32" else shlex.join(helper)
-        )
-        return {path: (json.dumps(config, indent=2) + "\n").encode()}
+        entry["http_headers_helper"] = command
+        return (json.dumps(config, indent=2) + "\n").encode()
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SetupError(  # noqa: TRY003
             f"Cannot configure the installed Codex MCP endpoint at {path}; rerun setup after checking the plugin cache"
@@ -1269,6 +1280,85 @@ def _normalize_marketplace_source(source: str) -> tuple[str, bool]:
     return (str(candidate.resolve()), True) if is_local else (source, False)
 
 
+_CODEX_MANIFEST = Path(".agents/plugins/marketplace.json")
+_CODEX_PACKAGE = Path("integrations/codex/plugins/powercontext")
+_CODEX_MARKER = ".powercontext-managed"
+
+
+def _codex_marketplace_dir() -> Path:
+    return _codex_home().resolve() / "powercontext" / "marketplace"
+
+
+def _register_codex_copy(source: Path, target: Path) -> None:
+    """Migrate a registration of this checkout only. Codex rejects a second root with the same name."""
+    marketplaces = _run_codex_json("plugin", "marketplace", "list")["marketplaces"]
+    migrate = source != target and any(
+        item["name"] == PLUGIN_NAME
+        and (item.get("marketplaceSource") or {}).get("sourceType") == "local"
+        and Path(item["root"]).resolve() == source
+        for item in marketplaces
+    )
+    if migrate:
+        _run_codex_json("plugin", "marketplace", "remove", PLUGIN_NAME)
+    try:
+        _run_codex_json("plugin", "marketplace", "add", str(target))
+    except SetupError:
+        if migrate:
+            _run_codex_json("plugin", "marketplace", "add", str(source))
+        raise
+
+
+def _add_codex_marketplace(location: str, ref: str) -> str:
+    """Keep the bundled local marketplace private so cache rebuilds can reuse this installation's MCP settings."""
+    normalized, local = _normalize_marketplace_source(location)
+    if not local:
+        result = _run_codex_json("plugin", "marketplace", "add", normalized, "--ref", ref)
+        return _required_string(result, "marketplaceName")
+    source = Path(normalized)
+    manifest = source / _CODEX_MANIFEST
+    if manifest.is_file() and manifest.resolve() == manifest:
+        match json.loads(manifest.read_text(encoding="utf-8")):
+            case {
+                "name": "powercontext",
+                "plugins": [
+                    {
+                        "name": "powercontext",
+                        "source": {"source": "local", "path": "./integrations/codex/plugins/powercontext"},
+                    }
+                ],
+            }:
+                return _stage_codex_marketplace(source)
+    return _required_string(_run_codex_json("plugin", "marketplace", "add", normalized), "marketplaceName")
+
+
+def _stage_codex_marketplace(source: Path) -> str:
+    from powercontext.cli.installation import publish
+
+    target = _codex_marketplace_dir()
+    if target.is_relative_to(source / _CODEX_PACKAGE) or (source != target and source.is_relative_to(target)):
+        raise SetupError("The managed Codex marketplace and plugin source cannot contain each other")  # noqa: TRY003
+    if (source / _CODEX_PACKAGE).resolve() != source / _CODEX_PACKAGE:
+        raise SetupError("The local PowerContext plugin must be inside the checkout")  # noqa: TRY003
+    if target.resolve() != target or (target.exists() and not (target / _CODEX_MARKER).is_file()):
+        raise SetupError(f"Refusing to replace an unmanaged Codex marketplace at {target}")  # noqa: TRY003
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
+        staged = Path(temporary) / "marketplace"
+        (staged / _CODEX_MANIFEST).parent.mkdir(parents=True)
+        shutil.copyfile(source / _CODEX_MANIFEST, staged / _CODEX_MANIFEST)
+        shutil.copytree(
+            source / _CODEX_PACKAGE,
+            staged / _CODEX_PACKAGE,
+            symlinks=True,
+            ignore=shutil.ignore_patterns(".venv", "__pycache__", ".git", ".env", ".env.*"),
+        )
+        if any(path.is_symlink() for path in (staged / _CODEX_PACKAGE).rglob("*")):
+            raise SetupError("The local PowerContext plugin must not contain symlinks")  # noqa: TRY003
+        (staged / _CODEX_MARKER).touch()
+        publish(replacements=[(staged, target)], action=lambda: _register_codex_copy(source, target))
+    return PLUGIN_NAME
+
+
 def _normalize_claude_marketplace_source(source: str, *, ref: str) -> str:
     candidate = Path(source).expanduser()
     is_local = source.startswith((".", "/", "~")) or candidate.is_absolute() or candidate.exists()
@@ -1574,11 +1664,7 @@ class CodexInstaller:
             raise SetupError(  # noqa: TRY003
                 "uv is not installed or is not on PATH; the Codex plugin's hooks and MCP helper need it."
             )
-        marketplace_source, local = _normalize_marketplace_source(source.location)
-        arguments = ["plugin", "marketplace", "add", marketplace_source]
-        if not local:
-            arguments.extend(("--ref", source.ref))
-        marketplace = _required_string(_run_codex_json(*arguments), "marketplaceName")
+        marketplace = _add_codex_marketplace(source.location, source.ref)
         plugin = next(
             (
                 item
@@ -1609,11 +1695,7 @@ class CodexInstaller:
         record = _installed_codex_plugin()
         if record is None:
             raise SetupError("PowerContext is not installed in Codex; run powercontext setup codex")  # noqa: TRY003
-        marketplace = _required_string(record, "marketplaceName")
-        state = configure_connection(
-            connection,
-            writes=_codex_endpoint_updates(marketplace, _required_string(record, "version"), connection.server_url),
-        )
+        state = configure_connection(connection, writes=_codex_endpoint_updates(record, connection.server_url))
         value = read_stored_authorization(credential_path("codex"), server_url=connection.server_url).authorization
         if value is not None:
             configure_codex_desktop_authorization(value)
@@ -1648,6 +1730,9 @@ class CodexInstaller:
             if name in names and name not in used and _codex_marketplace_offers_only_powercontext(marketplace):
                 _run_codex_json("plugin", "marketplace", "remove", name)
                 removed.append(f"Codex marketplace {name}")
+                managed = _codex_marketplace_dir()
+                if Path(marketplace["root"]).resolve() == managed and (managed / _CODEX_MARKER).is_file():
+                    shutil.rmtree(managed)
         cleared, notes = self._clear_desktop_authorization()
         return {"removed": removed + cleared + remove_connection("codex"), "notes": notes}
 
