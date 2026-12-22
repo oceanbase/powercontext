@@ -957,6 +957,7 @@ class ArtifactProcessingSupervisor:
         self.holder_id = holder_id or str(uuid4())
         self._tick = oceanbase_tick_seconds
         self._lease_seconds = oceanbase_lease_seconds
+        self._next_lease_probe_at: float | None = None
         self._retry_base = retry_base_seconds
         self._retry_cap = retry_cap_seconds
         # Every node must derive the same due time from the same report, so the factor is a function of the row.
@@ -1216,15 +1217,45 @@ class ArtifactProcessingSupervisor:
         await self._lose_leadership()
         await self._stop_workers(tuple(self._families.values()))
 
+    async def _stay_standby(self) -> bool:
+        """A shared queue consumer can skip an election while another node holds a live term."""
+
+        if not self._queue.shared or self._lease_mode != "oceanbase":
+            return False
+        loop = asyncio.get_running_loop()
+        async with self._database.transaction() as connection:
+            # This unlocked read can only defer an election. Acquisition checks the term again under lock.
+            current = await self._leases.load(connection, self._supervisor_group)
+            if current is None:
+                return False
+            checked_at = loop.time()
+            delay = self._tick
+            if current.lease_expires_at is not None:
+                remaining = (current.lease_expires_at - await database_utc_now(connection)).total_seconds()
+                if remaining <= 0:
+                    return False
+                delay = min(delay, remaining)
+        self._next_lease_probe_at = checked_at + delay
+        return True
+
     async def _acquire(self) -> None:
+        # A Worker exit or queue notification still runs the consumption cycle immediately.
+        if self._next_lease_probe_at is not None and asyncio.get_running_loop().time() < self._next_lease_probe_at:
+            return
+        self._next_lease_probe_at = None
         await self._reap_orphans()
         if self._unconfirmed():
             # A running Worker's exit is confirmed by its own reaping in the next cycle.
             self._status = ArtifactProcessingSupervisorStatus.DEGRADED
             return
+        if await self._stay_standby():
+            self._status = ArtifactProcessingSupervisorStatus.STANDBY
+            return
         async with self._database.transaction() as connection:
-            # The same row lock the acquisition takes; this reads the term it is about to replace.
-            replaced = await self._leases.load(connection, self._supervisor_group, for_update=True)
+            # Only a local queue needs to know which term it replaces to decide whether to clear claims.
+            replaced = None
+            if not self._queue.shared:
+                replaced = await self._leases.load(connection, self._supervisor_group, for_update=True)
             if self._lease_mode == "single-process":
                 acquired = await self._leases.start_single_process_term(
                     connection, self.holder_id, supervisor_group=self._supervisor_group
@@ -2390,6 +2421,8 @@ class ArtifactProcessingSupervisor:
         # Backoff, claim expiry and block rechecks are found by the next scan; other nodes' puts by the next pop.
         wait = min(self._tick, self._scan_interval, self._pop_interval)
         now = asyncio.get_running_loop().time()
+        if self._next_lease_probe_at is not None:
+            wait = min(wait, self._next_lease_probe_at - now)
         for state in self._families.values():
             # A Family with a free Worker slot pops when its interval ends, not at the first wake after it. One
             # without a free slot pops when a Worker ends. A pop time already passed keeps the plain wait, so a
