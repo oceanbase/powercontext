@@ -888,6 +888,42 @@ async def test_standalone_artifact_ownership_survives_scope_grant_revocation(tmp
 
 
 @pytest.mark.anyio
+async def test_roster_discloses_personal_scope_ids_only_to_active_organization_admins(tmp_path):
+    async with running_server(tmp_path) as client:
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        admin, admin_scope = await _bootstrap_admin(client, operator)
+        member, membership = await _join_organization(client, admin)
+        personal = (await client.get("/v1/my/org-session", headers=member)).json()["personal_scope_id"]
+        members = "/v1/orgs/example/members"
+        invitation = await client.post(
+            f"{members}/invite", headers=admin, json={"email": "pending@example.test", "org_member_kind": "admin"}
+        )
+        assert invitation.status_code == 200, invitation.text
+        for actor in (operator, member):
+            denied = await client.get(members, headers=actor)
+            assert denied.status_code == 403 and admin_scope not in denied.text and personal not in denied.text
+        for actor in (admin, member):
+            (own,) = (await client.get("/v1/my/orgs", headers=actor)).json()
+            assert "personal_scope_id" not in own
+
+        edit = f"{members}/{membership['id']}/edit"
+        assert (await client.post(edit, headers=admin, json={"member_kind": "admin"})).status_code == 204
+        roster = await client.get(members, headers=member)
+        assert roster.status_code == 200, roster.text
+        assert roster.headers["cache-control"] == "no-store"
+        by_email = {row["account_email"]: row["personal_scope_id"] for row in roster.json()}
+        assert by_email == {
+            _BOOTSTRAP["email"]: admin_scope,
+            "member@example.test": personal,
+            "pending@example.test": None,
+        }
+        assert (await client.get(f"/v1/scopes/{admin_scope}", headers=member)).status_code == 403
+        assert (await client.post(edit, headers=admin, json={"member_kind": "collaborator"})).status_code == 204
+        assert (await client.get(members, headers=member)).status_code == 403
+        assert (await _bindings(client, member, admin_scope)).status_code == 403
+
+
+@pytest.mark.anyio
 async def test_removed_creator_rejoins_without_old_access_and_admin_can_manage_both_scopes(tmp_path):
     async with running_server(tmp_path) as client:
         creator, old_personal = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
@@ -898,6 +934,8 @@ async def test_removed_creator_rejoins_without_old_access_and_admin_can_manage_b
         members = "/v1/orgs/example/members"
         removed = await client.delete(f"{members}/{owner['id']}", headers=admin)
         assert removed.status_code == 204, removed.text
+        (remaining,) = (await client.get(members, headers=admin)).json()
+        assert remaining["id"] == successor["id"]
         assert (await client.delete(f"{members}/{successor['id']}", headers=admin)).status_code == 403
         assert (
             await client.post(f"{members}/{successor['id']}/edit", headers=admin, json={"member_kind": "collaborator"})
@@ -913,6 +951,10 @@ async def test_removed_creator_rejoins_without_old_access_and_admin_can_manage_b
         assert accepted.status_code == 204, accepted.text
         session = await client.get("/v1/my/org-session", headers=creator)
         assert session.status_code == 200 and session.json()["personal_scope_id"] != old_personal
+        roster = await client.get(members, headers=admin)
+        assert old_personal not in roster.text
+        (rejoined,) = [row for row in roster.json() if row["account_id"] == owner["account_id"]]
+        assert rejoined["personal_scope_id"] == session.json()["personal_scope_id"]
         for scope in (project, team, old_personal):
             assert (await _bindings(client, creator, scope)).status_code == 403
             assert (await client.get(f"/v1/scopes/{scope}", headers=creator)).status_code == 403
@@ -1324,7 +1366,6 @@ async def test_personal_service_grants_can_be_retired_after_rotation(tmp_path):
         owner, _ = await _join_organization(client, admin)
         peer, peer_member = await _join_organization(client, admin, "peer@example.test")
         scope = (await client.get("/v1/my/org-session", headers=owner)).json()["personal_scope_id"]
-        peer_scope = (await client.get("/v1/my/org-session", headers=peer)).json()["personal_scope_id"]
 
     former = {"type": "service", "id": "former"}
     async with dream_server(tmp_path, worker="current", schedule=True) as (client, _):
@@ -1400,10 +1441,17 @@ async def test_personal_service_grants_can_be_retired_after_rotation(tmp_path):
         retired = await _bindings(client, admin, scope, state="revoked")
         assert retired.json()["items"] == [revoked.json()]
 
+        roster = await client.get("/v1/orgs/example/members", headers=admin)
+        assert roster.status_code == 200, roster.text
+        (target,) = [row for row in roster.json() if row["id"] == peer_member["id"]]
+        peer_scope = target["personal_scope_id"]
+        assert (await client.get(f"/v1/scopes/{peer_scope}", headers=admin)).status_code == 403
         listed = await _bindings(client, admin, peer_scope)
         assert listed.status_code == 200, listed.text
         (old_peer,) = listed.json()["items"]
+        assert (old_peer["subject"]["type"], old_peer["subject"]["id"]) == ("service", "former")
         assert (await _revoke(client, admin, old_peer)).status_code == 200
+        assert (await _bindings(client, admin, peer_scope)).json()["items"] == []
 
     async with dream_server(tmp_path, worker="former", schedule=True) as (client, _):
         items = (await _bindings(client, owner, scope)).json()["items"]

@@ -148,7 +148,15 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "get": {
                 "operationId": "list_organization_members",
                 "summary": "List organization members",
-                "description": "Active organization administrators can list the full roster and invitation states.",
+                "description": "Only active organization "
+                "administrators can list members and "
+                "invitation states.\n"
+                "The personal Scope ID identifies "
+                "the target for service grant "
+                "management.\n"
+                "It does not grant access to "
+                "personal content or member "
+                "grants.\n",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
                 "security": [{"BearerAuth": []}],
@@ -164,7 +172,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "200": {
                         "description": "Operation completed.",
                         "content": {
-                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationMembers"}}
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationRoster"}}
                         },
                     },
                     "400": {"$ref": "#/components/responses/InvalidRequest"},
@@ -7869,6 +7877,60 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "updated_at",
                 ],
             },
+            "OrganizationRosterMember": {
+                "properties": {
+                    "id": {"type": "string"},
+                    "account_id": {"type": "string", "nullable": True},
+                    "account_name": {"type": "string"},
+                    "account_email": {"type": "string"},
+                    "account_avatar_url": {"type": "string"},
+                    "org_slug": {"type": "string"},
+                    "org_name": {"type": "string"},
+                    "org_state": {"type": "string"},
+                    "member_kind": {"type": "string"},
+                    "state": {"type": "string"},
+                    "team_id": {"type": "string", "nullable": True},
+                    "personal_scope_id": {
+                        "type": "string",
+                        "description": "The "
+                        "current "
+                        "personal "
+                        "Scope "
+                        "ID "
+                        "for "
+                        "an "
+                        "active "
+                        "member, "
+                        "or "
+                        "null "
+                        "for "
+                        "an "
+                        "inactive "
+                        "membership.",
+                        "nullable": True,
+                    },
+                    "created_at": {"type": "string"},
+                    "updated_at": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "id",
+                    "account_id",
+                    "account_name",
+                    "account_email",
+                    "account_avatar_url",
+                    "org_slug",
+                    "org_name",
+                    "org_state",
+                    "member_kind",
+                    "state",
+                    "team_id",
+                    "personal_scope_id",
+                    "created_at",
+                    "updated_at",
+                ],
+            },
             "OrganizationMembershipRequest": {
                 "properties": {
                     "org_name": {"type": "string"},
@@ -8019,6 +8081,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "required": ["team_id"],
             },
             "OrganizationMembers": {"items": {"$ref": "#/components/schemas/OrganizationMember"}, "type": "array"},
+            "OrganizationRoster": {"items": {"$ref": "#/components/schemas/OrganizationRosterMember"}, "type": "array"},
             "OrganizationMemberKinds": {
                 "items": {"$ref": "#/components/schemas/OrganizationMemberKind"},
                 "type": "array",

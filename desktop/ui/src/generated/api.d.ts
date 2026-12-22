@@ -99,7 +99,9 @@ export interface paths {
         };
         /**
          * List organization members
-         * @description Active organization administrators can list the full roster and invitation states.
+         * @description Only active organization administrators can list members and invitation states.
+         *     The personal Scope ID identifies the target for service grant management.
+         *     It does not grant access to personal content or member grants.
          */
         get: operations["list_organization_members"];
         put?: never;
@@ -3123,6 +3125,23 @@ export interface components {
             created_at: string;
             updated_at: string;
         };
+        OrganizationRosterMember: {
+            id: string;
+            account_id: string | null;
+            account_name: string;
+            account_email: string;
+            account_avatar_url: string;
+            org_slug: string;
+            org_name: string;
+            org_state: string;
+            member_kind: string;
+            state: string;
+            team_id: string | null;
+            /** @description The current personal Scope ID for an active member, or null for an inactive membership. */
+            personal_scope_id: string | null;
+            created_at: string;
+            updated_at: string;
+        };
         OrganizationMembershipRequest: {
             org_name: string;
             org_slug: string;
@@ -3192,6 +3211,7 @@ export interface components {
             team_id: string | null;
         };
         OrganizationMembers: components["schemas"]["OrganizationMember"][];
+        OrganizationRoster: components["schemas"]["OrganizationRosterMember"][];
         OrganizationMemberKinds: components["schemas"]["OrganizationMemberKind"][];
         OrganizationMembershipRequests: components["schemas"]["OrganizationMembershipRequest"][];
         OrganizationTeams: components["schemas"]["OrganizationTeam"][];
@@ -7380,7 +7400,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OrganizationMembers"];
+                    "application/json": components["schemas"]["OrganizationRoster"];
                 };
             };
             400: components["responses"]["InvalidRequest"];

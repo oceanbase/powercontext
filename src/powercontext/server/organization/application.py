@@ -710,7 +710,8 @@ class OrganizationApplication:
             expired = await _expired_invites(connection, org["org_id"])
         accounts = await self.identities.account_snapshot()
         views = list(await asyncio.gather(*(self._member_view(org, member, accounts) for member in rows)))
-        for view in views:
+        for view, member in zip(views, rows, strict=True):
+            view["personal_scope_id"] = member["personal_scope_id"] if member["state"] == "active" else None
             if view["state"] == "invited" and view["account_id"] is None and view["id"] in expired:
                 view.update(state="expired", updated_at=expired[view["id"]])
         return views

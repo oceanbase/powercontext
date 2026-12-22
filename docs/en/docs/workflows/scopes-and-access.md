@@ -121,6 +121,11 @@ configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker c
 Scope ownership when it runs. Direct HTTP requests from the same service identity still follow the usual organization
 eligibility checks.
 
+Active organization administrators can use `GET /v1/orgs/{slug}/members` to find each member's current
+`personal_scope_id`. Inactive memberships return `null` for this field. Removed members leave the roster
+and receive a new personal Scope if they rejoin. Members can use `GET /v1/my/org-session` to find their own
+personal Scope ID.
+
 Rotating or disabling a background service leaves existing grants in place. Personal Scope owners and organization
 administrators can use `POST /v1/access/bindings/list` to find former grants. Specify the personal Scope in
 `management_resource` and set `state` to `active`. The former service ID is optional. Owners can see all their

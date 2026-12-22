@@ -92,6 +92,10 @@ Workspace 和 Session 的键由调用方共享。解析只取第一个命中的�
 配置的服务身份授予 `scope.contributor`。后台执行时校验当前 Access 授权和 Scope 归属。同一服务身份直接发起
 HTTP 请求时，仍遵循常规组织资格检查。
 
+活跃组织管理员可通过 `GET /v1/orgs/{slug}/members` 获取成员当前的 `personal_scope_id`。
+未激活的成员该字段为 `null`。成员移出组织后不再出现在列表中，重新加入后会分配新的个人 Scope。
+成员可通过 `GET /v1/my/org-session` 获取自己的个人 Scope ID。
+
 轮换或停用后台服务不会自动撤销旧授权。个人 Scope 所有者和组织管理员都可以通过
 `POST /v1/access/bindings/list` 查询旧授权。在 `management_resource` 中指定个人 Scope，
 将 `state` 设为 `active`，无需提供旧服务 ID。所有者可查看自己的全部绑定。组织管理员查询其他成员的

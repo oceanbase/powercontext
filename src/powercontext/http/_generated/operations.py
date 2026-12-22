@@ -159,6 +159,7 @@ from powercontext.http._generated.models import (
     OrganizationProject,
     OrganizationProjects,
     OrganizationRegistrationRequest,
+    OrganizationRoster,
     OrganizationSession,
     OrganizationTeam,
     OrganizationTeams,
@@ -409,14 +410,14 @@ EDIT_ORGANIZATION = Operation[EditOrganizationRequest, None](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-LIST_ORGANIZATION_MEMBERS = Operation[None, OrganizationMembers](
+LIST_ORGANIZATION_MEMBERS = Operation[None, OrganizationRoster](
     method="GET",
     path="/v1/orgs/{slug}/members",
     operation_id="list_organization_members",
     request_type=None,
     request_location=None,
     path_parameters=("slug",),
-    response_type=OrganizationMembers,
+    response_type=OrganizationRoster,
     success_status=200,
     summary="List organization members",
     tags=("organizations",),

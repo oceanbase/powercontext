@@ -134,7 +134,10 @@ paths:
     get:
       operationId: list_organization_members
       summary: List organization members
-      description: Active organization administrators can list the full roster and invitation states.
+      description: |
+        Only active organization administrators can list members and invitation states.
+        The personal Scope ID identifies the target for service grant management.
+        It does not grant access to personal content or member grants.
       tags: [organizations]
       x-powercontext-access: {action: access.self, resource: {type: server}}
       security: [{BearerAuth: []}]
@@ -144,7 +147,7 @@ paths:
         '200':
           description: Operation completed.
           content:
-            application/json: {schema: {$ref: '#/components/schemas/OrganizationMembers'}}
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationRoster'}}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -6646,6 +6649,28 @@ components:
         team_id: {type: string, nullable: true}
         created_at: {type: string}
         updated_at: {type: string}
+    OrganizationRosterMember:
+      type: object
+      additionalProperties: false
+      required: [id, account_id, account_name, account_email, account_avatar_url, org_slug, org_name, org_state, member_kind, state, team_id, personal_scope_id, created_at, updated_at]
+      properties:
+        id: {type: string}
+        account_id: {type: string, nullable: true}
+        account_name: {type: string}
+        account_email: {type: string}
+        account_avatar_url: {type: string}
+        org_slug: {type: string}
+        org_name: {type: string}
+        org_state: {type: string}
+        member_kind: {type: string}
+        state: {type: string}
+        team_id: {type: string, nullable: true}
+        personal_scope_id:
+          type: string
+          nullable: true
+          description: The current personal Scope ID for an active member, or null for an inactive membership.
+        created_at: {type: string}
+        updated_at: {type: string}
     OrganizationMembershipRequest:
       type: object
       additionalProperties: false
@@ -6765,6 +6790,10 @@ components:
       type: array
       items:
         $ref: '#/components/schemas/OrganizationMember'
+    OrganizationRoster:
+      type: array
+      items:
+        $ref: '#/components/schemas/OrganizationRosterMember'
     OrganizationMemberKinds:
       type: array
       items:
