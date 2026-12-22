@@ -63,7 +63,7 @@ For each user prompt, the `PreInvocation` Hook:
 3. calls `POST /v1/context/prepare` at most once per turn, validates `powercontext.prepared-context.v1`, and injects per-turn guidance plus prepared context through `injectSteps`;
 4. independently captures the prompt as ordinary Content Source evidence.
 
-Recall scrubs recognized credentials and trims whitespace before bounding the query to at most 8,192 characters and 8,192 UTF-8 bytes (retaining the tail when longer). When credential scrubbing changes the prompt, capture skips the event rather than storing rewritten text; see [automatic prompt privacy](index.md#automatic-prompt-privacy).
+Recall scrubs recognized credentials and trims whitespace before bounding the query to at most 8,192 characters and 8,192 UTF-8 bytes (retaining the tail when longer). When credential scrubbing changes the prompt, capture skips the event rather than storing rewritten text; see [automatic prompt privacy](index.md#automatic-prompt-privacy). Set `prompt_recall` to `false` in `powercontext.json` or export `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false` to disable automatic per-turn recall while keeping prompt capture and the MCP tools available for explicit lookup.
 
 With a resolved Scope, `PreInvocation` also provides per-turn guidance so Antigravity calls the MCP tool `record_task_outcome` when a task is actually complete or explicitly interrupted. Intermediate turns, `Stop`, and session end leave the task outcome open on their own.
 
@@ -124,6 +124,7 @@ Environment variables can override the Hook process for a single launch:
 
 ```bash
 export POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false
+export POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false
 agy
 ```
 
@@ -163,6 +164,7 @@ Recall and capture are independent and fail open. When Scope resolution fails, `
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT` | `false` | Inject the curated bootstrap profile on `SessionStart` |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` | `4096` | Bootstrap package limit (512 through 8192 bytes) |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` | unset | JSON identity of one exact committed Handoff (`{"artifact_id":"...","revision":3}`) |
+| `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL` | `true` | Prepare and inject context for each prompt; set `false` to keep MCP tools and prompt capture without automatic recall (also read from `powercontext.json`) |
 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` | `true` | Capture user prompts as ordinary Source evidence |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture (intended for tests) |
 | `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Per-request Hook timeout. `PreToolUse` caps each Scope lookup at 3 s. |

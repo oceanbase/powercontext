@@ -194,8 +194,13 @@ one launch:
 ```bash
 export POWERCONTEXT_CLAUDE_SERVER_URL=http://127.0.0.1:9000
 export POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_CLAUDE_PROMPT_RECALL=false
 claude
 ```
+
+Setting `prompt_recall` to `false` in the plugin's `pluginConfigs` options (or exporting
+`POWERCONTEXT_CLAUDE_PROMPT_RECALL=false`) disables automatic per-turn recall while keeping prompt capture and the MCP
+tools available for explicit lookup.
 
 Use `POWERCONTEXT_CLAUDE_SCOPE_ID` only when the current work must intentionally override durable bindings and the
 Server default.
@@ -299,6 +304,7 @@ keeps.
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` | `false` | Inject the curated bootstrap profile on supported `SessionStart` events |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_MAX_BYTES` | `4096` | Bootstrap package limit; valid values are 512 through 8192 bytes |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF` | unset | JSON identity of one exact committed Handoff, for example `{"artifact_id":"...","revision":3}` |
+| `POWERCONTEXT_CLAUDE_PROMPT_RECALL` | `true` | Prepare and inject context for each prompt; set `false` to keep MCP tools and prompt capture without automatic recall (also read from `CLAUDE_PLUGIN_OPTION_PROMPT_RECALL`) |
 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS` | `true` | Capture user prompts as ordinary Source evidence |
 | `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
 | `POWERCONTEXT_CLAUDE_REQUEST_TIMEOUT_SECONDS` | `3` | Per-request Hook timeout |

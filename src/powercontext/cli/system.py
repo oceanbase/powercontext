@@ -1392,6 +1392,7 @@ def _claude_configuration_updates(
     server_url: str,
     capture_prompts: bool | None,
     allow_insecure_http: bool = False,
+    prompt_recall: bool | None = None,
 ) -> dict[Path, bytes]:
     """Merge non-sensitive plugin options unsupported by the Claude install CLI."""
 
@@ -1432,6 +1433,8 @@ def _claude_configuration_updates(
 
     if capture_prompts is not None:
         options["capture_prompts"] = capture_prompts
+    if prompt_recall is not None:
+        options["prompt_recall"] = prompt_recall
 
     install_path = _claude_plugin_install_path(plugin)
     statusline_command = shlex.join([
@@ -1834,6 +1837,7 @@ class CodexInstaller:
 @dataclass
 class ClaudeInstaller:
     capture_prompts: bool | None = None
+    prompt_recall: bool | None = None
 
     def install(self, source):
         if which("claude") is None:
@@ -1871,6 +1875,7 @@ class ClaudeInstaller:
             server_url=connection.server_url,
             capture_prompts=self.capture_prompts,
             allow_insecure_http=connection.allow_insecure_http,
+            prompt_recall=self.prompt_recall,
         )
         return {"authorization_state": configure_connection(connection, writes=updates)}
 

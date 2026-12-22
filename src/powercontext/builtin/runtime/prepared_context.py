@@ -76,6 +76,7 @@ class _PreparedContextEntry:
     citation: dict[str, object]
     content: str
     truncated: bool
+    dedup_texts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -548,6 +549,7 @@ class PreparedContextBuilder:
         truncated_items = 0
         dropped_below_min_bytes = 0
         dropped_no_fitting_truncation = 0
+        cross_family = _CrossFamilyDedup()
         for section in assembly.sections:
             # Unfilled earlier sections leave their capacity available to later ones.
             limit = (
@@ -577,7 +579,7 @@ class PreparedContextBuilder:
                     break
                 item = _text_item(entry)
                 identity = _text_identity(item)
-                skip_reason = _text_skip_reason(identity, seen, item.content)
+                skip_reason = _text_skip_reason(identity, seen, item.content, cross_family=cross_family, entry=entry)
                 if skip_reason is not None:
                     _count_text_omission(count, entry.kind, skip_reason)
                     continue
@@ -780,6 +782,7 @@ class PreparedContextBuilder:
                     citation=citation,
                     content=body,
                     truncated=False,
+                    dedup_texts=tuple(value for value in (hit.title, hit.summary, hit.snippet) if value),
                 )
             )
         return tuple(topic_entries)
@@ -831,7 +834,9 @@ class PreparedContextBuilder:
         truncated_items = 0
         dropped_below_min_bytes = 0
         dropped_no_fitting_truncation = 0
-        ordered = _interleave(memory_entries, topic_memory_entries, experience_entries)
+        ordered = _suppress_cross_family_duplicates(
+            _interleave(memory_entries, topic_memory_entries, experience_entries), omitted
+        )
         for index, candidate in enumerate(ordered):
             if len(entries) >= self.entry_limit:
                 if omitted is not None:
@@ -930,6 +935,41 @@ class PreparedContextBuilder:
         return _EntryFit(entry=best)
 
 
+def _normalize_dedup_text(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+class _CrossFamilyDedup:
+    """Suppress one family's entry when another already carries the same normalized text."""
+
+    def __init__(self) -> None:
+        self._families: dict[str, set[str]] = {}
+
+    def is_duplicate(self, entry: _PreparedContextEntry) -> bool:
+        values = entry.dedup_texts or (entry.content,)
+        keys = tuple(dict.fromkeys(key for value in values if (key := _normalize_dedup_text(value))))
+        if any(family != entry.kind for key in keys for family in self._families.get(key, ())):
+            return True
+        for key in keys:
+            self._families.setdefault(key, set()).add(entry.kind)
+        return False
+
+
+def _suppress_cross_family_duplicates(
+    entries: Sequence[_PreparedContextEntry],
+    omitted: Counter[tuple[str, str]] | None,
+) -> tuple[_PreparedContextEntry, ...]:
+    dedup = _CrossFamilyDedup()
+    kept: list[_PreparedContextEntry] = []
+    for entry in entries:
+        if dedup.is_duplicate(entry):
+            if omitted is not None:
+                omitted[(entry.kind, "duplicate")] += 1
+            continue
+        kept.append(entry)
+    return tuple(kept)
+
+
 def _interleave(
     memory: Sequence[_PreparedContextEntry],
     topics: Sequence[_PreparedContextEntry],
@@ -1003,11 +1043,16 @@ def _text_skip_reason(
     identity: tuple[str, str, str, int, str | None, str | None],
     seen: set[tuple[str, str, str, int, str | None, str | None]],
     content: str,
+    *,
+    cross_family: _CrossFamilyDedup | None = None,
+    entry: _PreparedContextEntry | None = None,
 ) -> str | None:
     if identity in seen:
         return "duplicate"
     if not content.strip():
         return "blank"
+    if cross_family is not None and entry is not None and cross_family.is_duplicate(entry):
+        return "duplicate"
     return None
 
 

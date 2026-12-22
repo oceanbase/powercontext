@@ -153,8 +153,11 @@ powercontext setup claude-code \
 ```bash
 export POWERCONTEXT_CLAUDE_SERVER_URL=http://127.0.0.1:9000
 export POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_CLAUDE_PROMPT_RECALL=false
 claude
 ```
+
+在插件 `pluginConfigs` 选项中将 `prompt_recall` 设为 `false`（或导出 `POWERCONTEXT_CLAUDE_PROMPT_RECALL=false`），即可关闭每轮自动召回，同时保留提示词采集和 MCP 工具供显式查询。
 
 - 仅当需要显式覆盖持久绑定和 Server 默认 Scope 时，再设置 `POWERCONTEXT_CLAUDE_SCOPE_ID`。
 - `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE=true` 会让 Hook 同步等待 Source 处理完成，仅建议在调试或测试时开启。
@@ -232,6 +235,7 @@ powercontext setup claude-code --remove
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` | `false` | 在支持的 `SessionStart` 事件中注入精选启动 profile |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_MAX_BYTES` | `4096` | 启动上下文总预算；有效范围为 512 到 8192 bytes |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF` | 未设置 | 一个 exact committed Handoff 的 JSON 身份，例如 `{"artifact_id":"...","revision":3}` |
+| `POWERCONTEXT_CLAUDE_PROMPT_RECALL` | `true` | 为每条提示词准备并注入上下文；设为 `false` 时保留 MCP 工具和提示词采集但不自动召回（也会读取 `CLAUDE_PLUGIN_OPTION_PROMPT_RECALL`） |
 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS` | `true` | 把用户 prompt 采集为普通 Source 证据 |
 | `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 | `POWERCONTEXT_CLAUDE_REQUEST_TIMEOUT_SECONDS` | `3` | Hook 单次请求超时 |

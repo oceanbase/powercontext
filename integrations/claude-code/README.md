@@ -11,6 +11,7 @@ The plugin is a client of a running PowerContext Server:
   unchanged;
 - the same hook captures the current user prompt as ordinary Content Source
   evidence by default;
+- set `POWERCONTEXT_CLAUDE_PROMPT_RECALL=false` (or `prompt_recall: false` in the plugin options) to keep prompt capture and MCP tools without automatic per-turn recall;
 - MCP exposes explicit Memory and Handoff operations;
 - Server and transport failures never block normal Claude Code work.
 

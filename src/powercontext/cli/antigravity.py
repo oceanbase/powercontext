@@ -236,6 +236,8 @@ def _verify_plugin(home: Path, destination: Path) -> Diagnostic:
     checks = {
         "capture_prompts": str(bool(capture_prompts)).lower(),
     }
+    if isinstance(native_cfg.get("prompt_recall"), bool):
+        checks["prompt_recall"] = str(native_cfg["prompt_recall"]).lower()
     cfg = _read_json(home / "config.json")
     plugin_cfg = (cfg.get("plugins") or {}).get("powercontext") if isinstance(cfg.get("plugins"), dict) else None
     if isinstance(plugin_cfg, dict) and plugin_cfg.get("enabled") is False:
@@ -357,6 +359,7 @@ def _verify_mcp_and_credentials(home: Path, destination: Path) -> Diagnostic:
 @dataclass
 class AntigravityInstaller:
     capture_prompts: bool | None = None
+    prompt_recall: bool | None = None
 
     def install(self, source: Any) -> dict[str, Any]:
         with source.package("antigravity") as plugin:
@@ -405,6 +408,14 @@ class AntigravityInstaller:
         endpoint = normalize_client_url(connection.server_url).removesuffix("/mcp").rstrip("/")
         previous = _read_json(destination / "powercontext.json")
         capture = self.capture_prompts if self.capture_prompts is not None else previous.get("capture_prompts", True)
+        previous_prompt_recall = previous.get("prompt_recall")
+        prompt_recall = (
+            self.prompt_recall
+            if self.prompt_recall is not None
+            else previous_prompt_recall
+            if isinstance(previous_prompt_recall, bool)
+            else None
+        )
 
         mcp_path = destination / "mcp_config.json"
         mcp = _read_json(mcp_path)
@@ -438,11 +449,13 @@ class AntigravityInstaller:
         else:
             entry.pop("headers", None)
 
-        settings = {
+        settings: dict[str, Any] = {
             "server_url": endpoint,
             "allow_insecure_http": connection.allow_insecure_http,
             "capture_prompts": bool(capture),
         }
+        if prompt_recall is not None:
+            settings["prompt_recall"] = prompt_recall
         writes = {
             destination / "powercontext.json": (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode(),
             mcp_path: (json.dumps(mcp, ensure_ascii=False, indent=2) + "\n").encode(),

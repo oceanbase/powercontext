@@ -130,6 +130,7 @@ powercontext setup antigravity \
 
 ```bash
 export POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false
+export POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false
 agy
 ```
 
@@ -156,7 +157,7 @@ setup 会以 `0600` 权限保存与 URL 绑定的凭据，并将规范化后的 
 
 ## 理解失败行为
 
-召回与采集彼此独立，并且都会 fail open。Scope 解析失败时，`PreInvocation` 既不召回也不采集，并以 `scope_resolve` 诊断事件报告失败，不会阻塞 Antigravity。成功解析 Scope 后，即使 Prepared Context 为空或召回失败，Hook 仍会注入任务结果记录指引。
+召回与采集彼此独立，并且都会 fail open。Scope 解析失败时，`PreInvocation` 既不召回也不采集，并以 `scope_resolve` 诊断事件报告失败，不会阻塞 Antigravity。成功解析 Scope 后，即使 Prepared Context 为空或召回失败，Hook 仍会注入任务结果记录指引。将 `powercontext.json` 中的 `prompt_recall` 设为 `false`，或导出 `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false`，即可关闭每轮自动召回，同时保留提示词采集和 MCP 工具供显式查询。
 
 ## 环境变量
 
@@ -169,6 +170,7 @@ setup 会以 `0600` 权限保存与 URL 绑定的凭据，并将规范化后的 
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT` | `false` | 在 `SessionStart` 事件中注入精选启动 profile |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` | `4096` | 启动上下文总预算（512 到 8192 bytes） |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` | 未设置 | 一个 exact committed Handoff 的 JSON 身份（如 `{"artifact_id":"...","revision":3}`） |
+| `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL` | `true` | 为每条提示词准备并注入上下文；设为 `false` 时保留 MCP 工具和提示词采集但不自动召回（也会读取 `powercontext.json`） |
 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` | `true` | 把用户 prompt 采集为普通 Source 证据 |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理（用于测试） |
 | `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Hook 单次请求超时。`PreToolUse` 的每次 Scope 查询最多用 3 秒。 |

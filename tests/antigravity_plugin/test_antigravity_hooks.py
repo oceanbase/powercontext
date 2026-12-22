@@ -282,6 +282,25 @@ def test_settings_defaults_bootstrap_false_and_native_capture_prompts(
     assert overridden.capture_prompts is True
 
 
+def test_settings_prompt_recall_can_be_disabled_by_native_config_or_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    native_cfg = tmp_path / "powercontext.json"
+    native_cfg.write_text(
+        json.dumps({"server_url": "http://127.0.0.1:8000", "prompt_recall": False}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", native_cfg)
+    monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", raising=False)
+
+    loaded = AntigravityPluginSettings.from_environment()
+    assert loaded.prompt_settings().prompt_recall is False
+
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", "true")
+    overridden = AntigravityPluginSettings.from_environment()
+    assert overridden.prompt_settings().prompt_recall is True
+
+
 def test_session_start_emits_inject_steps_single_line_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

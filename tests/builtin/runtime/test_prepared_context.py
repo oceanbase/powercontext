@@ -435,6 +435,43 @@ def _topic_hit(artifact_id: str = "topic-1", revision: int = 1) -> TopicMemorySe
     )
 
 
+def test_builder_deduplicates_overlapping_facts_across_memory_and_topic_families() -> None:
+    fact = "The repository uses pnpm for dependencies."
+    topic = _topic_hit("topic-fact").model_copy(update={"title": "Package manager", "summary": fact, "snippet": None})
+    prepared = PreparedContextBuilder().build(
+        scope_id="project:test",
+        hits=(_hit("memory-fact", fact),),
+        topic_memory_hits=(topic,),
+        request=PrepareContextRequest(query="pnpm"),
+    )
+    assert prepared.status == "ready"
+    items = _items(prepared.content)
+    assert [item["citation"]["artifact_ref"]["artifact_id"] for item in items] == ["memory-fact"]
+
+
+def test_text_assembly_deduplicates_overlapping_facts_across_memory_and_topic_families() -> None:
+    fact = "The repository uses pnpm for dependencies."
+    topic = _topic_hit("topic-fact").model_copy(update={"title": "Package manager", "summary": fact, "snippet": None})
+    prepared = PreparedContextBuilder().build(
+        scope_id="project:test",
+        hits=(_hit("memory-fact", fact),),
+        topic_memory_hits=(topic,),
+        request=PrepareContextRequest(
+            query="pnpm",
+            assembly=ContextAssembly.model_validate({
+                "sections": [
+                    {"family": "memory", "limit": 8},
+                    {"family": "topic-memory", "limit": 8},
+                ]
+            }),
+        ),
+    )
+    assert prepared.content is not None
+    assert prepared.content.count(fact) == 1
+    assert "memory-fact" in prepared.content
+    assert "topic-fact" not in prepared.content
+
+
 def test_text_assembly_excludes_unselected_topic_memory() -> None:
     prepared = PreparedContextBuilder().build(
         scope_id="current",
