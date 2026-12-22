@@ -2160,6 +2160,9 @@ def test_expansion_keeps_only_the_highest_retrieved_topic_revision(tmp_path, mon
             assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
             assert "Roll back automatically" in prepared.content
             assert "Ask the operator" not in prepared.content
+            assert not any(
+                item.family == "topic-memory" and item.reason == "family_limit" for item in prepared.receipt.omitted
+            )
             assert [
                 (address.scope_id, address.artifact.artifact_id, address.artifact.revision)
                 for item in prepared.receipt.selected
@@ -2208,6 +2211,9 @@ def test_expansion_keeps_only_the_highest_retrieved_experience_revision_in_a_ref
             assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
             assert "Check the receipt first" in prepared.content
             assert "Retry the request" not in prepared.content
+            assert not any(
+                item.family == "experience" and item.reason == "family_limit" for item in prepared.receipt.omitted
+            )
             assert [
                 (address.scope_id, address.artifact.artifact_id, address.artifact.revision)
                 for item in prepared.receipt.selected

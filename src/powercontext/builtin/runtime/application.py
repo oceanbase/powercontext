@@ -2122,28 +2122,27 @@ class ScopedContextApplication:
                 staged_topic = _latest_round_order(current_topics, topic_ranks, _topic_identity)[
                     : builder.topic_memory_candidate_limit
                 ]
+                current_experience = [
+                    PreparedExperienceCandidates(
+                        scope_id=scope_id,
+                        hits=_latest_round_order(
+                            _highest_retrieved_revisions(experience_hits_by_scope.get(scope_id, ())),
+                            experience_ranks,
+                            lambda hit, s=scope_id: _experience_identity(s, hit),
+                        ),
+                    )
+                    for scope_id in scope_ids
+                ]
                 staged_experience = _limit_expanded_experience_candidates(
-                    [
-                        PreparedExperienceCandidates(
-                            scope_id=scope_id,
-                            hits=_latest_round_order(
-                                _highest_retrieved_revisions(experience_hits_by_scope.get(scope_id, ())),
-                                experience_ranks,
-                                lambda hit, s=scope_id: _experience_identity(s, hit),
-                            ),
-                        )
-                        for scope_id in scope_ids
-                    ],
-                    experience_candidates,
-                    builder.experience_candidate_limit,
+                    current_experience, experience_candidates, builder.experience_candidate_limit
                 )
                 if evidence is not None:
                     evidence.omitted[("atomic-memory", "family_limit")] += sum(
                         map(len, memory_hits_by_scope.values())
                     ) - sum(len(group.hits) for group in staged_memory)
-                    evidence.omitted[("topic-memory", "family_limit")] += len(accumulated_topic) - len(staged_topic)
+                    evidence.omitted[("topic-memory", "family_limit")] += len(current_topics) - len(staged_topic)
                     evidence.omitted[("experience", "family_limit")] += sum(
-                        map(len, experience_hits_by_scope.values())
+                        len(group.hits) for group in current_experience
                     ) - sum(len(group.hits) for group in staged_experience)
                 budget = builder.probe_budget(
                     request=request,
