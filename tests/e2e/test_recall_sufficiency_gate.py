@@ -57,6 +57,7 @@ from powercontext.builtin.persistence.records import RelationalRecordService
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.statistics import StatisticsRepository
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE, RECALL_EFFORT_DAILY_TABLE
+from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import (
     BuiltinConfig,
     PrepareContextRequest,
@@ -923,7 +924,8 @@ def test_prepare_inside_in_memory_shared_transaction_does_not_deadlock() -> None
                 include_receipt=True,
             )
             async with runtime.primary_database.transaction():
-                prepared = await asyncio.wait_for(runtime.context.for_scope(root).prepare(request), timeout=5)
+                async with asyncio.timeout(5):
+                    prepared = await runtime.context.for_scope(root).prepare(request)
             assert isinstance(prepared, PreparedContext)
             assert prepared.content and "primary" in prepared.content and "secondary" in prepared.content
 
@@ -1051,6 +1053,366 @@ def test_a_spent_budget_keeps_the_cached_memory_vector_for_expansion(tmp_path) -
     assert vector_only in (prepared.content or "")
     # This is the external inference-attempt budget for one request: Atomic once, Topic once.
     assert embedding.query_calls == 2
+
+
+class _ParallelEmbedding:
+    profile = EmbeddingProfile(profile_id="parallel", model="deterministic", dimension=3)
+
+    def __init__(self, barrier: asyncio.Barrier | None = None) -> None:
+        self.barrier = barrier
+        self.queries = 0
+
+    async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+        if texts == (_QUERY,):
+            self.queries += 1
+            if self.barrier is not None:
+                await self.barrier.wait()
+        return EmbeddingResult(vectors=((1.0, 0.0, 0.0),) * len(texts))
+
+
+def test_prepare_shares_one_query_embedding_across_overlapping_family_reads(migration_backend, monkeypatch):
+    """Exercise the two independent snapshots without a machine-dependent timing threshold."""
+
+    async def scenario():
+        model = _ParallelEmbedding()
+        config = BuiltinConfig(
+            database=migration_backend.config, runtime=RuntimeConfig(artifact_processing_families=())
+        )
+        async with open_builtin_runtime(config, embedding_model=model) as runtime:
+            scope = await _create_scope(runtime, "parallel")
+            await _seed(runtime, scope, ["alpha beta gamma evidence"])
+            await _seed_topic_memories(runtime, scope, 1, embedding_model=model)
+            prepare = runtime.context.for_scope(scope).prepare
+            request = PrepareContextRequest(query=_QUERY, max_bytes=8000, include_receipt=True)
+            provider = cast(Any, runtime._provider)
+            atomic = provider.atomic_memory.index
+            topic = provider.repositories.topic_memories.index
+            search_atomic, search_topic = atomic.search, topic.search
+            pooled = not isinstance(config.database, SQLiteConfig)
+            reads = asyncio.Barrier(2)
+            blocked = asyncio.Event()
+            stopped = asyncio.Event()
+            cancel = False
+
+            async def atomic_read(*args):
+                if pooled:
+                    await reads.wait()
+                return await search_atomic(*args)
+
+            async def topic_read(*args):
+                if pooled:
+                    await reads.wait()
+                if cancel:
+                    try:
+                        blocked.set()
+                        await asyncio.Event().wait()
+                    finally:
+                        stopped.set()
+                return await search_topic(*args)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(atomic, "search", atomic_read)
+                patch.setattr(topic, "search", topic_read)
+                prepared = await asyncio.wait_for(prepare(request), timeout=20)
+                assert isinstance(prepared, PreparedContext)
+                assert model.queries == 1
+                assert prepared.content is not None
+                assert "alpha beta gamma evidence" in prepared.content
+                assert "alpha beta topic" in prepared.content
+                assert prepared.receipt is not None
+                assert {s.family for s in prepared.receipt.retrieval.searches if s.mode == "hybrid"} == {
+                    "atomic-memory",
+                    "topic-memory",
+                }
+                if pooled:
+                    cancel = True
+                    pending = asyncio.create_task(prepare(request))
+                    try:
+                        await asyncio.wait_for(blocked.wait(), timeout=20)
+                    finally:
+                        pending.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await pending
+                    assert stopped.is_set()
+
+    asyncio.run(scenario())
+
+
+async def _seed_recall_scope(runtime: BuiltinRuntime, label: str, *, references: tuple[str, ...] = ()) -> str:
+    scope = await _create_scope(runtime, label, references=references)
+    await _seed(runtime, scope, [f"alpha beta gamma {label} memory"])
+    await runtime.records.for_scope(scope).create_artifact(
+        "experience",
+        ArtifactWrite(
+            content={
+                "situation": _QUERY,
+                "action": "Check the evidence",
+                "outcome": "Verified",
+                "lesson": f"Keep the {label} evidence",
+            }
+        ),
+    )
+    return scope
+
+
+def test_prepare_overlaps_experience_and_scope_reads_in_authorized_order(migration_backend, monkeypatch):
+    """A faster referenced Scope must not displace the caller's evidence or require another embedding."""
+
+    async def scenario():
+        pooled = not isinstance(migration_backend.config, SQLiteConfig)
+        inference_and_experience = asyncio.Barrier(2)
+        model = _ParallelEmbedding(inference_and_experience if pooled else None)
+        config = BuiltinConfig(
+            database=migration_backend.config,
+            runtime=RuntimeConfig(artifact_processing_families=(), recall_embedding_timeout_seconds=20),
+        )
+        async with open_builtin_runtime(config, embedding_model=model) as runtime:
+            reference = await _seed_recall_scope(runtime, "shared")
+            primary = await _seed_recall_scope(runtime, "local", references=(reference,))
+            provider = cast(Any, runtime._provider)
+            search_experience = provider.experience_index.search
+            search_atomic = provider.atomic_memory.index.search
+            scope_reads = asyncio.Barrier(2)
+            reference_done = asyncio.Event()
+            authorized: set[str] = set()
+
+            async def authorize(scopes):
+                assert scopes == (primary, reference)
+                authorized.update(scopes)
+
+            async def experience_read(connection, scope, *args, **kwargs):
+                assert scope in authorized
+                if pooled and scope == primary:
+                    await inference_and_experience.wait()
+                return await search_experience(connection, scope, *args, **kwargs)
+
+            async def atomic_read(connection, scope, request):
+                assert scope in authorized
+                if pooled:
+                    await scope_reads.wait()
+                    if scope == primary:
+                        await reference_done.wait()
+                result = await search_atomic(connection, scope, request)
+                reference_done.set()
+                return result
+
+            prepare = runtime.context.for_scope(primary).prepare
+            request = PrepareContextRequest(query=_QUERY, include_receipt=True)
+            with monkeypatch.context() as patch:
+                patch.setattr(provider.experience_index, "search", experience_read)
+                patch.setattr(provider.atomic_memory.index, "search", atomic_read)
+                async with asyncio.timeout(20):
+                    prepared = await prepare(request, authorize_scopes=authorize)
+            assert model.queries == 1
+            assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+            assert prepared.content.index("local memory") < prepared.content.index("shared memory")
+            assert prepared.content.index("local evidence") < prepared.content.index("shared evidence")
+            assert [(s.kind, s.artifact_address.scope_id) for s in prepared.receipt.selected if s.artifact_address] == [
+                ("atomic-memory", primary),
+                ("experience", primary),
+                ("atomic-memory", reference),
+                ("experience", reference),
+            ]
+            if pooled:
+                model.barrier = None
+                await _check_reference_cleanup(runtime, primary, reference, request, monkeypatch)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("atomic_failure", "experience_fails", "stage"),
+    [
+        ("reference", False, "atomic-memory.search"),
+        ("primary", False, "atomic-memory.search"),
+        ("reference", True, "experience.search"),
+    ],
+)
+def test_prepare_reports_the_propagated_scope_failure(tmp_path, monkeypatch, atomic_failure, experience_fails, stage):
+    """Another Scope can enter Experience after an Atomic failure but before the caller observes it."""
+
+    async def scenario():
+        other_ready = asyncio.Event()
+        atomic_failed = asyncio.Event()
+        records = []
+
+        async def capture(record):
+            records.append(record)
+
+        async with _runtime(tmp_path / "scope-failure.db") as runtime:
+            reference = await _create_scope(runtime, "reference")
+            primary = await _create_scope(runtime, "primary", references=(reference,))
+            failing_scope = reference if atomic_failure == "reference" else primary
+            search = ScopedAtomicMemory.search
+
+            async def atomic_read(self, *args, **kwargs):
+                if self.scope_id == failing_scope:
+                    await other_ready.wait()
+                    atomic_failed.set()
+                    raise RuntimeError("atomic")
+                result = await search(self, *args, **kwargs)
+                other_ready.set()
+                await atomic_failed.wait()
+                return result
+
+            async def experience_read(scope_id, *args, **kwargs):
+                if scope_id == primary and failing_scope == primary:
+                    # The primary failure must drain this pending sibling before propagating.
+                    await asyncio.Event().wait()
+                if experience_fails:
+                    await atomic_failed.wait()
+                    raise RuntimeError("experience")
+                return ExperienceSearchOutcome()
+
+            # Exercise the pooled schedule without overlapping SQLite transactions.
+            context = runtime.context.for_scope(primary)
+            monkeypatch.setattr(context, "_pooled_recall", lambda: True)
+            monkeypatch.setattr(ScopedAtomicMemory, "search", atomic_read)
+            monkeypatch.setattr(runtime, "_experience_recall", experience_read)
+            async with asyncio.timeout(10):
+                with pytest.raises(RuntimeError, match="experience" if experience_fails else "atomic"):
+                    await context.prepare(PrepareContextRequest(query=_QUERY), diagnostic_sink=capture)
+            (record,) = records
+            assert record["status"] == "failed"
+            assert record["diagnostics_payload"]["failed_stage"] == stage
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("pending_scope", ["primary", "reference"])
+def test_cancelled_atomic_read_keeps_its_stage_after_another_scope_finishes(tmp_path, monkeypatch, pending_scope):
+    async def scenario():
+        blocked = asyncio.Event()
+        finished = asyncio.Event()
+        stopped = asyncio.Event()
+        records = []
+
+        async def capture(record):
+            records.append(record)
+
+        async with _runtime(tmp_path / "cancel-atomic.db") as runtime:
+            reference = await _create_scope(runtime, "reference")
+            primary = await _create_scope(runtime, "primary", references=(reference,))
+            pending = primary if pending_scope == "primary" else reference
+            context = runtime.context.for_scope(primary)
+            search = ScopedAtomicMemory.search
+            recall = context._recall_scope
+
+            async def atomic_read(self, *args, **kwargs):
+                if self.scope_id == pending:
+                    blocked.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        stopped.set()
+                await blocked.wait()
+                return await search(self, *args, **kwargs)
+
+            async def read_scope(*args, **kwargs):
+                result = await recall(*args, **kwargs)
+                finished.set()
+                return result
+
+            monkeypatch.setattr(context, "_pooled_recall", lambda: True)
+            monkeypatch.setattr(ScopedAtomicMemory, "search", atomic_read)
+            monkeypatch.setattr(context, "_recall_scope", read_scope)
+            task = asyncio.create_task(context.prepare(PrepareContextRequest(query=_QUERY), diagnostic_sink=capture))
+            try:
+                await asyncio.wait_for(finished.wait(), timeout=10)
+            finally:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert stopped.is_set()
+            (record,) = records
+            assert record["status"] == "cancelled"
+            assert record["diagnostics_payload"]["failed_stage"] == "atomic-memory.search"
+            assert all(search["outcome"] != "failed" for search in record["diagnostics_payload"]["searches"])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("experience_only", [False, True], ids=["default", "experience-only"])
+def test_cancelled_experience_read_reports_the_interrupted_stage(tmp_path, monkeypatch, experience_only):
+    async def scenario():
+        entered = asyncio.Event()
+        records = []
+
+        async def capture(record):
+            records.append(record)
+
+        async def pending_experience(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        async with _runtime(tmp_path / "cancel-experience.db", in_memory=True) as runtime:
+            scope_id = await _create_scope(runtime, "cancel-experience")
+            monkeypatch.setattr(runtime, "_experience_recall", pending_experience)
+            request = PrepareContextRequest(query=_QUERY)
+            if experience_only:
+                request = _memory_request(assembly={"sections": [{"family": "experience", "limit": 2}]})
+            prepare = runtime.context.for_scope(scope_id).prepare
+            pending = asyncio.create_task(prepare(request, diagnostic_sink=capture))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=10)
+            finally:
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+            (record,) = records
+            assert record["status"] == "cancelled"
+            assert record["diagnostics_payload"]["failed_stage"] == "experience.search"
+
+    asyncio.run(scenario())
+
+
+async def _check_reference_cleanup(runtime, primary, reference, request, monkeypatch):
+    """Cancellation and a failed primary read must both drain a pending reference."""
+    prepare = runtime.context.for_scope(primary).prepare
+    provider = runtime._provider
+    search_atomic = provider.atomic_memory.index.search
+    search_experience = provider.experience_index.search
+    blocked = asyncio.Event()
+    stopped = asyncio.Event()
+    records = []
+
+    async def capture(record):
+        records.append(record)
+
+    async def experience_read(connection, scope, *args, **kwargs):
+        if scope == reference:
+            try:
+                blocked.set()
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        return await search_experience(connection, scope, *args, **kwargs)
+
+    async def atomic_read(connection, scope, query):
+        if scope == primary:
+            await blocked.wait()
+            raise RuntimeError("primary")
+        return await search_atomic(connection, scope, query)
+
+    monkeypatch.setattr(provider.experience_index, "search", experience_read)
+    pending = asyncio.create_task(prepare(request))
+    try:
+        await asyncio.wait_for(blocked.wait(), timeout=20)
+    finally:
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert stopped.is_set()
+
+    # Cancelling a sibling cannot overwrite the actual failure in diagnostics.
+    stopped.clear()
+    blocked.clear()
+    monkeypatch.setattr(provider.atomic_memory.index, "search", atomic_read)
+    async with asyncio.timeout(20):
+        with pytest.raises(RuntimeError, match="primary"):
+            await prepare(request, diagnostic_sink=capture)
+    assert stopped.is_set()
+    assert records[0]["diagnostics_payload"]["failed_stage"] == "atomic-memory.search"
 
 
 def test_a_spent_budget_keeps_the_cached_vector_for_topic_memory(tmp_path) -> None:
@@ -1874,5 +2236,174 @@ def test_cancelled_preparation_preserves_memory_and_finishes_accounting_once(
             assert len(rows) == 1
             assert rows[0]["preparations"] == 2
             await _seed(runtime, scope_id, ["a later business write still works"])
+
+    asyncio.run(scenario())
+
+
+def test_expansion_keeps_only_the_highest_retrieved_topic_revision(tmp_path, monkeypatch):
+    def policy(summary):
+        return ArtifactWrite(
+            content={"title": "alpha beta gamma rollback policy", "summary": summary, "detail": summary}
+        )
+
+    async def scenario():
+        async with _runtime(
+            tmp_path / "topic-revision.db",
+            RuntimeConfig(recall_gate_enabled=True, recall_gate_min_candidates=10),
+        ) as runtime:
+            scope = await _create_scope(runtime, "topic-revision")
+            await _seed(runtime, scope, ["alpha beta gamma evidence", "alpha solo marker"])
+            records = runtime.records.for_scope(scope)
+            topic = await records.create_artifact("topic-memory", policy("Ask the operator"))
+            search = TopicMemorySearcher.search_legacy
+
+            async def publish_between_rounds(*args, **kwargs):
+                result = await search(*args, **kwargs)
+                if kwargs.get("admission") is None:
+                    await records.replace_artifact(
+                        "topic-memory", topic.artifact_id, '"revision:1"', policy("Roll back automatically")
+                    )
+                return result
+
+            monkeypatch.setattr(TopicMemorySearcher, "search_legacy", publish_between_rounds)
+            prepared = await runtime.context.for_scope(scope).prepare(
+                PrepareContextRequest(query=_QUERY, include_receipt=True)
+            )
+            assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+            assert "Roll back automatically" in prepared.content
+            assert "Ask the operator" not in prepared.content
+            assert not any(
+                item.family == "topic-memory" and item.reason == "family_limit" for item in prepared.receipt.omitted
+            )
+            assert [
+                (address.scope_id, address.artifact.artifact_id, address.artifact.revision)
+                for item in prepared.receipt.selected
+                if item.kind == "topic-memory" and (address := item.artifact_address)
+            ] == [(scope, topic.artifact_id, 2)]
+            original = await records.get_artifact_revision("topic-memory", topic.artifact_id, 1)
+            assert original.content["summary"] == "Ask the operator"
+
+    asyncio.run(scenario())
+
+
+def test_expansion_keeps_only_the_highest_retrieved_experience_revision_in_a_referenced_scope(tmp_path, monkeypatch):
+    def incident(lesson):
+        return ArtifactWrite(
+            content={"situation": _QUERY, "action": "Check the logs", "outcome": "Verified", "lesson": lesson}
+        )
+
+    async def scenario():
+        async with _runtime(
+            tmp_path / "experience-revision.db",
+            RuntimeConfig(recall_gate_enabled=True, recall_gate_min_candidates=10),
+        ) as runtime:
+            shared = await _create_scope(runtime, "shared")
+            primary = await _create_scope(runtime, "primary", references=(shared,))
+            await _seed(runtime, primary, ["alpha beta gamma evidence", "alpha solo marker"])
+            records = runtime.records.for_scope(shared)
+            experience = await records.create_artifact("experience", incident("Retry the request"))
+            search = runtime._experience_recall
+            assert search is not None
+
+            async def publish_between_rounds(scope_id, *args, **kwargs):
+                result = await search(scope_id, *args, **kwargs)
+                if scope_id == shared and kwargs.get("admission") is None:
+                    await records.replace_artifact(
+                        "experience", experience.artifact_id, '"revision:1"', incident("Check the receipt first")
+                    )
+                return result
+
+            monkeypatch.setattr(runtime, "_experience_recall", publish_between_rounds)
+            request = _memory_request(
+                assembly={"sections": [{"family": "memory", "limit": 4}, {"family": "experience", "limit": 2}]}
+            )
+            prepared = await runtime.context.for_scope(primary).prepare(
+                request.model_copy(update={"include_receipt": True})
+            )
+            assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+            assert "Check the receipt first" in prepared.content
+            assert "Retry the request" not in prepared.content
+            assert not any(
+                item.family == "experience" and item.reason == "family_limit" for item in prepared.receipt.omitted
+            )
+            assert [
+                (address.scope_id, address.artifact.artifact_id, address.artifact.revision)
+                for item in prepared.receipt.selected
+                if item.kind == "experience" and (address := item.artifact_address)
+            ] == [(shared, experience.artifact_id, 2)]
+
+    asyncio.run(scenario())
+
+
+def test_parallel_prepare_keeps_topic_citation_when_a_write_precedes_the_atomic_read(migration_backend, monkeypatch):
+    """Each family cites the revision it read, even if a writer committed between their snapshots."""
+
+    def policy(summary):
+        return ArtifactWrite(
+            content={"title": "alpha beta gamma rollback policy", "summary": summary, "detail": summary}
+        )
+
+    async def scenario():
+        config = BuiltinConfig(
+            database=migration_backend.config, runtime=RuntimeConfig(artifact_processing_families=())
+        )
+        async with open_builtin_runtime(config, embedding_model=_ParallelEmbedding()) as runtime:
+            scope = await _create_scope(runtime, "snapshots")
+            records = runtime.records.for_scope(scope)
+            topic = await records.create_artifact("topic-memory", policy("Ask the operator"))
+            context = runtime.context.for_scope(scope)
+            request = PrepareContextRequest.model_validate({
+                "query": _QUERY,
+                "include_receipt": True,
+                "assembly": {"sections": [{"family": "memory", "limit": 1}, {"family": "topic-memory", "limit": 1}]},
+            })
+            topic_read = asyncio.Event()
+            committed = asyncio.Event()
+            search_topic = TopicMemorySearcher.search_legacy
+            read_atomic = ScopedAtomicMemory._read
+
+            async def read_before_write(*args, **kwargs):
+                result = await search_topic(*args, **kwargs)
+                topic_read.set()
+                return result
+
+            @asynccontextmanager
+            async def read_after_write(*args, **kwargs):
+                await committed.wait()
+                async with read_atomic(*args, **kwargs) as connection:
+                    yield connection
+
+            with monkeypatch.context() as patch:
+                if isinstance(config.database, SQLiteConfig):
+                    # The events keep SQLite transactions disjoint while we exercise the pooled schedule.
+                    patch.setattr(context, "_pooled_recall", lambda: True)
+                patch.setattr(TopicMemorySearcher, "search_legacy", read_before_write)
+                patch.setattr(ScopedAtomicMemory, "_read", read_after_write)
+                async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
+                    pending = tasks.create_task(context.prepare(request))
+                    await topic_read.wait()
+                    await records.replace_artifact(
+                        "topic-memory", topic.artifact_id, '"revision:1"', policy("Roll back automatically")
+                    )
+                    fact = await records.create_artifact(
+                        "atomic-memory",
+                        ArtifactWrite(content={"kind": "fact", "text": "alpha beta gamma new policy is active"}),
+                    )
+                    committed.set()
+
+            for prepared, revision, expected, absent in (
+                (pending.result(), 1, "Ask the operator", "Roll back automatically"),
+                (await context.prepare(request), 2, "Roll back automatically", "Ask the operator"),
+            ):
+                assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+                assert "new policy is active" in prepared.content
+                assert f'family="atomic-memory", id="{fact.artifact_id}", revision=1' in prepared.content
+                assert expected in prepared.content and absent not in prepared.content
+                assert f'family="topic-memory", id="{topic.artifact_id}", revision={revision}' in prepared.content
+                assert [
+                    (address.scope_id, address.artifact.artifact_id, address.artifact.revision)
+                    for item in prepared.receipt.selected
+                    if item.kind == "topic-memory" and (address := item.artifact_address)
+                ] == [(scope, topic.artifact_id, revision)]
 
     asyncio.run(scenario())

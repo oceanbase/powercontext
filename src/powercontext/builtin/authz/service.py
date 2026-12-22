@@ -164,6 +164,12 @@ class AccessRequest:
 
 
 @dataclass(slots=True)
+class _DeferredDecisionAudit:
+    events: list[AccessAuditEvent]
+    preserve_ingress: bool
+
+
+@dataclass(slots=True)
 class _PointDecisionBatch:
     principal: PrincipalRef
     groups: tuple[GroupRef, ...]
@@ -669,7 +675,7 @@ class AccessControlService:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._cursor_secret = cursor_secret or secrets.token_bytes(32)
         self._static_scope_principal = static_scope_principal
-        self._deferred_decisions: ContextVar[list[AccessAuditEvent] | None] = ContextVar(
+        self._deferred_decisions: ContextVar[_DeferredDecisionAudit | None] = ContextVar(
             "powercontext_deferred_access_decisions",
             default=None,
         )
@@ -1585,16 +1591,30 @@ class AccessControlService:
         if self._deferred_decisions.get() is not None:
             yield
             return
-        events: list[AccessAuditEvent] = []
-        token = self._deferred_decisions.set(events)
+        pending = _DeferredDecisionAudit(events=[], preserve_ingress=preserve_ingress)
+        token = self._deferred_decisions.set(pending)
         try:
             yield
         finally:
             self._deferred_decisions.reset(token)
-            if events:
+            if pending.events:
+                batch = tuple(pending.events)
+                pending.events.clear()
                 await _drain_uninterruptible(
-                    _access_call(self._flush_decision_audits(events, preserve_ingress=preserve_ingress))
+                    _access_call(self._flush_decision_audits(batch, preserve_ingress=preserve_ingress))
                 )
+
+    async def flush_deferred_decision_audit(self) -> None:
+        """Flush buffered decision audit events for the active deferred scope without closing it."""
+
+        pending = self._deferred_decisions.get()
+        if pending is None or not pending.events:
+            return
+        batch = tuple(pending.events)
+        pending.events.clear()
+        await _drain_uninterruptible(
+            _access_call(self._flush_decision_audits(batch, preserve_ingress=pending.preserve_ingress))
+        )
 
     async def _flush_decision_audits(
         self, events: Iterable[AccessAuditEvent], *, preserve_ingress: bool = False
@@ -1619,7 +1639,7 @@ class AccessControlService:
         if pending is None:
             await self._flush_decision_audits(events)
         else:
-            pending.extend(tuple(events))
+            pending.events.extend(tuple(events))
 
     async def _record_decision(
         self,
@@ -1635,7 +1655,7 @@ class AccessControlService:
         if pending is None:
             await self.audit.append_audit(event)
         else:
-            pending.append(event)
+            pending.events.append(event)
 
     def _decision_audit_event(
         self,

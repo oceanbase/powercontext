@@ -7266,6 +7266,9 @@ def _observe_application_operation(
                     _current_scope(app, operation, args, kwargs),
                 ):
                     result = await endpoint(*args, **kwargs)
+                access = access_control_for_mode(app.state.access_control, mode=app.state.access_mode)
+                if access is not None:
+                    await access.flush_deferred_decision_audit()
             except asyncio.CancelledError:
                 observe_artifact_read(
                     app.state.metrics, operation.operation_id, kwargs, started_at=started_at, outcome="cancelled"

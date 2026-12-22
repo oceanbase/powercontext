@@ -243,6 +243,7 @@ class BuiltinConfigurationError(RuntimeError):
                 "provide custom processing bindings or disable built-in background families for a custom Source registry"
             ),
             "artifact-processing-families": "Declared background families must have one matching registration and reconstructible models",
+            "artifact-processing-redis-queue": "The Redis processing queue requires the redis extra: install powercontext[redis]",
             "database": "unsupported built-in database",
             "decision-model": (
                 "decision assistance requires a configured generation or decision model, or injected decision model"
@@ -1164,18 +1165,39 @@ def _topic_memory_provider_available(config: BuiltinConfig) -> bool:
     return True
 
 
+def _redis_processing_queue(runtime: RuntimeConfig, _database: AsyncDatabase) -> ArtifactProcessingQueue:
+    try:
+        # The optional dependency is imported only when the Redis queue is selected.
+        from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
+    except ModuleNotFoundError as error:
+        if error.name is None or error.name.partition(".")[0] != "redis":
+            raise
+        raise BuiltinConfigurationError("artifact-processing-redis-queue") from error
+    return RedisArtifactProcessingQueue(cast(SecretStr, runtime.artifact_processing_queue_redis_url).get_secret_value())
+
+
 # The implementations that runtime.artifact_processing_queue can select.
-_PROCESSING_QUEUES: dict[str, Callable[[AsyncDatabase], ArtifactProcessingQueue]] = {
-    "memory": lambda _database: InMemoryArtifactProcessingQueue(),
-    "database": DatabaseArtifactProcessingQueue,
+_PROCESSING_QUEUES: dict[str, Callable[[RuntimeConfig, AsyncDatabase], ArtifactProcessingQueue]] = {
+    "memory": lambda _runtime, _database: InMemoryArtifactProcessingQueue(),
+    "database": lambda _runtime, database: DatabaseArtifactProcessingQueue(database),
+    "redis": _redis_processing_queue,
 }
 
 
+def open_artifact_processing_queue(runtime: RuntimeConfig, database: AsyncDatabase) -> ArtifactProcessingQueue:
+    """Open a new handle on the configured queue; the caller closes it."""
+
+    return _PROCESSING_QUEUES[runtime.artifact_processing_queue](runtime, database)
+
+
 def artifact_processing_queue_options(runtime: RuntimeConfig, database: AsyncDatabase) -> dict[str, Any]:
-    """The queue settings of one new Supervisor, the same for built-in and plugin-only Supervisors."""
+    """The queue settings of one new Supervisor, the same for built-in and plugin-only Supervisors.
+
+    Each call opens a new queue, which the Supervisor closes when it stops.
+    """
 
     return {
-        "queue": _PROCESSING_QUEUES[runtime.artifact_processing_queue](database),
+        "queue": open_artifact_processing_queue(runtime, database),
         "queue_limit": runtime.artifact_processing_queue_limit,
         "scan_interval_seconds": runtime.artifact_processing_scan_interval_seconds,
         "pop_interval_seconds": runtime.artifact_processing_pop_interval_seconds,
@@ -1396,16 +1418,10 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
         return
     from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
     from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
-    from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
-        OceanBaseTopicMemoryFTSIndex,
-        OceanBaseTopicMemoryVectorIndex,
-    )
+    from powercontext.builtin.persistence.oceanbase.topic_memory_index import OceanBaseTopicMemoryIndex
 
     experience_index = OceanBaseExperienceFTSIndex()
-    topic_indexes: list[TopicMemoryIndex] = [OceanBaseTopicMemoryFTSIndex()]
-    if embedding_profile is not None:
-        topic_indexes.append(OceanBaseTopicMemoryVectorIndex(embedding_profile))
-    topic_index = CompositeTopicMemoryIndex(*topic_indexes)
+    topic_index = OceanBaseTopicMemoryIndex(embedding_profile)
     atomic_index = OceanBaseAtomicMemoryIndex(embedding_profile)
     tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
     if isinstance(database, OceanBaseConfig):
