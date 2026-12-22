@@ -129,6 +129,19 @@ agy
 
 To switch to a different Server URL, rerun `powercontext setup antigravity --server-url …` rather than setting `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` alone, because `PreToolUse` denies PowerContext MCP calls whenever the Hook's URL and `mcp_config.json` disagree.
 
+### Turn off prompt-time recall
+
+Before each prompt, the `PreInvocation` Hook prepares context and adds it to the turn. To stop this and keep prompt capture, set the variable for one launch:
+
+```bash
+export POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false
+agy
+```
+
+To keep it off, add `"prompt_recall": false` to `~/.gemini/config/plugins/powercontext/powercontext.json`. Running setup again keeps the value.
+
+The Hook then sends no preparation request and adds no prepared context. It still captures the prompt and adds PowerContext's short task-outcome guidance. With capture off as well, it sends no request and adds nothing. Bootstrap context and the MCP tools keep working, so the model can still search Memory when it needs to.
+
 ## Connect an authenticated Server
 
 Start the Server with its token loaded from your secret manager:
@@ -163,6 +176,7 @@ Recall and capture are independent and fail open. When Scope resolution fails, `
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT` | `false` | Inject the curated bootstrap profile on `SessionStart` |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` | `4096` | Bootstrap package limit (512 through 8192 bytes) |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` | unset | JSON identity of one exact committed Handoff (`{"artifact_id":"...","revision":3}`) |
+| `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL` | `true` | Prepare and inject context for each prompt |
 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` | `true` | Capture user prompts as ordinary Source evidence |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture (intended for tests) |
 | `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Per-request Hook timeout. `PreToolUse` caps each Scope lookup at 3 s. |
