@@ -180,7 +180,7 @@ def test_official_dialect_builds_an_async_engine_without_opening_a_connection() 
     asyncio.run(scenario())
 
 
-def test_oceanbase_profile_hides_sql_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_oceanbase_profile_applies_pool_limits_and_hides_sql_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
         captured: dict[str, object] = {}
         engine = _Engine()
@@ -196,9 +196,12 @@ def test_oceanbase_profile_hides_sql_parameters(monkeypatch: pytest.MonkeyPatch)
         monkeypatch.setattr(oceanbase_profile_module, "create_tables", create_no_tables)
         monkeypatch.setattr(oceanbase_profile_module, "assert_dream_schema_ready", _skip_dream_preflight)
 
-        async with OceanBaseProfile.open(OceanBaseConfig(url=SecretStr(VALID_URL)), tables=()):
+        config = OceanBaseConfig(url=SecretStr(VALID_URL), pool_size=7, max_overflow=3, pool_timeout=0.25)
+        async with OceanBaseProfile.open(config, tables=()):
             pass
 
+        assert (captured["pool_size"], captured["max_overflow"]) == (7, 3)
+        assert captured["pool_timeout"] == 0.25
         assert captured["connect_args"] == {"init_command": "SET autocommit = 0"}
         assert captured["hide_parameters"] is True
 
