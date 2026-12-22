@@ -498,10 +498,9 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
         async with _profile(tmp_path, "automatic") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
-            gate = asyncio.Event()
-            launcher = _Launcher(profile.database, gates={"a": gate})
+            launcher = _Launcher(profile.database)
             observed = _ObservedIntents()
-            async with ArtifactProcessingSupervisor(
+            supervisor = ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(
                     ArtifactProcessingBinding(
@@ -510,16 +509,30 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
                 ),
                 lease_mode="single-process",
                 intents=observed,
-            ) as supervisor:
-                await _wait(lambda: bool(launcher.assignments))
-                async with profile.database.transaction() as connection:
-                    state = await ArtifactProcessingBindingStateRepository().load(connection, "memory-binding")
-                assert state is not None
-                initial_checkpoint = state.last_schedule_checkpoint_at
-                assert state.scan_in_progress
-                await _request(profile.database, "memory-binding", "late", requested=False)
-                supervisor.wake("memory-binding")
-                gate.set()
+            )
+            first_page_committed = asyncio.Event()
+            resume_scan = asyncio.Event()
+            discover_automatic = supervisor._discover_automatic
+
+            async def pause_after_first_page(state):
+                # Let the page commit before the test registers another Scope.
+                await discover_automatic(state)
+                if observed.scans and not first_page_committed.is_set():
+                    first_page_committed.set()
+                    await resume_scan.wait()
+
+            monkeypatch.setattr(supervisor, "_discover_automatic", pause_after_first_page)
+            async with supervisor:
+                try:
+                    async with asyncio.timeout(5):
+                        await first_page_committed.wait()
+                    async with profile.database.transaction() as connection:
+                        state = await ArtifactProcessingBindingStateRepository().load(connection, "memory-binding")
+                    assert state is not None and state.scan_in_progress
+                    initial_checkpoint = state.last_schedule_checkpoint_at
+                    await _request(profile.database, "memory-binding", "late", requested=False)
+                finally:
+                    resume_scan.set()
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
                 state = await _wait_scan_finished(profile.database, "memory-binding")
                 assert state is not None
