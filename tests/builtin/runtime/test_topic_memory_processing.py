@@ -2862,6 +2862,64 @@ def test_r3_supervisor_drives_processor_and_clears_explicit_pending(tmp_path) ->
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("first_pause", ["query", "deployment", "document"])
+def test_topic_window_rechecks_the_deferred_embedding_when_pause_scope_changes(first_pause) -> None:
+    from dataclasses import replace
+
+    from powercontext.builtin.inference.processing_calls import embedding_contract
+    from powercontext.builtin.runtime.processing_recovery import Group, Invocation, ProcessingPaused
+
+    class Embedding:
+        profile = EmbeddingProfile(profile_id="paused", model="fixture", dimension=2)
+
+        async def embed(self, texts, /):
+            return EmbeddingResult(vectors=tuple((1.0, 0.0) for _ in texts))
+
+    async def scenario() -> None:
+        manager, profile, sources, topics = await _repositories(embedding_profile=Embedding.profile)
+        try:
+            async with profile.database.transaction() as connection:
+                note = NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body="automation")
+                await sources.add(connection, "scope-a", note)
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+
+            probe = TopicMemoryProbe(query="automation", evidence_ids=("evidence-0001",))
+            probes = _RepeatingGenerator(TopicMemoryProbeOutput(probes=(probe,)))
+            proposal = TopicMemoryProposal(content=_content("automation"), evidence_ids=probe.evidence_ids)
+            output = TopicMemoryGlobalOutput(proposals=(proposal,) if first_pause == "document" else ())
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=replace(
+                    _stages(probe=None, global_output=None), probe=probes, global_evolver=_RepeatingGenerator(output)
+                ),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                embedding_model=Embedding(),
+            )
+            query: Group = ("embedding", embedding_contract(Embedding.profile, "query"))
+            document: Group = ("embedding", embedding_contract(Embedding.profile, "document"))
+            deployment: Group = ("embedding", "")
+            first = {"query": query, "document": document, "deployment": deployment}[first_pause]
+            for group in (first, query if first == deployment else deployment, first):
+                with Invocation(frozenset({group})).bind(), pytest.raises(ProcessingPaused) as paused:
+                    await processor.process(_assignment())
+                assert paused.value.group == group
+                row = await _budget_row(profile)
+                assert row is not None and row["attempts"] == 1
+                assert len(probes.inputs) == 1
+
+            # A document-only pause must not hold a recovered query that needs no indexing.
+            remaining = frozenset() if first == document else frozenset({document})
+            with Invocation(remaining).bind():
+                assert (await processor.process(_assignment())).outcome.value == "succeeded"
+            assert await _budget_row(profile) is None
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 def test_paused_embedding_preserves_topic_windows_across_queue_turnover_and_flush(tmp_path) -> None:
     from dataclasses import replace
     from unittest.mock import AsyncMock

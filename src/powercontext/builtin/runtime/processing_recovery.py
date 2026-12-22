@@ -44,8 +44,11 @@ _MAX_SCOPES = 4096
 class ProcessingPaused(InferenceUnavailableError):
     """Local deferral. The original accepted request still owns the work."""
 
-    def __init__(self, group: Group) -> None:
+    def __init__(self, group: Group, *, requested: Group | None = None) -> None:
+        # The Supervisor waits on the matching pause. The window must remember
+        # the specific call it needed even when the entire deployment was paused.
         self.group = group
+        self.requested = requested or group
         super().__init__("generate" if group[0] == "generation" else "embed")
 
 
@@ -69,7 +72,7 @@ class Invocation:
     def check(self, kind: CallKind, contract: str) -> None:
         for key in ((kind, ""), (kind, contract)):
             if key in self.paused:
-                raise ProcessingPaused(key)
+                raise ProcessingPaused(key, requested=(kind, contract))
 
     def before(self, kind: CallKind, contract: str) -> Callable[[], None]:
         self.check(kind, contract)

@@ -565,26 +565,26 @@ class TopicMemoryProcessor:
                 refs.append(reference)
         return tuple(refs)
 
-    def _paused_stages(self) -> dict[Group, str]:
+    def _deferred_stages(self) -> dict[Group, str]:
         # Persist only a stage name. Each worker checks its own current model
         # and prompt contracts, so a healthy node can still process the window.
-        invocation = current_invocation.get()
-        if not invocation or not invocation.paused:
-            return {}
         stages: dict[Group, str] = {
             ("generation", contract): f"deferred_{stage}" for stage, contract in self._stage_contracts.items()
         }
         if self._embedding_model is not None:
-            stages["embedding", ""] = "deferred_embedding"
             for kind in ("query", "document"):
                 contract = embedding_contract(self._embedding_model.profile, kind)
                 stages["embedding", contract] = f"deferred_embedding_{kind}"
-        return {group: code for group, code in stages.items() if group in invocation.paused}
+        return stages
 
     def _check_deferred_stage(self, code: str) -> None:
-        for group, deferred in self._paused_stages().items():
-            if code == deferred:
-                raise ProcessingPaused(group)
+        invocation = current_invocation.get()
+        if not invocation or not invocation.paused:
+            return
+        for group, deferred in self._deferred_stages().items():
+            # Older deployment-wide deferrals did not distinguish query from document.
+            if code == deferred or (code == "deferred_embedding" and group[0] == "embedding"):
+                invocation.check(*group)
 
     async def _check_probe_admission(self, assignment: TopicMemoryWindowAssignment) -> None:
         # Only Probe is mandatory. A valid zero-probe result needs no other
@@ -655,7 +655,7 @@ class TopicMemoryProcessor:
             except ProcessingPaused as paused:
                 # Earlier stages remain charged. Another flush at the same
                 # cursor must not run them again while this dependency is down.
-                await budget.record_failure(self._paused_stages().get(paused.group, "model_paused"))
+                await budget.record_failure(self._deferred_stages().get(paused.requested, "model_paused"))
                 raise
             except InferenceBudgetExceededError:
                 await budget.record_failure("input_budget_exceeded")
