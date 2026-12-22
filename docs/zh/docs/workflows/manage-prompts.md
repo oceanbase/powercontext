@@ -99,6 +99,18 @@ Scope 的 Prompt 编辑、审查和回滚继续使用 `powercontext.prompt.v1`�
 部署配置移除已绑定的条目时，受覆盖的操作会在调用模型前返回 `system_prompt_entry_missing`。
 恢复条目或清除绑定后即可恢复推理。Prompt 读取视图和追踪只报告实际生效的条目 ID 和版本，部署指导正文保留在 Server。
 
+## 原子记忆与经验 Prompt 的证据要求
+
+在 `atomic_memory.extract` 和 `experience.incubate` 的示例中，为每条候选填写非空的 `evidence_ids` 列表。
+在 `atomic_memory.reconcile` 中，每个目标只列一次。模型生成写入内容时，如果只看到一条证据，Core 可以补全
+缺失或为空的引用列表。例如，窗口中有一条提醒和一条任务结果（Task Outcome），只有任务结果会参与经验孵化。
+Core 不会在多个来源之间猜测，也不会替换未知的 ID。
+
+对于纯文本任务结果，在普通经验字段中说明哪里失败了、后来发生了什么。例如，CSV 导出改用 UTF-8 后通过了
+校验，这条经验值得保留。如果引用的任务结果全是纯文本，孵化时会保留经验正文和来源，移除模型额外附加的
+`failure` 字段。跟踪失败是否复发要求有匹配的、经过验证且带精确证据的检查或观测。引用结构化任务结果的
+候选和直接提交审核的提案如果包含 `failure`，仍须通过这项校验。
+
 ## Topic Memory 内容要求
 
 Topic Memory 各阶段的 Prompt 定义版本为 `v2`，内置指令版本为 `v3`。Auto 和自定义生成都必须基于所提供

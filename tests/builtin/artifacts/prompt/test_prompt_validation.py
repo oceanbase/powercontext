@@ -213,6 +213,21 @@ def test_valid_demonstrations_preserve_their_original_json(key: str) -> None:
     assert content.model_dump_json() == original
 
 
+@pytest.mark.parametrize("key", ["atomic_memory.extract", "experience.incubate"])
+def test_candidate_schema_and_demonstrations_require_explicit_citations(key: str) -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    schema = definition.output_type.model_json_schema()
+    candidate_ref = schema["properties"]["candidates"]["items"]["$ref"]
+    candidate = schema["$defs"][candidate_ref.rsplit("/", 1)[-1]]
+    assert "evidence_ids" in candidate["required"]
+    assert candidate["properties"]["evidence_ids"]["minItems"] == 1
+
+    case = _case(key)
+    del case["expected_output"]["candidates"][0]["evidence_ids"]
+    with pytest.raises(PromptError):
+        definition.validate(_content(case))
+
+
 def _atomic_artifact_case() -> dict[str, Any]:
     case = _case("atomic_memory.reconcile")
     ref = {"family": "atomic-memory", "artifact_id": "memory-language", "revision": 2}
@@ -281,6 +296,13 @@ def test_atomic_reconciliation_demonstration_allows_artifact_support_without_con
     case["input"]["proposal"]["evidence_ids"] = case["expected_output"]["evidence_ids"]
     case["expected_output"].update({"action": "create", "compared_ids": [], "target_ids": []})
     PromptRegistry(builtin_prompt_definitions()).get("atomic_memory.reconcile").validate(_content(case))
+
+
+def test_atomic_reconciliation_demonstration_rejects_repeated_targets() -> None:
+    case = _atomic_artifact_case()
+    case["expected_output"]["target_ids"] *= 2
+    with pytest.raises(PromptError):
+        PromptRegistry(builtin_prompt_definitions()).get("atomic_memory.reconcile").validate(_content(case))
 
 
 def test_atomic_reconciliation_demonstration_rejects_unavailable_artifact_evidence() -> None:

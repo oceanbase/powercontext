@@ -80,6 +80,20 @@ If an assigned entry is removed from deployment configuration, covered inference
 `system_prompt_entry_missing`. Restore the entry or clear the assignment to resume inference. The Prompt read view and
 traces expose the effective entry ID and version. Deployment guidance text stays on the Server.
 
+## Evidence in Atomic Memory and Experience prompts
+
+In `atomic_memory.extract` and `experience.incubate` demonstrations, give each candidate a nonempty
+`evidence_ids` list. In `atomic_memory.reconcile`, list each target once. Core can fill in a missing or empty
+citation list on a generated write when the model saw exactly one piece of evidence. For example, if a window
+contains a reminder and one Task Outcome, only the Task Outcome reaches Experience incubation. Core never
+guesses between multiple sources or replaces an unknown ID.
+
+For a plain-text Task Outcome, describe what failed and what happened next in the ordinary Experience fields.
+For example, a CSV export that passed after switching to UTF-8 can teach a useful lesson. When all cited
+outcomes are plain text, incubation keeps the lesson and its sources but drops any extra `failure` block.
+Tracking recurrence requires a matching verified check or observation with exact evidence. Structured outcomes
+and proposals submitted directly for review still go through that check when they include `failure`.
+
 ## Topic Memory content requirements
 
 Topic Memory stages use Prompt definition version `v2` and built-in instructions version `v3`. Auto and custom
