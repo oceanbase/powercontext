@@ -788,6 +788,44 @@ def test_fusion_settles_stage_facts_after_native_reconciliation(monkeypatch, sta
         assert min(p[0] for p in warning.locator.region.canonical_polygon) > 0.25
 
 
+def test_ocr_fragment_inside_native_line_does_not_create_conflict():
+    from pc_knowledge_base.parser_contract import RasterSize
+    from pc_knowledge_base.pdf import PageGeometry, TextRegion
+    from pc_knowledge_base.pdf_fusion import fuse_regions
+    from pc_knowledge_base.pdf_ocr import OcrRegion
+
+    geometry = PageGeometry((0, 0, 100, 100), 0, 1)
+    size = RasterSize(width=100, height=100)
+    native = (TextRegion("Hello world", (0.1, 0.4, 0.9, 0.6), ((10, 60), (90, 60), (90, 40), (10, 40))),)
+    characters = tuple(
+        (value, ((left, 40), (left + 5, 40), (left + 5, 60), (left, 60)))
+        for value, left in zip("world", (55, 62, 69, 76, 83), strict=True)
+    )
+    fact = OcrRegion("world", 0.99, ((55, 40), (90, 40), (90, 60), (55, 60)), "recognized", characters)
+
+    remaining, conflicts = fuse_regions(native, (fact,), geometry, size)
+
+    assert not remaining and not conflicts
+
+
+def test_invisible_rtl_text_does_not_fail_native_direction_validation(monkeypatch):
+    from pc_knowledge_base import pdf as pdf_module
+
+    original = pdf_module._unicode_characters
+
+    def rtl_character(textpage, *, allow_unreliable=False):
+        for index, value in original(textpage, allow_unreliable=allow_unreliable):
+            yield index, "א" if value == "X" else value
+
+    monkeypatch.setattr(pdf_module, "_unicode_characters", rtl_character)
+    source = pdf_bytes([text("Visible heading", 30, 450) + "BT /F1 12 Tf 30 360 Td 3 Tr <58> Tj ET"])
+
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == ["Visible heading"]
+    assert document.coverage.covered == 1 and not document.pages[0].warnings
+
+
 def test_table_grid_is_a_structure_gap_but_simple_border_is_decoration():
     body = text("Cell one", 40, 420) + text("Cell two", 220, 420)
     border = "20 380 350 90 re S\n"

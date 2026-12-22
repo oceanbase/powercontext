@@ -67,8 +67,17 @@ def fuse_regions(native, facts, geometry, size):  # noqa: C901
             and right <= matches[-1].box[2] + native_height * 0.4
             and all(b.box[0] - a.box[2] < height for a, b in pairwise(matches))
         )
+        same_span = (
+            left <= matches[0].box[0] + native_height * 0.4 and right >= matches[-1].box[2] - native_height * 0.4
+        )
         if covered:
-            if fact.state == "recognized" and normalized(fact.text) != normalized("".join(r.text for r in matches)):
+            # A fact inside a native line is only a fragment. Compare text
+            # when the OCR and native regions cover the same displayed span.
+            if (
+                same_span
+                and fact.state == "recognized"
+                and normalized(fact.text) != normalized("".join(r.text for r in matches))
+            ):
                 conflicts.extend(matches)
             continue
         if fact.state != "recognized":

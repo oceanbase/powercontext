@@ -554,8 +554,6 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
             # PDFium character indices are never Python Unicode string offsets.
             if value is None or value in ("\t", "\n", "\r"):
                 continue
-            if unicodedata.bidirectional(value) in {"R", "AL", "AN"} or unicodedata.category(value) == "Cc":
-                raise ValueError("Unsupported text direction")  # noqa: TRY003
             obj = textpage.get_textobj(index)
             if obj is None and value.isspace():
                 continue
@@ -571,6 +569,8 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 if allow_unreliable:
                     continue
                 raise
+            if unicodedata.bidirectional(value) in {"R", "AL", "AN"} or unicodedata.category(value) == "Cc":
+                raise ValueError("Unsupported text direction")  # noqa: TRY003
             if abs(raw.FPDFText_GetCharAngle(textpage, index)) > 0.01:
                 raise ValueError("Unsupported text direction")  # noqa: TRY003
             object_id = ctypes.cast(obj.raw, ctypes.c_void_p).value
