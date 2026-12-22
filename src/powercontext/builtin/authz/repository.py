@@ -230,7 +230,7 @@ def _scope_head(scope_id: str) -> str:
 def policy_revision_expression(scope_ids: frozenset[str] | None):
     """Read the Server and relevant Scope counters in the caller's statement snapshot.
 
-    None covers discovery across all Scopes. An empty set covers just the Server.
+    None covers the full relationship ledger. An empty set covers just the Server.
     An absent Scope counter contributes zero, including for pre-split databases.
     """
     heads = ACCESS_POLICY_HEADS_TABLE
@@ -666,6 +666,7 @@ class RelationalAccessRepository:
         artifact_resources: Sequence[ResourceRef] = (),
         owned_by: PrincipalRef | None = None,
         binding_resources: Sequence[ResourceRef] | None = None,
+        discovery: bool = False,
     ) -> DecisionState:
         """Read policy and its inputs in one SQL statement snapshot, including READ COMMITTED.
 
@@ -685,7 +686,9 @@ class RelationalAccessRepository:
             )
 
         scopes = None
-        if binding_resources is not None and owned_by is None:
+        if discovery:
+            scopes = frozenset()
+        elif binding_resources is not None and owned_by is None:
             scopes = frozenset(r.scope_id for r in (*binding_resources, *artifact_resources) if r.scope_id is not None)
         revision = policy_revision_expression(scopes)
         statements = [
@@ -733,26 +736,32 @@ class RelationalAccessRepository:
         async with self._database.connection(self._bound_connection) as connection:
             rows = (await connection.execute(union_all(*statements))).mappings().all()
         stamp = next(str(row["policy_revision"]) for row in rows if row["decision_kind"] == "revision")
-        if scopes and (len(scopes) > 1 or any(r.scope_id is None for r in binding_resources or ())):
+        active = tuple(
+            binding
+            for row in rows
+            if row["decision_kind"] == "binding" and (binding := _decode_binding(row)).active_at(now)
+        )
+        owned = tuple(_decode_resource(row, artifact_only=True) for row in rows if row["decision_kind"] == "owned")
+        if discovery:
+            # Rebuild the cursor stamp from this statement's Server revision and
+            # actual grants. A previously unseen Scope can appear on any page.
+            grants = sorted((binding.binding_id, binding.version) for binding in active)
+            keys = sorted(resource.key for resource in owned)
+            stamp = "d:" + _digest(json.dumps([stamp, grants, keys], separators=(",", ":")))[:32]
+        elif scopes and (len(scopes) > 1 or any(r.scope_id is None for r in binding_resources or ())):
             # A mixed decision and a later single-resource decision may have
             # equal sums despite a revocation. Distinguish their audit stamps.
             stamp = "m:" + _digest(json.dumps([sorted(scopes), stamp], separators=(",", ":")))[:32]
         return DecisionState(
             policy_revision=stamp,
-            bindings=tuple(
-                binding
-                for row in rows
-                if row["decision_kind"] == "binding" and (binding := _decode_binding(row)).active_at(now)
-            ),
+            bindings=active,
             artifact_owners={
                 relation.resource.key: relation
                 for row in rows
                 if row["decision_kind"] == "owner"
                 for relation in (_decode_owner(row),)
             },
-            owned_resources=tuple(
-                _decode_resource(row, artifact_only=True) for row in rows if row["decision_kind"] == "owned"
-            ),
+            owned_resources=owned,
         )
 
     async def static_scope_initialized(self, actor: PrincipalRef, keys: Sequence[str]) -> bool:

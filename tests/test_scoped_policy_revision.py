@@ -245,3 +245,47 @@ def test_scope_pages_ignore_unrelated_writes_but_expire_after_local_or_server_ch
                 await page(fresh.next_cursor)
 
     asyncio.run(scenario())
+
+
+def test_discovery_tracks_the_principals_grants_without_invalidating_unrelated_pages(open_access):
+    async def scenario():
+        async with open_access(SQLiteConfig(), bootstrap_administrators=(ADMIN,)) as service:
+
+            async def discover(cursor=None):
+                return await service.list_resources(
+                    ALICE,
+                    action=AccessAction.SCOPE_READ,
+                    resource_type=AccessResourceType.SCOPE,
+                    cursor=cursor,
+                    limit=1,
+                    context=AUDIT,
+                )
+
+            async def grant(subject, resource, key):
+                return await service.create_binding(
+                    ADMIN, CreateBinding(subject, resource, AccessRole.SCOPE_VIEWER, key), context=AUDIT
+                )
+
+            await grant(ALICE, A, "alice-a")
+            b = await grant(ALICE, B, "alice-b")
+            first = await discover()
+            assert first.next_cursor and first.total == 2
+            await grant(BOB, ResourceRef.scope("other"), "bob-other")
+            second = await discover(first.next_cursor)
+            assert set(first.items + second.items) == {A, B}
+
+            await grant(ALICE, ResourceRef.scope("new"), "alice-new")
+            with pytest.raises(AccessConflictError, match="older policy revision"):
+                await discover(first.next_cursor)
+            fresh = await discover()
+            assert fresh.next_cursor and fresh.total == 3
+            await service.revoke_binding(
+                ADMIN, b.binding_id, expected_version=b.version, idempotency_key="revoke-b", context=AUDIT
+            )
+            with pytest.raises(AccessConflictError, match="older policy revision"):
+                await discover(fresh.next_cursor)
+            latest = await discover()
+            assert latest.next_cursor and latest.total == 2
+            assert B not in latest.items + (await discover(latest.next_cursor)).items
+
+    asyncio.run(scenario())

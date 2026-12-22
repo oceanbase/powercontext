@@ -455,7 +455,12 @@ async def read_decision_state(
     from powercontext.builtin.authz.repository import RelationalAccessRepository
 
     native = type(repository) is RelationalAccessRepository
-    options = {"binding_resources": binding_resources} if native else {}
+    options = {}
+    if native:
+        options = {
+            "binding_resources": binding_resources,
+            "discovery": binding_resources is None and not artifact_resources,
+        }
     snapshot_reader = repository._decision_snapshot if native else getattr(repository, "decision_snapshot", None)
     if callable(snapshot_reader):
         # A snapshot read reports an unstable revision rather than a mixture of
