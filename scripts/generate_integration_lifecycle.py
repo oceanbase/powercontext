@@ -95,6 +95,16 @@ TYPESCRIPT_COPIES = {
         f"{_OPENCODE}/src/git-worktree.ts",
         f"{_PI}/src/git-worktree.ts",
     ),
+    "memory-compatibility.ts": (
+        f"{_DSH}/src/memory-compatibility.ts",
+        f"{_OPENCODE}/src/memory-compatibility.ts",
+        f"{_PI}/src/memory-compatibility.ts",
+    ),
+    "memory-operations.ts": (
+        f"{_DSH}/src/memory-operations.ts",
+        f"{_OPENCODE}/src/memory-operations.ts",
+        f"{_PI}/src/memory-operations.ts",
+    ),
     "prompt-privacy.ts": (
         f"{_DSH}/src/prompt-privacy.ts",
         f"{_OPENCLAW}/src/prompt-privacy.ts",
@@ -173,6 +183,10 @@ _TYPESCRIPT_ONLY = re.compile(
     r"^\s*(?:export\s+)?(?:declare|type|interface|enum|namespace|abstract)\b|^\s*(?:import|export)\s+type\b|"
     r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*[!:]|\bfunction\b|\([^()]*:[^()]*\)\s*(?::[^=]*)?=>|"
     r"\bas\s+\S|\bsatisfies\b|\b(?:private|protected|public|readonly)\s+\w|[\w$)\]]!(?!=)|\w<(?![<=])"
+)
+# Lifecycle sources may import type declarations from a sibling module that every target has.
+_IMPORT_LINE = re.compile(
+    r"^\s*import\s+(?P<type>type\s+)?(?:(?P<clause>[^'\"]*?)\s+from\s+)?['\"](?P<specifier>[^'\"]+)['\"]\s*;?\s*$"
 )
 # Stands in for every character of a comment or literal, so that no pattern matches inside one.
 _MASK = "\0"
@@ -427,9 +441,47 @@ def render(source: Path, target: str) -> str:
     return "".join([*lines[:header], "\n" if header else "", marker, *lines[header:]])
 
 
+def typescript_imports(module: Path) -> list[tuple[str, bool]]:
+    """Return (specifier, is_type_only) for each import in a TypeScript lifecycle source."""
+
+    imports: list[tuple[str, bool]] = []
+    for number, line in enumerate(module.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.lstrip().startswith("import "):
+            continue
+        match = _IMPORT_LINE.match(line)
+        if match is None:
+            raise SystemExit(f"{module.relative_to(ROOT)}:{number}: unsupported import form")  # noqa: TRY003
+        imports.append((match["specifier"], bool(match["type"])))
+    return imports
+
+
+def validate_typescript_imports() -> None:
+    """Allow Node built-ins and typed imports from a sibling every target plugin has."""
+
+    for module, targets in TYPESCRIPT_COPIES.items():
+        source = TYPESCRIPT_SOURCE / module
+        for specifier, type_only in typescript_imports(source):
+            if specifier.startswith("node:"):
+                continue
+            if not type_only:
+                raise SystemExit(  # noqa: TRY003
+                    f"{source.relative_to(ROOT)}: lifecycle helpers may import only Node.js built-ins "
+                    "or type declarations from a sibling module"
+                )
+            if not specifier.startswith("./") or "/" in specifier[2:] or "\\" in specifier[2:]:
+                raise SystemExit(f"{source.relative_to(ROOT)}: type imports must name a sibling module")  # noqa: TRY003
+            sibling = specifier[2:]
+            for target in targets:
+                if not (ROOT / target).parent.joinpath(sibling).is_file():
+                    raise SystemExit(  # noqa: TRY003
+                        f"{source.relative_to(ROOT)}: {target} has no sibling {sibling} required by the type import"
+                    )
+
+
 def expected_copies() -> dict[Path, str]:
     """Return every copy the generator writes, keyed by its path."""
 
+    validate_typescript_imports()
     # The package copies hold the top-level modules only, so a subpackage would be left out.
     if nested := sorted(SOURCE.glob("*/**/*.py")):
         raise SystemExit("\n".join([NESTED_MESSAGE, *(f"  {path.relative_to(ROOT)}" for path in nested)]))

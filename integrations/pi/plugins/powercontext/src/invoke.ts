@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { MEMORY_PROTOCOL_RECOVERY } from './memory-compatibility.ts'
+import { memoryProtocolRecovery } from './memory-compatibility.ts'
 import type { JsonObject, PowerContextClient } from './client.ts'
 import {
   SecretRejectedError,
@@ -101,7 +101,7 @@ const WRITE_OPERATIONS = new Set<OperationId>([
 function mapServerError(error: ServerResponseError): ToolResult {
   if (error.statusCode === 422 && error.code === 'legacy_memory_operation_unsupported') return {
     ok: false, code: error.code, message: 'This request uses the unsupported legacy Memory collection protocol.',
-    recovery: MEMORY_PROTOCOL_RECOVERY, status: 422, request_id: error.requestId,
+    recovery: memoryProtocolRecovery('pi'), status: 422, request_id: error.requestId,
   }
   if (error.statusCode === 401) {
     return {
