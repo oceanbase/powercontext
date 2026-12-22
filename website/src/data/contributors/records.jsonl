@@ -5089,3 +5089,41 @@
 {"id": "39b4157becea98092d04c4b57078c24841043657", "kind": "commit", "title": "Merge pull request #3321 from jasondeng1997/blog/workbuddy-powercontext-shared-memory", "date": "2026-12-21T06:37:49Z"}
 {"id": "cb7dfaa5ef4f20c416ef58a0bf578bcca4b619db", "kind": "commit", "title": "feat(processing): add a Redis processing queue (#3387)", "date": "2026-12-21T07:01:03Z"}
 {"id": "194763be40b04bb80cb7e13cef3f542be71a97ae", "kind": "commit", "title": "test(e2e): improve local server startup reliability (#3269)", "date": "2026-12-21T07:31:29Z"}
+{"id": "3406", "kind": "pull", "title": "chore(release): prepare PowerContext v1.6.4", "date": "2026-12-21T08:40:04Z"}
+{"id": "3407", "kind": "pull", "title": "feat(api): share task outcome defaults across HTTP, MCP and the Python SDK", "date": "2026-12-21T09:26:41Z"}
+{"id": "3408", "kind": "pull", "title": "docs: add OFF/MCS counts to the 24-task primary model request report", "date": "2026-12-21T10:36:38Z"}
+{"id": "3409", "kind": "issue", "title": "feat: import and sync existing LLM Wiki projects for Prepared Context", "date": "2026-12-21T12:17:41Z"}
+{"id": "3410", "kind": "issue", "title": "discuss: Rethink Portable Archive in PowerContext", "date": "2026-12-21T12:56:51Z"}
+{"id": "3411", "kind": "pull", "title": "feat(website): share blog posts on X with cover cards", "date": "2026-12-21T13:55:45Z"}
+{"id": "3412", "kind": "issue", "title": "ci: Scope heavyweight PR checks and track Nightly CI failures", "date": "2026-12-21T14:10:26Z"}
+{"id": "3413", "kind": "pull", "title": "ci: scope heavyweight PR checks and track nightly failures", "date": "2026-12-21T14:17:38Z"}
+{"id": "3414", "kind": "pull", "title": "perf(gateway): make request and shutdown timeouts configurable", "date": "2026-12-21T17:03:10Z"}
+{"id": "3415", "kind": "pull", "title": "refactor(tests): make Python wait budgets configurable and remove sleep/clock monkeypatches", "date": "2026-12-21T17:03:16Z"}
+{"id": "3416", "kind": "issue", "title": "feat(context): show the publication time of each cited memory revision in prepared context", "date": "2026-12-21T17:22:12Z"}
+{"id": "3417", "kind": "issue", "title": "bug(statistics): successful preparations can be missing from daily recall token totals", "date": "2026-12-21T17:22:15Z"}
+{"id": "3420", "kind": "pull", "title": "test: prune static contract mirrors and reduce unit subprocess overhead", "date": "2026-12-21T18:54:24Z"}
+{"id": "3421", "kind": "issue", "title": "[Enhancement] Improve prompt-recall signal-to-noise ratio, deduplication, and token efficiency in agent hooks", "date": "2026-12-22T02:49:28Z"}
+{"id": "3423", "kind": "issue", "title": "feat(evaluation): define a reproducible public knowledge-base RAG benchmark", "date": "2026-12-22T05:43:36Z"}
+{"id": "3424", "kind": "pull", "title": "feat(runtime): isolate model outages and resume memory processing safely", "date": "2026-12-22T06:00:41Z"}
+{"id": "3425", "kind": "issue", "title": "feat(integrations): let Claude Code, Antigravity, and WorkBuddy turn prompt-time recall off", "date": "2026-12-22T06:39:46Z"}
+{"id": "3426", "kind": "issue", "title": "feat(runtime): make the semantic floor of automatic recall configurable", "date": "2026-12-22T06:39:48Z"}
+{"id": "3427", "kind": "issue", "title": "perf(context): leave out a Topic snippet that its summary already contains", "date": "2026-12-22T06:39:51Z"}
+{"id": "3428", "kind": "issue", "title": "feat(topic-memory): stop generating statements about what the evidence does not contain", "date": "2026-12-22T06:39:53Z"}
+{"id": "3429", "kind": "issue", "title": "feat(integrations): skip prompt-time recall for bare acknowledgements in hooks", "date": "2026-12-22T06:39:56Z"}
+{"id": "3430", "kind": "issue", "title": "feat(context): avoid injecting the same fact from Atomic Memory and Topic Memory", "date": "2026-12-22T06:39:58Z"}
+{"id": "3431", "kind": "pull", "title": "fix(codex): preserve local MCP settings across plugin cache rebuilds", "date": "2026-12-22T07:10:27Z"}
+{"id": "3432", "kind": "issue", "title": "feat(atomic-memory): return channel scores and accept an optional minimum vector similarity on the search API", "date": "2026-12-22T07:36:22Z"}
+{"id": "3433", "kind": "pull", "title": "feat(atomic-memory): return channel scores and accept a minimum vector similarity on search", "date": "2026-12-22T08:46:31Z"}
+{"id": "3434", "kind": "issue", "title": "perf(gateway): extend G8-B benchmarks to exact replay, capacity recovery and usage accounting", "date": "2026-12-22T09:08:29Z"}
+{"id": "3435", "kind": "pull", "title": "perf(authz): add composite indexes on pc_access_relationships", "date": "2026-12-22T09:43:18Z"}
+{"id": "3436", "kind": "issue", "title": "perf(mcp): reduce default MCP tool surface (63 tools, ~176 KB / ~44K tokens) via capability gating and tool profiles", "date": "2026-12-22T09:44:46Z"}
+{"id": "3437", "kind": "pull", "title": "docs(rfc): propose member password authentication and tiered tokens", "date": "2026-12-22T11:51:08Z"}
+{"id": "3438", "kind": "issue", "title": "Decouple validation between database migrations and Processing configuration migrations", "date": "2026-12-22T13:30:49Z"}
+{"id": "7b96e21671550be5a160a1949b76750208a34ccd", "kind": "commit", "title": "perf(gateway): avoid copying assembled histories", "date": "2026-12-19T16:31:08Z"}
+{"id": "921a928f317862031f5aae2860a1b728190b2b5b", "kind": "commit", "title": "chore(gateway): merge upstream master into perf/gateway-render-3378", "date": "2026-12-21T09:15:28Z"}
+{"id": "37f63bfbec17395e15815fa9ac736e5d3668fab5", "kind": "commit", "title": "Merge pull request #3383 from sunlight798/perf/gateway-render-3378", "date": "2026-12-21T10:02:27Z"}
+{"id": "557cbab2d0eb9b282c01c3afd8256cf3548d18ba", "kind": "commit", "title": "feat(website): share blog posts on X with cover cards", "date": "2026-12-21T13:55:21Z"}
+{"id": "adbc6abce2edc5c35507037ed4092a1e4ea3e3bd", "kind": "commit", "title": "feat(gateway): add reproducible baseline benchmark (#3062)", "date": "2026-12-21T15:20:50Z"}
+{"id": "5f1f18b62f377e0003c3bcaf6a598971578ae6b3", "kind": "commit", "title": "docs: add OFF/MCS counts to the 24-task primary model request report (#3408)", "date": "2026-12-21T15:22:52Z"}
+{"id": "80b80de40fdbd55ab84c27a681064085eaefc740", "kind": "commit", "title": "Merge pull request #3411 from oceanbase/codex/blog-share-x", "date": "2026-12-22T11:41:24Z"}
+{"id": "ccba88aa746edb45dd9dbf75fc63f8dd8507221e", "kind": "commit", "title": "perf(core): reduce hybrid query round trips and overlap atomic and topic recall (#3357)", "date": "2026-12-22T11:55:36Z"}

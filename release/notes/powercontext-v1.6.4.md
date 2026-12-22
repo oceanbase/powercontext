@@ -2,7 +2,7 @@
 
 ## English
 
-PowerContext v1.6.4 introduces distributed background processing for OceanBase deployments. Multiple processes can share work across Scopes through a database or Redis queue. One Gateway can route requests to multiple API providers and subscription channels. Bind a workspace to a Scope once to share project memories across Codex, Claude Code and DSH. In Desktop, you can edit or forget individual Atomic Memories. Existing managed databases require an offline migration, even with the default in-memory queue.
+PowerContext v1.6.4 introduces distributed background processing for OceanBase deployments. Multiple processes can share work across Scopes through a database or Redis queue. One Gateway can route requests to multiple API providers and subscription channels. Bind a workspace to a Scope once to share project memories across Codex, Claude Code and DSH. In Desktop, you can edit or forget individual Atomic Memories. On OceanBase and seekDB, hybrid search makes fewer database round trips. Existing managed databases require an offline migration, even with the default in-memory queue.
 
 ### Distributed background processing
 
@@ -24,6 +24,10 @@ PowerContext v1.6.4 introduces distributed background processing for OceanBase d
 
 - Chat usage accounting now preserves provider-reported cache hits. ([#3202](https://github.com/oceanbase/powercontext/pull/3202))
 
+- Gateway avoids copying conversation history a second time when assembling Chat Completions and Responses requests. Message formats and tool-call fields stay intact. ([#3383](https://github.com/oceanbase/powercontext/pull/3383))
+
+- A new local benchmark compares latency and throughput for non-streaming Chat requests sent directly or through Gateway. Both paths run the same Core checks against a simulated provider with a fixed response delay. ([#3062](https://github.com/oceanbase/powercontext/pull/3062))
+
 ### Shared project memories across agents
 
 - If your Scope ID is project-alpha, run powercontext scope binding set project-alpha --cwd . from the checkout to share the binding across supported hosts. A linked Git worktree inherits the main checkout’s binding unless you bind it separately. Clearing the shared binding affects all hosts. Hosts with older, host-specific bindings may fall back to them. ([#2988](https://github.com/oceanbase/powercontext/pull/2988))
@@ -34,11 +38,17 @@ PowerContext v1.6.4 introduces distributed background processing for OceanBase d
 
 ### Other improvements
 
+- Hybrid search on OceanBase and seekDB makes fewer database round trips. Atomic Memory and Topic Memory can now be retrieved in parallel using the same query embedding. Concurrent writes may cause the two searches to see different snapshots. Each citation points to the revision actually used. Server and SDK users can configure the connection pool for each OceanBase or seekDB engine created by PowerContext. The default limit is 32 connections per engine. ([#3357](https://github.com/oceanbase/powercontext/pull/3357))
+
 - The knowledge-base plugin imports HTML and groups Markdown and HTML chunks by heading. Retrieval can include related passages from the same document revision by default. Link expansion is optional. Before using link expansion or path filters on older documents missing an index, review manual edits and reprocess those documents. The standalone XLSX parser does not enable workbook uploads or directory imports. ([#2832](https://github.com/oceanbase/powercontext/pull/2832), [#2943](https://github.com/oceanbase/powercontext/pull/2943), [#2994](https://github.com/oceanbase/powercontext/pull/2994))
 
 - Use DSH_HOME and --profile to set up a specific DSH profile. Codex and Antigravity can retry one transient, read-only Scope lookup within the hook deadline. Codex explains why a Scope check denied a tool call. Repeated OpenClaw setup restarts the OpenClaw Gateway when it replaces the active plugin with changed code. ([#2968](https://github.com/oceanbase/powercontext/pull/2968), [#3243](https://github.com/oceanbase/powercontext/pull/3243), [#3255](https://github.com/oceanbase/powercontext/pull/3255), [#3244](https://github.com/oceanbase/powercontext/pull/3244), [#3315](https://github.com/oceanbase/powercontext/pull/3315))
 
 - The Server reuses a completed data audit within a single startup. Scope subtree queries load only the selected descriptors. Read-only seekDB maintenance can inspect absent or empty targets without creating a lock file. ([#3173](https://github.com/oceanbase/powercontext/pull/3173), [#3126](https://github.com/oceanbase/powercontext/pull/3126), [#3130](https://github.com/oceanbase/powercontext/pull/3130))
+
+- The 24-task SWE-bench Pro report now lists primary model request counts by task. Gateway received responses to 761 requests in the control group (OFF) and 502 with Memory, CodeGraph and Steering enabled (MCS), a 34.03% reduction. Both runs solved the same 16 tasks. The counts exclude auxiliary calls such as memory generation. ([#3408](https://github.com/oceanbase/powercontext/pull/3408))
+
+- Share a blog post on X with its title and link in the current language. Link previews use the original cover image. ([#3411](https://github.com/oceanbase/powercontext/pull/3411))
 
 ### Upgrading
 
@@ -54,15 +64,15 @@ uv tool install --force "powercontext[cli,server]==1.6.4"
 
 ### Contributors
 
-Thank you to the 26 contributors to PowerContext v1.6.4.
+Thank you to the 27 contributors to PowerContext v1.6.4.
 
-[@Aias00](https://github.com/Aias00), [@AsperforMias](https://github.com/AsperforMias), [@beatenevo](https://github.com/beatenevo), [@CAICAIIs](https://github.com/CAICAIIs), [@CX33071](https://github.com/CX33071), [@egg666rafa](https://github.com/egg666rafa), [@Fengzdadi](https://github.com/Fengzdadi), [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@hidb4ai](https://github.com/hidb4ai), [@hireview001](https://github.com/hireview001), [@jasondeng1997](https://github.com/jasondeng1997), [@jasper-yl](https://github.com/jasper-yl), [@Jking798](https://github.com/Jking798), [@Junkrat77](https://github.com/Junkrat77), [@knqiufan](https://github.com/knqiufan), [@Linux2010](https://github.com/Linux2010), [@lizining1231](https://github.com/lizining1231), [@Lumea-art](https://github.com/Lumea-art), [@sunlight798](https://github.com/sunlight798), [@wycocoyu](https://github.com/wycocoyu), [@xixi-box](https://github.com/xixi-box), [@xxs588](https://github.com/xxs588), [@zhanghuidinah](https://github.com/zhanghuidinah), [@Zxf-xufeng](https://github.com/Zxf-xufeng), [@zzstar101](https://github.com/zzstar101).
+[@Aias00](https://github.com/Aias00), [@AsperforMias](https://github.com/AsperforMias), [@beatenevo](https://github.com/beatenevo), [@CAICAIIs](https://github.com/CAICAIIs), [@CX33071](https://github.com/CX33071), [@egg666rafa](https://github.com/egg666rafa), [@Fengzdadi](https://github.com/Fengzdadi), [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@hidb4ai](https://github.com/hidb4ai), [@hireview001](https://github.com/hireview001), [@jasondeng1997](https://github.com/jasondeng1997), [@jasper-yl](https://github.com/jasper-yl), [@Jking798](https://github.com/Jking798), [@Junkrat77](https://github.com/Junkrat77), [@knqiufan](https://github.com/knqiufan), [@Linux2010](https://github.com/Linux2010), [@lizining1231](https://github.com/lizining1231), [@Lumea-art](https://github.com/Lumea-art), [@NeverENG](https://github.com/NeverENG), [@sunlight798](https://github.com/sunlight798), [@wycocoyu](https://github.com/wycocoyu), [@xixi-box](https://github.com/xixi-box), [@xxs588](https://github.com/xxs588), [@zhanghuidinah](https://github.com/zhanghuidinah), [@Zxf-xufeng](https://github.com/Zxf-xufeng), [@zzstar101](https://github.com/zzstar101).
 
 [Full changelog](https://github.com/oceanbase/powercontext/compare/powercontext-v1.6.3...powercontext-v1.6.4)
 
 ## 中文
 
-PowerContext v1.6.4 支持分布式后台处理。在 OceanBase 部署中，多个后台进程可通过数据库队列或 Redis 分担不同 Scope 的任务。一个 Gateway 可同时接入多个 API 服务商和订阅渠道。将工作区绑定到 Scope 后，Codex、Claude Code 和 DSH 就能共享同一份项目记忆。桌面端支持编辑或遗忘单条原子记忆。即使沿用默认内存队列，升级已有受管数据库时也需要先停写并迁移表结构。
+PowerContext v1.6.4 支持分布式后台处理。在 OceanBase 部署中，多个后台进程可通过数据库队列或 Redis 分担不同 Scope 的任务。一个 Gateway 可同时接入多个 API 服务商和订阅渠道。将工作区绑定到 Scope 后，Codex、Claude Code 和 DSH 就能共享同一份项目记忆。桌面端支持编辑或遗忘单条原子记忆。OceanBase 和 seekDB 的混合检索减少了数据库往返次数。即使沿用默认内存队列，升级已有受管数据库时也需要先停写并迁移表结构。
 
 ### 分布式后台处理
 
@@ -84,6 +94,10 @@ PowerContext v1.6.4 支持分布式后台处理。在 OceanBase 部署中，多�
 
 - Chat 用量统计保留服务商返回的缓存命中 token 数。 ([#3202](https://github.com/oceanbase/powercontext/pull/3202))
 
+- Gateway 在组装 Chat Completions 和 Responses 请求时减少了对话历史的重复拷贝，保留原有消息格式和工具调用字段。 ([#3383](https://github.com/oceanbase/powercontext/pull/3383))
+
+- 新增本地基准测试，可对比非流式 Chat 请求直连和经过 Gateway 时的延迟与吞吐量。两条路径执行相同的 Core 检查，并使用响应延迟固定的模拟服务。 ([#3062](https://github.com/oceanbase/powercontext/pull/3062))
+
 ### Agent 共享项目记忆
 
 - 假设 Scope ID 为 project-alpha，在工作区内运行 powercontext scope binding set project-alpha --cwd . 即可让支持该功能的宿主共用该绑定。未单独绑定的 Git worktree 会沿用主工作区的绑定。清除共享绑定会影响所有宿主，仍保留旧绑定的宿主可能重新使用各自的绑定。 ([#2988](https://github.com/oceanbase/powercontext/pull/2988))
@@ -94,11 +108,17 @@ PowerContext v1.6.4 支持分布式后台处理。在 OceanBase 部署中，多�
 
 ### 其他改进
 
+- OceanBase 和 seekDB 的混合检索减少了数据库往返次数。原子记忆和主题记忆可复用同一份查询向量并行召回。并发写入时，两路检索可能读到不同时间点的数据，每条引用都指向实际采用的版本。在 Server 和 SDK 中，可为 PowerContext 创建的 OceanBase 和 seekDB 引擎配置连接池，默认每个引擎最多使用 32 个连接。 ([#3357](https://github.com/oceanbase/powercontext/pull/3357))
+
 - 知识库插件支持导入 HTML，并按标题组织 Markdown 和 HTML 分块。默认检索可补充同一文档版本其他章节的相关段落，可按需开启链接展开。旧文档若缺少文档索引，请先核对人工修改并重新处理，再使用链接展开或路径筛选。新增的 XLSX 独立解析器尚未接入工作簿上传或目录导入。 ([#2832](https://github.com/oceanbase/powercontext/pull/2832), [#2943](https://github.com/oceanbase/powercontext/pull/2943), [#2994](https://github.com/oceanbase/powercontext/pull/2994))
 
 - 用 DSH_HOME 和 --profile 指定 DSH 插件的安装主目录和目标 profile。Codex 和 Antigravity 在只读 Scope 查询遇到暂时性故障时，可在 Hook 时限内重试一次。Codex 会说明 Scope 检查拒绝工具调用的原因。再次运行 OpenClaw 安装命令时，若替换了正在使用的插件且代码有变更，会重启 OpenClaw Gateway。 ([#2968](https://github.com/oceanbase/powercontext/pull/2968), [#3243](https://github.com/oceanbase/powercontext/pull/3243), [#3255](https://github.com/oceanbase/powercontext/pull/3255), [#3244](https://github.com/oceanbase/powercontext/pull/3244), [#3315](https://github.com/oceanbase/powercontext/pull/3315))
 
 - Server 在同一次启动中复用已完成的数据校验。查询 Scope 子树时只加载选中的描述信息。对不存在或为空的 seekDB 目标执行只读维护检查时，不再创建锁文件。 ([#3173](https://github.com/oceanbase/powercontext/pull/3173), [#3126](https://github.com/oceanbase/powercontext/pull/3126), [#3130](https://github.com/oceanbase/powercontext/pull/3130))
+
+- SWE-bench Pro 24 题评测报告补充了逐题的主模型请求次数。以网关收到响应为准，对照组（OFF）共计 761 次，启用记忆、CodeGraph 和工作指导后（MCS）为 502 次，减少 34.03%。两组解出了相同的 16 题。统计不含记忆生成等辅助调用。 ([#3408](https://github.com/oceanbase/powercontext/pull/3408))
+
+- 博客文章可一键分享到 X，自动带上当前语言的标题和链接，链接预览使用文章原始封面。 ([#3411](https://github.com/oceanbase/powercontext/pull/3411))
 
 ### 升级说明
 
@@ -114,8 +134,8 @@ uv tool install --force "powercontext[cli,server]==1.6.4"
 
 ### 贡献者
 
-感谢为 PowerContext v1.6.4 作出贡献的 26 位社区成员。
+感谢为 PowerContext v1.6.4 作出贡献的 27 位社区成员。
 
-[@Aias00](https://github.com/Aias00), [@AsperforMias](https://github.com/AsperforMias), [@beatenevo](https://github.com/beatenevo), [@CAICAIIs](https://github.com/CAICAIIs), [@CX33071](https://github.com/CX33071), [@egg666rafa](https://github.com/egg666rafa), [@Fengzdadi](https://github.com/Fengzdadi), [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@hidb4ai](https://github.com/hidb4ai), [@hireview001](https://github.com/hireview001), [@jasondeng1997](https://github.com/jasondeng1997), [@jasper-yl](https://github.com/jasper-yl), [@Jking798](https://github.com/Jking798), [@Junkrat77](https://github.com/Junkrat77), [@knqiufan](https://github.com/knqiufan), [@Linux2010](https://github.com/Linux2010), [@lizining1231](https://github.com/lizining1231), [@Lumea-art](https://github.com/Lumea-art), [@sunlight798](https://github.com/sunlight798), [@wycocoyu](https://github.com/wycocoyu), [@xixi-box](https://github.com/xixi-box), [@xxs588](https://github.com/xxs588), [@zhanghuidinah](https://github.com/zhanghuidinah), [@Zxf-xufeng](https://github.com/Zxf-xufeng), [@zzstar101](https://github.com/zzstar101)。
+[@Aias00](https://github.com/Aias00), [@AsperforMias](https://github.com/AsperforMias), [@beatenevo](https://github.com/beatenevo), [@CAICAIIs](https://github.com/CAICAIIs), [@CX33071](https://github.com/CX33071), [@egg666rafa](https://github.com/egg666rafa), [@Fengzdadi](https://github.com/Fengzdadi), [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@hidb4ai](https://github.com/hidb4ai), [@hireview001](https://github.com/hireview001), [@jasondeng1997](https://github.com/jasondeng1997), [@jasper-yl](https://github.com/jasper-yl), [@Jking798](https://github.com/Jking798), [@Junkrat77](https://github.com/Junkrat77), [@knqiufan](https://github.com/knqiufan), [@Linux2010](https://github.com/Linux2010), [@lizining1231](https://github.com/lizining1231), [@Lumea-art](https://github.com/Lumea-art), [@NeverENG](https://github.com/NeverENG), [@sunlight798](https://github.com/sunlight798), [@wycocoyu](https://github.com/wycocoyu), [@xixi-box](https://github.com/xixi-box), [@xxs588](https://github.com/xxs588), [@zhanghuidinah](https://github.com/zhanghuidinah), [@Zxf-xufeng](https://github.com/Zxf-xufeng), [@zzstar101](https://github.com/zzstar101)。
 
 [完整变更](https://github.com/oceanbase/powercontext/compare/powercontext-v1.6.3...powercontext-v1.6.4)
