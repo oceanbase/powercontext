@@ -260,7 +260,12 @@ class _WorkerDeferred(ProcessingPaused):
 
 def _job(assignment: ArtifactProcessingWorkAssignment) -> _WorkerJob | ArtifactProcessingWorkAssignment:
     invocation = current_invocation.get()
-    return assignment if invocation is None else _WorkerJob(assignment, invocation.paused)
+    if invocation is None:
+        return assignment
+    # A cancelled launch can leave a live child even before start() hands
+    # back the handle. Only a report can establish that it made no calls.
+    invocation.awaiting_worker_report = True
+    return _WorkerJob(assignment, invocation.paused)
 
 
 class _WorkerResultSender:
@@ -283,7 +288,8 @@ class _WorkerResultSender:
         return type(self), (self._channel,)
 
     def report(self, result: object, invocation: Invocation | None) -> None:
-        if invocation is not None and invocation.calls:
+        # Even an empty report distinguishes a no-model task from a lost child.
+        if invocation is not None:
             result = _WorkerReport(result, tuple(invocation.calls))
         self.send(result)
 
@@ -792,6 +798,7 @@ def _validated_completion(result: object) -> ArtifactProcessingWorkerCompletion:
     if isinstance(result, _WorkerReport):
         invocation = current_invocation.get()
         if invocation is not None:
+            invocation.awaiting_worker_report = False
             invocation.calls.extend(result.calls)
         result = result.result
     if isinstance(result, _DeferredReport):
@@ -2228,7 +2235,7 @@ class ArtifactProcessingSupervisor:
                 state.pending_round.pop(scope, None)
             except ProcessingPaused as paused:
                 observed_outcome = "deferred"
-                if len(state.deferred) >= self._queue_limit:
+                if len(state.deferred) >= max(self._queue_limit, _PENDING_OBSERVATION_LIMIT):
                     state.deferred.pop(next(iter(state.deferred)))
                 state.deferred[scope] = (assignment.claimed_request_generation, paused.group)
                 await self._release(state, assignment)
@@ -2749,7 +2756,9 @@ def _run_spawned_worker(
             )
         except ArtifactProcessingClaimLostError:
             # Another invocation holds the row and owns the outcome. Nothing of this one was committed.
-            sender.send(ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST))
+            sender.report(
+                ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST), invocation
+            )
             log_safely(
                 logger,
                 logging.INFO,

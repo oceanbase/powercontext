@@ -143,7 +143,7 @@ def test_one_scope_old_samples_and_mixed_causes_do_not_pause_other_work(monkeypa
     now += 61
     for scope in ("a", "b", "c", "d"):
         with recovery.invocation(scope):
-            _call("unavailable")
+            _call("unavailable", contract="")
     with recovery.invocation("e"):
         _call("rate_limit", retry_after=50)
     with recovery.invocation("other"):
@@ -153,6 +153,20 @@ def test_one_scope_old_samples_and_mixed_causes_do_not_pause_other_work(monkeypa
     now += 50
     with recovery.invocation("e"):
         _call()
+
+
+@pytest.mark.parametrize("kind", ["generation", "embedding"])
+def test_provider_failures_interrupt_invalid_output_streaks(kind):
+    recovery = ProcessingRecovery()
+    for i in range(9):
+        with recovery.invocation(str(i)):
+            _call("invalid_output" if i % 2 == 0 else "unavailable", kind=kind)
+    # Only the last invalid output counts towards a new run of five.
+    for i in range(4):
+        with recovery.invocation(f"more-{i}"):
+            _call("invalid_output", kind=kind)
+    with recovery.invocation("next"), pytest.raises(ProcessingPaused):
+        _call(kind=kind)
 
 
 def test_repeated_invalid_output_only_pauses_the_matching_contract():

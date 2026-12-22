@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import OrderedDict, deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -67,23 +67,28 @@ class Invocation:
 
     paused: frozenset[Group]
     calls: deque[Call] = field(default_factory=lambda: deque(maxlen=128))
+    awaiting_worker_report: bool = False
 
     def check(self, kind: CallKind, contract: str) -> None:
         for key in ((kind, ""), (kind, contract)):
             if key in self.paused:
                 raise ProcessingPaused(key)
 
-    def before(self, kind: CallKind, contract: str) -> None:
+    def before(self, kind: CallKind, contract: str) -> Callable[[], None]:
         self.check(kind, contract)
         # A cancelled or inconclusive call cannot restore a trial. Keep the marker
         # until we have an attributable outcome, also across the spawn boundary.
         self.calls.append(Call(kind, contract, None, None, time.monotonic()))
+        return lambda: self._discard_pending(kind, contract)
 
-    def observe(self, kind: CallKind, contract: str, result: CallResult, retry_after: float | None) -> None:
+    def _discard_pending(self, kind: CallKind, contract: str) -> None:
         for call in reversed(self.calls):
             if call.kind == kind and call.contract == contract and call.result is None:
                 self.calls.remove(call)
                 break
+
+    def observe(self, kind: CallKind, contract: str, result: CallResult, retry_after: float | None) -> None:
+        self._discard_pending(kind, contract)
         self.calls.append(Call(kind, contract, result, retry_after, time.monotonic()))
 
     @contextmanager
@@ -186,7 +191,8 @@ class ProcessingRecovery:
                 self._pause(key, call, now)
             else:
                 self._record(scope, key, call, now)
-            if call.result in {"success", "invalid_output"}:
+            if call.contract:
+                # A provider failure also interrupts a run of invalid responses for this contract.
                 self._record(scope, (call.kind, call.contract), call, now)
         self._settle_trials(invocation, trials, now)
 
@@ -196,15 +202,16 @@ class ProcessingRecovery:
                 continue
             pause.probing = False
             results = [c for c in invocation.calls if c.kind == group[0] and (not group[1] or c.contract == group[1])]
-            if not results:
-                # No matching call, e.g. pending review or an unrelated dependency.
+            # A lost child cannot attest that it skipped the dependency. Back off
+            # the trial without manufacturing a provider failure for the sample.
+            if not results and not invocation.awaiting_worker_report:
                 continue
-            if all(c.result == "success" for c in results):
+            if not invocation.awaiting_worker_report and all(c.result == "success" for c in results):
                 del self._paused[group]
                 _transition(group, pause.reason, paused=False)
             else:
                 pause.delay = min(RETRY_CAP_SECONDS, 2 * pause.delay)
-                pause.until = now + max(pause.delay, max(c.retry_after or 0 for c in results))
+                pause.until = now + max(pause.delay, max((c.retry_after or 0 for c in results), default=0))
 
     def _record(self, scope: str, group: Group, call: Call, now: float) -> None:
         if call.result is None or group in self._paused or now - call.at > _WINDOW_SECONDS:

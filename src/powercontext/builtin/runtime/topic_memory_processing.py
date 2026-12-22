@@ -115,6 +115,7 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingStage,
     attach_diagnostics,
     classify_processing_storage_failure,
+    safe_classify_processing_error,
 )
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
 from powercontext.builtin.runtime.processing_contracts import (
@@ -122,7 +123,12 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
-from powercontext.builtin.runtime.processing_recovery import current_invocation, reject_generated_output
+from powercontext.builtin.runtime.processing_recovery import (
+    Group,
+    ProcessingPaused,
+    current_invocation,
+    reject_generated_output,
+)
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -559,6 +565,27 @@ class TopicMemoryProcessor:
                 refs.append(reference)
         return tuple(refs)
 
+    def _paused_stages(self) -> dict[Group, str]:
+        # Persist only a stage name. Each worker checks its own current model
+        # and prompt contracts, so a healthy node can still process the window.
+        invocation = current_invocation.get()
+        if not invocation or not invocation.paused:
+            return {}
+        stages: dict[Group, str] = {
+            ("generation", contract): f"deferred_{stage}" for stage, contract in self._stage_contracts.items()
+        }
+        if self._embedding_model is not None:
+            stages["embedding", ""] = "deferred_embedding"
+            for kind in ("query", "document"):
+                contract = embedding_contract(self._embedding_model.profile, kind)
+                stages["embedding", contract] = f"deferred_embedding_{kind}"
+        return {group: code for group, code in stages.items() if group in invocation.paused}
+
+    def _check_deferred_stage(self, code: str) -> None:
+        for group, deferred in self._paused_stages().items():
+            if code == deferred:
+                raise ProcessingPaused(group)
+
     async def _check_probe_admission(self, assignment: TopicMemoryWindowAssignment) -> None:
         # Only Probe is mandatory. A valid zero-probe result needs no other
         # stages or embeddings. Check optional dependencies at their own reservation.
@@ -595,7 +622,7 @@ class TopicMemoryProcessor:
         vector_token = self._document_vectors.set({})
         self._used_stages.clear()
         try:
-            await budget.begin()
+            await budget.begin(check_previous=self._check_deferred_stage)
             try:
                 with (
                     nullcontext()
@@ -625,6 +652,11 @@ class TopicMemoryProcessor:
                     # call, so each recomputation spends from the frontier's request and token ceilings.
                     await budget.record_failure(TOPIC_MEMORY_HEAD_CONFLICT)
                     return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
+            except ProcessingPaused as paused:
+                # Earlier stages remain charged. Another flush at the same
+                # cursor must not run them again while this dependency is down.
+                await budget.record_failure(self._paused_stages().get(paused.group, "model_paused"))
+                raise
             except InferenceBudgetExceededError:
                 await budget.record_failure("input_budget_exceeded")
                 raise
@@ -778,11 +810,12 @@ class TopicMemoryProcessor:
         try:
             return await self._generate(scope_id, evidence)
         except TopicMemoryGenerationError as error:
-            # These checks run serially on the generated result. A storage or
-            # publication error with the same code never passes this boundary.
-            if error.code in {"invalid_reconciliation", "invalid_evidence", "invalid_work_item"} or (
-                error.code == "invalid_plan" and "planner" in self._used_stages
-            ):
+            # Keep publication and local planning failures out of model health.
+            # An ambiguous Global response can precede the deterministic fallback.
+            if error.code == "invalid_plan" and "deterministic_plan" in self._used_stages:
+                raise
+            diagnostics = safe_classify_processing_error(error)
+            if diagnostics is not None and diagnostics.reason is ProcessingFailureReason.INVALID_OUTPUT:
                 reject_generated_output()
             raise
 
@@ -1123,6 +1156,7 @@ class TopicMemoryProcessor:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 plan = (await self._stages.planner.generate(planner_input)).output
         else:
+            self._used_stages.add("deterministic_plan")
             plan = _deterministic_plan(probes)
         expected_probes = {probe.probe_id for probe in probes}
         observed = [probe_id for item in plan.items for probe_id in item.probe_ids]
@@ -1180,9 +1214,14 @@ class TopicMemoryProcessor:
                     with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                         output = (await self._stages.temporary.generate(temporary_input)).output
                     allowed_evidence = {source.evidence_id for source in batch}
+                    # Validate the entire response before any reducer call can
+                    # become the latest model observation for this invocation.
+                    if any(
+                        temp.candidate_id is not None or not set(temp.evidence_ids) <= allowed_evidence
+                        for temp in output.proposals
+                    ):
+                        raise TopicMemoryGenerationError("invalid_temporary")
                     for temp in output.proposals:
-                        if temp.candidate_id is not None or not set(temp.evidence_ids) <= allowed_evidence:
-                            raise TopicMemoryGenerationError("invalid_temporary")
                         temporary_id = f"temp-{index:04d}-{batch_index:04d}-{len(temporary):04d}"
                         known_ids.add(temporary_id)
                         temporary.append(temp.model_copy(update={"proposal_id": temporary_id}))

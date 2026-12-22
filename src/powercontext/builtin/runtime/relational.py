@@ -119,11 +119,11 @@ from powercontext.builtin.evidence.resolver import AuthorizationContext, Evidenc
 from powercontext.builtin.inference import (
     EmbeddingModel,
     InferenceBudgetExceededError,
-    InferenceTimeoutError,
     InferenceUsage,
     InvalidInferenceOutputError,
     TokenEstimator,
 )
+from powercontext.builtin.inference.usage import generation_deadline
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTargetRepository
 from powercontext.builtin.persistence.artifact_governance import (
     ArtifactGovernance,
@@ -2047,16 +2047,8 @@ class _RelationalExperienceIncubator:
             if pipeline is None:
                 raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
             action = transition.actions[0]
-            # Local reselection must not renew the generation deadline.
-            timeout = getattr(pipeline, "timeout_seconds", None)
-            deadline = asyncio.timeout(timeout)
-            try:
-                async with deadline:
-                    eligible_rows, plans, through = await _incubate_experience_prefix(pipeline, rows, action)
-            except TimeoutError as error:
-                if not deadline.expired():
-                    raise
-                raise InferenceTimeoutError("experience.incubate", timeout or 0) from error
+            async with generation_deadline("experience.incubate", getattr(pipeline, "timeout_seconds", None)):
+                eligible_rows, plans, through = await _incubate_experience_prefix(pipeline, rows, action)
             if not eligible_rows:
                 async with commit_lock, self._services.database.transaction() as connection:
                     if processing is not None:

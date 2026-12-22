@@ -1257,3 +1257,60 @@ def test_cancel_during_idle_reaping_stops_checkout() -> None:
             await launcher.drain_idle()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "worker,expected_error",
+    [
+        (_ignore_sigterm, "worker_timeout"),
+        (_spawn_crash, "worker_crash"),
+        (_spawn_success, "missing_durable_acknowledgement"),
+    ],
+)
+def test_spawned_trial_backs_off_only_when_the_report_is_lost(tmp_path, monkeypatch, worker, expected_error):
+    from types import SimpleNamespace
+
+    from powercontext.builtin.runtime import processing_recovery
+    from powercontext.builtin.runtime.processing_recovery import current_invocation
+
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def scenario() -> None:
+        nonlocal now
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'trial.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            launcher = _CapturingSpawnLauncher(worker)
+            binding = ArtifactProcessingBinding(
+                BINDING, "topic-memory", launcher, worker_timeout_seconds=2 if worker is _ignore_sigterm else 60
+            )
+            supervisor = ArtifactProcessingSupervisor(
+                database=profile.database, bindings=(binding,), lease_mode="single-process"
+            )
+            recovery = supervisor._model_recovery
+            with recovery.invocation("outage"):
+                invocation = current_invocation.get()
+                assert invocation is not None
+                invocation.observe("generation", "probe", "configuration", None)
+            now += 30
+            await _request(profile.database, str(tmp_path / "trial-started"))
+            async with supervisor:
+
+                async def worker_failed() -> bool:
+                    return supervisor.family_status["topic-memory"]["failed"] == 1
+
+                await _wait_until(worker_failed, timeout_seconds=SPAWN_COMPLETION_TIMEOUT_SECONDS)
+                assert launcher.process_pid is not None
+                assert supervisor.family_status["topic-memory"]["last_error"] == expected_error
+                _assert_child_reaped(launcher.process_pid)
+                if worker is _spawn_success:
+                    # It returned without calling the model. The missing database
+                    # acknowledgement is a separate local error.
+                    assert not recovery.waiting("next", ("generation", ""))
+                    return
+                now += 59
+                assert recovery.waiting("next", ("generation", ""))
+                now += 1
+                assert not recovery.waiting("next", ("generation", ""))
+
+    asyncio.run(scenario())

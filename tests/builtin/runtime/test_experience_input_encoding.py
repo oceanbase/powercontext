@@ -40,13 +40,14 @@ from powercontext.builtin.artifacts.generation import (
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
     InferencePrivacyError,
+    InferenceTimeoutError,
     InferenceUnavailableError,
     InvalidInferenceOutputError,
 )
 from powercontext.builtin.inference.input_encoding import INPUT_ENCODING_SCHEMA, INPUT_ENCODING_SCHEMA_V2, decode_input
 from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
-from powercontext.builtin.inference.usage import bind_usage_reporter, collect_input_encodings
+from powercontext.builtin.inference.usage import bind_usage_reporter, collect_input_encodings, record_approved_usage
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.review import InvalidCandidateError
@@ -560,6 +561,49 @@ def test_configured_incubation_encoding_preserves_task_outcome_refs_and_cursor(c
             assert candidate.result_artifact is None
             assert not (await runtime.experience.for_scope(scope).incubate(limit=3)).processed
             assert len(prompts) == 1
+
+    asyncio.run(scenario())
+
+
+def test_incubation_deadline_preserves_usage_of_completed_response(controlled_model, tmp_path) -> None:
+    confirmed = InferenceUsage(requests=1, input_tokens=23, output_tokens=17, target_model="test")
+    attempts = 0
+
+    async def respond(messages, info):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            # The protected transport reports an approved response even when its JSON needs correction.
+            record_approved_usage(confirmed)
+            return ModelResponse(
+                parts=[TextPart("invalid JSON")], usage=RequestUsage(input_tokens=23, output_tokens=17)
+            )
+        await asyncio.Event().wait()
+
+    controlled_model(respond)
+
+    async def scenario() -> None:
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'timeout.db'}"),
+            inference=InferenceConfig(generation_model="test", generation_timeout_seconds=1.0),
+            runtime=RuntimeConfig(model_usage_write_timeout_seconds=5.0, model_usage_flush_timeout_seconds=10.0),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(ScopeDraft(title="Timeout", summary="Timeout", idempotency_key="timeout"))
+            ).scope_id
+            await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="task", content="Observed result", metadata={"kind": "task-outcome"})
+            )
+            with pytest.raises(InferenceTimeoutError) as failure:
+                await runtime.experience.for_scope(scope).incubate()
+            assert attempts == 2
+
+        async with open_builtin_runtime(config) as reopened:
+            usage = (await reopened.statistics.for_scope(scope).overview()).usage.totals.generation
+            assert (usage.requests, usage.input_tokens, usage.output_tokens) == (1, 23, 17)
+            assert failure.value.usage == confirmed
 
     asyncio.run(scenario())
 

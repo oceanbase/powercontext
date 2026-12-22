@@ -1203,6 +1203,61 @@ def test_related_recall_does_not_recompare_a_published_origin_it_revised(tmp_pat
     assert [item.artifact.content.text for item in items] == [first]
 
 
+@pytest.mark.parametrize("input_type", ["query", "document"])
+def test_related_fts_fallback_defers_a_paused_embedding_before_reconciliation(tmp_path, input_type):
+    from powercontext.builtin.artifacts.prompt import PromptRegistry
+    from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+    from powercontext.builtin.inference.processing_calls import embedding_contract
+    from powercontext.builtin.runtime.processing_recovery import Group, Invocation, ProcessingPaused
+
+    endpoint = _EmbeddingEndpoint()
+    recorder = _RecordingCreateReconciler()
+    prompts = PromptRegistry(
+        builtin_prompt_definitions(), supported=frozenset({"atomic_memory.extract", "atomic_memory.reconcile"})
+    )
+
+    def respond(request):
+        # Only the first document batch compares candidates. Publication needs working embeddings.
+        if endpoint.document_requests:
+            endpoint.document_failure = None
+        return endpoint.respond(request)
+
+    async def scenario():
+        async with (
+            httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client,
+            open_builtin_contexts(
+                _config(tmp_path, fallback=True),
+                embedding_model=_minimax(client),
+                candidate_pipeline=replace(_pipeline(), reconciler=recorder),
+                prompt_registry=prompts,
+            ) as contexts,
+        ):
+            context = await contexts.get("project")
+            memory = contexts.atomic_memory.for_scope("project")
+            for name in ("first", "second"):
+                await contexts.records.capture_source("project", "content", name, ORIGINAL, {})
+            group: Group = ("embedding", embedding_contract(PROFILE, input_type))
+            with Invocation(frozenset({group})).bind(), pytest.raises(ProcessingPaused) as paused:
+                await context.triggers.flush(limit=2)
+            assert paused.value.group == group
+            assert not recorder.inputs
+            assert bool(endpoint.query_requests) == (input_type == "document")
+            assert not endpoint.document_requests
+            assert (await context.triggers.cursor()).sequence == 0
+            assert not (await memory.list()).items
+
+            # An actual provider outage still permits lexical matching on retry.
+            if input_type == "query":
+                endpoint.query_failure = "unavailable"
+            else:
+                endpoint.document_failure = "unavailable"
+            assert (await context.triggers.flush(limit=2)).current_cursor == 2
+            (comparison,) = recorder.inputs
+            assert len(comparison.related) == 1
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("failure", [ValueError("query implementation defect"), asyncio.CancelledError()])
 def test_related_fts_fallback_propagates_programming_failure_and_cancellation(tmp_path, failure):
     class FailedQueryEmbedding(_SymmetricEmbedding):

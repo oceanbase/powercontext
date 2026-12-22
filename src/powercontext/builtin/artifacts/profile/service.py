@@ -44,6 +44,7 @@ from powercontext.builtin.artifacts.profile.models import (
     SourceWindow,
     normalize_profile_markdown,
 )
+from powercontext.builtin.inference.usage import generation_deadline
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -104,17 +105,8 @@ async def _generate_within_budget(
     does not fit on its own is still rejected instead of being silently skipped.
     """
 
-    timeout = getattr(generator, "timeout_seconds", None)
-    deadline = asyncio.timeout(timeout)
-    try:
-        async with deadline:
-            return await _generate_profile_prefix(generator, window, previous_content)
-    except TimeoutError as error:
-        if not deadline.expired():
-            raise
-        from powercontext.builtin.inference import InferenceTimeoutError
-
-        raise InferenceTimeoutError("profile.generate", timeout or 0) from error
+    async with generation_deadline("profile.generate", getattr(generator, "timeout_seconds", None)):
+        return await _generate_profile_prefix(generator, window, previous_content)
 
 
 async def _generate_profile_prefix(generator, window, previous_content):

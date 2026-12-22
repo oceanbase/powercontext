@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -255,7 +255,7 @@ class TopicMemoryWorkBudget:
             connection, self.scope_id, self.binding_name, self.claim_token
         )
 
-    async def begin(self) -> None:
+    async def begin(self, *, check_previous: Callable[[str], None] | None = None) -> None:
         table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
         reason = ""
         async with self.database.transaction() as connection:
@@ -280,6 +280,9 @@ class TopicMemoryWorkBudget:
             elif reason := exhausted_reason(row):
                 await connection.execute(update(table).where(*self._key()).values(failure_code=reason))
             else:
+                # Check admission against this locked frontier before spending another attempt.
+                if check_previous is not None and row["last_error_code"]:
+                    check_previous(row["last_error_code"])
                 # Not exhausted, so any recorded code is recoverable: it described the
                 # previous attempt, and the new attempt must earn its own.
                 await connection.execute(

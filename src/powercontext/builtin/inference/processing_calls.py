@@ -23,6 +23,8 @@ from hashlib import sha256
 from math import isfinite
 from typing import TYPE_CHECKING, Literal
 
+from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferencePrivacyError
+
 if TYPE_CHECKING:
     from powercontext.builtin.artifacts.memory.models import EmbeddingProfile
     from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
@@ -30,7 +32,7 @@ if TYPE_CHECKING:
 CallKind = Literal["generation", "embedding"]
 CallResult = Literal["success", "unavailable", "rate_limit", "configuration", "invalid_output"]
 CallObserver = Callable[[CallKind, str, CallResult, float | None], None]
-CallGate = Callable[[CallKind, str], None]
+CallGate = Callable[[CallKind, str], Callable[[], None] | None]
 
 processing_calls: ContextVar[tuple[CallObserver, CallGate | None] | None] = ContextVar("processing_calls", default=None)
 
@@ -80,6 +82,16 @@ def transient_failure(status: int | None, retry_after: float | None) -> tuple[Ca
     return None
 
 
+def _rejected_before_send(error: Exception) -> bool:
+    if isinstance(error, InferenceBudgetExceededError):
+        return not error.requests_sent and error.decision.phase in {"selection", "initial_dispatch"}
+    return (
+        isinstance(error, InferencePrivacyError)
+        and error.phase == "before_send"
+        and not (error.usage and error.usage.requests)
+    )
+
+
 @contextmanager
 def processing_model_call(
     kind: CallKind,
@@ -93,14 +105,16 @@ def processing_model_call(
         return
     observer, before = hooks
     key = contract()
-    if before is not None:
-        before(kind, key)
+    discard = before(kind, key) if before is not None else None
     try:
         yield
     except Exception as error:
         with suppress(Exception):
-            failure = classify(error)
-            if failure is not None:
+            # A local rejection can lead to a shorter window in the same trial.
+            # Keep inconclusive exchanges, including a rejected retry after a send.
+            if discard is not None and _rejected_before_send(error):
+                discard()
+            elif (failure := classify(error)) is not None:
                 observer(kind, key, *failure)
         raise
     else:

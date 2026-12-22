@@ -124,6 +124,7 @@ from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, 
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
 from powercontext.builtin.runtime.models import MemoryFlushResult
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
+from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
@@ -1093,6 +1094,8 @@ class AtomicMemorySourceWindowProcessor:
         if items and request.mode in {"vector", "hybrid"}:
             try:
                 await self._embed_window_items(items, vectors)
+            except ProcessingPaused:
+                raise
             except (AtomicMemoryIndexError, InferenceUnavailableError, InferenceTimeoutError):
                 if not self.config.related_fts_fallback:
                     raise
@@ -1142,6 +1145,8 @@ class AtomicMemorySourceWindowProcessor:
         if mode in {"vector", "hybrid"}:
             try:
                 vectors = await self._related_vectors(queries, profile)
+            except ProcessingPaused:
+                raise
             except (AtomicMemoryIndexError, InferenceUnavailableError, InferenceTimeoutError):
                 if not self.config.related_fts_fallback:
                     raise

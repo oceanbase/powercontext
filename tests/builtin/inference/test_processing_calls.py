@@ -50,6 +50,7 @@ from powercontext.builtin.inference.pydantic_ai import (
 )
 from powercontext.builtin.plugins.storage import ServerModels
 from powercontext.builtin.runtime import processing_recovery
+from powercontext.builtin.runtime.config import GenerationRequestBudgetConfig, InferenceConfig
 from powercontext.plugins import ChatMessage
 
 
@@ -251,6 +252,9 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(monkeypa
                 input_type=_Value,
                 output_type=_Value,
                 operation="profile.generate",
+                budget=InferenceConfig(
+                    generation_request_budget=GenerationRequestBudgetConfig(input_tokens_limit=1_500)
+                ).generation_budget("profile.generate"),
             )
             value = _Value(value="input")
             for scope in ("a", "b", "c", "a", "b"):
@@ -260,12 +264,51 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(monkeypa
                 await adapter.generate(value)
             assert sent == 5
             now += 30
-            for scope in ("trial", "resumed"):
-                with controller.invocation(scope):
-                    assert (await adapter.generate(value)).output.value == "ok"
+            oversized = _Value(value="oversized " * 5_000)
+            with controller.invocation("too-large"), pytest.raises(InferenceBudgetExceededError):
+                await adapter.generate(oversized)
+            with controller.invocation("trial"):
+                # A shorter prefix can reach the provider on this same trial.
+                with pytest.raises(InferenceBudgetExceededError):
+                    await adapter.generate(oversized)
+                assert sent == 5
+                assert (await adapter.generate(value)).output.value == "ok"
+            with controller.invocation("resumed"):
+                assert (await adapter.generate(value)).output.value == "ok"
             assert sent == 7
 
     asyncio.run(run())
+
+
+def test_rejected_correction_after_dispatch_still_extends_a_trial(monkeypatch) -> None:
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    controller = processing_recovery.ProcessingRecovery()
+
+    async def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        if now == 100.0:
+            raise ModelHTTPError(401, "test", provider_error_code="invalid_api_key")
+        return ModelResponse(parts=[TextPart("invalid " * 5_000)])
+
+    adapter = PydanticAIStructuredGenerator(
+        model=FunctionModel(respond),
+        instructions="Test",
+        input_type=_Value,
+        output_type=_Value,
+        operation="experience.incubate",
+        budget=InferenceConfig(
+            generation_request_budget=GenerationRequestBudgetConfig(input_tokens_limit=1_500)
+        ).generation_budget("experience.incubate"),
+    )
+    value = _Value(value="input")
+    with controller.invocation("outage"), pytest.raises(InferenceError):
+        asyncio.run(adapter.generate(value))
+    now += 30
+    with controller.invocation("trial"), pytest.raises(InferenceBudgetExceededError) as rejected:
+        asyncio.run(adapter.generate(value))
+    assert rejected.value.requests_sent == 1
+    with controller.invocation("next"), pytest.raises(processing_recovery.ProcessingPaused):
+        asyncio.run(adapter.generate(value))
 
 
 def test_per_request_plugin_option_does_not_pause_other_generators() -> None:
