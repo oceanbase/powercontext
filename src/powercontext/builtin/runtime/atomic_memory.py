@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -883,6 +883,7 @@ class ScopedAtomicMemory:
         embedding_timeout_seconds: float | None = None,
         allow_embedding: bool = True,
         artifact_request: AtomicArtifactSearchRequest | None = None,
+        _on_query_embedding: Callable[[MemoryQueryEmbedding], None] | None = None,
     ) -> AtomicMemorySearchPage:
         application = self.application
         plan = None
@@ -918,6 +919,8 @@ class ScopedAtomicMemory:
             public_search=artifact_request is not None,
         )
         embedding_wait_seconds = asyncio.get_running_loop().time() - started
+        if _on_query_embedding is not None and query_embedding is not None:
+            _on_query_embedding(query_embedding)
         channel_weights = application.recall_channel_weights if mode == "hybrid" else None
         profile = application.index.capabilities.embedding_profile if vector is not None else None
         # Inference finishes before the business snapshot opens. Builtin policy
