@@ -185,7 +185,7 @@ gh workflow run master.yml --repo oceanbase/powercontext --ref master -f upgrade
 
 报告记录源运行及执行次数、提交、分支、北京时间、Main 结论、各任务结果和执行耗时、异常步骤，以及日志和保留产物的链接。任务数量不是测试用例数量。跳过和取消会明确列出；API 数据获取不全时，报告会标为不完整，报告任务也会失败。报告任务成功只表示报告生成成功，不表示 Main 验收通过。重跑的任务结果限定在对应执行次数，产物清单则属于整个源运行，可能包含此前执行的产物。原始证据仍按各自产物的到期时间保留。
 
-报告由独立的 `workflow_run: completed` 工作流生成，检出默认分支上的报告脚本，不执行或下载源运行中的代码。PR 和 push 结束时不会分配报告 runner。在发布任务摘要并上传报告产物之后，仅针对定时（`schedule`）触发的运行，工作流会额外使用 `issues: write` 权限维护带 `ci:nightly-failure` 标签、以 `<YYYY-MM-DD> Nightly CI Fail` 命名并区分失败与恢复隐藏去重标记的追踪 Issue：定时夜间运行失败、取消或报告数据不完整时自动新建或向已有打开的追踪 Issue 追加去重失败评论；当定时夜间运行以 `success` 结束且报告数据完整、并且其 `(run_id, attempt)` 不早于该追踪 Issue 已记录的最新失败时，自动发表去重恢复评论并关闭该追踪 Issue（避免延迟到达的旧绿重跑误关新失败）。维护者也可将误报手动关闭，后续定时失败会按新日期另开追踪 Issue。手动 `workflow_dispatch` 运行只生成报告，不创建或修改 Issue。此监听工作流合入默认分支后生效，不发送邮件或聊天通知。
+报告由独立的 `workflow_run: completed` 工作流生成，检出默认分支上的报告脚本，不执行或下载源运行中的代码。PR 和 push 结束时不会分配报告 runner。在发布任务摘要并上传报告产物之后，仅针对定时（`schedule`）触发的运行，工作流会额外使用 `issues: write` 权限维护带 `ci:nightly-failure` 标签、以 `<YYYY-MM-DD> Nightly CI Fail` 命名并区分失败与恢复隐藏去重标记的追踪 Issue：定时夜间运行失败、取消或报告数据不完整时，仅在其 `(run_id, attempt)` 高于最近已关闭追踪 Issue 的失败/恢复水位线时才会新建追踪 Issue（或在存在未关闭追踪 Issue 时追加去重失败评论），避免重跑已恢复或已关闭 attempt 的报告任务时误开重复 Issue；当定时夜间运行以 `success` 结束且报告数据完整、并且其 `(run_id, attempt)` 不早于该追踪 Issue 已记录的最新失败时，自动发表去重恢复评论并关闭该追踪 Issue（避免延迟到达的旧绿重跑误关新失败）。维护者也可将误报手动关闭，后续定时失败会按新日期另开追踪 Issue。手动 `workflow_dispatch` 运行只生成报告，不创建或修改 Issue。此监听工作流合入默认分支后生效，不发送邮件或聊天通知。
 
 ## 变更归属与基线
 

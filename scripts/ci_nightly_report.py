@@ -341,6 +341,14 @@ def find_open_tracker_issues(repository: str) -> list[dict[str, Any]]:
     return sorted(issues, key=lambda item: int(item["number"]))
 
 
+def find_recent_closed_tracker_issues(repository: str, *, limit: int = 20) -> list[dict[str, Any]]:
+    items = api(
+        f"repos/{repository}/issues?state=closed&labels={TRACKER_LABEL}&sort=created&direction=desc&per_page={limit}"
+    )
+    issues = [item for item in items if "pull_request" not in item and TRACKER_MARKER in (item.get("body") or "")]
+    return sorted(issues, key=lambda item: int(item["number"]), reverse=True)
+
+
 def _issue_texts(repository: str, issue: dict[str, Any]) -> list[str]:
     texts = [issue.get("body") or ""]
     pages = api(f"repos/{repository}/issues/{issue['number']}/comments?per_page=100", paginate=True)
@@ -361,6 +369,43 @@ def already_recorded(repository: str, issue: dict[str, Any], marker: str) -> boo
     return any(marker in text for text in _issue_texts(repository, issue))
 
 
+def _latest_recorded_run(markers: list[tuple[str, int, int]], *, kind: str | None = None) -> tuple[int, int] | None:
+    runs = [
+        (recorded_run, recorded_attempt)
+        for marker_kind, recorded_run, recorded_attempt in markers
+        if kind is None or marker_kind == kind
+    ]
+    return max(runs) if runs else None
+
+
+def _superseded_by_closed_tracker(repository: str, current: tuple[int, int]) -> bool:
+    for closed_issue in find_recent_closed_tracker_issues(repository)[:3]:
+        watermark = _latest_recorded_run(_recorded_markers(_issue_texts(repository, closed_issue)))
+        if watermark is not None and current <= watermark:
+            return True
+    return False
+
+
+def _close_superseded_trackers(
+    repository: str, open_issues: list[dict[str, Any]], report: dict[str, Any], current: tuple[int, int]
+) -> str:
+    if not open_issues:
+        return "noop_green"
+    comment = render_recovery_comment(report)
+    closed_any = False
+    for issue in open_issues:
+        number = issue["number"]
+        markers = _recorded_markers(_issue_texts(repository, issue))
+        latest_failure = _latest_recorded_run(markers, kind="failure")
+        if latest_failure is not None and current < latest_failure:
+            continue
+        if ("recovery", current[0], current[1]) not in markers:
+            api_write("POST", f"repos/{repository}/issues/{number}/comments", {"body": comment})
+        api_write("PATCH", f"repos/{repository}/issues/{number}", {"state": "closed", "state_reason": "completed"})
+        closed_any = True
+    return "closed" if closed_any else "skipped_stale_green"
+
+
 def sync_nightly_issue(report: dict[str, Any], *, source_event: str = "") -> str:
     """Create, update, or close the scheduled Nightly failure tracker Issue."""
     effective_event = report.get("run", {}).get("event") or source_event
@@ -376,38 +421,25 @@ def sync_nightly_issue(report: dict[str, Any], *, source_event: str = "") -> str
     open_issues = find_open_tracker_issues(repository)
 
     if verified_green:
-        if not open_issues:
-            return "noop_green"
-        comment = render_recovery_comment(report)
-        closed_any = False
-        for issue in open_issues:
-            number = issue["number"]
-            markers = _recorded_markers(_issue_texts(repository, issue))
-            failure_runs = [
-                (recorded_run, recorded_attempt)
-                for kind, recorded_run, recorded_attempt in markers
-                if kind == "failure"
-            ]
-            latest_failure = max(failure_runs) if failure_runs else None
-            if latest_failure is not None and current < latest_failure:
-                continue
-            if ("recovery", run_id, attempt) not in markers:
-                api_write("POST", f"repos/{repository}/issues/{number}/comments", {"body": comment})
-            api_write("PATCH", f"repos/{repository}/issues/{number}", {"state": "closed", "state_reason": "completed"})
-            closed_any = True
-        return "closed" if closed_any else "skipped_stale_green"
+        return _close_superseded_trackers(repository, open_issues, report, current)
 
     if open_issues:
         tracker = open_issues[0]
         markers = _recorded_markers(_issue_texts(repository, tracker))
         if ("failure", run_id, attempt) in markers:
             return "skipped_duplicate"
+        latest_failure = _latest_recorded_run(markers, kind="failure")
+        if latest_failure is not None and current < latest_failure:
+            return "skipped_stale_failure"
         api_write(
             "POST",
             f"repos/{repository}/issues/{tracker['number']}/comments",
             {"body": render_failure_comment(report)},
         )
         return "commented"
+
+    if _superseded_by_closed_tracker(repository, current):
+        return "skipped_stale_failure"
 
     ensure_tracker_label(repository)
     api_write(

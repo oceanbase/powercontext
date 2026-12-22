@@ -231,8 +231,13 @@ def test_sync_nightly_issue_creates_date_titled_tracker_on_first_failure(monkeyp
     writes: list[tuple[str, str, dict[str, Any]]] = []
 
     def fake_api(path, *, paginate=False):
-        assert "/issues?state=open" in path and paginate
-        return [[{"number": 99, "body": "Manual issue without tracker marker"}]]
+        if "/issues?state=open" in path:
+            assert paginate
+            return [[{"number": 99, "body": "Manual issue without tracker marker"}]]
+        if "/issues?state=closed" in path:
+            assert not paginate
+            return [{"number": 98, "body": "Manual closed issue without tracker marker"}]
+        pytest.fail(f"Unexpected api call: {path}")
 
     def fake_write(method, path, payload):
         writes.append((method, path, payload))
@@ -349,6 +354,8 @@ def test_sync_nightly_issue_does_not_close_newer_failure_on_delayed_green_rerun(
     def fake_api(path, *, paginate=False):
         if "/issues?state=open" in path:
             return [list(open_issues)]
+        if "/issues?state=closed" in path:
+            return []
         if "/issues/100/comments" in path:
             return [list(comments_store)]
         pytest.fail(f"Unexpected api call: {path}")
@@ -448,3 +455,82 @@ def test_sync_nightly_issue_deduplicates_failure_and_recovery_markers_separately
     assert writes == [
         ("PATCH", "repos/example/repo/issues/100", {"state": "closed", "state_reason": "completed"}),
     ]
+
+
+class _TrackerStore:
+    def __init__(self) -> None:
+        self.writes: list[tuple[str, str, dict[str, Any]]] = []
+        self.open_issues: list[dict[str, Any]] = []
+        self.closed_issues: list[dict[str, Any]] = []
+        self.comments: dict[int, list[dict[str, Any]]] = {}
+        self._next_number = 100
+
+    def api(self, path: str, *, paginate: bool = False) -> Any:
+        if "/issues?state=open" in path:
+            assert paginate
+            return [list(self.open_issues)]
+        if "/issues?state=closed" in path:
+            assert not paginate
+            return list(reversed(self.closed_issues))
+        if "/comments" in path:
+            assert paginate
+            number = int(path.split("/issues/")[1].split("/")[0])
+            return [list(self.comments[number])]
+        pytest.fail(f"Unexpected api call: {path}")
+
+    def api_write(self, method: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.writes.append((method, path, payload))
+        if method == "POST" and path.endswith("/issues"):
+            number = self._next_number
+            self._next_number += 1
+            self.open_issues.append({"number": number, "body": payload["body"]})
+            self.comments[number] = []
+            return {"number": number}
+        if method == "POST" and "/comments" in path:
+            number = int(path.split("/issues/")[1].split("/")[0])
+            self.comments[number].append({"body": payload["body"]})
+        elif method == "PATCH" and payload.get("state") == "closed":
+            number = int(path.split("/issues/")[1])
+            self.closed_issues.extend(issue for issue in self.open_issues if issue["number"] == number)
+            self.open_issues[:] = [issue for issue in self.open_issues if issue["number"] != number]
+        return {}
+
+
+def test_sync_nightly_issue_does_not_reopen_closed_failure_on_report_rerun(monkeypatch):
+    store = _TrackerStore()
+    monkeypatch.setattr(ci_nightly_report, "api", store.api)
+    monkeypatch.setattr(ci_nightly_report, "api_write", store.api_write)
+
+    # 1. Scheduled run 504:1 fails -> opens tracker #100.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=504, attempt=1)) == "created"
+    assert [issue["number"] for issue in store.open_issues] == [100]
+
+    # 2. Scheduled run 505:1 succeeds -> posts recovery and closes tracker #100.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=505, attempt=1, conclusion="success")) == "closed"
+    assert store.open_issues == []
+    assert [issue["number"] for issue in store.closed_issues] == [100]
+    store.writes.clear()
+
+    # 3. Rerunning the report for already-recovered 504:1, older 503:1, or 504:2 (< 505:1) must NOT open a new issue.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=504, attempt=1)) == "skipped_stale_failure"
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=503, attempt=1)) == "skipped_stale_failure"
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=504, attempt=2)) == "skipped_stale_failure"
+    assert store.writes == []
+    assert store.open_issues == []
+
+    # 4. A genuinely newer failure (506:1 > 505:1) opens a fresh tracker #101.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=506, attempt=1)) == "created"
+    assert [issue["number"] for issue in store.open_issues] == [101]
+    store.writes.clear()
+
+    # 5. An older delayed failure (504:1 < 506:1) arriving while #101 is open is also ignored.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=504, attempt=1)) == "skipped_stale_failure"
+    assert store.writes == []
+
+    # 6. Maintainer manually closes #101 (no recovery comment): rerunning 506:1 does not resurrect it,
+    # while a genuinely newer failure (506:2) opens a fresh tracker #102.
+    store.closed_issues.append(store.open_issues.pop())
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=506, attempt=1)) == "skipped_stale_failure"
+    assert store.writes == []
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=506, attempt=2)) == "created"
+    assert [issue["number"] for issue in store.open_issues] == [102]
