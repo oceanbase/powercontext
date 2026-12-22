@@ -73,6 +73,8 @@ def test_locators_survive_upgrade_reopen_http_and_mcp(tmp_path):
     retired = json.loads((resources / "sqlite-v1_5_0_001.json").read_text())
     write_plugins = json.loads((resources / "sqlite-v1_4_1_006.json").read_text())
     with sqlite3.connect(database) as connection:
+        connection.execute("DROP INDEX ix_pc_access_relationships_subject_resource")
+        connection.execute("DROP INDEX ix_pc_access_relationships_scope_binding")
         connection.execute("DROP INDEX ix_pc_processing_intent_requested")
         connection.execute("DROP INDEX ix_pc_processing_intent_dirty")
         connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN is_requested")
