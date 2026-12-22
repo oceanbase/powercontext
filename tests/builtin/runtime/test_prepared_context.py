@@ -435,41 +435,65 @@ def _topic_hit(artifact_id: str = "topic-1", revision: int = 1) -> TopicMemorySe
     )
 
 
-def test_builder_deduplicates_overlapping_facts_across_memory_and_topic_families() -> None:
+@pytest.mark.parametrize("render_text", [False, True], ids=["json", "text"])
+@pytest.mark.parametrize("unique_field", [None, "title", "snippet"])
+def test_cross_family_dedup_preserves_topics_with_distinct_content(render_text: bool, unique_field: str | None) -> None:
     fact = "The repository uses pnpm for dependencies."
-    topic = _topic_hit("topic-fact").model_copy(update={"title": "Package manager", "summary": fact, "snippet": None})
+    fields: dict[str, str | None] = {"title": fact, "summary": fact.upper(), "snippet": None}
+    if unique_field is not None:
+        fields[unique_field] = "Distinct topic-only history"
+    topic = _topic_hit("topic-fact").model_copy(update=fields)
+    assembly = (
+        ContextAssembly.model_validate({
+            "sections": [{"family": "memory", "limit": 8}, {"family": "topic-memory", "limit": 8}]
+        })
+        if render_text
+        else None
+    )
     prepared = PreparedContextBuilder().build(
         scope_id="project:test",
         hits=(_hit("memory-fact", fact),),
         topic_memory_hits=(topic,),
-        request=PrepareContextRequest(query="pnpm"),
+        request=PrepareContextRequest(query="pnpm", assembly=assembly)
+        if assembly
+        else PrepareContextRequest(query="pnpm"),
     )
     assert prepared.status == "ready"
-    items = _items(prepared.content)
-    assert [item["citation"]["artifact_ref"]["artifact_id"] for item in items] == ["memory-fact"]
-
-
-def test_text_assembly_deduplicates_overlapping_facts_across_memory_and_topic_families() -> None:
-    fact = "The repository uses pnpm for dependencies."
-    topic = _topic_hit("topic-fact").model_copy(update={"title": "Package manager", "summary": fact, "snippet": None})
-    prepared = PreparedContextBuilder().build(
-        scope_id="project:test",
-        hits=(_hit("memory-fact", fact),),
-        topic_memory_hits=(topic,),
-        request=PrepareContextRequest(
-            query="pnpm",
-            assembly=ContextAssembly.model_validate({
-                "sections": [
-                    {"family": "memory", "limit": 8},
-                    {"family": "topic-memory", "limit": 8},
-                ]
-            }),
-        ),
-    )
     assert prepared.content is not None
-    assert prepared.content.count(fact) == 1
     assert "memory-fact" in prepared.content
-    assert "topic-fact" not in prepared.content
+    assert fact in prepared.content
+    if unique_field is not None:
+        assert "Distinct topic-only history" in prepared.content
+        assert "topic-fact" in prepared.content
+    else:
+        assert "topic-fact" not in prepared.content
+        assert prepared.content.count(fact) == 1
+
+
+@pytest.mark.parametrize("render_text", [False, True], ids=["json", "text"])
+def test_cross_family_dedup_ignores_candidate_that_did_not_fit(render_text: bool) -> None:
+    fact = "A shared fact."
+    topic = _topic_hit("short-topic").model_copy(update={"title": fact, "summary": fact, "snippet": None})
+    assembly = (
+        ContextAssembly.model_validate({
+            "sections": [{"family": "memory", "limit": 8}, {"family": "topic-memory", "limit": 8}]
+        })
+        if render_text
+        else None
+    )
+    builder = PreparedContextBuilder()
+    request = (
+        PrepareContextRequest(query="shared", assembly=assembly) if assembly else PrepareContextRequest(query="shared")
+    )
+    expected = builder.build(scope_id="current", hits=(), topic_memory_hits=(topic,), request=request)
+    result = builder.build(
+        scope_id="current",
+        hits=(_hit("x" * 128, fact),),
+        topic_memory_hits=(topic,),
+        request=request.model_copy(update={"max_bytes": expected.content_bytes}),
+    )
+    assert expected.content is not None and "short-topic" in expected.content
+    assert result.content == expected.content
 
 
 def test_text_assembly_excludes_unselected_topic_memory() -> None:

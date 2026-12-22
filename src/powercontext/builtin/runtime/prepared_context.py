@@ -579,9 +579,9 @@ class PreparedContextBuilder:
                     break
                 item = _text_item(entry)
                 identity = _text_identity(item)
-                skip_reason = _text_skip_reason(identity, seen, item.content, cross_family=cross_family, entry=entry)
+                skip_reason = _text_skip_reason(identity, seen, entry, cross_family)
                 if skip_reason is not None:
-                    _count_text_omission(count, entry.kind, skip_reason)
+                    _count_omission(count, entry.kind, skip_reason)
                     continue
                 seen.add(identity)
                 rank += 1
@@ -596,6 +596,7 @@ class PreparedContextBuilder:
                     continue
                 fitted = outcome.item
                 included.append(fitted)
+                cross_family.record(entry, truncated=fitted.truncated)
                 origins.append(entry.origin)
                 if count is not None:
                     family_numbers[entry.kind] += 1
@@ -834,9 +835,9 @@ class PreparedContextBuilder:
         truncated_items = 0
         dropped_below_min_bytes = 0
         dropped_no_fitting_truncation = 0
-        ordered = _suppress_cross_family_duplicates(
-            _interleave(memory_entries, topic_memory_entries, experience_entries), omitted
-        )
+        cross_family = _CrossFamilyDedup()
+        ordered = _interleave(memory_entries, topic_memory_entries, experience_entries)
+        rank = 0
         for index, candidate in enumerate(ordered):
             if len(entries) >= self.entry_limit:
                 if omitted is not None:
@@ -844,10 +845,14 @@ class PreparedContextBuilder:
                         omitted[(remaining.kind, "entry_limit")] += 1
                 if budget_ledger is not None:
                     budget_ledger.extend(
-                        _BudgetVisit(remaining, rank, "entry_limit")
-                        for rank, remaining in enumerate(ordered[index:], start=index + 1)
+                        _BudgetVisit(remaining, remaining_rank, "entry_limit")
+                        for remaining_rank, remaining in enumerate(ordered[index:], start=rank + 1)
                     )
                 break
+            if cross_family.is_duplicate(candidate):
+                _count_omission(omitted, candidate.kind, "duplicate")
+                continue
+            rank += 1
             fit = self._fit_entry(
                 entries,
                 origin=candidate.origin,
@@ -858,9 +863,7 @@ class PreparedContextBuilder:
             )
             if budget_ledger is not None:
                 budget_ledger.append(
-                    _BudgetVisit(
-                        candidate, index + 1, _fit_disposition(fit.entry, fit.dropped_below_min_bytes), fit.entry
-                    )
+                    _BudgetVisit(candidate, rank, _fit_disposition(fit.entry, fit.dropped_below_min_bytes), fit.entry)
                 )
             if fit.entry is None:
                 dropped_below_min_bytes += int(fit.dropped_below_min_bytes)
@@ -870,8 +873,8 @@ class PreparedContextBuilder:
                     omitted[(candidate.kind, reason)] += 1
                 continue
             entries.append(fit.entry)
-            if fit.entry.truncated:
-                truncated_items += 1
+            truncated_items += int(fit.entry.truncated)
+            cross_family.record(candidate, truncated=fit.entry.truncated)
         return tuple(entries), PreparedContextOmissions(
             truncated_items=truncated_items,
             dropped_items=dropped_below_min_bytes + dropped_no_fitting_truncation,
@@ -940,34 +943,27 @@ def _normalize_dedup_text(text: str) -> str:
 
 
 class _CrossFamilyDedup:
-    """Suppress one family's entry when another already carries the same normalized text."""
+    """Suppress fully redundant entries using only complete, delivered entries."""
 
     def __init__(self) -> None:
         self._families: dict[str, set[str]] = {}
 
-    def is_duplicate(self, entry: _PreparedContextEntry) -> bool:
+    @staticmethod
+    def _keys(entry: _PreparedContextEntry) -> set[str]:
         values = entry.dedup_texts or (entry.content,)
-        keys = tuple(dict.fromkeys(key for value in values if (key := _normalize_dedup_text(value))))
-        if any(family != entry.kind for key in keys for family in self._families.get(key, ())):
-            return True
-        for key in keys:
+        return {key for value in values if (key := _normalize_dedup_text(value))}
+
+    def is_duplicate(self, entry: _PreparedContextEntry) -> bool:
+        # A matching topic field says nothing about its other fields. Keep the whole
+        # topic and its citation if any of its title, summary or snippet adds context.
+        keys = self._keys(entry)
+        return bool(keys) and all(any(family != entry.kind for family in self._families.get(key, ())) for key in keys)
+
+    def record(self, entry: _PreparedContextEntry, *, truncated: bool) -> None:
+        if truncated:
+            return
+        for key in self._keys(entry):
             self._families.setdefault(key, set()).add(entry.kind)
-        return False
-
-
-def _suppress_cross_family_duplicates(
-    entries: Sequence[_PreparedContextEntry],
-    omitted: Counter[tuple[str, str]] | None,
-) -> tuple[_PreparedContextEntry, ...]:
-    dedup = _CrossFamilyDedup()
-    kept: list[_PreparedContextEntry] = []
-    for entry in entries:
-        if dedup.is_duplicate(entry):
-            if omitted is not None:
-                omitted[(entry.kind, "duplicate")] += 1
-            continue
-        kept.append(entry)
-    return tuple(kept)
 
 
 def _interleave(
@@ -1042,21 +1038,17 @@ def _text_identity(item: ContextTextItem) -> tuple[str, str, str, int, str | Non
 def _text_skip_reason(
     identity: tuple[str, str, str, int, str | None, str | None],
     seen: set[tuple[str, str, str, int, str | None, str | None]],
-    content: str,
-    *,
-    cross_family: _CrossFamilyDedup | None = None,
-    entry: _PreparedContextEntry | None = None,
+    entry: _PreparedContextEntry,
+    cross_family: _CrossFamilyDedup,
 ) -> str | None:
     if identity in seen:
         return "duplicate"
-    if not content.strip():
+    if not entry.content.strip():
         return "blank"
-    if cross_family is not None and entry is not None and cross_family.is_duplicate(entry):
-        return "duplicate"
-    return None
+    return "duplicate" if cross_family.is_duplicate(entry) else None
 
 
-def _count_text_omission(omitted: Counter[tuple[str, str]] | None, kind: str, reason: str) -> None:
+def _count_omission(omitted: Counter[tuple[str, str]] | None, kind: str, reason: str) -> None:
     if omitted is not None:
         omitted[(kind, reason)] += 1
 
