@@ -225,7 +225,7 @@ import asyncio, os
 from pathlib import Path
 _original_embed = _FixtureEmbedding.embed
 async def _gated_embed(self, values, query=False):
-    if 'GATED_EDIT' in values:
+    if not query and any(value.splitlines()[-1:] == ['GATED_EDIT'] for value in values):
         gate = Path(os.environ['KNOWLEDGE_BASE_TEST_GATE'])
         (gate / 'waiting').touch()
         while not (gate / 'release').exists():

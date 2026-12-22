@@ -50,7 +50,30 @@ def test_artifact_processing_configuration_defaults_match_the_rfc() -> None:
     assert runtime.artifact_processing_max_workers == 10
     assert runtime.artifact_processing_worker_timeout_seconds == 600
     assert runtime.artifact_processing_role == "all"
+    assert runtime.artifact_processing_queue == "memory"
+    assert runtime.artifact_processing_queue_redis_url is None
+    assert runtime.artifact_processing_queue_limit == 100
+    assert runtime.artifact_processing_scan_interval_seconds == 1
+    assert runtime.artifact_processing_pop_interval_seconds == 1
     assert InferenceConfig().generation_model_context_window_tokens == 125_000
+
+
+def test_worker_reuse_requires_explicit_runtime_opt_in(monkeypatch) -> None:
+    monkeypatch.delenv("POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE", raising=False)
+    assert ServerSettings().runtime.worker_reuse is False
+
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE", "true")
+    assert ServerSettings().runtime.worker_reuse is True
+    assert RuntimeConfig().worker_reuse is False
+
+
+def test_the_redis_queue_is_configured_from_the_environment(monkeypatch) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE", "redis")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL", "redis://queue:6379/2")
+
+    runtime = ServerSettings().runtime
+    assert runtime.artifact_processing_queue == "redis"
+    assert cast(SecretStr, runtime.artifact_processing_queue_redis_url).get_secret_value() == "redis://queue:6379/2"
 
 
 def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
@@ -63,6 +86,24 @@ def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
         RuntimeConfig(topic_memory_schedule_seconds=0)
     with pytest.raises(ValidationError):
         RuntimeConfig(artifact_processing_worker_timeout_seconds=0)
+    for name in (
+        "artifact_processing_queue_limit",
+        "artifact_processing_scan_interval_seconds",
+        "artifact_processing_pop_interval_seconds",
+    ):
+        with pytest.raises(ValidationError):
+            RuntimeConfig.model_validate({name: 0})
+    with pytest.raises(ValidationError, match="artifact_processing_queue_redis_url"):
+        RuntimeConfig.model_validate({"artifact_processing_queue": "redis"})
+    assert RuntimeConfig.model_validate({"artifact_processing_queue": "database"}).artifact_processing_queue == (
+        "database"
+    )
+    redis = RuntimeConfig.model_validate({
+        "artifact_processing_queue": "redis",
+        "artifact_processing_queue_redis_url": "redis://:pw-7f3a9c@queue:6379/2",
+    })
+    assert cast(SecretStr, redis.artifact_processing_queue_redis_url).get_secret_value().endswith("@queue:6379/2")
+    assert "pw-7f3a9c" not in repr(redis) and "pw-7f3a9c" not in str(redis.model_dump())
     with pytest.raises(ValidationError):
         RuntimeConfig(topic_memory_history_max_candidates=21)
     assert RuntimeConfig(atomic_memory_related_page_size=60).atomic_memory_related_page_size == 60

@@ -29,15 +29,21 @@ mod json;
 mod render;
 mod responses;
 mod sse;
+mod stream_projection;
 mod subscription;
 mod turn;
+pub mod turn_message;
 
 pub use canonical::*;
 pub use content::{first_model_content_offset, OutputProtocol};
 pub use copilot::chat_response as copilot_chat_response;
 pub use gemini::codeassist_chat_response;
+pub use grok::GrokToolNames;
 pub use render::*;
 pub use responses::buffered_subscription_response;
 pub use sse::*;
+pub use stream_projection::{
+    tool_fingerprint, valid_finish as valid_chat_finish, StreamProjection,
+};
 pub use subscription::*;
 pub use turn::turn_kind;

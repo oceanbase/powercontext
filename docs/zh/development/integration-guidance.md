@@ -40,6 +40,8 @@ Hermes 和 Gateway 的投影边界及损失声明见[捕获覆盖声明契约](c
 
 宿主通过原生系统提示或 MCP 初始化指引提供基础说明。适配器暴露 Agent 实际可调用的工具名和 schema，因此同一公共流程在不同宿主中可能使用不同的工具名和返回包装。
 
+部分宿主只保留 MCP 初始化指引的开头部分：OpenClaw 保留 2,000 个字符，Claude Code 视版本保留 2,048 或 4,096 个字符。因此，PowerContext Server 的初始化指引只包含跨操作的通用规则，长度不超过 2,000 个字符，并把信任、工具可用性和写入授权规则放在最前。单个操作的契约写在工具描述中。
+
 适配器负责 Scope 注入、响应转换和宿主审批。Agent 复用当前绑定，并遵循实际工具 schema。工具省略 Scope 参数时，由适配器提供绑定；Agent 不能绕过它，另行解析无关的 Server 默认 Scope。
 
 [能力目录](https://github.com/oceanbase/powercontext/blob/master/integrations/capabilities.toml) 记录宿主支持的能力和 profile。当前工具目录决定本次会话能调用哪些操作；公共流程说明不会启用缺失工具。

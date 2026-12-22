@@ -47,11 +47,13 @@ Eligible user prompts are captured separately as Content Sources. The package ne
 transcript. Recall, capture, and boundary flushing fail open: an unavailable Server, timeout, redirect, or invalid
 response leaves Pi's prompt unchanged and never blocks ordinary work.
 
-The package resolves one Server-owned Scope in this order: `POWERCONTEXT_PI_SCOPE_ID`, a durable binding for the
-workspace, then the Server default. The workspace path is hashed only as an external binding key; it never becomes a
-Scope ID. In a linked Git worktree that has no workspace binding of its own, the binding of the same directory in the
-main checkout applies, so a checkout's binding also covers its linked worktrees. That fallback comes from the real path
-that Git reports, so it matches a checkout binding made from a path without symlinks. Keep the explicit variable unset unless the host must force one existing Scope.
+The package resolves one Server-owned Scope in this order: `POWERCONTEXT_PI_SCOPE_ID`, the checkout's cross-host
+`shared` workspace binding (real Git root path) ahead of Pi's legacy directory binding, then the Server default. The
+workspace path is hashed only as an external binding key; it never becomes a Scope ID. Binding a checkout once through
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` or another host's workspace helper applies in Pi across
+subdirectories and symlinks, and in a linked Git worktree that has no workspace binding of its own, the main checkout's
+binding applies. Clearing a checkout binding from the CLI or any host removes `shared` for every host (hosts with older
+pre-upgrade bindings return to them); re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`. Keep the explicit variable unset unless the host must force one existing Scope.
 
 With these capabilities enabled, Pi satisfies the repository's Full core integration profile.
 
@@ -242,11 +244,19 @@ registers headers for the same provider after the package, the package no longer
 they carry no Scope header and the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. If the other extension registers first, the
 package's registration replaces that extension's headers. The package resolves the Scope again for every prompt,
 including a steer or follow-up message queued while Pi works, and keeps it for every request of that prompt's tool loop,
-so a changed binding applies from the next prompt. When the variable is unset, the package cannot resolve the Scope, or
-the Scope ID does not meet the header syntax in
-[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope), the request carries no Scope header and the
-gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. Such an ID is reported as the diagnostic `gateway_scope` with the reason
-`scope_id_unsupported`, without the ID.
+so a changed binding applies from the next prompt. When the variable is unset, requests carry no Scope header and the
+gateway uses `PC_GATEWAY_DEFAULT_SCOPE`.
+
+When the package cannot resolve the workspace Scope, or the resolved Scope ID does not meet the header syntax in
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope), it sends the requests of that prompt to the
+gateway provider with `X-PowerContext-Turn: internal` and no Scope or conversation header. The next prompt resolves the
+Scope again. The gateway neither prepares, injects nor captures an internal request, so it gives such a turn no recall
+and does not capture it, instead of preparing and capturing it in `PC_GATEWAY_DEFAULT_SCOPE`. Core still checks the
+request before the gateway sends it and before the gateway releases the response, in `PC_GATEWAY_DEFAULT_SCOPE`. A
+failed resolution is reported as the diagnostic `gateway_scope`, and an unsupported ID as `gateway_scope` with the
+reason `scope_id_unsupported`, without the ID. Requests that the package does not recognize as gateway requests, such
+as those of a provider whose headers another extension registered later, still carry no Scope header and use
+`PC_GATEWAY_DEFAULT_SCOPE`.
 
 Restart Pi after changing these settings. An existing session can continue: Pi rebuilds the system prompt for every turn
 and does not store the package's recalled context in the session. A session in which `pc_prepare_context` returned
@@ -364,7 +374,7 @@ the `pi remove` command; rerunning removal once Pi is available also unregisters
 | `POWERCONTEXT_PI_AUTHORIZATION` | unset | Complete `Bearer <token>` header for package HTTP requests; overrides the credential that setup saved |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | Capture eligible user prompts as Source evidence |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | Prepare and add context for each prompt and offer `pc_prepare_context`; `false` leaves prompt-time context to the gateway and sends the gateway conversation and turn headers |
-| `POWERCONTEXT_PI_GATEWAY_PROVIDER` | unset | Pi provider that routes through the gateway; while prompt recall is off, only its requests carry the workspace Scope as `X-PowerContext-Scope-ID` |
+| `POWERCONTEXT_PI_GATEWAY_PROVIDER` | unset | Pi provider that routes through the gateway; while prompt recall is off, only its requests carry the workspace Scope as `X-PowerContext-Scope-ID`, or `X-PowerContext-Turn: internal` when the package has no usable Scope |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | Per-request timeout in milliseconds |
 | `POWERCONTEXT_PI_HTTP_BUDGET_MS` | `6000` | Shared recall/capture HTTP budget in milliseconds |
 | `POWERCONTEXT_PI_MAX_BYTES` | `8000` | Requested and validated PreparedContext byte limit (`512`–`32768`) |
@@ -375,6 +385,21 @@ the `pi remove` command; rerunning removal once Pi is available also unregisters
 Pi rejects base URLs containing credentials, a query, or a fragment. Recall, capture, and boundary flushing fail open;
 explicit `pc_*` durable writes require confirmation and are refused when Pi has no interactive UI. Restart Pi after
 changing these variables.
+
+When the package rejects a variable or the saved client configuration, Pi starts without the PowerContext extension: the
+`pc_*` tools and `/pc` are not registered, and the package itself recalls and captures nothing. One warning at the start
+of each session names the first rejected setting and what it accepts, but never the rejected value:
+
+```text
+Warning: The PowerContext extension is off for this session. POWERCONTEXT_PI_PROMPT_RECALL must be a boolean (true/false, 1/0, yes/no, on/off). Correct it, then restart Pi.
+```
+
+Print and JSON modes write the warning to standard error, and RPC mode sends it as a `notify` request. It appears
+whatever `POWERCONTEXT_PI_DIAGNOSTICS` is set to.
+
+Model requests to a gateway provider still go through, but without the package's Scope header. The gateway therefore
+prepares those turns in `PC_GATEWAY_DEFAULT_SCOPE`, not in the workspace Scope, and with `PC_GATEWAY_SEDIMENT=on` also
+captures them there.
 
 Failure diagnostics are silent by default because Pi's TUI renders on stdout with cursor positioning, so
 anything written to stderr lands inside the input bar; set `POWERCONTEXT_PI_DIAGNOSTICS` to see them.

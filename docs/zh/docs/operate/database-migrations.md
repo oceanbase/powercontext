@@ -15,12 +15,14 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 
 完整 Server 框架通过两个归一化检查点接入共享迁移链：
 
-- **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0`
-- **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0`
+- **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3`
+- **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3`
 
 应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，最终到达相同的受管目标结构。
 
 只有结构、领域数据、搜索视图与任务校验全部通过，迁移才会返回 `state=ready`、`readiness_scope=server` 与 `server_ready=true`。具体平台与后端组合的发布支持状态见[安装与运行](../get-started/install-and-run.md)。
+
+使用受管存储时，Server 父进程、SDK 和 `db-migrate verify` 会完整校验领域业务表。内置后台工作子进程在冷启动时跳过领域业务表和运行时投影扫描，仍会检查数据库布局、Schema 修订版本、可移植恢复收据和 Processing Schema 就绪状态。如果 Topic 检索形态的单例记录缺失，或与当前检索形态、嵌入配置不符，工作子进程会拒绝启动。SQLite 工作子进程还会检查本地维护历史。
 
 ### 1.3.0 与 1.4.0 来源路径差异
 
@@ -91,7 +93,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 ## 迁移编号与软件版本
 
-目标发布版本为 **PowerContext 1.6.2**。下一个版本的结构变更累积在公共未发布 revision `000` 中，发版 PR 将其冻结为 `v<主版本>_<次版本>_<补丁版本>`。
+目标发布版本为 **PowerContext 1.6.3**。下一个版本的结构变更累积在公共未发布 revision `000` 中，发版 PR 将其冻结为 `v<主版本>_<次版本>_<补丁版本>`。
 
 执行顺序由 `down_revision` 决定，与名称无关。没有结构变化的发布沿用原数据库 head，不新增 revision。已发布的三位序号、PR 号及历史别名均保持不可改写；`v1_3_0_000` 中的 `000` 表示基线，与完整 ID 为 `000` 的开发草案不同。
 
@@ -112,14 +114,17 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_5_0_005` | 1.5.0 | 第五步 | `v1_5_0_005` | 移除旧插件框架存储并新增可空的 Artifact 元数据 |
 | `v1_5_0_006` | 1.5.0 | 第六步 | `v1_5_0_006` | Source 采集的 runner 与目标表，移除 write 插件登记表 |
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
+| `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 
-两条已登记来源路径都在 `v1_5_0_006` 之后到达 `v1_6_0`；CI 升级验收选择 1.3.0 基线：
+迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。对于处在 `v1_6_0` 的受管数据库，请停止所有写入，[备份数据库及其维护证据](#备份选择)，再执行完整的 Server 迁移。验证通过后再启动服务。
+
+两条已登记来源路径均从 `v1_6_0` 升级到 `v1_6_3`。CI 升级验收选择 1.3.0 基线。
 
 ```mermaid
 flowchart LR
   V13["1.3.0: v1_3_0_000"] --> M1["v1_4_1_001 -> v1_4_1_006"]
   V14["1.4.0: v1_4_0_000"] --> M1
-  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"]
+  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"]
 ```
 
 `status` 与 `plan` 在机器字段前输出 `source_migration`、`target_migration` 与 `pending_migrations`；`apply` 与 `verify` 输出 `migration`。
@@ -171,11 +176,16 @@ make release-check
 - **发版门禁**：发版 PR 须在发布说明中记录软件版本与 schema head，并通过升级门禁验证最终产物（正式产物禁止含未冻结 `000`）。发布后的下次结构变更再基于新 head 创建 `000`。
 
 > [!NOTE]
-> 历史版本对照：1.5.2 的数据库 head 为 `v1_5_0_005`，Source 采集迁移 `v1_5_0_006` 接在其后，1.6.0 将后续累计迁移冻结为 `v1_6_0`。
+> 历史版本对照：1.5.2 的数据库 head 为 `v1_5_0_005`，Source 采集迁移 `v1_5_0_006` 接在其后。使用原 PR 编号标识的 Source 采集开发库和恢复计划须重建，运行时不提供别名。1.6.0 至 1.6.2 共用 `v1_6_0`，1.6.3 的数据库 head 为 `v1_6_3`。
 
 ## 初始化与维护职责
 
 含有 `pc_schema_revision` 的数据库均视为受管库（包括未知 revision）。Profile 准入先验证整库结构与领域状态，局部领域检查通过无法跳过整库检查。
+
+重新打开已初始化的存储时，Server 启动执行一次完整业务数据校验，并将通过结果共享给本次启动的内置 Access
+和 runtime 初始化。每个入口仍检查实时结构、维护与恢复状态；runtime 配置必须与已校验的配置一致。
+结果绑定到该数据库和进程，在初始化结束或失败后失效。重启或独立的 SDK 打开操作会重新校验存储。工作子进程保留上文所述的轻量检查。
+显式迁移和修复验证保留完整检查。
 
 | 入口或辅助函数 | 受管数据库 | 未受管数据库 |
 | --- | --- | --- |
@@ -183,7 +193,7 @@ make release-check
 | Runtime composition：Skill 分发、标签 Family、Scope 搜索、revision 元数据和 Artifact Head 列 | 跳过兼容性 DDL 与回填，由已登记的 Server 版本链负责 | 保留既有兼容辅助函数 |
 | Runtime Atomic Memory 权威记录、current 索引和 SQLite FTS 辅助对象 | 校验 current 数据；结构准入后通过 `db-migrate --bundle atomic-projection` 修复 | 保留领域初始化与离线索引修复 |
 | Runtime Experience/Skill 搜索文本与 FTS 索引 | 由已登记的 Server 领域步骤构建和校验；启动不重建 | 保留领域初始化与索引恢复 |
-| Runtime Topic Memory 索引、恢复表和检索配置 | 使用 `validate_only=True` 初始化；局部 Topic 恢复拒绝受管库 | 保留领域初始化；局部恢复只覆盖其登记的布局 |
+| Runtime Topic Memory 索引、恢复表和检索配置 | 工作子进程校验检索形态的单例记录。其他运行时可复用 Server 已完成的检查，否则使用 `validate_only=True` 初始化；局部 Topic 恢复拒绝受管库 | 保留领域初始化；局部恢复只覆盖其登记的布局 |
 | Processing 结构与所有权配置 | 启动时校验；配置变更走 `db-migrate --bundle processing` | 保留领域 bootstrap 和 `processing-migrate` |
 | `ServerIdentityRepository.initialize` | 检查 identity 表，不执行 DDL；创建 identity 值和显式轮换仍使用普通事务 | 保留支持并发的 identity 表初始化 |
 | 离线 Memory 归档 | Server 版本链在 `s1401` 登记结构，运行时准入检查该结构 | 旧 Memory 离线转换负责其归档和转换回执 |
@@ -298,6 +308,8 @@ powercontext server db-migrate apply --env-file deployment.env --backup manual \
 
 OceanBase 须预先存在 MySQL 模式租户与数据库，且维护账号可查询 `effective_tenant_id()`、`oceanbase.GV$OB_PARAMETERS` 与 `oceanbase.DBA_OB_TENANTS`（缺权报 `target_identity_unavailable`）。
 
+领域迁移或校验遇到锁等待超时、死锁或 SQLite 锁冲突时，返回 `storage_lock_contention`。无法建立数据库连接或连接中断时，若驱动能够识别原因，返回 `storage_connection_unavailable`。登录或领域操作被拒绝时，返回 `database_access_denied`。如果 `apply` 因锁冲突或断线中止，请先检查迁移状态与恢复证据，再决定是否重新执行。
+
 ### 嵌入式 seekdb 存储格式
 
 执行历史建表语句时，新表和索引使用引擎默认的物理存储选项和默认的 SPACE 全文分词配置。
@@ -379,6 +391,10 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 
 ## 备份选择
 
+停止所有写入后，在**执行 `apply` 前**复制受管数据库的维护证据目录，将副本与数据库备份一起保存。SQLite 默认使用数据库文件旁的 `<数据库文件名>.pc-migration-state`。若指定了 `--evidence-dir`，请复制该目录。SQLite 的 `--backup auto` 不包含该目录。升级会将新迁移的校验和写入原证据目录，旧版 Server 读取这些记录时可能报 `checksum_conflict`。
+
+回滚时，停止所有写入，将数据库及配套的升级前维护证据一起恢复到各自的原路径。使用旧版 Server 和同一证据目录执行 `powercontext server db-migrate verify`，验证通过后再恢复写入。回滚不会恢复备份之后的写入。
+
 | 策略 | 行为与报告状态 | 参数 |
 | --- | --- | --- |
 | **PC 自动备份** | 使用受支持的数据库原生方式备份并校验，报告 `completed`（空库初始化报告 `not_required`） | `--backup auto` |
@@ -432,7 +448,7 @@ powercontext server run --env-file deployment.env --role all
 
 - **多节点共享库编排**：每库仅运行一个迁移 Job。升级前由部署系统停止流量与任务生产、排空在途请求与旧契约任务、停止全部写入者并暂停扩容与自动重启；OceanBase 替换 Job 须复用同一固定维护主机与 `--evidence-dir`。全部节点升级并通过自身检查后再恢复流量。
 - **API 与接口演进**：公共 API 不兼容变更须先标记弃用并给出替代入口与移除计划；保留的旧 API 可通过请求/响应转换复用当前实现。
-- **旧格式任务处理**：在只读计划、停写取锁后、迁移后及 Worker 启动前均校验任务状态，保留任务 ID、幂等键、Scope、重试与领域收据。完整 Server bundle 在 1.3.0 路径拒绝 queued/running 的旧提示词任务并保留终态 payload，在 1.4.0 路径校验当前任务身份并保留兼容排队任务。
+- **旧格式任务处理**：在只读计划阶段、停写取锁后和迁移后均校验任务状态。Server 父进程在启动时也会先做此项校验，再派生工作子进程。保留任务 ID、幂等键、Scope、重试与领域收据。完整 Server bundle 在 1.3.0 路径拒绝 queued/running 的旧提示词任务并保留终态 payload，在 1.4.0 路径校验当前任务身份并保留兼容排队任务。
 
 ## 存储层与恢复边界
 

@@ -168,6 +168,11 @@ AGENTS: dict[str, tuple[str, str, str]] = {
         "powercontext setup workbuddy --source oceanbase/powercontext --ref master",
         "重启 WorkBuddy",
     ),
+    "antigravity": (
+        "Antigravity",
+        "powercontext setup antigravity --source oceanbase/powercontext --ref master",
+        "agy",
+    ),
 }
 
 # Input hints only, not a provider allowlist. Unknown prefixes can attach arbitrary variables.
@@ -249,6 +254,7 @@ _ALL_FIXED_MANAGED_NAMES = (
 )
 _SECRET_NAMES = {
     "POWERCONTEXT_SERVER_DATABASE_URL",
+    "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_REDIS_URL",
     "POWERCONTEXT_SERVER_AUTH_TOKEN",
     "POWERCONTEXT_CLIENT_API_TOKEN",
 }
@@ -286,7 +292,7 @@ def configure_agents(
         bool | None,
         typer.Option(
             "--capture-prompts/--no-capture-prompts",
-            help="Claude Code, Kimi Code and ZCode only; omission preserves the capture preference.",
+            help="Antigravity, Claude Code, Kimi Code and ZCode only; omission preserves the capture preference.",
         ),
     ] = None,
     scope_id: Annotated[str | None, typer.Option(help="Existing Scope ID for Kimi Code.")] = None,
@@ -305,7 +311,7 @@ def configure_agents(
 ) -> None:
     """Update existing agent connections without installing or activating plugins."""
     from powercontext.cli.authorization import validate_setup_authorization
-    from powercontext.cli.dsh_runtime import DshProfile, resolve_dsh_target
+    from powercontext.cli.dsh_runtime import resolve_dsh_target
     from powercontext.cli.hosts import native_options, report_agents, select_hosts, validate_native_options
     from powercontext.cli.installation import installers
     from powercontext.cli.transport import prepare_setup_transport, setup_environment_file
@@ -334,9 +340,7 @@ def configure_agents(
             profile=profile,
         )
         if host == "dsh":
-            options["dsh_target"] = resolve_dsh_target(
-                DshProfile(profile) if profile is not None else None, dsh_command
-            )
+            options["dsh_target"] = resolve_dsh_target(profile, dsh_command)
         installer = installers()[host](**options) if host == "minimax" else None
         native = {"native_endpoint": installer.native_endpoint()} if installer is not None else {}
         connection = prepare_setup_transport(

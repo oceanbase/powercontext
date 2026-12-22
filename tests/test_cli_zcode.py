@@ -307,6 +307,9 @@ def test_zcode_doctor_uses_installed_url_with_stale_environment_override(
         assert report["checks"]["server"]["status"] == ("ok" if readiness == "ready" else "degraded")
         assert "transport" not in report["checks"]
         assert report["checks"]["protected_api"]["status"] == "ok"
+        assert report["checks"]["scope_probe"]["status"] == "ok"
+        assert report["checks"]["scope_probe"]["checks"]["scope_id"] == "scope-probe"
+        assert "matched_key" in report["checks"]["scope_probe"]["checks"]
         assert report["checks"]["mcp_session"]["status"] == "skipped"
         monkeypatch.delenv("POWERCONTEXT_ZCODE_SERVER_URL")
         monkeypatch.delenv("POWERCONTEXT_CLIENT_SERVER_URL")
@@ -435,6 +438,31 @@ def test_zcode_upgrade_keeps_saved_capture_and_boundary_options(tmp_path: Path, 
         json.loads((Path(first["plugin_path"]) / "powercontext.json").read_text(encoding="utf-8"))["boundary_flush"]
         is False
     )
+
+
+def test_zcode_setup_parses_boundary_flush_environment_like_the_plugin(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(zcode, "zcode_config_file", lambda: tmp_path / "home/.zcode/cli/config.json")
+    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+    monkeypatch.delenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", raising=False)
+    checkout = tmp_path / "checkout"
+    _checkout(checkout)
+    settings = Path(install_plugin("zcode", source=str(checkout), ref="unused", boundary_flush=True)["plugin_path"])
+    settings /= "powercontext.json"
+
+    def saved() -> bool:
+        return json.loads(settings.read_text(encoding="utf-8"))["boundary_flush"]
+
+    for value in ("", "   "):
+        monkeypatch.setenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", value)
+        install_plugin("zcode", source=str(checkout), ref="unused")
+        assert saved() is True
+    monkeypatch.setenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", " OFF ")
+    install_plugin("zcode", source=str(checkout), ref="unused")
+    assert saved() is False
+    monkeypatch.setenv("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", "flase")
+    with pytest.raises(SetupError, match="POWERCONTEXT_ZCODE_BOUNDARY_FLUSH must be a boolean"):
+        install_plugin("zcode", source=str(checkout), ref="unused")
+    assert saved() is False
 
 
 @pytest.mark.parametrize("command", ["setup", "config"])
