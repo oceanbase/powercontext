@@ -112,7 +112,8 @@ async def edit_organization(slug: str, payload: models.EditOrganizationRequest, 
     return _no_content()
 
 
-async def list_members(slug: str, organization: Organization):
+async def list_members(slug: str, organization: Organization, response: Response):
+    response.headers["Cache-Control"] = "no-store"
     return await organization.roster(slug, _principal())
 
 

@@ -148,7 +148,15 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "get": {
                 "operationId": "list_organization_members",
                 "summary": "List organization members",
-                "description": "Active organization administrators can list the full roster and invitation states.",
+                "description": "Only active organization "
+                "administrators can list members and "
+                "invitation states.\n"
+                "The personal Scope ID identifies "
+                "the target for service grant "
+                "management.\n"
+                "It does not grant access to "
+                "personal content or member "
+                "grants.\n",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
                 "security": [{"BearerAuth": []}],
@@ -164,7 +172,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "200": {
                         "description": "Operation completed.",
                         "content": {
-                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationMembers"}}
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationRoster"}}
                         },
                     },
                     "400": {"$ref": "#/components/responses/InvalidRequest"},
@@ -1576,20 +1584,32 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "and do not change bindings "
                 "while diagnosing availability. "
                 "No resolvable binding, or an "
-                "unknown explicit Scope ID, "
-                "returns 404 scope_not_found. A "
-                "persisted durable or default "
-                "binding whose target is missing "
-                "returns 409 "
+                "authorized but unknown explicit "
+                "Scope ID, returns 404 "
+                "scope_not_found. A persisted "
+                "durable or default binding "
+                "whose target is missing returns "
+                "409 "
                 "scope_binding_target_missing "
-                "with details.scope_id. "
-                "Resolution stops at that "
-                "binding without falling back or "
-                "creating a replacement Scope. "
-                "Operator repair is required; "
-                "clients must not treat this "
-                "conflict as an unprovisioned "
-                "identity.",
+                "with details.scope_id to Server "
+                "observers. Resolution stops at "
+                "that binding without falling "
+                "back or creating a replacement "
+                "Scope. Operator repair is "
+                "required; clients must not "
+                "treat this conflict as an "
+                "unprovisioned identity. "
+                "Resolution requires scope.read "
+                "on the selected target. For "
+                "independent Scopes, "
+                "server.observe also permits "
+                "inspecting the descriptor. "
+                "Denial never falls through to "
+                "another key or the default. Key "
+                "lists containing kinds other "
+                "than workspace and session also "
+                "require server.observe unless "
+                "an explicit Scope wins.",
                 "operationId": "resolve_scope_binding",
                 "requestBody": {
                     "content": {
@@ -1609,7 +1629,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
-                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
         "/v1/scope-bindings": {
@@ -1621,7 +1641,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "requests a work-boundary change. Respect "
                 "host-controlled identity fields. Do not "
                 "switch Scope to work around a missing "
-                "result or failed Memory operation.",
+                "result or failed Memory operation. "
+                "Manage the target with scope.admin or "
+                "organization management authority for "
+                "its team or project. Changing an "
+                "existing binding requires management of "
+                "both Scopes. Keys are shared across "
+                "callers. Key kinds other than workspace "
+                "and session also require server.admin.",
                 "operationId": "set_scope_binding",
                 "requestBody": {
                     "content": {
@@ -1640,7 +1667,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
-                "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
         "/v1/scope-bindings/clear": {
@@ -1654,7 +1681,15 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "clear bindings for routine "
                 "recall, retry, or diagnostics. "
                 "Clearing a binding does not erase "
-                "the Scope or its content.",
+                "the Scope or its content. "
+                "Requires management of the bound "
+                "Scope. Deployment administrators "
+                "can also remove stale host "
+                "mappings without gaining content "
+                "access. An absent key returns "
+                "cleared=false. Key kinds other "
+                "than workspace and session also "
+                "require server.admin.",
                 "operationId": "clear_scope_binding",
                 "requestBody": {
                     "content": {
@@ -1674,7 +1709,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
-                "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
         "/v1/sources/content": {
@@ -7842,6 +7877,60 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "updated_at",
                 ],
             },
+            "OrganizationRosterMember": {
+                "properties": {
+                    "id": {"type": "string"},
+                    "account_id": {"type": "string", "nullable": True},
+                    "account_name": {"type": "string"},
+                    "account_email": {"type": "string"},
+                    "account_avatar_url": {"type": "string"},
+                    "org_slug": {"type": "string"},
+                    "org_name": {"type": "string"},
+                    "org_state": {"type": "string"},
+                    "member_kind": {"type": "string"},
+                    "state": {"type": "string"},
+                    "team_id": {"type": "string", "nullable": True},
+                    "personal_scope_id": {
+                        "type": "string",
+                        "description": "The "
+                        "current "
+                        "personal "
+                        "Scope "
+                        "ID "
+                        "for "
+                        "an "
+                        "active "
+                        "member, "
+                        "or "
+                        "null "
+                        "for "
+                        "an "
+                        "inactive "
+                        "membership.",
+                        "nullable": True,
+                    },
+                    "created_at": {"type": "string"},
+                    "updated_at": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "id",
+                    "account_id",
+                    "account_name",
+                    "account_email",
+                    "account_avatar_url",
+                    "org_slug",
+                    "org_name",
+                    "org_state",
+                    "member_kind",
+                    "state",
+                    "team_id",
+                    "personal_scope_id",
+                    "created_at",
+                    "updated_at",
+                ],
+            },
             "OrganizationMembershipRequest": {
                 "properties": {
                     "org_name": {"type": "string"},
@@ -7992,6 +8081,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "required": ["team_id"],
             },
             "OrganizationMembers": {"items": {"$ref": "#/components/schemas/OrganizationMember"}, "type": "array"},
+            "OrganizationRoster": {"items": {"$ref": "#/components/schemas/OrganizationRosterMember"}, "type": "array"},
             "OrganizationMemberKinds": {
                 "items": {"$ref": "#/components/schemas/OrganizationMemberKind"},
                 "type": "array",

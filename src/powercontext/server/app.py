@@ -2873,18 +2873,69 @@ async def resolve_scope_selection(
     return ScopePage(items=[_scope_descriptor_response(scope) for scope in listed])
 
 
+# Other keys include the subject mappings used for dual-write ingestion.
+_HOST_BINDING_KINDS = frozenset({"workspace", "session"})
+
+
 async def resolve_scope_binding(
     request: ResolveScopeBindingRequest,
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
     http_request: Request,
 ) -> ScopeDescriptor:
-    resolved = await scopes.resolve_binding(
-        explicit_scope_id=request.explicit_scope_id,
-        binding_keys=tuple(_domain_binding_key(key) for key in request.binding_keys),
-        allow_default=request.allow_default,
-    )
-    await _require_organization_scope_visibility(http_request, resolved, operation=RESOLVE_SCOPE_BINDING.operation_id)
+    access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
+    context = _access_audit_context(RESOLVE_SCOPE_BINDING.operation_id)
+    if access is not None:
+        if request.explicit_scope_id is not None:
+            await access.require_host_binding_read(_require_principal(), request.explicit_scope_id, context=context)
+        elif any(key.kind not in _HOST_BINDING_KINDS for key in request.binding_keys):
+            await access.require(
+                _require_principal(),
+                AccessAction.SERVER_OBSERVE,
+                ResourceRef.server(access.deployment_id),
+                context=context,
+            )
+    try:
+        resolved = await scopes.resolve_binding(
+            explicit_scope_id=request.explicit_scope_id,
+            binding_keys=tuple(_domain_binding_key(key) for key in request.binding_keys),
+            allow_default=request.allow_default,
+        )
+    except ScopeBindingTargetMissingError:
+        # Only operators may inspect the missing target ID in the repair diagnostic.
+        if access is not None:
+            await access.require(
+                _require_principal(),
+                AccessAction.SERVER_OBSERVE,
+                ResourceRef.server(access.deployment_id),
+                context=context,
+            )
+        raise
+    if access is not None and request.explicit_scope_id is None:
+        await access.require_host_binding_read(_require_principal(), resolved.scope_id, context=context)
     return _scope_descriptor_response(resolved)
+
+
+@asynccontextmanager
+async def _host_binding_management(request: Request, key: ScopeBindingKey, *, clearing: bool):
+    access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
+    if access is None:
+        yield None
+        return
+    actor = _require_principal()
+    operation = CLEAR_SCOPE_BINDING if clearing else SET_SCOPE_BINDING
+    context = _access_audit_context(operation.operation_id)
+    if key.kind not in _HOST_BINDING_KINDS:
+        await access.require(
+            actor, AccessAction.SERVER_ADMIN, ResourceRef.server(access.deployment_id), context=context
+        )
+
+    async def authorize(connection, scope_id: str) -> None:
+        await access.for_read(connection).require_host_binding_management(
+            actor, scope_id, clearing=clearing, context=context
+        )
+
+    async with access.defer_decision_audit():
+        yield authorize
 
 
 async def set_scope_binding(
@@ -2892,10 +2943,8 @@ async def set_scope_binding(
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
     http_request: Request,
 ) -> ScopeBinding:
-    await _require_organization_scope_visibility(
-        http_request, await scopes.get(request.root.scope_id), operation=SET_SCOPE_BINDING.operation_id
-    )
-    binding = await scopes.bind(_domain_binding_key(request.root.key), request.root.scope_id)
+    async with _host_binding_management(http_request, request.root.key, clearing=False) as authorize:
+        binding = await scopes.bind(_domain_binding_key(request.root.key), request.root.scope_id, authorize=authorize)
     return ScopeBinding(
         key=_transport_binding_key(binding.key),
         scope_id=binding.scope_id,
@@ -2905,8 +2954,11 @@ async def set_scope_binding(
 async def clear_scope_binding(
     request: ClearScopeBindingRequest,
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
+    http_request: Request,
 ) -> ClearScopeBindingResponse:
-    return ClearScopeBindingResponse(cleared=await scopes.clear_binding(_domain_binding_key(request.key)))
+    async with _host_binding_management(http_request, request.key, clearing=True) as authorize:
+        cleared = await scopes.clear_binding(_domain_binding_key(request.key), authorize=authorize)
+    return ClearScopeBindingResponse(cleared=cleared)
 
 
 async def publish_artifact(
@@ -5379,17 +5431,9 @@ def _bind_evidence_access(
     application: ServerApplication | BuiltinRuntime | None,
     access: AccessControlService | None,
     mode: str,
-    *,
-    background_principal_id: str | None = None,
 ) -> None:
     if mode == "enforced" and isinstance(access, AccessControlService) and isinstance(application, BuiltinRuntime):
-        background_id = (
-            background_principal_id
-            if background_principal_id is not None
-            else (None if access.scope_eligibility is None else access.scope_eligibility.background_principal_id)
-        )
-        background_principal = None if background_id is None else PrincipalRef(type="service", id=background_id)
-        DreamAccess(access, background_principal=background_principal).bind(application)
+        DreamAccess(access).bind(application)
 
 
 def _dream_principal(request: Request) -> str:

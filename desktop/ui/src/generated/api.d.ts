@@ -99,7 +99,9 @@ export interface paths {
         };
         /**
          * List organization members
-         * @description Active organization administrators can list the full roster and invitation states.
+         * @description Only active organization administrators can list members and invitation states.
+         *     The personal Scope ID identifies the target for service grant management.
+         *     It does not grant access to personal content or member grants.
          */
         get: operations["list_organization_members"];
         put?: never;
@@ -735,7 +737,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve an explicit durable or default Scope binding
-         * @description Inspect the Server-owned Scope selection for the current host identity before an operation that needs a binding. Reuse the returned Scope. Do not guess a Scope from the repository, branch, directory, or prompt, and do not change bindings while diagnosing availability. No resolvable binding, or an unknown explicit Scope ID, returns 404 scope_not_found. A persisted durable or default binding whose target is missing returns 409 scope_binding_target_missing with details.scope_id. Resolution stops at that binding without falling back or creating a replacement Scope. Operator repair is required; clients must not treat this conflict as an unprovisioned identity.
+         * @description Inspect the Server-owned Scope selection for the current host identity before an operation that needs a binding. Reuse the returned Scope. Do not guess a Scope from the repository, branch, directory, or prompt, and do not change bindings while diagnosing availability. No resolvable binding, or an authorized but unknown explicit Scope ID, returns 404 scope_not_found. A persisted durable or default binding whose target is missing returns 409 scope_binding_target_missing with details.scope_id to Server observers. Resolution stops at that binding without falling back or creating a replacement Scope. Operator repair is required; clients must not treat this conflict as an unprovisioned identity. Resolution requires scope.read on the selected target. For independent Scopes, server.observe also permits inspecting the descriptor. Denial never falls through to another key or the default. Key lists containing kinds other than workspace and session also require server.observe unless an explicit Scope wins.
          */
         post: operations["resolve_scope_binding"];
         delete?: never;
@@ -754,7 +756,7 @@ export interface paths {
         get?: never;
         /**
          * Persist an external identity to Scope binding
-         * @description Bind the host identity to an existing Scope only when the user explicitly requests a work-boundary change. Respect host-controlled identity fields. Do not switch Scope to work around a missing result or failed Memory operation.
+         * @description Bind the host identity to an existing Scope only when the user explicitly requests a work-boundary change. Respect host-controlled identity fields. Do not switch Scope to work around a missing result or failed Memory operation. Manage the target with scope.admin or organization management authority for its team or project. Changing an existing binding requires management of both Scopes. Keys are shared across callers. Key kinds other than workspace and session also require server.admin.
          */
         put: operations["set_scope_binding"];
         post?: never;
@@ -775,7 +777,7 @@ export interface paths {
         put?: never;
         /**
          * Remove one durable external Scope binding
-         * @description Clear an existing host Scope binding only when the user explicitly requests that configuration change. Do not clear bindings for routine recall, retry, or diagnostics. Clearing a binding does not erase the Scope or its content.
+         * @description Clear an existing host Scope binding only when the user explicitly requests that configuration change. Do not clear bindings for routine recall, retry, or diagnostics. Clearing a binding does not erase the Scope or its content. Requires management of the bound Scope. Deployment administrators can also remove stale host mappings without gaining content access. An absent key returns cleared=false. Key kinds other than workspace and session also require server.admin.
          */
         post: operations["clear_scope_binding"];
         delete?: never;
@@ -3123,6 +3125,23 @@ export interface components {
             created_at: string;
             updated_at: string;
         };
+        OrganizationRosterMember: {
+            id: string;
+            account_id: string | null;
+            account_name: string;
+            account_email: string;
+            account_avatar_url: string;
+            org_slug: string;
+            org_name: string;
+            org_state: string;
+            member_kind: string;
+            state: string;
+            team_id: string | null;
+            /** @description The current personal Scope ID for an active member, or null for an inactive membership. */
+            personal_scope_id: string | null;
+            created_at: string;
+            updated_at: string;
+        };
         OrganizationMembershipRequest: {
             org_name: string;
             org_slug: string;
@@ -3192,6 +3211,7 @@ export interface components {
             team_id: string | null;
         };
         OrganizationMembers: components["schemas"]["OrganizationMember"][];
+        OrganizationRoster: components["schemas"]["OrganizationRosterMember"][];
         OrganizationMemberKinds: components["schemas"]["OrganizationMemberKind"][];
         OrganizationMembershipRequests: components["schemas"]["OrganizationMembershipRequest"][];
         OrganizationTeams: components["schemas"]["OrganizationTeam"][];
@@ -7380,7 +7400,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OrganizationMembers"];
+                    "application/json": components["schemas"]["OrganizationRoster"];
                 };
             };
             400: components["responses"]["InvalidRequest"];

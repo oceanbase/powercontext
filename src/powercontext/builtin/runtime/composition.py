@@ -196,7 +196,6 @@ if TYPE_CHECKING:
     from powercontext.builtin.dream.service import (
         CandidateAttester,
         DreamAuthorizer,
-        DreamBackgroundAuthorizer,
     )
     from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits
@@ -515,7 +514,6 @@ async def open_builtin_runtime(  # noqa: C901
     skill_generator: SkillGenerator | None = None,
     dream_generator: DreamGenerator | None = None,
     dream_authorizer: DreamAuthorizer | None = None,
-    dream_background_authorizer: DreamBackgroundAuthorizer | None = None,
     dream_authorization_context: AuthorizationContext = nullcontext,
     dream_candidate_attester: CandidateAttester | None = None,
     dream_candidate_authorizer: CandidateAttester | None = None,
@@ -887,7 +885,6 @@ async def open_builtin_runtime(  # noqa: C901
                     budget=config.runtime.dream_budget,
                     max_pending_per_scope=config.runtime.dream_max_pending_per_scope,
                     authorize=dream_authorizer,
-                    authorize_background=dream_background_authorizer,
                     authorization_context=dream_authorization_context,
                     attest_candidate=dream_candidate_attester,
                     authorize_candidate=dream_candidate_authorizer,
@@ -1426,16 +1423,10 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
         return
     from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
     from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
-    from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
-        OceanBaseTopicMemoryFTSIndex,
-        OceanBaseTopicMemoryVectorIndex,
-    )
+    from powercontext.builtin.persistence.oceanbase.topic_memory_index import OceanBaseTopicMemoryIndex
 
     experience_index = OceanBaseExperienceFTSIndex()
-    topic_indexes: list[TopicMemoryIndex] = [OceanBaseTopicMemoryFTSIndex()]
-    if embedding_profile is not None:
-        topic_indexes.append(OceanBaseTopicMemoryVectorIndex(embedding_profile))
-    topic_index = CompositeTopicMemoryIndex(*topic_indexes)
+    topic_index = OceanBaseTopicMemoryIndex(embedding_profile)
     atomic_index = OceanBaseAtomicMemoryIndex(embedding_profile)
     tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
     if isinstance(database, OceanBaseConfig):

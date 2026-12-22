@@ -57,7 +57,7 @@ export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true
 opencode
 ```
 
-- **Scope 解析**：按显式 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久化 Session binding、当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 OpenCode 旧的目录 binding）、Server 默认 Scope 的顺序解析，并在会话建立后固定绑定（`resume` 时沿用同一边界）。显式 Scope ID 必须由 Server 预先创建。
+- **Scope 解析**：按显式 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久化 Session binding、当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 OpenCode 旧的目录 binding）、Server 默认 Scope 的顺序解析，保存成功的 Session 绑定在 `resume` 时继续生效。显式 Scope ID 必须由 Server 预先创建。
 - **共享绑定与 Worktree**：通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主的绑定脚本绑定一次 checkout，OpenCode 在它的子目录与符号链接路径下都会使用该绑定；未单独绑定的 linked Git worktree 使用主仓库的绑定。通过 CLI 或任一宿主清除 checkout 绑定，会删除所有宿主共用的 `shared` 绑定，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
 - **召回与采集开关**：设置 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false` 可关闭提示词采集；`POWERCONTEXT_OPENCODE_PROMPT_RECALL` 默认为 `true`，设为 `false` 后插件不再自动准备上下文，也不提供 `pc_prepare_context` 工具（显式检索仍可使用 `pc_search`）。
 - **鉴权配置**：Server 启用 Bearer 鉴权时，可在运行 `setup` 前通过 `POWERCONTEXT_OPENCODE_AUTHORIZATION`（完整请求头）或 `POWERCONTEXT_CLIENT_API_TOKEN`（裸 token）提供凭据：
@@ -106,9 +106,9 @@ opencode
 
 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 指定指向 gateway 的 OpenCode provider，取值为它在 OpenCode 配置 `provider` 下的键名。关闭召回时，插件会把 Session 的 Scope（即 `pc_*` 工具使用的 Scope）作为 `X-PowerContext-Scope-ID`，发送到这个 provider 的每个模型请求上。gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、检查和采集每一轮。
 
-- **固定的 Scope**：Session 始终使用它最初解析的 Scope，恢复会话后也是如此，因此它的所有请求都选择同一个 Scope。发给其他 provider 的请求不带 Scope 请求头，因此只应填写指向 gateway 的 provider（关闭召回时，误填的 provider 会在这个请求头中收到 Session 的 Scope ID）。
+- **会话恢复**时，已保存的 Session 绑定优先于工作目录绑定。发给其他 provider 的请求不带 Scope 请求头，因此只应填写指向 gateway 的 provider（关闭召回时，误填的 provider 会在这个请求头中收到 Session 的 Scope ID）。
 - **解析时机**：即使召回和采集都已关闭，每当 OpenCode 报告 Session 已创建或已更新时，插件都会解析 Scope，这在一轮中可能发生多次；插件需要 Scope 而没有缓存结果时（例如重启后或解析失败后），也会解析。
-- **解析请求**：每次解析都发送 `POST /v1/scope-bindings/resolve`；未设置 `POWERCONTEXT_OPENCODE_SCOPE_ID` 时，还会用 `PUT /v1/scope-bindings` 把结果写为 Session binding。Session binding 优先于 workspace binding，因此之后的每次解析都返回第一次解析的 Scope。
+- **解析请求**：每次解析都发送 `POST /v1/scope-bindings/resolve`；未设置 `POWERCONTEXT_OPENCODE_SCOPE_ID` 时，还会尝试用 `PUT /v1/scope-bindings` 保存结果。自动保存 Session 绑定收到 `403 forbidden` 时，宿主沿用本次解析结果，不新增绑定。没有已保存的 Session 绑定时，后续解析可能随工作目录改绑而变化。手动绑定命令仍会报告错误。
 - **回退到默认 Scope**：未设置 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER`，或插件无法解析 Session 的 Scope 时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这个默认值设为插件解析的 Scope。
 - **请求头限制**：插件会自行设置这个请求头，不要再在 provider 配置中添加它。如果 Scope 的 ID 无法放入这个请求头（早期版本的 Scope 可能有这样的 ID），请求同样不带 Scope 请求头：gateway 使用默认 Scope，插件在每个 Session 中记录一次警告。规则见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 

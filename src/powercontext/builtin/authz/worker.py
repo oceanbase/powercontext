@@ -72,7 +72,9 @@ class WorkerSecuritySpec(BaseModel):
 
 class WorkerSecurity:
     def __init__(self, access: AccessControlService, principal: PrincipalRef) -> None:
-        self.access = access
+        # Explicit requests must never inherit the service's organization eligibility.
+        self.requester_access = access
+        self.access = access.for_background(principal)
         self.principal = principal
         self.context = AccessAuditContext(transport="background", operation="artifact_processing")
 
@@ -206,4 +208,4 @@ async def open_worker_security(
         static_scope_principal=spec.principal if spec.static_preset else None,
     )
     access.scope_eligibility = await RelationalScopeEligibility.open(database, deployment_id=access.deployment_id)
-    yield WorkerSecurity(access.for_background(spec.principal), spec.principal)
+    yield WorkerSecurity(access, spec.principal)

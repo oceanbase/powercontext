@@ -73,6 +73,16 @@ Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式�
 即使最后一名直接授权的管理员离开，组织管理员仍可重新分配权限。组织管理员不能降级或移除自己。
 组织角色本身不授予记忆读取、内容编辑、审核或 Artifact 分享权限。
 
+新个人 Scope 的所有者获得 `scope.admin`、`scope.contributor` 和 `scope.reviewer`。
+这些授权随成员资格生效，不能通过 Access API 转移或撤销。
+
+Workspace 和 Session 的键由调用方共享。解析只取第一个命中的目标，权限不足时停止。
+调用方需要目标的 `scope.read`。对独立 Scope，`server.observe` 仍允许查看描述信息。
+创建或清除绑定需要 `scope.admin`，组织管理员也可管理团队和项目的绑定。改绑需要同时管理新旧目标。
+部署管理员保留对独立绑定的管理权，也可清理遗留的键，无需读取个人内容。修改部署默认值仍需
+`server.admin`。管理绑定不会授予内容写入权。
+除 `workspace`、`session` 外，其他类型的键仍需 `server.observe` 解析和 `server.admin` 修改。
+
 项目创建者获得 `scope.admin` 和 `scope.contributor`。新团队初始没有成员，需先将人员加入团队再授予角色。
 任何活跃组织成员均可通过显式授予的 `scope.admin` 管理指定项目。使用该角色管理团队 Scope 还需属于当前团队。
 该角色仅对指定 Scope 生效，不包含 `scope.read`。
@@ -80,9 +90,29 @@ Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式�
 降级会移除组织级管理权，仍符合资格的直接授权继续有效。离开团队时撤销原团队的绑定，项目权限保留。
 移出组织时撤销该成员在组织内所有受管 Scope 上的绑定。重新加入不会恢复已撤销的授权。
 
-要在受管 Scope 上运行后台处理，请在该 Scope 上为 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`
+在受管 Scope 上，原 Artifact 所有者需要有效的 `scope.contributor` 授权才能行使所有者权限。
+重新加入团队或仅获得 `scope.admin` 不会恢复内容访问。Viewer 授权或显式 Artifact 分享仍可在各自范围内授予读取权限。
+重新授予 `scope.contributor` 后，所有者可以再次编辑原 Artifact。独立 Scope 沿用原有所有权规则。
+
+要在受管 Scope 上运行由 Source 触发的自动后台处理，请在该 Scope 上为 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`
 配置的服务身份授予 `scope.contributor`。后台执行时校验当前 Access 授权和 Scope 归属。同一服务身份直接发起
 HTTP 请求时，仍遵循常规组织资格检查。
+
+活跃组织管理员可通过 `GET /v1/orgs/{slug}/members` 获取成员当前的 `personal_scope_id`。
+未激活的成员该字段为 `null`。成员移出组织后不再出现在列表中，重新加入后会分配新的个人 Scope。
+成员可通过 `GET /v1/my/org-session` 获取自己的个人 Scope ID。
+
+轮换或停用后台服务不会自动撤销旧授权。个人 Scope 所有者和组织管理员都可以通过
+`POST /v1/access/bindings/list` 查询旧授权。在 `management_resource` 中指定个人 Scope，
+将 `state` 设为 `active`，无需提供旧服务 ID。所有者可查看自己的全部绑定。组织管理员查询其他成员的
+个人 Scope 时，只能列出该 Scope 上授予服务的角色，不能查看成员授权、Artifact 分享或个人内容。
+
+找到旧服务的 `scope.contributor` 绑定后，调用 `POST /v1/access/bindings/revoke`，提交
+`binding_id`、作为 `expected_version` 的绑定版本 `version` 和新的 `idempotency_key`。
+撤销后，恢复旧配置不会恢复该授权。新增和替换服务授权仍限于当前配置的后台服务。
+
+受管 Scope 和独立 Scope 上的显式 Dream 请求都使用原请求者的当前权限。提交结果前撤销请求者所需的权限，
+结果将无法发布。仅撤销服务授权会阻止自动处理，原请求者的 Dream 权限保持不变。
 
 成员、团队和项目接口见 [RFC 2857](https://github.com/oceanbase/powercontext/pull/2857)。
 

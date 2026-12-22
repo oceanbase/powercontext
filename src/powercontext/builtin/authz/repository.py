@@ -412,6 +412,11 @@ class RelationalAccessRepository:
 
     async def list_bindings(self, request: BindingSearchRequest, /) -> tuple[AccessBinding, ...]:
         statement = select(ACCESS_BINDINGS_TABLE).where(*_boundary_predicates(request.management_resource))
+        if request.scope_services_only:
+            statement = statement.where(
+                ACCESS_BINDINGS_TABLE.c.resource_type == AccessResourceType.SCOPE.value,
+                ACCESS_BINDINGS_TABLE.c.subject_type == "service",
+            )
         if request.subject is not None:
             statement = statement.where(
                 ACCESS_BINDINGS_TABLE.c.subject_type == request.subject.type,

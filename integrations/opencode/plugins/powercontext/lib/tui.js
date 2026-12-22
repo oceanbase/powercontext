@@ -46,12 +46,14 @@ var UnavailableError = class extends ClientError {
 };
 var RequestTimeoutError = class extends UnavailableError {};
 var InvalidResponseError = class extends ClientError {
+	path;
 	constructor(path, requestId) {
 		super(`response from ${path} violated the API schema`, requestId);
 		this.path = path;
 	}
 };
 var UnknownOperationError = class extends ClientError {
+	operationId;
 	constructor(operationId) {
 		super(`unknown PowerContext operation: ${operationId}`);
 		this.operationId = operationId;
@@ -3048,10 +3050,14 @@ async function resolveScopeId(client, input, signal) {
 	const scopeId = value && typeof value === "object" ? value.scope_id : void 0;
 	if (typeof scopeId !== "string" || !scopeId.trim()) throw new Error("PowerContext returned an invalid Scope");
 	const resolved = scopeId.trim();
-	if (input.persistSession && !input.configuredScopeId && sessionID) await client.request("set_scope_binding", {
-		key: sessionBindingKey(sessionID),
-		scope_id: resolved
-	}, signal);
+	if (input.persistSession && !input.configuredScopeId && sessionID) try {
+		await client.request("set_scope_binding", {
+			key: sessionBindingKey(sessionID),
+			scope_id: resolved
+		}, signal);
+	} catch (error) {
+		if (!(error instanceof ServerResponseError && error.statusCode === 403 && error.code === "forbidden")) throw error;
+	}
 	return resolved;
 }
 

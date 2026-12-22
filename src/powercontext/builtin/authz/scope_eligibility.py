@@ -17,11 +17,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from copy import copy
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import and_, case, false, func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -38,6 +39,7 @@ from powercontext.builtin.authz.models import (
     ResourceRef,
 )
 from powercontext.builtin.authz.repository import ACCESS_BINDINGS_TABLE
+from powercontext.builtin.authz.service import BindingSearchRequest
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.scope_ownership import (
     MANAGED_SCOPE_BATCH_SIZE,
@@ -147,6 +149,9 @@ class RelationalScopeEligibility:
                     select(
                         grant.scope_id,
                         func.max(case((grant.role == AccessRole.SCOPE_ADMIN.value, 1), else_=0)).label("scope_admin"),
+                        func.max(case((grant.role == AccessRole.SCOPE_CONTRIBUTOR.value, 1), else_=0)).label(
+                            "contributor"
+                        ),
                     )
                     .where(
                         grant.scope_id.in_(batch),
@@ -186,6 +191,7 @@ class RelationalScopeEligibility:
                     member.kind,
                     direct_roles.c.scope_id.is_not(None).label("project_role"),
                     direct_roles.c.scope_admin,
+                    direct_roles.c.contributor,
                     project_owner.label("project_owner"),
                     team_owner.label("team_owner"),
                     owner.scope_id.label("owned_scope_id"),
@@ -198,45 +204,77 @@ class RelationalScopeEligibility:
     async def check(
         self,
         subject: PrincipalRef,
-        checks: Sequence[tuple[AccessAction, ResourceRef]],
+        checks: Sequence[tuple[AccessAction, ResourceRef, bool]],
         *,
         background: bool = False,
     ) -> tuple[bool, ...]:
-        scope_ids = tuple({resource.scope_id for _, resource in checks if resource.scope_id is not None})
+        scope_ids = tuple({resource.scope_id for _, resource, _ in checks if resource.scope_id is not None})
         memberships = await self.membership(subject, scope_ids)
         if background:
             return tuple(
                 (assignment := memberships.get(resource.scope_id)) is None or _active_scope(assignment)
-                for _, resource in checks
+                for _, resource, _ in checks
             )
         return tuple(
             _eligible(
                 memberships.get(resource.scope_id),
                 scope_management=action is AccessAction.SCOPE_ADMIN,
+                ownership_only=ownership_only,
             )
-            for action, resource in checks
+            for action, resource, ownership_only in checks
         )
 
-    async def organization_binding_roles(
-        self, actor: PrincipalRef, subject: AccessSubjectRef | None, resource: ResourceRef
-    ) -> tuple[AccessRole, ...]:
-        """Extra authority over Scope bindings only. Content actions still require Access."""
+    async def _binding_manager(self, actor: PrincipalRef, resource: ResourceRef) -> Mapping[str, Any] | None:
         if resource.type is not AccessResourceType.SCOPE or resource.scope_id is None:
-            return ()
+            return None
         manager = (await self.membership(actor, (resource.scope_id,))).get(resource.scope_id)
         if manager is None or not _active_scope(manager):
-            return ()
+            return None
         if manager["owner_kind"] == "personal":
-            if (
-                subject is not None
-                and self._is_background_service(subject)
-                and (_active_admin(manager) or _eligible(manager))
-            ):
-                return (AccessRole.SCOPE_CONTRIBUTOR,)
-            return ()
+            return manager
         # A delegated Scope admin already has the full Access listing, including Artifact shares.
         if _active_admin(manager) and not _eligible(manager, scope_management=True):
+            return manager
+        return None
+
+    async def organization_binding_search(
+        self, actor: PrincipalRef, request: BindingSearchRequest
+    ) -> BindingSearchRequest | None:
+        """Narrow organization-only listings before pagination. Owners use ordinary Access."""
+        manager = await self._binding_manager(actor, request.management_resource)
+        if manager is None or (request.role is not None and request.role not in _SCOPE_ROLES):
+            return None
+        if manager["owner_kind"] == "personal":
+            if _eligible(manager) or not _active_admin(manager):
+                return None
+            if request.subject is not None and request.subject.type != "service":
+                raise AccessDeniedError
+            return replace(request, scope_services_only=True)
+        return replace(request, visible_roles=_SCOPE_ROLES)
+
+    async def organization_binding_roles(
+        self,
+        actor: PrincipalRef,
+        subject: AccessSubjectRef | None,
+        resource: ResourceRef,
+        *,
+        operation: Literal["host", "grant", "revoke"],
+    ) -> tuple[AccessRole, ...]:
+        """Extra authority over Scope bindings only. Content actions still require Access."""
+        manager = await self._binding_manager(actor, resource)
+        if manager is None:
+            return ()
+        if manager["owner_kind"] != "personal":
             return _SCOPE_ROLES
+        if operation == "host":
+            return ()
+        # Membership owns the human grants. Former services remain revocable after rotation.
+        if subject is None or subject.type != "service":
+            raise AccessDeniedError
+        if operation == "grant" and not self._is_background_service(subject):
+            raise AccessDeniedError
+        if _active_admin(manager) or _eligible(manager):
+            return (AccessRole.SCOPE_CONTRIBUTOR,)
         return ()
 
     async def validate_grant(
@@ -273,10 +311,16 @@ class RelationalScopeEligibility:
         return recipient.type == "service" and recipient.id == self.background_principal_id
 
 
-def _eligible(assignment, *, scope_management: bool = False, granting: bool = False) -> bool:
+def _eligible(
+    assignment, *, scope_management: bool = False, granting: bool = False, ownership_only: bool = False
+) -> bool:
     if assignment is None:
         return True
     if not _active_scope(assignment) or assignment["member_state"] != "active":
+        return False
+    # Read grants and explicit shares already authorize their own actions. A retained owner
+    # relation alone must not restore access after transfer or expand a read-only grant.
+    if ownership_only and not assignment["contributor"]:
         return False
     # Deployment roles cannot substitute for a direct management grant.
     if scope_management and not assignment["scope_admin"]:

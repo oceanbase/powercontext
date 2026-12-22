@@ -159,6 +159,7 @@ from powercontext.http._generated.models import (
     OrganizationProject,
     OrganizationProjects,
     OrganizationRegistrationRequest,
+    OrganizationRoster,
     OrganizationSession,
     OrganizationTeam,
     OrganizationTeams,
@@ -409,14 +410,14 @@ EDIT_ORGANIZATION = Operation[EditOrganizationRequest, None](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-LIST_ORGANIZATION_MEMBERS = Operation[None, OrganizationMembers](
+LIST_ORGANIZATION_MEMBERS = Operation[None, OrganizationRoster](
     method="GET",
     path="/v1/orgs/{slug}/members",
     operation_id="list_organization_members",
     request_type=None,
     request_location=None,
     path_parameters=("slug",),
-    response_type=OrganizationMembers,
+    response_type=OrganizationRoster,
     success_status=200,
     summary="List organization members",
     tags=("organizations",),
@@ -1457,7 +1458,7 @@ RESOLVE_SCOPE_BINDING = Operation[ResolveScopeBindingRequest, ScopeDescriptor](
         503: {"$ref": "#/components/responses/Unavailable"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
-    access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
 SET_SCOPE_BINDING = Operation[SetScopeBindingRequest, ScopeBinding](
@@ -1480,7 +1481,7 @@ SET_SCOPE_BINDING = Operation[SetScopeBindingRequest, ScopeBinding](
         503: {"$ref": "#/components/responses/Unavailable"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
-    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
 CLEAR_SCOPE_BINDING = Operation[ClearScopeBindingRequest, ClearScopeBindingResponse](
@@ -1502,7 +1503,7 @@ CLEAR_SCOPE_BINDING = Operation[ClearScopeBindingRequest, ClearScopeBindingRespo
         503: {"$ref": "#/components/responses/Unavailable"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
     },
-    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+    access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
 CAPTURE_CONTENT_SOURCE = Operation[CaptureContentSourceRequest, CaptureContentSourceResponse](

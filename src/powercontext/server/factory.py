@@ -293,13 +293,8 @@ def create_server_app(  # noqa: C901
                             deployment_id=resolved.access.deployment_id,
                         )
                     )
-                background_principal = (
-                    None
-                    if resolved.access.background_principal_id is None
-                    else PrincipalRef(type="service", id=resolved.access.background_principal_id)
-                )
                 dream_access = (
-                    DreamAccess(active_access_control, background_principal=background_principal)
+                    DreamAccess(active_access_control)
                     if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
                     else None
                 )
@@ -321,9 +316,6 @@ def create_server_app(  # noqa: C901
                         skill_generator=skill_generator,
                         dream_generator=dream_generator,
                         dream_authorizer=None if dream_access is None else dream_access.authorize,
-                        dream_background_authorizer=(
-                            None if dream_access is None else dream_access.authorize_background
-                        ),
                         dream_authorization_context=nullcontext
                         if dream_access is None
                         else dream_access.access.defer_decision_audit,
@@ -389,12 +381,7 @@ def create_server_app(  # noqa: C901
             records = runtime._records()
             if not isinstance(records, RelationalRecordService):
                 raise TypeError("Plugins require relational record storage")  # noqa: TRY003
-            _bind_evidence_access(
-                runtime,
-                active_access_control,
-                resolved.access.mode,
-                background_principal_id=resolved.access.background_principal_id,
-            )
+            _bind_evidence_access(runtime, active_access_control, resolved.access.mode)
             dispatch_plugins = await _prepare_plugin_dispatch(config, records.database)
 
             def bind_supervisor(supervisors) -> None:
@@ -736,7 +723,7 @@ def _automatic_reviewer_security(
     ):
         return None
     reviewer = _scheduled_principal(settings, legacy_static_principal=legacy_static_principal)
-    return WorkerSecurity(access.for_background(reviewer), reviewer)
+    return WorkerSecurity(access, reviewer)
 
 
 def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_principal):

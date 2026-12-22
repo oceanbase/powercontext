@@ -57,6 +57,29 @@ class OrganizationMember(BaseModel):
     updated_at: StrictStr
 
 
+class OrganizationRosterMember(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: StrictStr
+    account_id: Annotated[StrictStr | None, Field(...)]
+    account_name: StrictStr
+    account_email: StrictStr
+    account_avatar_url: StrictStr
+    org_slug: StrictStr
+    org_name: StrictStr
+    org_state: StrictStr
+    member_kind: StrictStr
+    state: StrictStr
+    team_id: Annotated[StrictStr | None, Field(...)]
+    personal_scope_id: Annotated[
+        StrictStr | None,
+        Field(description="The current personal Scope ID for an active member, or null for an inactive membership."),
+    ]
+    created_at: StrictStr
+    updated_at: StrictStr
+
+
 class OrganizationMembershipRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -206,6 +229,10 @@ class AssignOrganizationTeamRequest(BaseModel):
 
 class OrganizationMembers(RootModel[list[OrganizationMember]]):
     root: list[OrganizationMember]
+
+
+class OrganizationRoster(RootModel[list[OrganizationRosterMember]]):
+    root: list[OrganizationRosterMember]
 
 
 class OrganizationMemberKinds(RootModel[list[OrganizationMemberKind]]):
