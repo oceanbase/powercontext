@@ -41,7 +41,6 @@ from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
     InferencePrivacyError,
     InferenceTimeoutError,
-    InferenceUnavailableError,
     InvalidInferenceOutputError,
 )
 from powercontext.builtin.inference.input_encoding import INPUT_ENCODING_SCHEMA, INPUT_ENCODING_SCHEMA_V2, decode_input
@@ -712,17 +711,27 @@ def test_large_incubation_window_counts_only_task_outcomes_against_the_schema(co
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("reject_in_review", [False, True])
+@pytest.mark.parametrize("rejection", ["outside_window", "misplaced", "review"])
 def test_incubation_pauses_only_for_repeated_model_evidence_failures(
-    controlled_model, reject_in_review, tmp_path
+    controlled_model, rejection, tmp_path, monkeypatch
 ) -> None:
+    from types import SimpleNamespace
+
+    from powercontext.builtin.runtime import processing_recovery
+
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
     sent = 0
+    citation = "valid" if rejection == "review" else rejection
 
     async def respond(messages, info):
         nonlocal sent
         sent += 1
-        evidence = "source:content/task" if reject_in_review else "source:content/unavailable"
-        output = {"candidates": [{"proposal": _proposal().model_dump(), "evidence_ids": [evidence]}]}
+        evidence = "source:content/unavailable" if citation == "outside_window" else "source:content/task"
+        candidate = {"proposal": _proposal().model_dump(), "evidence_ids": [evidence]}
+        output = {"candidates": [candidate]}
+        if citation == "misplaced":
+            output["evidence_ids"] = candidate.pop("evidence_ids")
         return ModelResponse(parts=[TextPart(json.dumps(output))])
 
     async def reject_commit(connection, candidates):
@@ -731,11 +740,12 @@ def test_incubation_pauses_only_for_repeated_model_evidence_failures(
     controlled_model(respond)
 
     async def scenario() -> None:
+        nonlocal now, citation
         config = BuiltinConfig(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'evidence.db'}"),
             inference=InferenceConfig(generation_model="test"),
         )
-        async with open_builtin_runtime(config) as runtime:
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
             assert runtime.scopes is not None
             for index in range(5):
                 scope = (
@@ -748,15 +758,25 @@ def test_incubation_pauses_only_for_repeated_model_evidence_failures(
                 )
                 consumer = runtime.experience.for_scope(scope)
                 with pytest.raises(InvalidInferenceOutputError):
-                    await consumer.incubate(on_commit=reject_commit if reject_in_review else None)
-            if reject_in_review:
-                result = await consumer.incubate()
-                assert (result.previous_cursor, result.current_cursor, result.candidate_count) == (0, 1, 1)
-                assert sent == 6
-            else:
-                with pytest.raises(InferenceUnavailableError):
+                    await consumer.incubate(on_commit=reject_commit if rejection == "review" else None)
+            assert sent == 5
+            if rejection != "review":
+                with pytest.raises(processing_recovery.ProcessingPaused):
                     await consumer.incubate()
-                assert sent == 5
+                # A misplaced citation on the recovery trial must extend the pause without a correction request.
+                now += 30
+                citation = "misplaced"
+                with pytest.raises(InvalidInferenceOutputError):
+                    await consumer.incubate()
+                citation = "valid"
+                now += 30
+                with pytest.raises(processing_recovery.ProcessingPaused):
+                    await consumer.incubate()
+                assert sent == 6
+                now += 30
+            result = await consumer.incubate()
+            assert (result.previous_cursor, result.current_cursor, result.candidate_count) == (0, 1, 1)
+            assert sent == (6 if rejection == "review" else 7)
 
     asyncio.run(scenario())
 

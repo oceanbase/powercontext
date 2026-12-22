@@ -834,6 +834,7 @@ class PydanticAIConversationGenerator:
                 self._limits,
                 self._provider_observations,
                 self._exchange_operation,
+                value.stage,
             )
         history = tuple(result.all_messages())
         reply = ConversationReply(output=cast(OutputT, result.output), history=history, transcript=_transcript(history))
@@ -859,16 +860,17 @@ async def _run_bounded(
     limits: InferenceLimits,
     provider: ProviderObservationSource,
     operation: str,
+    stage: str | None,
     /,
 ) -> tuple[Any, InferenceUsage]:
     """Run one Agent call within the limits and map its failures, keeping the usage known so far."""
 
     run_usage = RunUsage()
     raw_usage: list[InferenceUsage] = []
-    # Both turns of one-pass Atomic Memory share the combined instructions.
+    # All turns of one-pass Atomic Memory share the combined instructions.
     keys = ("atomic_memory.extract", "atomic_memory.reconcile")
     selections = tuple(current_prompt(key) for key in keys) if operation in keys else (current_prompt(operation),)
-    with _generation_call(provider, operation, ConversationTurn, ConversationReply, selections) as evidence:
+    with _generation_call(provider, operation, ConversationTurn, ConversationReply, selections, stage) as evidence:
         try:
             with collect_approved_usage() as raw_usage:
                 result = await asyncio.wait_for(

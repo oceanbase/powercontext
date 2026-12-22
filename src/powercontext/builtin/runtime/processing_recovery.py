@@ -104,13 +104,21 @@ class Invocation:
 current_invocation: ContextVar[Invocation | None] = ContextVar("processing_invocation", default=None)
 
 
-def reject_generated_output() -> None:
+def reject_generated_output(call: Call | None = None) -> None:
     """Count a typed response rejected by its generating stage once, excluding publication failures."""
     invocation = current_invocation.get()
-    if invocation and invocation.calls:
-        call = invocation.calls[-1]
-        if call.kind == "generation" and call.result == "success":
-            invocation.calls[-1] = replace(call, result="invalid_output")
+    if not invocation or not invocation.calls:
+        return
+    calls = invocation.calls
+    if call is None:
+        call = calls[-1]
+    if call.kind == "generation" and call.result == "success":
+        # Batch admission may run after later calls. Never substitute a newer
+        # observation if the original was already rejected or aged out.
+        for index in reversed(range(len(calls))):
+            if calls[index] is call:
+                calls[index] = replace(call, result="invalid_output")
+                break
 
 
 @dataclass(slots=True)

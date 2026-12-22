@@ -132,6 +132,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerOutcome,
 )
 from powercontext.builtin.runtime.processing_recovery import (
+    Call,
     Group,
     ProcessingPaused,
     current_invocation,
@@ -505,6 +506,74 @@ class TopicMemoryAtomicPublisher:
                 await commit_hook(connection)
 
 
+@dataclass(slots=True)
+class _ProposalBatch:
+    """Window-local identities and the model call behind each draft, in proposal order."""
+
+    evidence: tuple[TopicMemoryEvidence, ...]
+    candidates: Mapping[str, PublishedTopicMemory] = field(default_factory=dict)
+    internal_ids: set[str] = field(default_factory=set)
+    drafts: list[tuple[TopicMemoryProposal, Call | None]] = field(default_factory=list)
+    origins: tuple[Call | None, ...] = ()
+    rejected: bool = False
+
+    def add(self, proposal: TopicMemoryProposal) -> None:
+        invocation = current_invocation.get()
+        call = invocation.calls[-1] if invocation and invocation.calls else None
+        self.drafts.append((proposal, call))
+
+    def keep(self, proposal: TopicMemoryProposal, index: int) -> None:
+        self.drafts.append((proposal, self.origins[index]))
+
+    def validate(self) -> tuple[TopicMemoryProposal, ...]:
+        proposals = tuple(item for item, _ in self.drafts)
+        self.origins = tuple(call for _, call in self.drafts)
+        rejection = self.check()
+        self.drafts.clear()
+        if rejection is not None:
+            self.rejected = True
+            raise TopicMemoryGenerationError(rejection)
+        return proposals
+
+    def check(self) -> str | None:
+        """Record every rejected call while preserving the Window's first error."""
+        candidates = self.candidates
+        evidence = self.evidence
+        if not self.drafts:
+            return None
+        allowed = {item.evidence_id for item in evidence}
+        selected = {item.candidate_id for item, _ in self.drafts}
+        admission = TopicMemoryContentAdmission(
+            {item.evidence_id: item.content for item in evidence},
+            {key: value.topic.content for key, value in candidates.items() if key in selected},
+            internal_ids=(
+                *self.internal_ids,
+                *candidates,
+                *(item.proposal_id for item, _ in self.drafts if item.proposal_id is not None),
+            ),
+        )
+        targets: set[str] = set()
+        first_error = "proposal_limit" if len(self.drafts) > MAX_TOPIC_MEMORY_STAGE_ITEMS else None
+        for index, (proposal, call) in enumerate(self.drafts):
+            if index >= MAX_TOPIC_MEMORY_STAGE_ITEMS:
+                rejection = "proposal_limit"
+            elif not proposal.evidence_ids or not set(proposal.evidence_ids) <= allowed:
+                rejection = "invalid_evidence"
+            elif proposal.candidate_id is not None and (
+                proposal.candidate_id not in candidates or proposal.candidate_id in targets
+            ):
+                rejection = "invalid_target"
+            else:
+                if proposal.candidate_id is not None:
+                    targets.add(proposal.candidate_id)
+                rejection = admission.rejection(proposal.content, proposal.evidence_ids, proposal.candidate_id)
+            if rejection is not None:
+                if call is not None:
+                    reject_generated_output(call)
+                first_error = first_error or rejection
+        return first_error
+
+
 class TopicMemoryProcessor:
     """Connect the R3 Worker contract to R4 retrieval and atomic publication."""
 
@@ -641,7 +710,7 @@ class TopicMemoryProcessor:
                     evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
                     projected = await _project_window(stored, self._sources)
                     proposals, candidates = (
-                        await self._generate_checked(assignment.scope_id, projected) if projected else ((), {})
+                        await self._generate(assignment.scope_id, projected) if projected else ((), {})
                     )
                     operations = await self._prepare_operations(assignment.scope_id, proposals, candidates, evidence)
                 try:
@@ -812,32 +881,44 @@ class TopicMemoryProcessor:
             raise TopicMemoryGenerationError("source_window_changed")
         return stored
 
-    async def _generate_checked(
+    async def _generate(
         self, scope_id: str, evidence: tuple[TopicMemoryEvidence, ...]
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
+        batch = _ProposalBatch(evidence)
         try:
-            return await self._generate(scope_id, evidence)
+            return await self._generate_proposals(scope_id, batch)
         except TopicMemoryGenerationError as error:
             # Keep publication and local planning failures out of model health.
             # Incomplete fallback coverage does not invalidate a later Evolve or Reconcile response.
             if error.code == "invalid_plan" and "deterministic_plan" in self._used_stages:
                 raise
             diagnostics = safe_classify_processing_error(error)
-            if diagnostics is not None and diagnostics.reason is ProcessingFailureReason.INVALID_OUTPUT:
+            if (
+                not batch.rejected
+                and diagnostics is not None
+                and diagnostics.reason is ProcessingFailureReason.INVALID_OUTPUT
+            ):
                 reject_generated_output()
             raise
+        finally:
+            # If a later call aborts the batch, still classify the earlier drafts.
+            # The aborting call retains its own outcome and the Window's error.
+            if batch.drafts and current_invocation.get() is not None:
+                batch.check()
 
-    async def _generate(
+    async def _generate_proposals(
         self,
         scope_id: str,
-        evidence: tuple[TopicMemoryEvidence, ...],
+        batch: _ProposalBatch,
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
+        evidence = batch.evidence
         probes = await self._probe(evidence)
         if not probes:
             return (), {}
         probe_candidates, candidates, planner_history = await self._history(scope_id, probes)
+        batch.candidates = candidates
         # Keep stage identities local to this generation, including inputs later compacted away.
-        internal_ids = {item.probe_id for item in probe_candidates}
+        batch.internal_ids.update(item.probe_id for item in probe_candidates)
         global_input = TopicMemoryGlobalInput(
             evidence=evidence,
             probes=probe_candidates,
@@ -848,11 +929,12 @@ class TopicMemoryProcessor:
                 global_output = (await self._stages.global_evolver.generate(global_input)).output
             if not global_output.ambiguous and self._global_targets_bind(global_output.proposals, candidates):
                 eligible = {item.evidence_id for item in evidence}
-                drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
-                proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
-                return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
+                for item in global_output.proposals:
+                    batch.add(bind_evidence(item, eligible))
+                proposals = batch.validate()
+                return await self._coordinate(scope_id, proposals, candidates, evidence, batch=batch)
         proposals, initial_hits, coverage = await self._plan(
-            probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
+            probe_candidates, planner_history, evidence, candidates, batch=batch
         )
         coordinated, candidates = await self._coordinate(
             scope_id,
@@ -861,7 +943,7 @@ class TopicMemoryProcessor:
             evidence,
             initial_hits=initial_hits,
             coverage=coverage,
-            internal_ids=internal_ids,
+            batch=batch,
         )
         if coverage is not None:
             coverage.validate(coordinated)
@@ -1160,10 +1242,11 @@ class TopicMemoryProcessor:
         evidence: tuple[TopicMemoryEvidence, ...],
         candidates: Mapping[str, PublishedTopicMemory],
         *,
-        internal_ids: set[str] | None = None,
+        batch: _ProposalBatch | None = None,
     ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...], _FallbackCoverage | None]:
         coverage = None
-        known_ids = set() if internal_ids is None else internal_ids
+        batch = batch or _ProposalBatch(evidence, candidates)
+        known_ids = batch.internal_ids
         known_ids.update(item.probe_id for item in probes)
         planner_input = _bounded_planner_input(probes, planner_history)
         if self._stages.fits(planner_input, "planner"):
@@ -1188,7 +1271,6 @@ class TopicMemoryProcessor:
         usage = Counter(eid for ids in work_evidence_ids for eid in ids)
         query_usage = Counter(query for item in items for query in {probe_map[pid].query for pid in item.probe_ids})
         evidence_map = {item.evidence_id: item for item in evidence}
-        proposals: list[TopicMemoryProposal] = []
         initial_hits: list[frozenset[str]] = []
         for index, item in enumerate(items, start=1):
             ids = work_evidence_ids[index - 1]
@@ -1206,17 +1288,17 @@ class TopicMemoryProcessor:
             known_ids.add(evolve_input.work_id)
             if not self._stages.fits(evolve_input, "evolve"):
                 temporary: list[TopicMemoryProposal] = []
-                for batch_index, batch in enumerate(
+                for batch_index, fragment in enumerate(
                     self._evidence_batches(work_evidence, "temporary"),
                     start=1,
                 ):
                     temporary_input = TopicMemoryTemporaryInput(
                         work_id=evolve_input.work_id,
-                        evidence=batch,
+                        evidence=fragment,
                     )
                     with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                         output = (await self._stages.temporary.generate(temporary_input)).output
-                    allowed_evidence = {source.evidence_id for source in batch}
+                    allowed_evidence = {source.evidence_id for source in fragment}
                     # Validate the entire response before any reducer call can
                     # become the latest model observation for this invocation.
                     drafts = tuple(bind_evidence(draft, allowed_evidence) for draft in output.proposals)
@@ -1276,11 +1358,10 @@ class TopicMemoryProcessor:
                 output = (await self._stages.evolver.generate(evolve_input)).output
             proposal = output.normalized_proposal(evolve_input)
             if proposal is not None:
-                proposals.append(proposal)
+                batch.add(proposal)
                 # A source can support different work items. Only the item's probes identify its search hits.
                 initial_hits.append(frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids))
-        drafts = self._validate_proposals(tuple(proposals), evidence, candidates, internal_ids=known_ids)
-        return drafts, tuple(initial_hits), coverage
+        return batch.validate(), tuple(initial_hits), coverage
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1291,9 +1372,10 @@ class TopicMemoryProcessor:
         *,
         initial_hits: tuple[frozenset[str], ...] = (),
         coverage: _FallbackCoverage | None = None,
-        internal_ids: Iterable[str] = (),
+        batch: _ProposalBatch | None = None,
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
-        known_ids = set(internal_ids)
+        batch = batch or _ProposalBatch(evidence, candidates, origins=(None,) * len(proposals))
+        known_ids = batch.internal_ids
         known_ids.update(item.proposal_id for item in proposals if item.proposal_id is not None)
         proposals = tuple(
             proposal.model_copy(update={"proposal_id": f"proposal-{index:04d}"})
@@ -1301,7 +1383,9 @@ class TopicMemoryProcessor:
         )
         known_ids.update(item.proposal_id for item in proposals if item.proposal_id is not None)
         if all(item.candidate_id is not None for item in proposals):
-            return self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids), candidates
+            for index, proposal in enumerate(proposals):
+                batch.keep(proposal, index)
+            return batch.validate(), candidates
         related_scores: dict[str, float] = {}
         discovered: dict[tuple[str, int], tuple[float, ArtifactRef]] = {}
         searches: list[tuple[TopicMemorySearchHit, ...]] = []
@@ -1384,7 +1468,6 @@ class TopicMemoryProcessor:
             pending = deque(_overlapping_groups(hits_by_component))
         else:
             pending = deque((index,) for index in range(len(components)))
-        coordinated: list[TopicMemoryProposal] = []
         while pending:
             group = pending.popleft()
             component = sorted(index for part in group for index in components[part])
@@ -1398,7 +1481,8 @@ class TopicMemoryProcessor:
             )[: MAX_TOPIC_MEMORY_STAGE_ITEMS - len(bound_candidates)]
             history_ids = sorted(bound_candidates | set(ranked_candidates))
             if not creates or (len(component) == 1 and not history_ids):
-                coordinated.extend(members)
+                for index in component:
+                    batch.keep(proposals[index], index)
                 continue
             reconcile_input = TopicMemoryReconcileInput(
                 component_id=f"component-{group[0] + 1:04d}",
@@ -1435,16 +1519,10 @@ class TopicMemoryProcessor:
             for item in results:
                 if item.proposal_id is None:
                     # Allocate outside the original range, including IDs of other components.
-                    proposal_id = f"proposal-{len(proposals) + len(coordinated) + 1:04d}"
+                    proposal_id = f"proposal-{len(proposals) + len(batch.drafts) + 1:04d}"
                     item = item.model_copy(update={"proposal_id": proposal_id})
-                coordinated.append(item)
-        validated = self._validate_proposals(
-            tuple(coordinated),
-            evidence,
-            candidates,
-            internal_ids=known_ids,
-        )
-        return validated, candidates
+                batch.add(item)
+        return batch.validate(), candidates
 
     async def _related_candidates(
         self,
@@ -1555,42 +1633,6 @@ class TopicMemoryProcessor:
         allowed = {item.evidence_id for item in evidence}
         if any(not probe.evidence_ids or not set(probe.evidence_ids) <= allowed for probe in probes):
             raise TopicMemoryGenerationError("invalid_evidence")
-
-    def _validate_proposals(
-        self,
-        proposals: tuple[TopicMemoryProposal, ...],
-        evidence: tuple[TopicMemoryEvidence, ...],
-        candidates: Mapping[str, PublishedTopicMemory],
-        *,
-        internal_ids: Iterable[str] = (),
-    ) -> tuple[TopicMemoryProposal, ...]:
-        if len(proposals) > MAX_TOPIC_MEMORY_STAGE_ITEMS:
-            raise TopicMemoryGenerationError("proposal_limit")
-        if not proposals:
-            return ()
-        allowed = {item.evidence_id for item in evidence}
-        selected = {item.candidate_id for item in proposals}
-        admission = TopicMemoryContentAdmission(
-            {item.evidence_id: item.content for item in evidence},
-            {key: value.topic.content for key, value in candidates.items() if key in selected},
-            internal_ids=(
-                *internal_ids,
-                *candidates,
-                *(item.proposal_id for item in proposals if item.proposal_id is not None),
-            ),
-        )
-        targets: set[str] = set()
-        for proposal in proposals:
-            if not proposal.evidence_ids or not set(proposal.evidence_ids) <= allowed:
-                raise TopicMemoryGenerationError("invalid_evidence")
-            if proposal.candidate_id is not None:
-                if proposal.candidate_id not in candidates or proposal.candidate_id in targets:
-                    raise TopicMemoryGenerationError("invalid_target")
-                targets.add(proposal.candidate_id)
-            rejection = admission.rejection(proposal.content, proposal.evidence_ids, proposal.candidate_id)
-            if rejection is not None:
-                raise TopicMemoryGenerationError(rejection)
-        return proposals
 
     def _usage(self, purpose: ModelUsagePurpose, *, embedding: bool = False):
         reporter = self._usage_reporter

@@ -907,6 +907,7 @@ class AtomicMemorySourceWindowProcessor:
                         extraction_input=extraction_input,
                     ),
                     operations,
+                    stage="recheck",
                 )
                 if rechecked.output is None:
                     reject_generated_output()
@@ -1525,7 +1526,7 @@ class _OnePassConversation:
         limit = self.input_tokens_limit if budget is None else min(self.input_tokens_limit, budget.allowed_input_tokens)
         return self.estimate(message, previous) <= limit
 
-    async def turn(self, message, check, previous: ConversationReply[Any] | None = None):
+    async def turn(self, message, check, previous: ConversationReply[Any] | None = None, *, stage: str | None = None):
         generator = self.generator if previous is None or self.reconciler is None else self.reconciler
         metadata = self.metadata if previous is None else self.reconciliation_metadata
         span = (
@@ -1541,6 +1542,7 @@ class _OnePassConversation:
                     check=check,
                     history=self.start if previous is None else previous.history,
                     metadata=metadata,
+                    stage=stage,
                 )
             )
         return result.output

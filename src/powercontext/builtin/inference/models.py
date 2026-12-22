@@ -114,6 +114,7 @@ class ConversationTurn(Generic[OutputT]):
     earlier one sends the same request prefix, which a provider's prefix cache can serve.
     ``check`` parses the reply text. Its ``InvalidInferenceOutputError`` detail is returned to the model for a
     bounded correction, so it must name the broken rule and never repeat content.
+    ``stage`` separates recovery for turns with different validation rules under the same operation.
     """
 
     instructions: str
@@ -121,6 +122,7 @@ class ConversationTurn(Generic[OutputT]):
     check: Callable[[str], OutputT]
     history: tuple[object, ...] = ()
     metadata: Mapping[str, str | int] | None = None
+    stage: str | None = None
 
 
 @dataclass(frozen=True)

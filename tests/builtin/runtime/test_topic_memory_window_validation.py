@@ -58,6 +58,7 @@ from powercontext.builtin.runtime.topic_memory_processing import (
 from powercontext.builtin.sources import ContentCapture
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import NoteSource
+from tests.builtin.runtime.test_topic_memory_content_admission import _placeholder
 from tests.builtin.runtime.test_topic_memory_processing import _assignment, _content, _repositories, _stages
 from tests.processing_claims import hold_claim
 
@@ -461,6 +462,51 @@ def _planner_window(tmp_path, monkeypatch, model, history, text, *, other_text=N
 
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
     return TopicMemoryWorkerSpec(config=config), asyncio.run(prepare())
+
+
+@pytest.mark.parametrize(
+    ("outputs", "error", "expected"),
+    [
+        (("placeholder", "valid"), "invalid_topic_placeholder", ("invalid_output", "success")),
+        (("valid", "placeholder"), "invalid_topic_placeholder", ("success", "invalid_output")),
+        (("placeholder", "placeholder"), "invalid_topic_placeholder", ("invalid_output", "invalid_output")),
+        (("placeholder", "empty"), "invalid_topic_placeholder", ("invalid_output", "success")),
+        (("placeholder", "wrong_target"), "invalid_work_item", ("invalid_output", "invalid_output")),
+    ],
+)
+def test_batch_rejections_preserve_individual_evolve_outcomes(tmp_path, monkeypatch, outputs, error, expected) -> None:
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_ai.usage import RequestUsage
+
+    responses = iter(outputs)
+
+    async def respond(messages, info):
+        prompt = next(part.content for msg in messages for part in msg.parts if isinstance(part, UserPromptPart))
+        value = json.loads(prompt)
+        if "probes" in value and "evidence" in value:
+            output = {"ambiguous": True}
+        elif "probes" in value:
+            output = {"items": [{"probe_ids": [probe["probe_id"]]} for probe in value["probes"]]}
+        elif "work_id" in value:
+            response = next(responses)
+            content = _placeholder() if response == "placeholder" else _content("Zircon")
+            proposal = {"content": content.model_dump()}
+            if response == "wrong_target":
+                proposal["candidate_id"] = "candidate-missing"
+            output = {"proposal": None if response == "empty" else proposal}
+        else:
+            output = {"probes": [{"query": "Beacon"}, {"query": "Zircon"}]}
+        return ModelResponse(parts=[TextPart(json.dumps(output))], usage=RequestUsage(input_tokens=1, output_tokens=1))
+
+    spec, assignment = _planner_window(
+        tmp_path, monkeypatch, FunctionModel(respond), {}, "Beacon and Zircon use SQLite."
+    )
+    invocation = Invocation(frozenset())
+    with invocation.bind(), pytest.raises(TopicMemoryGenerationError, match=error):
+        run_topic_memory_worker(spec, assignment)
+    evolve = invocation.calls[-1].contract
+    assert tuple(call.result for call in invocation.calls if call.contract == evolve) == expected
 
 
 @pytest.mark.parametrize(

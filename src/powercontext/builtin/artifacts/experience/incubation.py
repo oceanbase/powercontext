@@ -248,10 +248,19 @@ def _validated_output(result: GenerationResult[ExperienceIncubationOutput]) -> E
             "generator returned an invalid output tree",
         ) from error
     if output.has_unexpected_fields():
-        raise InvalidInferenceOutputError(
-            "experience-incubate", "unexpected output fields; cite evidence_ids only on individual candidates"
-        )
+        raise _invalid_citation(detail="unexpected output fields; cite evidence_ids only on individual candidates")
     return output
+
+
+def _invalid_citation(detail: str) -> InvalidInferenceOutputError:
+    return attach_diagnostics(
+        InvalidInferenceOutputError("experience-incubate", detail),
+        ProcessingDiagnostics(
+            stage=ProcessingStage.BUSINESS_VALIDATION,
+            reason=ProcessingFailureReason.INVALID_OUTPUT,
+            failure_location="experience-incubate-evidence",
+        ),
+    )
 
 
 def _selected_sources(values: tuple[str, ...], evidence: dict[str, SourceRef]) -> tuple[SourceRef, ...]:
@@ -261,17 +270,7 @@ def _selected_sources(values: tuple[str, ...], evidence: dict[str, SourceRef]) -
         try:
             source = evidence[evidence_id]
         except KeyError:
-            raise attach_diagnostics(
-                InvalidInferenceOutputError(
-                    "experience-incubate",
-                    "candidate cited evidence outside the current Task Outcome window",
-                ),
-                ProcessingDiagnostics(
-                    stage=ProcessingStage.BUSINESS_VALIDATION,
-                    reason=ProcessingFailureReason.INVALID_OUTPUT,
-                    failure_location="experience-incubate-evidence",
-                ),
-            ) from None
+            raise _invalid_citation(detail="candidate cited evidence outside the current Task Outcome window") from None
         key = (source.source_type, source.source_id)
         if key not in seen:
             seen.add(key)
