@@ -510,6 +510,11 @@ def _inspect_gateway(env_path: Path, environ: Mapping[str, str], notices: list[s
         )
     core_base_setting = gateway_env.get(endpoints.GATEWAY_CORE_BASE_ENV)
     core_base = endpoints.display_url(core_base_setting) if core_base_setting else None
+    if core_base_setting and core_base is None:
+        notices.append(
+            f"{endpoints.GATEWAY_CORE_BASE_ENV} in {env_path} is not an http(s) URL; "
+            "the Gateway's Core address was not checked"
+        )
     binding = _target_binding(environ, gateway_env)
 
     state, model_ready, detail = probe_gateway(endpoint.url)

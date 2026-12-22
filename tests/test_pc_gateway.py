@@ -39,7 +39,7 @@ import powercontext.service.adapters as service_adapters
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.cli.pc import gateway as gateway_module
-from powercontext.cli.pc import paths
+from powercontext.cli.pc import paths, profiles
 from powercontext.cli.pc.app import app
 from powercontext.env_file import parse_environment
 from powercontext.server.configuration import server_settings_context
@@ -428,7 +428,8 @@ def test_a_loopback_listener_gets_no_access_key(env: Path, manager: FakeServiceM
     assert "PC_GATEWAY_API_KEY" not in values
 
 
-def test_listen_must_be_an_ip_address_and_port(env: Path) -> None:
+@pytest.mark.parametrize("listen", ["localhost:8787", "127.0.0.1:8787?extra", "127.0.0.1:8787#x", "[::1:8787"])
+def test_listen_must_be_an_ip_address_and_port(env: Path, listen: str) -> None:
     code, output = _invoke(
         "--base-url",
         BASE,
@@ -437,12 +438,13 @@ def test_listen_must_be_an_ip_address_and_port(env: Path) -> None:
         "--no-share-with-core",
         "--no-check",
         "--listen",
-        "localhost:8787",
+        listen,
         stdin=KEY,
     )
 
     assert code == 2
     assert "IP address and port" in output
+    assert _revisions(env, "gateway") == []
 
 
 def test_sharing_writes_only_the_generation_settings_to_a_separate_core_profile(
@@ -625,6 +627,44 @@ def test_a_database_initialized_without_models_stops_the_core_change(
     assert _values(_active(env, "gateway"))["PC_GATEWAY_UPSTREAM_API_KEY"] == KEY
 
 
+def test_a_database_url_with_connection_options_is_still_checked(
+    env: Path, manager: FakeServiceManager, configure: ConfigureCalls
+) -> None:
+    database = env / "data" / "powercontext.db"
+    _register(manager, env, env_content=f"POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{database}?timeout=30\n")
+    _initialized_database(env, _core_manifest({}))
+
+    code, report = _json(
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
+    )
+
+    assert code == 1
+    assert report["core"]["outcome"] == "migration_required"
+    assert _revisions(env, "core") == []
+    assert configure.calls == []
+
+
+def test_a_sqlite_uri_filename_is_reported_as_not_checked(
+    env: Path, manager: FakeServiceManager, configure: ConfigureCalls
+) -> None:
+    database = env / "data" / "powercontext.db"
+    _register(
+        manager,
+        env,
+        env_content=f"POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{database.as_uri()}?uri=true\n",
+        running=False,
+    )
+    _initialized_database(env, _core_manifest({}))
+
+    code, report = _json(
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--no-check", stdin=KEY
+    )
+
+    assert code == 0
+    assert report["core"]["outcome"] == "updated"
+    assert any("SQLite URI filename" in notice for notice in report["notices"])
+
+
 def test_a_database_initialized_with_another_provider_stops_the_core_change(
     env: Path, manager: FakeServiceManager, configure: ConfigureCalls
 ) -> None:
@@ -751,6 +791,7 @@ class _ModelsHandler(BaseHTTPRequestHandler):
     status = 200
     location: str | None = None
     accept: str | None = None
+    truncate = False
     seen: list[str | None]
 
     def do_GET(self) -> None:
@@ -769,7 +810,8 @@ class _ModelsHandler(BaseHTTPRequestHandler):
         body = json.dumps({"data": [{"id": "m-a"}, {"id": "m-b"}]}).encode()
         self.send_response(self.status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        # A truncated answer announces more bytes than it sends before the connection closes.
+        self.send_header("Content-Length", str(len(body) + (100 if self.truncate else 0)))
         self.end_headers()
         self.wfile.write(body)
 
@@ -782,11 +824,13 @@ def upstream() -> Iterator[Any]:
     servers: list[ThreadingHTTPServer] = []
 
     def start(
-        *, status: int = 200, location: str | None = None, accept: str | None = None
+        *, status: int = 200, location: str | None = None, accept: str | None = None, truncate: bool = False
     ) -> tuple[str, list[str | None]]:
         seen: list[str | None] = []
         handler = type(
-            "Handler", (_ModelsHandler,), {"status": status, "location": location, "accept": accept, "seen": seen}
+            "Handler",
+            (_ModelsHandler,),
+            {"status": status, "location": location, "accept": accept, "truncate": truncate, "seen": seen},
         )
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         servers.append(server)
@@ -823,6 +867,20 @@ def test_a_failed_check_does_not_block_saving(
     assert code == 0
     assert report["check"]["status"] == "failed"
     assert "HTTP 503" in report["check"]["detail"]
+    assert _values(_active(env, "gateway"))["PC_GATEWAY_UPSTREAM_API_KEY"] == KEY
+
+
+def test_a_truncated_model_list_is_a_failed_check_that_does_not_block_saving(
+    env: Path, manager: FakeServiceManager, upstream: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PC_GATEWAY_UPSTREAM_PROXY", "direct")
+    base, _seen = upstream(truncate=True)
+
+    code, report = _json("--base-url", base, "--api-key", "-", "--no-share-with-core", stdin=KEY)
+
+    assert code == 0
+    assert report["check"]["status"] == "failed"
+    assert "IncompleteRead" in report["check"]["detail"]
     assert _values(_active(env, "gateway"))["PC_GATEWAY_UPSTREAM_API_KEY"] == KEY
 
 
@@ -1101,6 +1159,54 @@ def test_the_recorded_default_model_survives_and_is_reused(
     assert code == 0
     assert report["core"]["model"] == "openai-chat:gpt-test"
     assert "# pc-shared-with-core=true" in _gateway_metadata(env)
+
+
+def test_the_default_model_is_recorded_when_every_setting_is_rewritten_in_place(
+    env: Path, manager: FakeServiceManager, configure: ConfigureCalls
+) -> None:
+    # A gateway.env written before pc existed: every setting outside the managed block.
+    write_protected_file(
+        env / "config" / "gateway.env",
+        (
+            f"PC_GATEWAY_UPSTREAM_URL_CHAT={BASE}/chat/completions\n"
+            f"PC_GATEWAY_UPSTREAM_URL_RESPONSES={BASE}/responses\n"
+            f"PC_GATEWAY_UPSTREAM_API_KEY={KEY}\n"
+        ).encode(),
+    )
+
+    code, _output = _invoke("--no-share-with-core", "--model", "m1", "--no-check")
+    assert code == 0
+    assert "# pc-default-model=m1" in _gateway_metadata(env)
+
+    code, report = _json("--share-with-core", "--no-check")
+    assert code == 0
+    assert report["core"]["model"] == "openai-chat:m1"
+
+
+def test_newer_core_settings_saved_while_waiting_to_restart_are_not_undone(
+    env: Path, manager: FakeServiceManager, configure: ConfigureCalls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(manager, env, env_content=EMBEDDING_LINES)
+    monkeypatch.setattr(gateway_module, "_interactive", lambda: True)
+    monkeypatch.setenv("MY_API_KEY", KEY)
+    newer: list[Path] = []
+
+    def confirm(text: str, **_options: object) -> bool:
+        assert text.startswith("Restart Core now")
+        # Another pc saves and activates newer Core settings while this one waits for an answer.
+        newer.append(profiles.commit("core", f"{EMBEDDING_LINES}# newer\n"))
+        return True
+
+    monkeypatch.setattr(gateway_module.typer, "confirm", confirm)
+
+    code, output = _invoke(
+        "--base-url", BASE, "--api-key-env", "MY_API_KEY", "--share-with-core", "--model", "m1", "--no-check"
+    )
+
+    assert code == 1
+    assert "newer Core settings" in output
+    assert configure.calls == []
+    assert _active(env, "core") == newer[0]
 
 
 def test_listen_on_cores_own_address_is_refused(

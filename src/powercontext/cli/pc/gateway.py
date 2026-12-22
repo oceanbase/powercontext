@@ -37,11 +37,12 @@ import secrets
 import shlex
 import sqlite3
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from email.message import Message
 from enum import IntEnum, StrEnum
+from http.client import HTTPException
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Annotated, NoReturn, cast
 from urllib.error import HTTPError, URLError
@@ -73,6 +74,8 @@ UPSTREAM_KEY_ENV = "PC_GATEWAY_UPSTREAM_API_KEY"
 UPSTREAM_PROXY_ENV = "PC_GATEWAY_UPSTREAM_PROXY"
 ACCESS_KEY_ENV = "PC_GATEWAY_API_KEY"
 CHECK_TIMEOUT = 5.0
+# The spellings the SQLite driver accepts for its `uri` connect argument.
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on", "t", "y"})
 _CHAT_PATH = "/chat/completions"
 _RESPONSES_PATH = "/responses"
 # Per-endpoint keys take precedence over the shared one in the Gateway; each is sent only to its own endpoint.
@@ -272,7 +275,7 @@ class _Redactor:
         return text
 
 
-def _redact_values(value: object, redact: _Redactor) -> object:
+def _redact_values(value: object, redact: Callable[[str], str]) -> object:
     """Redact every string inside a JSON-ready value, so field names and literals stay valid JSON."""
 
     if isinstance(value, str):
@@ -397,6 +400,8 @@ def _check_upstream(base_url: str, key: str, proxy: str | None) -> CheckResult:
         )
     except (OSError, URLError) as error:
         return CheckResult("failed", detail=f"cannot reach the API ({type(error).__name__})")
+    except HTTPException as error:
+        return CheckResult("failed", detail=f"the API broke off its /models answer ({type(error).__name__})")
     except ValueError:
         return CheckResult("failed", detail="the API did not answer /models with JSON")
     data = payload.get("data") if isinstance(payload, dict) else None
@@ -465,6 +470,7 @@ def _storage_state(values: Mapping[str, str], data_dir: Path | None) -> tuple[St
     try:
         from sqlalchemy.engine import make_url
 
+        from powercontext.builtin.persistence.sqlite.profile import SQLiteConfig
         from powercontext.builtin.runtime.config import BuiltinConfig
         from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
         from powercontext.server.configuration import ServerConfigurationError, server_settings_context
@@ -491,10 +497,20 @@ def _storage_state(values: Mapping[str, str], data_dir: Path | None) -> tuple[St
             f"the {database.kind} database was not checked; if Core then refuses to start, "
             "run `powercontext server processing-migrate`"
         )
-    url = make_url(database.url)
-    if not url.database or url.query or url.database == ":memory:":
+    if not isinstance(database, SQLiteConfig) or not database.is_persistent:
         return StorageState.NEW, None
-    path = Path(url.database)
+    url = make_url(database.url)
+    if str(url.query.get("uri", "false")).lower() in _TRUE_VALUES:
+        return StorageState.UNCHECKED, (
+            "the Core database is named by a SQLite URI filename, so it was not checked; if Core then refuses to "
+            "start, run `powercontext server processing-migrate`"
+        )
+    return _compare_stored_manifest(Path(url.database or ""), expected)
+
+
+def _compare_stored_manifest(path: Path, expected: Mapping[str, object]) -> tuple[StorageState, str | None]:
+    """Compare the Processing declaration stored in the SQLite file at ``path`` with ``expected``."""
+
     if not path.is_file():
         return StorageState.NEW, None
     try:
@@ -690,7 +706,7 @@ def _apply_core(
         previous: Path | None = registered_path
     else:
         previous = previous_active if previous_active != revision else None
-    _switch_service(result, revision, service.definition, running=service.running, previous=previous)
+    _switch_if_still_active(result, revision, service.definition, running=service.running, previous=previous)
     if result.service in {ServiceAction.RESTARTED, ServiceAction.SWITCHED}:
         notices.extend(_moved_source_notice(plan.source, revision, pending=False))
     result.detail = redact(result.detail) if result.detail else None
@@ -720,8 +736,38 @@ def _registered_env_path() -> Path | None:
     return Path(env_file.path) if env_file is not None else None
 
 
-def _switch_service(
+def _switch_if_still_active(
     result: CoreResult, revision: Path, definition: ServiceDefinition, *, running: bool, previous: Path | None
+) -> None:
+    """Switch Core to ``revision`` unless another ``pc`` has made newer Core settings active since it was saved."""
+
+    from powercontext.service.model import ServiceError
+
+    controller = _service_controller()
+    try:
+        # The Core service lock first, then the settings lock: every pc command that changes both takes them in
+        # this order. Neither is held while the user is asked to restart, so the active revision is checked again.
+        with controller.mutation(), profiles.state_lock():
+            if paths.active_revision("core") != revision:
+                result.outcome = CoreOutcome.FAILED
+                result.detail = (
+                    "another pc command saved newer Core settings while this one waited; Core was not switched to these"
+                )
+                return
+            _switch_service(result, revision, definition, running=running, previous=previous, controller=controller)
+    except (ServiceError, profiles.ProfileError) as error:
+        result.outcome = CoreOutcome.FAILED
+        result.detail = f"Core was not switched to the new settings: {error}"
+
+
+def _switch_service(
+    result: CoreResult,
+    revision: Path,
+    definition: ServiceDefinition,
+    *,
+    running: bool,
+    previous: Path | None,
+    controller: ServiceController,
 ) -> None:
     """Move the registered Core to ``revision``; a failed start puts the previous revision back."""
 
@@ -729,7 +775,7 @@ def _switch_service(
     from powercontext.service.model import ServiceError
 
     try:
-        _service_controller().configure(
+        controller.configure(
             env_file=revision,
             start_on_login=definition.start_on_login,
             restart=running,

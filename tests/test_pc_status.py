@@ -582,6 +582,25 @@ def test_gateway_using_localhost_for_the_same_core_is_not_noted(
     assert not any("connects to Core" in notice for notice in report["notices"])
 
 
+@pytest.mark.parametrize(
+    ("line", "notice"),
+    [
+        ("PC_GATEWAY_LISTEN=[::1:8787", "PC_GATEWAY_LISTEN in"),
+        ("PC_GATEWAY_CORE_BASE=http://[::1", "PC_GATEWAY_CORE_BASE in"),
+    ],
+)
+def test_a_malformed_gateway_address_is_noted_instead_of_breaking_the_report(
+    manager: FakeServiceManager, tmp_path: Path, line: str, notice: str
+) -> None:
+    _gateway_env(tmp_path, f"{line}\n")
+
+    result = CliRunner().invoke(app, ["status", "--json"])
+
+    report = json.loads(result.output)
+    assert report["gateway"]["core_base"] is None
+    assert any(item.startswith(notice) for item in report["notices"])
+
+
 def test_target_binding_is_hidden_unless_someone_set_it(manager: FakeServiceManager) -> None:
     _, report = _status()
     _, text = _text()

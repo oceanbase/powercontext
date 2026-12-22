@@ -167,7 +167,8 @@ def update_document(content: str, updates: Mapping[str, str | None], metadata: M
     kept = [_rewrite(record, pending) for record in block if record[0] is not None]
     kept.extend(f"{name}={shlex.quote(value)}\n" for name, value in pending.items() if value is not None)
     block_lines = [line for line in kept if line]
-    if block_lines or begins:
+    # Metadata lives only in the managed block, so it gets one even when every setting was rewritten in place.
+    if block_lines or begins or metadata:
         block_lines = [
             f"{MANAGED_BEGIN}\n",
             *(f"# {name}={value}\n" for name, value in metadata.items()),

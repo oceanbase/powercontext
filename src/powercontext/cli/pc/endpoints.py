@@ -83,15 +83,19 @@ def listen_url(listen: str) -> str | None:
     'http://[::1]:8787'
     >>> listen_url("localhost:8787") is None
     True
+    >>> listen_url("127.0.0.1:8787?") is None
+    True
     """
 
-    parsed = urlsplit(f"//{listen.strip()}")
+    listen = listen.strip()
     try:
+        parsed = urlsplit(f"//{listen}")
         host = parsed.hostname
         port = parsed.port
     except ValueError:
         return None
-    if not host or port is None or parsed.username is not None or parsed.path:
+    # The Gateway parses the value as a socket address, so even an empty query or fragment makes it refuse to start.
+    if not host or port is None or parsed.username is not None or parsed.path or "?" in listen or "#" in listen:
         return None
     try:
         address = ipaddress.ip_address(host)
@@ -122,8 +126,8 @@ def display_url(url: str) -> str | None:
     'http://127.0.0.1:8000'
     """
 
-    parsed = urlsplit(url.strip())
     try:
+        parsed = urlsplit(url.strip())
         host = parsed.hostname
         port = parsed.port
     except ValueError:
@@ -148,8 +152,8 @@ def same_origin(first: str, second: str) -> bool:
 
 
 def _origin(url: str) -> tuple[str, str, int] | None:
-    parsed = urlsplit(url.strip())
     try:
+        parsed = urlsplit(url.strip())
         host = parsed.hostname
         port = parsed.port
     except ValueError:
