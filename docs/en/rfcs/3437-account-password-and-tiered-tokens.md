@@ -142,6 +142,8 @@ At 64 MiB per computation, Argon2id can quickly exhaust memory under high concur
 2. **Never compute Argon2id while holding the organization write lock (`lock_scope_ownership`) or while a database write transaction is open.**
 3. Record login and reset attempts atomically in the shared `pc_auth_rate_limits` table before hashing. Derive each rate-limit key by computing a keyed digest of the normalized identifier with a deployment secret. Never persist raw email addresses submitted by attackers. Five consecutive failures for one account within 15 minutes trigger progressive backoff and a `429` response with `Retry-After`. The system never permanently locks the account automatically.
 
+For sign-in and reauthentication, the Server reads the password verifier together with `account_id`, `password_version`, and `session_epoch`, then verifies the password with Argon2id outside the transaction. After verification succeeds, the Server locks the account in a write transaction and checks that it is still `active` and all three values are unchanged. Only then may it issue a session or update `authenticated_at` in the same transaction. If any check fails, it returns `401 invalid_credentials`.
+
 ## Server-side interactive sessions and Dashboard authentication boundaries
 
 ### Session cookies and revocation across replicas
@@ -192,11 +194,13 @@ A user creates a PAT through a reauthenticated interactive session. The Server g
 pc_pat_<public_selector>_<random_256bit>
 ```
 
-The `selector` is a non-sensitive random prefix used for display in lists and for indexed lookups. The Server returns the complete token only once, in the creation response (`Cache-Control: no-store`). The database stores only the `selector` and a SHA-256 digest of the complete token.
+The `selector` is a non-sensitive random prefix used for display in lists and for indexed lookups. The Server returns the complete token only once, in the creation response (`Cache-Control: no-store`). The database stores the `selector` and a SHA-256 digest of the complete token. It never stores the plaintext token.
 
 The default lifetime is 90 days, with a configurable maximum of 365 days. Non-expiring PATs are disabled by default. Self-hosted deployments can explicitly enable them. After successful authentication, the Server conditionally updates `last_used_at` at most once every 15 minutes. This field is for observability only and has no effect on real-time revocation or expiration checks.
 
-The creation endpoint accepts a client-supplied idempotency key. If the response is lost in transit, the same key can retrieve the created token's metadata to confirm its status. The Server never returns the plaintext secret a second time. The user can revoke the orphaned token and create a replacement.
+A client creating a PAT may supply an `idempotency_key` scoped to the account. In the same transaction that creates the token, the Server stores the SHA-256 digest of the key as `idempotency_digest` and the SHA-256 digest of the creation parameters as `request_digest`. These parameters include the name, description, permission profile, resource mode, sorted and deduplicated `scope_ids`, and requested lifetime. Both digests are `NULL` when the client omits the key.
+
+Concurrent requests and retries with the same key and parameters on the same account create only one PAT. The initial creation returns `201` with the plaintext token. A retry returns `201` with the current metadata for that token and omits the `token` field. Reusing the key with different parameters returns `409 idempotency_conflict`. If the initial response is lost, the user can identify and revoke the token from its metadata and create a replacement with a new key.
 
 ### Permission profiles and mandatory enforcement at two layers
 
@@ -228,6 +232,8 @@ Two layers enforce PAT restrictions to prevent bypasses through MCP, batch searc
 
 1. **Layer A (operation admission).** Operation metadata in `openapi/powercontext.yaml` explicitly lists permitted PAT profiles. New operations without annotations deny PAT access by default.
 2. **Layer B (resource intersection after resolution).** Intersect canonical `ResourceRef` targets with `CredentialContext.scope_ids` consistently across `AccessControlService` methods `check`, `check_batch`, and `discover_resources`, list pagination and count aggregation, Artifact ownership resolution, the internal MCP bridge, and before enqueueing deferred tasks. Deny a PAT in `selected` mode whenever the operation cannot establish its target resource set.
+
+Before enqueueing a deferred task, the Server checks the PAT permission profile and resource scope and records the original requester and authorized targets. The worker limits execution to those targets and rechecks the original requester’s current grants and organization eligibility at execution time. If the check fails, the worker refuses to execute the task. Revoking a PAT immediately blocks new requests using that token. Revocation does not automatically cancel tasks already in the queue.
 
 In addition, `_context_binding_identity()` naturally receives a distinct, non-sensitive `credential_id` for each session and PAT (`session:<id>` / `pat:<id>`). This isolates bindings across devices and agents using the same account.
 
@@ -276,7 +282,7 @@ HTTP Request
   -> Bind AuthenticationResult + CredentialContext (reset in finally)
 ```
 
-Configuration loading rejects static deployment tokens and `MultiBearer` credentials with the reserved prefixes `pc_pat_` and `pc_sess_`. If the authentication backend or database is unavailable, the Server returns `503` and never falls back to anonymous access.
+The Server rejects static deployment tokens with the reserved prefixes `pc_pat_` and `pc_sess_` at configuration load time. The `MultiBearer` configuration stores only SHA-256 digests, so the original token prefixes are unavailable at load time. The middleware routes `pc_pat_` exclusively to the PAT authenticator and rejects `pc_sess_` as a bearer credential. When called directly, the `MultiBearer` provider rejects both prefixes before matching digests. If the authentication backend or database is unavailable, the Server returns `503` and never falls back to anonymous access.
 
 ## HTTP API
 
@@ -296,7 +302,7 @@ The paths below are relative to `/v1`. They follow PowerContext conventions for 
 | `DELETE /my/sessions/{session_id}` | — | `204` | Interactive session + CSRF. Revokes the specified session. |
 | `POST /my/sessions/revoke-others` | — | `204` | Interactive session + recent reauthentication + CSRF. Revokes all sessions except the current one. |
 | `GET /my/tokens` | — | `200 Token[]` | Interactive session. Lists the current account's PAT metadata, excluding plaintext tokens and digests. |
-| `POST /my/tokens` | `{name, description?, permission_profile, resource_mode, scope_ids?, expires_in_days?, idempotency_key?}` | `201 CreatedToken` | Interactive session + recent reauthentication + CSRF. Creates a named PAT and returns the plaintext token once. |
+| `POST /my/tokens` | `{name, description?, permission_profile, resource_mode, scope_ids?, expires_in_days?, idempotency_key?}` | `201 CreatedToken` | Interactive session + recent reauthentication + CSRF. Only the initial creation returns the plaintext token. Idempotent retries return metadata only. |
 | `DELETE /my/tokens/{token_id}` | — | `204` | Interactive session + CSRF. Revokes only the specified PAT. |
 | `POST /my/tokens/revoke-all` | — | `204` | Interactive session + recent reauthentication + CSRF. Revokes all PATs for the current account. |
 | `POST /admin/accounts/{account_id}/password-reset` | `{}` | `201 PasswordResetIssueResponse` | Deployment-level recovery permission. Issues a single-use recovery link valid for 30 minutes. Also available through the local operations CLI. |
@@ -317,10 +323,10 @@ The paths below are relative to `/v1`. They follow PowerContext conventions for 
 | `AuthSession` | `account: {id, email, name}, session: {id, created_at, idle_expires_at, absolute_expires_at}, csrf_token?` |
 | `Session` | `session_id, current, created_at, last_seen_at, idle_expires_at, absolute_expires_at` |
 | `Token` | `token_id, selector, name, description, permission_profile, resource_mode, scope_ids, created_at, expires_at, last_used_at, revoked_at` |
-| `CreatedToken` | All `Token` fields plus a `token` string returned only once. |
+| `CreatedToken` | All `Token` fields and an optional `token` string. The initial creation response must include `token`. Idempotent retries omit it. |
 | `PasswordResetIssueResponse` | `recovery_id, code, expires_at` |
 
-Error status codes follow existing conventions. `400` indicates invalid parameters or a password policy violation. `401` indicates missing authentication or invalid, expired, or revoked credentials. `403` indicates insufficient permissions, a PAT exceeding its capabilities or scope, failed CSRF validation, or an invalid invitation or recovery code. `404` means the target is missing or invisible to the caller. `409` indicates an account conflict, an already consumed invitation code, or a version conflict due to concurrent updates. `429` means an authentication rate limit has been reached. `503` means the authentication backend or storage is unavailable.
+Error status codes follow existing conventions. `400` indicates invalid parameters or a password policy violation. `401` indicates missing authentication or invalid, expired, or revoked credentials. `403` indicates insufficient permissions, a PAT exceeding its capabilities or scope, failed CSRF validation, or an invalid invitation or recovery code. `404` means the target is missing or invisible to the caller. `409` indicates an account conflict, an already consumed invitation code, reuse of an idempotency key with different creation parameters, or a version conflict due to concurrent updates. `429` means an authentication rate limit has been reached. `503` means the authentication backend or storage is unavailable.
 
 ## Schema changes and migration strategy
 
@@ -334,7 +340,7 @@ The organization model uses seven tables, `pc_organizations`, `pc_organization_a
 | `pc_organization_accounts` | Modify | `account_id, invited_email, name, token_digest?, state, auth_mode, session_epoch, token_epoch, email_verified_at?, created_at, updated_at` | Keep the primary key `account_id` and unique `invited_email`. Make `token_digest` nullable and remove it after the transition. Restrict `state` to `active / disabled` and `auth_mode` to `password / legacy_token_pending_enrollment`. Both `session_epoch` and `token_epoch` default to `1`. |
 | `pc_auth_passwords` | Add | `account_id, password_verifier, password_version, created_at, updated_at` | Primary key `account_id` and foreign key referencing `pc_organization_accounts(account_id)`. Store the Argon2id PHC string and version separately in a 1:0..1 relationship. |
 | `pc_auth_sessions` | Add | `session_id, secret_digest, account_id, session_epoch, created_at, authenticated_at, last_seen_at, idle_expires_at, absolute_expires_at, revoked_at?` | Primary key `session_id`. Unique `secret_digest` (SHA-256, 64 hexadecimal digits). Foreign key `account_id -> pc_organization_accounts(account_id)`. Indexes on `(account_id, revoked_at, created_at)`, `(absolute_expires_at)`, and `(idle_expires_at)`. |
-| `pc_auth_tokens` | Add | `token_id, account_id, selector, secret_digest, token_kind, name, description?, permission_profile, resource_mode, token_epoch, created_at, expires_at?, last_used_at?, revoked_at?, revoked_by?` | Primary key `token_id`. Both `selector` and `secret_digest` are individually unique. Foreign key `account_id -> pc_organization_accounts(account_id)`. Index on `(account_id, revoked_at, created_at)`. Restrict `token_kind` to `pat / legacy_account_bearer`, `permission_profile` to `read / contribute / review / workspace`, and `resource_mode` to `selected / all_authorized`. |
+| `pc_auth_tokens` | Add | `token_id, account_id, selector, secret_digest, token_kind, name, description?, permission_profile, resource_mode, token_epoch, created_at, expires_at?, last_used_at?, revoked_at?, revoked_by?, idempotency_digest?, request_digest?` | Primary key `token_id`. Both `selector` and `secret_digest` are individually unique. Unique constraint on `(account_id, idempotency_digest)`. Foreign key `account_id -> pc_organization_accounts(account_id)`. Index on `(account_id, revoked_at, created_at)`. Restrict `token_kind` to `pat / legacy_account_bearer`, `permission_profile` to `read / contribute / review / workspace`, and `resource_mode` to `selected / all_authorized`. |
 | `pc_auth_token_scopes` | Add | `token_id, scope_id` | Composite primary key `(token_id, scope_id)`. Foreign key `token_id -> pc_auth_tokens(token_id)`. No cascading delete on `scope_id`, so deleting a Scope cannot silently reduce a restricted PAT's Scope set to an empty set. |
 | `pc_auth_recovery_codes` | Add | `recovery_id, account_id, secret_digest, purpose, issued_by_type, issued_by_id, password_version, created_at, expires_at, used_at?, revoked_at?` | Primary key `recovery_id`. Unique `secret_digest`. Foreign key `account_id -> pc_organization_accounts(account_id)`. Index on `(account_id, used_at, revoked_at)`. Restrict `purpose` to `password_reset / legacy_password_enroll`. |
 | `pc_auth_rate_limits` | Add | `bucket_key, window_started_at, attempt_count, blocked_until?, updated_at` | Primary key `bucket_key` (64-character keyed digest). Shares brute-force protection for sign-in and recovery across replicas. |
@@ -354,8 +360,12 @@ Acceptance testing uses two identically configured Server instances sharing a da
 
 - After sign-in or PAT creation on replica A, replica B immediately accepts the credential. After sign-out, revocation of a single PAT, a password change, or a password reset on replica B, replica A rejects the old credentials on the very next request.
 - Concurrent failed sign-in attempts share rate-limit counters across replicas. Argon2id computation does not block the organization write lock.
+- If replica B changes or resets the password after replica A verifies the old password but before A locks the account, A returns `401 invalid_credentials` without issuing a session or refreshing the reauthentication timestamp.
+- Concurrent PAT creation on both replicas with the same account, key, and parameters returns the same `token_id` in both responses. Only one response includes `token`. Different parameters with the same key return `409 idempotency_conflict`.
+- Configuration loading rejects static deployment tokens with reserved prefixes. `MultiBearer` rejects tokens with these prefixes even when their digests match.
 - With two browser sessions and three PATs active concurrently for the same account, all resolve to the same `PrincipalRef`. Revoking one PAT leaves the other PATs and browser sessions unaffected.
 - A PAT restricted to project A cannot read, write, search, discover, or count resources in project B. A PAT owned by an administrator cannot change passwords, create PATs, manage organization members, or grant access. Neither the internal MCP bridge nor deferred tasks can bypass these restrictions.
+- After PAT revocation, new task submissions using that token return `401`. Queued tasks remain eligible to run within their original resource scope. If the original requester loses the required permission before execution, the worker refuses to run the task.
 - Logs, validation error bodies, and portable archives must never contain plaintext passwords, session cookies, PATs, invitation codes, or recovery codes.
 
 # Drawbacks

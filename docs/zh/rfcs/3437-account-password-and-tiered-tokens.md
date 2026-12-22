@@ -142,6 +142,8 @@ output:      32 bytes
 2. **禁止在持有组织写锁（`lock_scope_ownership`）或打开数据库写事务期间执行 Argon2id 计算。**
 3. 登录与重置请求在执行哈希前先在共享限流表 `pc_auth_rate_limits` 中原子记账。限流键使用部署密钥对规范标识计算的 keyed digest（不落盘原始攻击邮箱）；同一账号 15 分钟内连续失败 5 次进入渐进退避并返回 `429` 与 `Retry-After`，不自动永久锁死账号。
 
+登录和重认证时，Server 读取密码验证记录及对应的 `account_id`、`password_version` 和 `session_epoch`，在事务外完成 Argon2id 校验。校验成功后，Server 在写事务中锁定账号，确认账号仍为 `active` 且这三个值与校验前一致，才可在同一事务内签发会话或更新 `authenticated_at`。任一条件不满足时返回 `401 invalid_credentials`。
+
 ## 服务端交互会话与 Dashboard 认证边界
 
 ### 会话 Cookie 与跨副本撤销
@@ -192,11 +194,13 @@ Cookie 认证仅开放给 Dashboard 页面、账号安全接口和受批准的�
 pc_pat_<public_selector>_<random_256bit>
 ```
 
-其中 `selector` 为非敏感随机前缀，用于列表展示和索引检索；完整令牌仅在创建响应（`Cache-Control: no-store`）中返回一次，库中仅保存 `selector` 与完整令牌的 SHA-256 摘要。
+其中 `selector` 为非敏感随机前缀，用于列表展示和索引检索；完整令牌仅在创建响应（`Cache-Control: no-store`）中返回一次，库中保存 `selector` 与完整令牌的 SHA-256 摘要，不保存令牌明文。
 
 默认有效期 90 天，可配置上限 365 天，默认禁止创建永不过期的 PAT（自托管部署可通过显式配置开启）。`last_used_at` 在认证成功后每 15 分钟至多条件更新一次，仅作观测用途，不影响撤销与过期的实时判定。
 
-创建接口支持客户端提供幂等键：若响应在网络中丢失，相同幂等键可查回已创建的令牌元数据以确认状态，但明文秘钥绝不二次返回；用户可直接撤销该孤儿令牌并重建。
+创建 PAT 时，客户端可提供账号内唯一的 `idempotency_key`。Server 在创建令牌的同一事务中保存幂等键的 SHA-256 摘要 `idempotency_digest` 和创建参数的 SHA-256 摘要 `request_digest`。创建参数包括名称、描述、权限档位、资源模式、去重并排序后的 `scope_ids` 和请求指定的有效期。未提供幂等键时，两个摘要均为 `NULL`。
+
+同一账号以相同幂等键和相同参数并发创建或重试时，Server 只创建一枚 PAT。首次创建返回 `201` 和令牌明文，重试返回 `201` 和该令牌的当前元数据，省略 `token` 字段。复用同一键但参数不同的请求返回 `409 idempotency_conflict`。若首次响应丢失，用户可根据元数据撤销该令牌，再用新键创建替代令牌。
 
 ### 权限档位与两层强制收敛
 
@@ -228,6 +232,8 @@ class CredentialContext:
 
 1. **Layer A（操作准入）。** 在 `openapi/powercontext.yaml` 操作元数据中显式标注允许的 PAT 档位；未标注的新操作对 PAT 默认拒绝（default-deny）。
 2. **Layer B（解析后资源交集）。** `AccessControlService` 的 `check`、`check_batch`、`discover_resources`、列表分页与计数聚合、Artifact 归属解析、MCP 内部桥及延迟任务入队前，统一对规范 `ResourceRef` 施加 `CredentialContext.scope_ids` 交集过滤。对于无法证明目标资源集合的操作，对 `selected` 模式 PAT 直接拒绝。
+
+延迟任务入队前，Server 校验 PAT 的权限档位和资源范围，并记录原请求人和已授权的目标资源。Worker 仅在这些目标上执行任务，执行时按原请求人的当前授权和组织资格复核权限，复核失败则拒绝执行。撤销 PAT 后，Server 立即拒绝使用该令牌的新请求。已入队的任务不会因令牌撤销而自动取消。
 
 此外，`_context_binding_identity()` 将自然接收每条会话和每条 PAT 独立的非敏感 `credential_id`（`session:<id>` / `pat:<id>`），从而在同一账号的多设备与多 Agent 间建立绑定隔离。
 
@@ -276,7 +282,7 @@ HTTP Request
   -> Bind AuthenticationResult + CredentialContext (reset in finally)
 ```
 
-配置加载时禁止静态部署 Token 或 `MultiBearer` 凭据使用保留前缀 `pc_pat_` 与 `pc_sess_`。认证后端或数据库不可用时返回 `503`，不降级为匿名请求。
+Server 加载配置时拒绝以 `pc_pat_` 或 `pc_sess_` 开头的静态部署 Token。`MultiBearer` 配置仅保存 SHA-256 摘要，加载时无法判断原始令牌的前缀。认证中间件将 `pc_pat_` 仅交给 PAT 认证器，拒绝以 Bearer 提交的 `pc_sess_`。直接调用 `MultiBearer` 时，Provider 在摘要匹配前拒绝这两种前缀。认证后端或数据库不可用时返回 `503`，不降级为匿名请求。
 
 ## HTTP API
 
@@ -296,7 +302,7 @@ HTTP Request
 | `DELETE /my/sessions/{session_id}` | — | `204` | 交互会话 + CSRF；撤销指定会话。 |
 | `POST /my/sessions/revoke-others` | — | `204` | 交互会话 + 近期重认证 + CSRF；撤销除当前端外全部会话。 |
 | `GET /my/tokens` | — | `200 Token[]` | 交互会话；列出当前账号的 PAT 元数据（不含明文与摘要）。 |
-| `POST /my/tokens` | `{name, description?, permission_profile, resource_mode, scope_ids?, expires_in_days?, idempotency_key?}` | `201 CreatedToken` | 交互会话 + 近期重认证 + CSRF；创建命名 PAT 并一次性返回明文。 |
+| `POST /my/tokens` | `{name, description?, permission_profile, resource_mode, scope_ids?, expires_in_days?, idempotency_key?}` | `201 CreatedToken` | 交互会话 + 近期重认证 + CSRF。仅首次创建返回明文，幂等重试只返回元数据。 |
 | `DELETE /my/tokens/{token_id}` | — | `204` | 交互会话 + CSRF；单条撤销指定 PAT。 |
 | `POST /my/tokens/revoke-all` | — | `204` | 交互会话 + 近期重认证 + CSRF；撤销当前账号全部 PAT。 |
 | `POST /admin/accounts/{account_id}/password-reset` | `{}` | `201 PasswordResetIssueResponse` | 部署级恢复权限（也可通过本地运维 CLI 执行）；签发 30 分钟单次恢复链接。 |
@@ -317,10 +323,10 @@ HTTP Request
 | `AuthSession` | `account: {id, email, name}, session: {id, created_at, idle_expires_at, absolute_expires_at}, csrf_token?`。 |
 | `Session` | `session_id, current, created_at, last_seen_at, idle_expires_at, absolute_expires_at`。 |
 | `Token` | `token_id, selector, name, description, permission_profile, resource_mode, scope_ids, created_at, expires_at, last_used_at, revoked_at`。 |
-| `CreatedToken` | 包含 `Token` 全部字段，额外包含一次性 `token` 字符串。 |
+| `CreatedToken` | 包含 `Token` 全部字段及可选的 `token` 字符串。首次创建时必须返回 `token`，幂等重试时省略该字段。 |
 | `PasswordResetIssueResponse` | `recovery_id, code, expires_at`。 |
 
-错误状态码沿用现有规范：`400` 表示参数或密码策略不合规，`401` 表示未认证、凭据无效/过期/已撤销，`403` 表示权限不足、PAT 超出能力/范围约束、CSRF 校验失败或邀请/恢复码无效，`404` 表示目标不存在或不可见，`409` 表示账号冲突、邀请码已消费或版本并发冲突，`429` 表示触发认证限流，`503` 表示认证后端或存储不可用。
+错误状态码沿用现有规范：`400` 表示参数或密码策略不合规，`401` 表示未认证、凭据无效/过期/已撤销，`403` 表示权限不足、PAT 超出能力/范围约束、CSRF 校验失败或邀请/恢复码无效，`404` 表示目标不存在或不可见，`409` 表示账号冲突、邀请码已消费、同一幂等键对应不同创建参数或版本并发冲突，`429` 表示触发认证限流，`503` 表示认证后端或存储不可用。
 
 ## 表结构演进与迁移策略
 
@@ -334,7 +340,7 @@ HTTP Request
 | `pc_organization_accounts` | 改造 | `account_id, invited_email, name, token_digest?, state, auth_mode, session_epoch, token_epoch, email_verified_at?, created_at, updated_at` | 保留主键 `account_id` 与唯一 `invited_email`；`token_digest` 改为可空（过渡完成后移除）；`state` 约束为 `active / disabled`；`auth_mode` 约束为 `password / legacy_token_pending_enrollment`；`session_epoch` 与 `token_epoch` 默认 `1`。 |
 | `pc_auth_passwords` | 新增 | `account_id, password_verifier, password_version, created_at, updated_at` | 主键 `account_id`，外键指向 `pc_organization_accounts(account_id)`；1:0..1 独立存放 Argon2id PHC 串与版本号。 |
 | `pc_auth_sessions` | 新增 | `session_id, secret_digest, account_id, session_epoch, created_at, authenticated_at, last_seen_at, idle_expires_at, absolute_expires_at, revoked_at?` | 主键 `session_id`；`secret_digest`（SHA-256 64 位十六进制）唯一；外键 `account_id -> pc_organization_accounts(account_id)`；索引 `(account_id, revoked_at, created_at)`、`(absolute_expires_at)`、`(idle_expires_at)`。 |
-| `pc_auth_tokens` | 新增 | `token_id, account_id, selector, secret_digest, token_kind, name, description?, permission_profile, resource_mode, token_epoch, created_at, expires_at?, last_used_at?, revoked_at?, revoked_by?` | 主键 `token_id`；`selector` 与 `secret_digest` 各自唯一；外键 `account_id -> pc_organization_accounts(account_id)`；索引 `(account_id, revoked_at, created_at)`；约束 `token_kind` 为 `pat / legacy_account_bearer`、`permission_profile` 为 `read / contribute / review / workspace`、`resource_mode` 为 `selected / all_authorized`。 |
+| `pc_auth_tokens` | 新增 | `token_id, account_id, selector, secret_digest, token_kind, name, description?, permission_profile, resource_mode, token_epoch, created_at, expires_at?, last_used_at?, revoked_at?, revoked_by?, idempotency_digest?, request_digest?` | 主键 `token_id`；`selector` 与 `secret_digest` 各自唯一，`(account_id, idempotency_digest)` 组合唯一。外键 `account_id -> pc_organization_accounts(account_id)`；索引 `(account_id, revoked_at, created_at)`；约束 `token_kind` 为 `pat / legacy_account_bearer`、`permission_profile` 为 `read / contribute / review / workspace`、`resource_mode` 为 `selected / all_authorized`。 |
 | `pc_auth_token_scopes` | 新增 | `token_id, scope_id` | 复合主键 `(token_id, scope_id)`；外键 `token_id -> pc_auth_tokens(token_id)`；`scope_id` 不建级联删除，避免删除 Scope 时将受限 PAT 静默退化为空集合。 |
 | `pc_auth_recovery_codes` | 新增 | `recovery_id, account_id, secret_digest, purpose, issued_by_type, issued_by_id, password_version, created_at, expires_at, used_at?, revoked_at?` | 主键 `recovery_id`；`secret_digest` 唯一；外键 `account_id -> pc_organization_accounts(account_id)`；索引 `(account_id, used_at, revoked_at)`；约束 `purpose` 为 `password_reset / legacy_password_enroll`。 |
 | `pc_auth_rate_limits` | 新增 | `bucket_key, window_started_at, attempt_count, blocked_until?, updated_at` | 主键 `bucket_key`（64 位 keyed digest）；用于多副本共享登录与恢复防爆破。 |
@@ -354,8 +360,12 @@ HTTP Request
 
 - 在副本 A 登录或创建 PAT 后，副本 B 立即认证通过；在副本 B 登出、撤销单条 PAT、改密或重置密码后，副本 A 的下一次请求立即拒绝旧凭据。
 - 并发登录失败请求跨副本共享限流计数，且 Argon2id 计算不阻塞组织写锁。
+- 副本 A 校验旧密码后，若副本 B 在 A 锁定账号前完成改密或重置，A 返回 `401 invalid_credentials`，不签发会话，也不刷新重认证时间。
+- 同一账号在两个副本上以相同幂等键和相同参数并发创建 PAT 时，两个响应的 `token_id` 相同，只有一个响应包含 `token`。同键不同参数返回 `409 idempotency_conflict`。
+- 配置加载时拒绝带保留前缀的静态部署 Token。即使摘要匹配，`MultiBearer` 也不能接受带保留前缀的令牌。
 - 同一账号并发持有 2 个浏览器会话与 3 条 PAT 时，均解析为同一 `PrincipalRef`；撤销单条 PAT 不影响其他 PAT 与浏览器会话。
 - 限定项目 A 的 PAT 无法读取、写入、搜索、发现或统计项目 B；管理员名下的 PAT 无法修改密码、创建 PAT、管理组织成员或授权；通过 MCP 内部桥和延迟任务均无法绕过收敛约束。
+- PAT 撤销后，使用该令牌提交的新任务返回 `401`。已入队的任务仍可在原授权范围内执行。若原请求人在执行前失去所需权限，Worker 拒绝执行。
 - 全部日志、校验错误体与便携归档不得包含明文密码、会话 Cookie、PAT、邀请码或恢复码。
 
 # Drawbacks
