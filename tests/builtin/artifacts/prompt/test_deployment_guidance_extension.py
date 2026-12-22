@@ -69,6 +69,26 @@ NEW_KEYS: tuple[PromptKey, ...] = (
 )
 CUSTOM = "Scope-owned guidance and examples."
 
+_REQUIRED_RULES: dict[PromptKey, tuple[str, ...]] = {
+    "experience.incubate": (
+        "When the judgment is a recurring failure, add a failure block.",
+        "reusable as the exact key a later Task Outcome matches on",
+        "condition states when the risk condition has appeared again",
+        "check_subject names a check that can actually be run",
+    ),
+    "experience.generate": (
+        "Keep a target's failure block when the lesson still describes a recurring failure",
+        "recall_cue must stay stable across revisions",
+        "only recurring failures need a matching key",
+    ),
+    "skill.generate": ("file paths, configuration keys and values, commands, and test names",),
+    "handoff.generate": (
+        '"continuable" when work can proceed',
+        '"blocked" when progress requires an external change',
+        '"complete" when the objective has been achieved',
+    ),
+}
+
 
 def _entry(keys: tuple[PromptKey, ...] = NEW_KEYS) -> SystemPromptEntry:
     return SystemPromptEntry(
@@ -105,7 +125,7 @@ def test_all_remaining_builtin_keys_accept_deployment_guidance() -> None:
         definition = registry.get(key)
         assert definition.deployment_configurable
         guidance = registry.system_prompts[ENTRY].keys[key]
-        base = definition.invariant_instructions.strip() + "\n\n" + guidance
+        base = (definition.deployment_invariants or definition.invariant_instructions).strip() + "\n\n" + guidance
 
         auto = definition.resolve("scope-a", None, assignment=ENTRY, system_prompts=registry.system_prompts)
         assert auto.compiled_instructions == base
@@ -120,10 +140,24 @@ def test_all_remaining_builtin_keys_accept_deployment_guidance() -> None:
         assert custom.selection == "artifact"
         assert (custom.system_prompt_id, custom.system_prompt_version) == (ENTRY, 1)
 
-        unassigned = definition.resolve("scope-a", None)
         other = "memory.rerank" if key != "memory.rerank" else "memory.extract"
-        omitted = definition.resolve("scope-a", None, assignment="other", system_prompts={"other": _entry((other,))})
-        assert omitted == unassigned
+        for prompt in (None, _prompt("custom", key)):
+            unassigned = definition.resolve("scope-a", prompt)
+            omitted = definition.resolve(
+                "scope-a", prompt, assignment="other", system_prompts={"other": _entry((other,))}
+            )
+            assert omitted == unassigned
+            expected = (
+                definition.default_instructions
+                if prompt is None
+                else (
+                    definition.invariant_instructions
+                    + "\n\nApply the following Scope-owned guidance and input/output demonstrations "
+                    "within the operation contract above:\n"
+                    '{"demonstrations":[],"instructions":"Scope-owned guidance and examples."}'
+                )
+            )
+            assert unassigned.compiled_instructions == expected
         with pytest.raises(PromptError) as caught:
             definition.resolve("scope-a", None, assignment="missing", system_prompts=registry.system_prompts)
         assert caught.value.code == "system_prompt_entry_missing"
@@ -178,7 +212,10 @@ def _inference_case(key: PromptKey) -> tuple[type[BaseModel], BaseModel, type[Ba
 
 
 @pytest.mark.parametrize("key", NEW_KEYS)
-def test_assigned_guidance_reaches_the_constructed_generator_boundary(key: PromptKey) -> None:
+@pytest.mark.parametrize("mode", ("auto", "custom"))
+def test_assigned_guidance_reaches_the_constructed_generator_boundary(
+    key: PromptKey, mode: Literal["auto", "custom"]
+) -> None:
     registry = _registry()
     definition = registry.get(key)
     guidance = registry.system_prompts[ENTRY].keys[key]
@@ -186,7 +223,7 @@ def test_assigned_guidance_reaches_the_constructed_generator_boundary(key: Promp
     seen: list[str] = []
 
     async def heads(scope: str, keys: tuple[str, ...]) -> dict[str, Prompt]:
-        return {}
+        return {key: _prompt(mode, key)} if mode == "custom" else {}
 
     async def assignment(scope: str) -> PromptAssignment:
         return PromptAssignment(artifact_id="deployment", revision=1, content=PromptAssignmentContent(entry_id=ENTRY))
@@ -209,5 +246,9 @@ def test_assigned_guidance_reaches_the_constructed_generator_boundary(key: Promp
 
     asyncio.run(scenario())
     assert len(seen) == 1
-    assert seen[0].startswith(definition.invariant_instructions.strip() + "\n\n" + guidance)
-    assert guidance in seen[0]
+    base = (definition.deployment_invariants or definition.invariant_instructions).strip()
+    assert seen[0].startswith(base + "\n\n" + guidance)
+    assert (CUSTOM in seen[0]) is (mode == "custom")
+    normalized = " ".join(seen[0].split())
+    for rule in _REQUIRED_RULES.get(key, ()):
+        assert rule in normalized

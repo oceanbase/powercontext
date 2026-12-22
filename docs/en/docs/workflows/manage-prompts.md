@@ -89,7 +89,10 @@ mode. A stale revision returns `409 / system_prompt_assignment_conflict`.
 
 Scope Prompt edits, reviews and rollbacks keep using `powercontext.prompt.v1`. The assignment has its own history.
 If an assigned entry is removed from deployment configuration, covered inference fails before model dispatch with
-`system_prompt_entry_missing`. Restore the entry or clear the assignment to resume inference. The Prompt read view and
+`system_prompt_entry_missing`. With reranking enabled, Memory search (`/v1/memory/search` and
+`/v1/atomic-memory/search`) and context preparation (`/v1/context/prepare`) can also return `503` with this code,
+even if the missing entry never configured `memory.rerank`. Restore the entry or clear the assignment to resume
+inference. The Prompt read view and
 traces expose the effective entry ID and version. Deployment guidance text stays on the Server.
 
 ## Topic Memory content requirements

@@ -107,6 +107,8 @@ Server 管理员可用 `GET /v1/scopes/{scope_id}/prompt-assignment` 读取当�
 
 Scope 的 Prompt 编辑、审查和回滚继续使用 `powercontext.prompt.v1`，绑定有自己的历史。
 部署配置移除已绑定的条目时，受覆盖的操作会在调用模型前返回 `system_prompt_entry_missing`。
+启用重排时，即使缺失的条目从未配置 `memory.rerank`，记忆搜索（`/v1/memory/search` 和 `/v1/atomic-memory/search`）
+以及上下文准备（`/v1/context/prepare`）也可能返回带有该错误码的 `503`。
 恢复条目或清除绑定后即可恢复推理。Prompt 读取视图和追踪只报告实际生效的条目 ID 和版本，部署指导正文保留在 Server。
 
 ## Topic Memory 内容要求

@@ -487,7 +487,9 @@ Handoff prepare、finalize 和 commit 可以是独立请求。Prepare 选定的 
 
 已有 Handoff transport value 增加可缺省的 `generation` envelope，与可编辑 draft text 分离。它包含 Server 可验证
 的 receipt，绑定 Scope、exact custom Prompt reference 或 built-in selection、Definition 与 built-in version、
-compiled digest，以及原始 generated draft 的 digest。Server 在生成成功后签发 receipt；调用方不能仅提交一个原始
+compiled digest，以及原始 generated draft 的 digest。使用部署条目提供的指导时，receipt 还绑定条目 ID 和版本
+（`system_prompt_id` 和 `system_prompt_version`）。Finalize 保留该来源，commit 将其写入持久化 generation metadata。
+Server 在生成成功后签发 receipt；调用方不能仅提交一个原始
 Prompt reference 就获得已验证 provenance。用途绑定的签名 receipt 不需要新表。Receipt 必须能够跨部署 worker 验证，
 密钥轮换时继续支持尚未完成的 draft。私有签名材料不能向客户端暴露。
 
@@ -803,8 +805,10 @@ compiled-prompt trace 的一部分。
 # Amendment: 部署方管理的 Prompt 默认指导
 
 追踪 Issue [#3097](https://github.com/oceanbase/powercontext/issues/3097)。此补充提案为操作型 Prompt 增加部署方管理的一层，
-首批覆盖原子记忆提取与协调、主题记忆生成和用户画像生成。例如，部署方可以为个人记忆和群组记忆选择不同的指导，
-各 Scope 仍可维护自己的 Custom 指导。
+首批覆盖原子记忆提取与协调、主题记忆生成和用户画像生成。部署条目还覆盖 `memory.extract`、`memory.rerank`、
+`experience.incubate`、`experience.generate`、`skill.generate` 和 `handoff.generate`。标准 Server 未接入旧版
+`memory.extract` 生成器；条目接受该 key 不会启用它。部署方可以为个人记忆和群组记忆选择不同的指导，各 Scope 仍可维护
+自己的 Custom 指导。
 
 ## 所有权与绑定
 

@@ -513,7 +513,9 @@ draft; finalize and commit must never reconstruct generation provenance from the
 
 The existing Handoff transport values gain an optional `generation` envelope, separate from editable draft text. It
 contains a Server-authenticated receipt binding the Scope, exact custom Prompt reference or built-in selection,
-Definition and built-in versions, compiled digest, and digest of the original generated draft. The Server issues the
+Definition and built-in versions, compiled digest, and digest of the original generated draft. When a deployment
+entry supplies guidance, the receipt also binds its ID and version (`system_prompt_id` and `system_prompt_version`).
+Finalize carries this origin forward and commit preserves it in the stored generation metadata. The Server issues the
 receipt after successful generation; callers cannot establish verified provenance by supplying a raw Prompt reference.
 A signed, purpose-bound receipt needs no new table. Receipt verification must work across deployment workers and
 remain valid for outstanding drafts during key rotation. Private signing material is never exposed to clients.
@@ -856,8 +858,10 @@ require later design work if demanded:
 
 Tracking issue [#3097](https://github.com/oceanbase/powercontext/issues/3097). This amendment proposes a
 deployment-owned layer for operational Prompts. Its initial targets are Atomic Memory extraction and reconciliation,
-Topic Memory generation, and Profile generation. For example, a deployment can select different guidance for
-personal and group memory while allowing each Scope to maintain its own Custom guidance.
+Topic Memory generation, and Profile generation. Deployment entries also cover `memory.extract`, `memory.rerank`,
+`experience.incubate`, `experience.generate`, `skill.generate`, and `handoff.generate`. The standard Server does not
+wire the legacy `memory.extract` generator; accepting the key in an entry does not enable it. A deployment can select
+different guidance for personal and group memory while allowing each Scope to maintain its own Custom guidance.
 
 ## Ownership and assignment
 
