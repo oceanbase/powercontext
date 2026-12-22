@@ -611,9 +611,11 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
                     DEFAULT_ADMISSION_FLOOR if request.admission is None else request.admission
                 ).min_semantic_similarity,
             )
+            # ANN caps the candidate pool before the cosine filter. An explicit
+            # floor requires top-k over all eligible vectors that pass it.
             statement = text(
                 oceanbase_atomic_memory_vector_sql(eligibility)
-                if limit <= 16384
+                if limit <= 16384 and not request.require_exact_vector_limit
                 else atomic_memory_vector_sql(eligibility, "mysql", bounded=True, threshold=False)
             ).bindparams(bindparam("query_vector", type_=self.table.c.embedding.type))
             rows = (await connection.execute(statement, parameters)).mappings()

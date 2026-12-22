@@ -169,6 +169,11 @@ def test_http_atomic_search_min_similarity_filters_only_the_vector_channel(tmp_p
                 json={**search, "mode": "vector", "min_similarity": 0.6},
             )
             assert _texts(vector) == ["alpha near", "alpha mid"]
+            limited = await client.post(
+                "/v1/atomic-memory/search",
+                json={**search, "mode": "vector", "min_similarity": 0.6, "limit": 1},
+            )
+            assert _texts(limited) == ["alpha near"]
 
             # Nothing else is more similar than the returned hits, so a higher floor can only shrink the page.
             every_memory = await client.post("/v1/atomic-memory/search", json={**search, "mode": "vector"})
@@ -210,19 +215,20 @@ def test_http_atomic_search_marks_reranked_order_and_keeps_rrf_score(tmp_path: P
             app.router.lifespan_context(app),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client,
         ):
-            # Every scope shares one application, so its reranker is the one the search route uses.
-            app.state.application.atomic_memory._application.reranker = _ReversingReranker()
             scope_id = await _scope_id(client)
             await _remember(client, scope_id, ("alpha near", "alpha mid"))
-            response = await client.post(
-                "/v1/atomic-memory/search",
-                json={"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10},
-            )
+            search = {"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10}
+            original = await client.post("/v1/atomic-memory/search", json=search)
+            assert original.status_code == 200, original.text
+            baseline = original.json()
+            assert baseline["reranked"] is False
+            assert set(_texts(original)) == {"alpha near", "alpha mid"}
+
+            app.state.application.atomic_memory._application.reranker = _ReversingReranker()
+            response = await client.post("/v1/atomic-memory/search", json=search)
+            assert response.status_code == 200, response.text
             body = response.json()
             assert body["reranked"] is True
-            hits = body["hits"]
-            # The reranker reversed the retrieval order, while score stays the pre-rerank RRF value.
-            assert [hit["memory"]["text"] for hit in hits] == ["alpha mid", "alpha near"]
-            assert [hit["score"] for hit in hits] == sorted(hit["score"] for hit in hits)
+            assert body["hits"] == baseline["hits"][::-1]
 
     asyncio.run(scenario())

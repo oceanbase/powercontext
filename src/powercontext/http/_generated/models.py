@@ -5123,7 +5123,7 @@ class SearchAtomicMemoryRequest(BaseModel):
     min_similarity: Annotated[
         StrictFloat | None,
         Field(
-            description="Minimum cosine similarity for vector matches in this request. Omit it to use the deployment default (0.3). It applies to the vector channel whenever the request uses one, and never to the text channel, so a memory that matches the lexical floor is still returned. With a higher value, fewer than limit hits are returned only when fewer memories pass the value.",
+            description="Minimum cosine similarity for vector matches in this request. Omit it to use the default (0.3). For an explicit value, the vector lookup applies the floor before limiting its candidates. Text matching is unchanged. The response is still subject to the final result limit and any configured reranker.",
             ge=0.0,
             le=1.0,
         ),

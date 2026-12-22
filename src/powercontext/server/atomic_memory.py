@@ -58,7 +58,7 @@ def _scoped(application, scope_id):
 
 
 def _search_admission(request):
-    """Raise only the vector floor of one request; the lexical floors keep their defaults."""
+    """Set the vector floor of one request while retaining the default lexical floors."""
 
     if request.min_similarity is None:
         return None
@@ -185,6 +185,7 @@ def add_atomic_memory_routes(  # noqa: C901
             tag_filter=_tag_filter(request),
             context=execution_context(http_request, "search_atomic_memory"),
             admission=_search_admission(request),
+            require_exact_vector_limit=request.min_similarity is not None,
         )
         return _search_response(result)
 

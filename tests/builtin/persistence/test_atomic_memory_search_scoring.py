@@ -14,16 +14,20 @@
 
 """Atomic raw observations, public fusion and unchanged legacy enumeration scores."""
 
+import asyncio
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef, ChannelScore
 from powercontext.artifacts.fusion import RrfParameters
-from powercontext.builtin.artifacts.search import InvalidSearchScore, UnsupportedScoreMetric
+from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.artifacts.search import DEFAULT_ADMISSION_FLOOR, InvalidSearchScore, UnsupportedScoreMetric
 from powercontext.builtin.persistence.atomic_memory_index import (
     AtomicMemoryIndexError,
     AtomicMemoryIndexFilter,
@@ -191,8 +195,6 @@ def test_atomic_public_fusion_requires_backend_raw_even_without_requested_metada
     ("dialect", "raw", "metric"), [("sqlite", -0.5, "sqlite_bm25"), ("mysql", 0.5, "oceanbase_match")]
 )
 def test_atomic_backend_sql_returns_raw_separately_without_changing_legacy_order(dialect, raw, metric) -> None:
-    import asyncio
-
     class Pool:
         pass
 
@@ -242,3 +244,33 @@ def test_atomic_backend_sql_returns_raw_separately_without_changing_legacy_order
         assert result.fts[0].channel_scores["text"].raw == raw
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("floor", [None, 0.0, 0.6, 1.0])
+def test_oceanbase_explicit_similarity_limits_the_qualified_vectors(floor: float | None) -> None:
+    profile = EmbeddingProfile(profile_id="search-scores", model="fixture", dimension=3)
+    execute = AsyncMock(return_value=SimpleNamespace(mappings=lambda: []))
+    connection = cast(AsyncConnection, SimpleNamespace(dialect=SimpleNamespace(name="mysql"), execute=execute))
+    admission = None if floor is None else replace(DEFAULT_ADMISSION_FLOOR, min_semantic_similarity=floor)
+    request = AtomicMemorySearchRequest(
+        "needle",
+        AtomicMemoryIndexFilter(),
+        mode="vector",
+        limit=7,
+        query_vector=(1.0, 0.0, 0.0),
+        embedding_profile=profile,
+        admission=admission,
+        require_exact_vector_limit=floor is not None,
+    )
+    asyncio.run(OceanBaseAtomicMemoryIndex(profile).search(connection, "project", request))
+
+    args = execute.call_args.args
+    sql, parameters = str(args[0]), args[1]
+    assert parameters["result_limit"] == 7
+    if floor is None:
+        assert "APPROXIMATE LIMIT :result_limit" in sql
+        assert parameters["min_semantic_similarity"] == DEFAULT_ADMISSION_FLOOR.min_semantic_similarity
+    else:
+        assert "APPROXIMATE" not in sql
+        assert sql.index(">= :min_semantic_similarity") < sql.index("LIMIT :result_limit")
+        assert parameters["min_semantic_similarity"] == floor

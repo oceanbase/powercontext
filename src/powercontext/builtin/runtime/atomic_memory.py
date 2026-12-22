@@ -878,6 +878,7 @@ class ScopedAtomicMemory:
         tag_filter: TagFilter | None = None,
         context=None,
         admission: AdmissionFloor | None = None,
+        require_exact_vector_limit: bool = False,
         query_embedding: MemoryQueryEmbedding | None = None,
         recovery_admission: AdmissionFloor | None = None,
         embedding_timeout_seconds: float | None = None,
@@ -933,6 +934,7 @@ class ScopedAtomicMemory:
                 query_vector=vector,
                 embedding_profile=profile,
                 admission=admission,
+                require_exact_vector_limit=require_exact_vector_limit,
             )
             channels = await application.index.search(connection, self.scope_id, request)
             hits = combine_atomic_memory_channels(
