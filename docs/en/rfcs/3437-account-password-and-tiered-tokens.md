@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Password Authentication for Member Accounts and Tiered Tokens"
+title: "RFC 3437: Password Authentication for Member Accounts and Tiered Tokens"
 description: "Building on the organization model in RFC 2857, this RFC defines the boundaries of member password authentication, server-side interactive sessions, explicitly issued personal access tokens, and system administration tokens, along with the corresponding schema changes."
 ---
 
 - Proposal Name: `account_password_and_tiered_tokens`
 - Start Date: 2026-12-22
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3437](https://github.com/oceanbase/powercontext/pull/3437)
 
 # Summary
 

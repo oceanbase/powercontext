@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：成员账号密码认证与分层 Token 体系"
+title: "RFC 3437：成员账号密码认证与分层 Token 体系"
 description: "基于 RFC 2857 的组织模型，定义成员账号密码认证、服务端交互会话、显式个人访问令牌以及系统管理 Token 的边界与表结构演进。"
 ---
 
 - Proposal Name: `account_password_and_tiered_tokens`
 - Start Date: 2026-12-22
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3437](https://github.com/oceanbase/powercontext/pull/3437)
 
 # Summary
 
