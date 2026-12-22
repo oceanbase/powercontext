@@ -276,6 +276,35 @@ def test_exhausted_output_corrections_report_usage_once(conversation: bool, sour
     assert reported == [(2, expected_input, 8)]
 
 
+@pytest.mark.parametrize("first", ['{"value":"invalid"}', "{}"], ids=["domain-then-schema", "schema-only"])
+def test_schema_failure_retains_both_responses_once(first: str) -> None:
+    responses = iter(((first, 10, 4), ("{}", 13, 2)))
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        text, prompt, completion = next(responses)
+        return ModelResponse(parts=[TextPart(text)], usage=RequestUsage(input_tokens=prompt, output_tokens=completion))
+
+    def reject(question: Question, answer: Answer) -> None:
+        raise InvalidInferenceOutputError("test", "invalid assignment")
+
+    generator = PydanticAIStructuredGenerator(
+        model=FunctionModel(respond),
+        instructions="Return one value.",
+        input_type=Question,
+        output_type=Answer,
+        output_check=reject,
+        limits=InferenceLimits(max_requests=2),
+    )
+    with pytest.raises(InvalidInferenceOutputError) as error:
+        asyncio.run(generator.generate(Question("evidence")))
+
+    diagnostics = classify_processing_error(error.value)
+    assert diagnostics is not None and diagnostics.reason is ProcessingFailureReason.SCHEMA_INVALID
+    usage = error.value.usage
+    assert usage is not None
+    assert (usage.requests, usage.input_tokens, usage.output_tokens) == (2, 23, 6)
+
+
 def test_structured_generator_passes_explicit_model_settings() -> None:
     observed_temperatures: list[float | None] = []
 

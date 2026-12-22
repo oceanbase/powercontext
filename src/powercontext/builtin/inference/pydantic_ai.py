@@ -975,18 +975,22 @@ def _map_generation_error(
     evidence: _GenerationResponseEvidence,
     output_fields: frozenset[str] = frozenset(),
 ) -> InferenceError | None:
-    # A rejected output still consumed the responses. Provider and SDK counts describe the same attempts.
     rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
-    if rejected is not None:
-        if raw_usage:
-            rejected.usage = approved_usage(raw_usage)
-        elif rejected.usage is None and run_usage.requests:
-            rejected.usage = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
-        return rejected
-
-    mapped = _map_error(error, operation="generate", timeout_seconds=timeout_seconds, output_fields=output_fields)
+    mapped = rejected or _map_error(
+        error, operation="generate", timeout_seconds=timeout_seconds, output_fields=output_fields
+    )
     if mapped is None:
         return None
+    if mapped is not error and isinstance(mapped, InvalidInferenceOutputError):
+        # Domain and schema failures both consume responses. Provider and SDK totals cover the same attempts.
+        if raw_usage:
+            mapped.usage = approved_usage(raw_usage)
+        elif mapped.usage is None and run_usage.requests:
+            mapped.usage = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
+        if rejected is None and evidence.latest is not None:
+            _enrich_output_failure(mapped, evidence.latest)
+        return mapped
+
     if raw_usage:
         prior = approved_usage(raw_usage)
         mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
@@ -995,8 +999,6 @@ def _map_generation_error(
         if isinstance(mapped, InferenceBudgetExceededError):
             prior = prior.model_copy(update={"requests": mapped.requests_sent})
         mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-    if mapped is not error and evidence.latest is not None:
-        _enrich_output_failure(mapped, evidence.latest)
     return mapped
 
 
