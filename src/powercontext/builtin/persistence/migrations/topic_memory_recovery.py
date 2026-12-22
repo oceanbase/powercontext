@@ -58,7 +58,7 @@ from powercontext.builtin.persistence.topic_memory_recovery_schema import (
 )
 
 from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider, SQLiteBackupProvider
-from .connections import BackendIdentity, MaintenanceConnections
+from .connections import BackendIdentity, MaintenanceConnections, migration_database_config
 from .locking import local_migration_lock
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
 from .oceanbase import _read_record, _write_record
@@ -254,7 +254,7 @@ class TopicMemoryRecoveryMigrationRunner:
         self.config = config
         self.revision = recovery_resource()["revision"]
         self.checksum = _resource_checksum()
-        self.configuration = digest(config.model_dump(mode="json", exclude={"url", "echo"}))
+        self.configuration = digest(migration_database_config(config))
         self.database: Path | None = None
         self.connections: MaintenanceConnections | None = None
         if isinstance(config, SQLiteConfig):
