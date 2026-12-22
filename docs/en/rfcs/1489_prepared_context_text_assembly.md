@@ -260,6 +260,7 @@ Entries have the following fixed structure. Configuration cannot hide exact cita
 | Heading | `Memory N` or `Experience N`, using the included-entry number. |
 | Scope | Explicit source `scope_id` for both local and cross-Scope entries. |
 | Artifact | Complete family, Artifact ID, and revision. |
+| Revision time | `Published:` renders the exact cited revision's authoritative publication or content update time, or `unknown`; `Effective:` renders an explicit effective date or `unknown`. |
 | Memory Entry | Additional entry ID and entry version ID. |
 | Optional metadata | When requested, Confidence precedes Recall rank; raw retrieval scores are not shown. |
 | Truncation | Always `Truncated: yes` or `Truncated: no`. |
@@ -281,7 +282,11 @@ The renderer must separate trusted formatting from untrusted bodies:
 
 These transformations affect only this presentation, not stored bodies or their hashes. Exact citations still
 identify the original immutable content. Machine readers use existing exact-read operations, not Markdown
-parsing. Neither assembly nor rendering calls an LLM.
+parsing. Neither assembly nor rendering calls an LLM. Existing clients receive timestamps inside the unchanged
+opaque `content` string and byte count; the four-field response contract is unchanged. Atomic Memory and
+Experience supply the cited revision's content update time, Topic Memory supplies its authoritative publication
+time, Profile supplies the committed snapshot revision time, and plugin families report unknown when the plugin
+does not provide authoritative metadata.
 
 ## Budget and empty results
 

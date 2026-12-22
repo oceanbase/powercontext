@@ -216,6 +216,8 @@ class TopicMemorySearchHit(BaseModel):
     retrieval_score: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, exclude=True)
     channel_scores: dict[str, ChannelScore] | None = Field(default=None, exclude=True)
     relevance: float | None = Field(default=None, ge=-1.0, le=1.0, allow_inf_nan=False, exclude=True)
+    published_at: datetime | None = Field(default=None, exclude=True)
+    effective_at: str | None = Field(default=None, exclude=True)
 
 
 @dataclass(frozen=True)

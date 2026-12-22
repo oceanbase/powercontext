@@ -100,6 +100,24 @@ asyncio.run(export_context())
 | `show: ["recall_rank"]` | 展示条目在该类别去重候选列表中的位次 |
 | `show: ["confidence"]` | 显示 `unknown (not assessed)`（暂不评估数值置信度） |
 
+### Revision 时间与生效日期
+
+每条被引用的上下文都会标注对应精确 Revision 的权威时间 `Published:`，以及正文明确写出的生效日期
+`Effective:`。缺少元数据时显示 `unknown`，不会用检索时间、索引时间或更新后的 Head 时间代替：
+
+| 类别 | `Published:` 来源 |
+| --- | --- |
+| Atomic Memory | 被引用 Revision 的内容更新时间 |
+| Experience | 被引用 Revision 的内容更新时间 |
+| Topic Memory | 被引用 Revision 的发布时间 |
+| Profile | 被引用正式快照 Revision 的提交时间 |
+| 插件类别 | 未知；插件搜索命中不提供权威 Revision 元数据 |
+
+只有正文显式标明“生效”的日期或时间才会填入 `Effective:`。默认 JSON 渲染也会在每个条目的 `citation`
+与 `content` 旁给出 `published_at` 与 `effective_at`，未知时为 `null`。时间戳属于被引用条目，与正文一起
+参与截断和 `max_bytes` 预算。外层四字段响应与请求约定保持不变，现有接入端继续校验 `schema`、`status`、
+`content`、`content_bytes` 并原样注入 `content`，只是文本和字节数包含新增元数据。
+
 ### 排序、校验与字节预算
 
 - **排序与校验**：同类别内保留召回顺序（含 Memory reranker 排序），前序候选因预算超限时 `recall_rank` 可能不连续。被排除类别不触发召回；重复类别、非法 `limit`、不支持字段（如 `sort_by`、`min_confidence`）或显式 `assembly: null` 均返回 HTTP `422`。

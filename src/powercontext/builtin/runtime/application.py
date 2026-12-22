@@ -166,6 +166,7 @@ from powercontext.builtin.persistence.bootstrap_receipts import (
     StoredBootstrapReceipt,
 )
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.revision_meta import revision_meta
 from powercontext.builtin.persistence.skill_publications import SkillPublication
 from powercontext.builtin.processing_diagnostics import observe_processing_failure
 from powercontext.builtin.publication import ArtifactPublicationApplication
@@ -1740,7 +1741,13 @@ class ScopedContextApplication:
                             lambda profile=profile: () if profile is None else (profile_text(profile),),
                         )
                     if profile is not None:
-                        candidates.append(PreparedProfileCandidate(scope_id=scope_id, profile=profile))
+                        candidates.append(
+                            PreparedProfileCandidate(
+                                scope_id=scope_id,
+                                profile=profile,
+                                published_at=revision_meta(profile).created_at,
+                            )
+                        )
         elif "profile" in families and evidence is not None:
             for scope_id in scope_ids:
                 evidence.search("profile", None, "not_run", scope_id=scope_id, configured=False)

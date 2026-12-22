@@ -183,6 +183,42 @@ def test_text_assembly_groups_selected_families_and_preserves_citations() -> Non
     assert prepared.content_bytes == len(content.encode("utf-8"))
 
 
+def test_prepared_context_renders_exact_times_unknowns_and_keeps_them_under_truncation() -> None:
+    timed = replace(
+        _hit("timed", "policy " * 100),
+        published_at=datetime(2026, 5, 1, 9, 0, tzinfo=UTC),
+        effective_at="2025-01-01",
+    )
+    missing = _hit("missing", "plain fact")
+    assembly = ContextAssembly.model_validate({"sections": [{"family": "memory", "limit": 2}]})
+    prepared = PreparedContextBuilder().build(
+        scope_id="project:test",
+        hits=(timed,),
+        request=PrepareContextRequest.model_validate({"query": "policy", "max_bytes": 700, "assembly": assembly}),
+    )
+    assert prepared.content is not None
+    assert "Published: 2026-05-01T09:00:00Z" in prepared.content
+    assert "Effective: 2025-01-01" in prepared.content
+    assert "Truncated: yes" in prepared.content
+    assert prepared.content_bytes == len(prepared.content.encode("utf-8")) <= 700
+    unknown = PreparedContextBuilder().build(
+        scope_id="project:test",
+        hits=(missing,),
+        request=PrepareContextRequest.model_validate({"query": "fact", "assembly": assembly}),
+    )
+    assert unknown.content is not None
+    assert "Published: unknown" in unknown.content and "Effective: unknown" in unknown.content
+    default = PreparedContextBuilder().build(
+        scope_id="project:test",
+        hits=(timed, missing),
+        request=PrepareContextRequest(query="policy"),
+    )
+    timed_item, missing_item = _items(default.content)
+    assert timed_item["published_at"] == "2026-05-01T09:00:00Z"
+    assert timed_item["effective_at"] == "2025-01-01"
+    assert missing_item["published_at"] is None and missing_item["effective_at"] is None
+
+
 def test_text_assembly_keeps_cross_scope_round_robin_order_before_deduplication() -> None:
     prepared = PreparedContextBuilder().build_scopes_result(
         current_scope_id="current",
@@ -549,11 +585,11 @@ def test_builder_does_not_accept_truncated_unicode_below_the_minimum_byte_size()
 
     too_small = PreparedContextBuilder().build(
         hits=(hit,),
-        request=PrepareContextRequest(query="emoji", max_bytes=572),
+        request=PrepareContextRequest(query="emoji", max_bytes=612),
     )
     large_enough = PreparedContextBuilder().build(
         hits=(hit,),
-        request=PrepareContextRequest(query="emoji", max_bytes=576),
+        request=PrepareContextRequest(query="emoji", max_bytes=616),
     )
 
     assert too_small.status == "empty"
@@ -1059,7 +1095,7 @@ def test_budget_trace_keeps_the_minimum_truncation_boundary(size: int, dispositi
 def test_budget_trace_truncations_keep_the_floor_on_multibyte_text(assembly: ContextAssembly | None, drop: str) -> None:
     text = "记忆🙂\u202e" * 120
     dispositions = set()
-    for max_bytes in range(512, 2600, 37):
+    for max_bytes in range(549, 2600, 37):
         build, trace = _recorded(
             PrepareContextRequest.model_validate(
                 {"query": "记忆", "max_bytes": max_bytes} | ({} if assembly is None else {"assembly": assembly})

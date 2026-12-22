@@ -52,6 +52,7 @@ from powercontext.builtin.artifacts.topic_memory import (
     TopicMemoryDraft,
     TopicMemoryProjection,
     TopicMemoryProjectionError,
+    TopicMemorySearchHit,
     TopicMemorySearchMode,
     TopicMemorySearchRequest,
     TopicMemorySearchResult,
@@ -604,24 +605,23 @@ class TopicMemoryRepository:
             min_score=None if artifact_request is None else artifact_request.min_score,
             include_scores=artifact_request is not None and artifact_request.include_scores,
         )
+        hits = await self._with_publication_times(connection, scope_id, outcome.hits)
         artifacts: tuple[TopicMemory, ...] = ()
         if artifact_request is not None:
             try:
                 artifacts = cast(
                     tuple[TopicMemory, ...],
-                    await self.artifacts.get_many(
-                        connection, scope_id, tuple(hit.artifact_ref for hit in outcome.hits)
-                    ),
+                    await self.artifacts.get_many(connection, scope_id, tuple(hit.artifact_ref for hit in hits)),
                 )
             except RepositoryNotFoundError as error:
                 raise ArtifactSearchContractError(TopicMemory.family, "selected exact Artifact is missing") from error
         return TopicMemorySearchResult(
             mode=used_mode,
-            hits=outcome.hits,
+            hits=hits,
             artifacts=artifacts,
             matches=tuple(
                 ArtifactSearchMatch(hit.artifact_ref, cast(float, hit.retrieval_score), hit.channel_scores)
-                for hit in outcome.hits
+                for hit in hits
             )
             if artifact_request is not None
             else (),
@@ -632,6 +632,38 @@ class TopicMemoryRepository:
                 admitted=outcome.admitted,
                 rejected=outcome.rejected,
             ),
+        )
+
+    async def _with_publication_times(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        hits: Sequence[TopicMemorySearchHit],
+    ) -> tuple[TopicMemorySearchHit, ...]:
+        if not hits:
+            return ()
+        publications = TOPIC_MEMORY_REVISION_PUBLICATIONS_TABLE
+        rows = (
+            await connection.execute(
+                select(publications.c.artifact_id, publications.c.revision, publications.c.published_at).where(
+                    publications.c.scope_id == scope_id,
+                    publications.c.family == TopicMemory.family,
+                    tuple_(publications.c.artifact_id, publications.c.revision).in_(
+                        tuple((hit.artifact_ref.artifact_id, hit.artifact_ref.revision) for hit in hits)
+                    ),
+                )
+            )
+        ).mappings()
+        times = {
+            (str(row["artifact_id"]), int(row["revision"])): _aware_utc(row["published_at"])
+            for row in rows
+            if row["published_at"] is not None
+        }
+        return tuple(
+            hit.model_copy(
+                update={"published_at": times.get((hit.artifact_ref.artifact_id, hit.artifact_ref.revision))}
+            )
+            for hit in hits
         )
 
     async def _activate(

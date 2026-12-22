@@ -110,6 +110,28 @@ asyncio.run(export_context())
 Default prepare requests without `assembly` also recall Topic Memory from the current Scope when available.
 With explicit `assembly`, select `topic-memory` to include it. `assembly: {}` still selects only Memory and Experience.
 
+### Revision times and effective dates
+
+Every cited entry renders the authoritative time of that exact revision as `Published:` and an explicitly stated
+effective date as `Effective:`. Missing metadata renders as `unknown`; retrieval time, index time, and a newer
+head's time are never substituted. The label semantics by family are:
+
+| Family | `Published:` source |
+| --- | --- |
+| Atomic Memory | The cited revision's content update time. |
+| Experience | The cited revision's content update time. |
+| Topic Memory | The cited revision's publication time. |
+| Profile | The cited committed snapshot revision's time. |
+| Plugin family | Unknown; plugin search hits do not supply authoritative revision metadata. |
+
+`Effective:` is populated only when the cited text explicitly labels a date or time as effective. The default
+JSON renderer includes the same facts as `published_at` and `effective_at` beside each item's `citation` and
+`content`, using `null` when unknown. Timestamps are part of the cited entry, so body truncation and the
+`max_bytes` budget include them. The outer four-field response and request contract do not change: existing
+clients continue to validate `schema`, `status`, `content`, and `content_bytes` and inject `content` unchanged,
+while new text and byte counts reflect the added metadata.
+
+
 Topic recall skips query Embedding when the Scope has no current Topics. During context preparation, Topic recall
 reuses the Memory query vector when both use the same embedding model and the query fits Topic search (64 distinct
 terms and 8,192 characters); otherwise it embeds its own query. That attempt waits only for what Memory recall left of

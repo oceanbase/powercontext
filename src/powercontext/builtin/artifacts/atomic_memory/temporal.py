@@ -100,3 +100,25 @@ def preserves_time_literals(text: str, literals: tuple[str, ...]) -> bool:
 
     retained = {_time_key(value) for value in text_time_literals(text)}
     return all(_time_key(value) in retained for value in literals)
+
+
+_EFFECTIVE_PREFIX = re.compile(
+    r"(?i)(?:\beffective(?:\s+(?:from|on|as\s+of|since|at|date|time))?"
+    r"|\b(?:takes?|taking|comes?\s+into)\s+effect(?:\s+(?:from|on|as\s+of|since|at))?"
+    r"|\b(?:in\s+effect|valid)(?:\s+(?:from|on|as\s+of|since|at))?"
+    r"|生效(?:日期|时间)?|有效期(?:从|自)?)"
+    r"\s*(?:is|was|from|on|as\s+of|since|at)?\s*[:\uff1a=\(\[]?\s*$"
+)
+
+
+def explicit_effective_literal(text: str) -> str | None:
+    """Return a date or time the text explicitly labels as effective, without inferring one."""
+
+    for match in _ISO_LITERAL.finditer(text):
+        literal = match.group(0)
+        if _time_key(literal) is None:
+            continue
+        prefix = text[max(0, match.start() - 64) : match.start()]
+        if _EFFECTIVE_PREFIX.search(prefix) is not None:
+            return literal
+    return None
