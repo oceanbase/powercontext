@@ -85,27 +85,29 @@ and authorization still take precedence over all Work and Handoff records.
 For the complete Codex transfer and acknowledgement workflow, see
 [Hand off work in Codex](../workflows/handoff-with-codex.md).
 
-### Compact task outcomes over MCP
+### Recording a task outcome
 
-Pass the resolved `scope_id`, a `source_id` unique to the attempt, and an `outcome` object to `record_task_outcome`.
-Reuse both IDs when retrying the same attempt. If the host does not supply them, provide them explicitly.
-For an agent-reported result, the `outcome` object can be as short as this example.
+HTTP, MCP and the Python SDK accept the same request. Pass the resolved `scope_id`, a `source_id` unique to this
+attempt and an `outcome` object. Reuse both IDs when retrying the same attempt. The following example shows the `outcome` object.
 
 ```json
 {
   "objective": "Check durations in the CSV",
   "status": "succeeded",
   "summary": "All three rows contain a numeric duration.",
-  "observations": ["Three rows were parsed."],
+  "observations": [{"text": "Three rows were parsed."}],
   "checks": [{"name": "Validate durations", "status": "passed"}]
 }
 ```
 
-Always supply `objective`, `status`, `summary` and at least one observation. Each check needs a name and an explicit
-check status. For `blocked` or `cancelled`, you can add `"stop_reason": {"kind": "authorization", "condition": "Permission required."}`.
-MCP supplies the schema and trust values and marks each observation, check and stop reason as `declared` with empty
-evidence. Omitted `checks`, `produced_artifacts` and `remaining_work` become empty arrays. Use the full form for verified
-evidence, artifact references or a Handoff Receipt. The HTTP API and SDK still require the full request.
+Supply `objective`, `status`, a nonblank `summary` and at least one observation object with `text`.
+Checks are optional. Each check needs a name and an explicit check status. For `blocked` or `cancelled`, you can add
+`"stop_reason": {"kind": "authorization", "condition": "Permission required."}`.
+
+Omitting `schema` and `trust` selects `powercontext.task-outcome.v1` and `untrusted_observation`.
+Omitted `checks`, `produced_artifacts` and `remaining_work` default to empty arrays.
+Observations, checks and stop reasons default to `basis: "declared"` with empty `evidence`.
+For `verified`, supply both the basis and exact evidence. Explicit full requests remain valid.
 
 ### Handoff Report
 

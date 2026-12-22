@@ -757,6 +757,33 @@ def test_sdk_records_and_reads_structured_stop_reasons(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_task_outcome_defaults_do_not_infer_verified_evidence(tmp_path: Path) -> None:
+    app = create_server_app(settings=_server_settings(tmp_path / "invalid-outcomes.db"))
+    with TestClient(app) as transport:
+        scope_id = transport.get("/v1/scopes/default").json()["scope_id"]
+        outcome = {
+            "objective": "Check durations",
+            "status": "blocked",
+            "summary": "No access.",
+            "observations": [{"text": "Access denied."}],
+        }
+        citation = {"kind": "source", "source_ref": {"name": "content", "source_id": "other"}}
+        for index, invalid in enumerate([
+            {"observations": [{"text": "Access denied.", "basis": "verified"}]},
+            {"observations": [{"text": "Access denied.", "evidence": [citation]}]},
+            {"checks": [{"name": "Read CSV", "status": "failed", "basis": "verified"}]},
+            {"stop_reason": {"kind": "authorization", "condition": "No access.", "basis": "verified"}},
+            {"status": "succeeded", "stop_reason": {"kind": "authorization", "condition": "No access."}},
+        ]):
+            source_id = f"invalid-{index}"
+            response = transport.post(
+                "/v1/work/outcomes/record",
+                json={"scope_id": scope_id, "source_id": source_id, "outcome": {**outcome, **invalid}},
+            )
+            assert response.status_code == 422
+            assert transport.get(f"/v1/scopes/{scope_id}/sources/content/{source_id}").status_code == 404
+
+
 def test_http_rejects_invalid_stop_reason_combinations_before_writing(tmp_path: Path) -> None:
     app = create_server_app(settings=_server_settings(tmp_path / "invalid-stop-reasons.db"))
     with TestClient(app) as transport:

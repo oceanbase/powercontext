@@ -465,7 +465,7 @@ def test_mcp_access_log_counts_the_logical_tool_call_without_the_bridge(caplog) 
     assert not any(record.transport == "http" and record.operation == "list_memory_entries" for record in records)
 
 
-def test_mcp_rejects_invalid_compact_outcomes_before_http() -> None:
+def test_mcp_rejects_invalid_task_outcome_fields_before_http() -> None:
     app = create_app()
     requests = []
 
@@ -476,7 +476,7 @@ def test_mcp_rejects_invalid_compact_outcomes_before_http() -> None:
 
     async def exercise() -> None:
         async with Client(create_mcp_server(app)) as client:
-            fields = {"objective": "sensitive", "status": "blocked", "observations": ["sensitive"]}
+            fields = {"objective": "sensitive", "status": "blocked", "observations": [{"text": "sensitive"}]}
             valid = {**fields, "summary": "sensitive"}
             for missing in ("scope_id", "source_id"):
                 args = {"scope_id": "test", "source_id": "attempt", "outcome": valid}
@@ -484,21 +484,20 @@ def test_mcp_rejects_invalid_compact_outcomes_before_http() -> None:
                 with pytest.raises(ToolError, match=missing):
                     await client.call_tool("record_task_outcome", args)
             cases = [
-                ({"objective": "sensitive", "summary": "sensitive", "observations": ["x"]}, "outcome.status"),
+                ({**valid, "status": "sensitive"}, "outcome.status"),
                 ({**valid, "objective": ""}, "outcome.objective"),
                 (fields, "outcome.summary"),
                 ({**valid, "summary": " "}, "outcome.summary"),
                 ({**valid, "observations": []}, "outcome.observations"),
-                ({**valid, "observations": [{"text": "sensitive", "basis": "verified"}]}, "outcome.observations[0]"),
+                ({**valid, "observations": ["sensitive"]}, "outcome.observations[0]"),
+                ({**valid, "observations": [{"text": "x", "basis": None}]}, "outcome.observations[0].basis"),
+                ({**valid, "observations": [{"text": "x", "sensitive": 1}]}, "outcome.observations[0]"),
                 ({**valid, "checks": [{"name": "sensitive"}]}, "outcome.checks[0].status"),
                 ({**valid, "checks": [{"name": "x", "status": "succeeded"}]}, "outcome.checks[0].status"),
-                ({**valid, "checks": [{"name": "x", "status": "passed", "basis": "verified"}]}, "outcome.checks[0]"),
                 ({**valid, "stop_reason": "sensitive"}, "outcome.stop_reason"),
                 ({**valid, "stop_reason": {"condition": "sensitive"}}, "outcome.stop_reason.kind"),
-                (
-                    {**valid, "status": "failed", "stop_reason": {"kind": "scope", "condition": "x"}},
-                    "outcome.stop_reason",
-                ),
+                ({**valid, "trust": "sensitive"}, "outcome.trust"),
+                ({**valid, "schema": "sensitive"}, "outcome.schema"),
                 ({**valid, "produced_artifacts": ["/sensitive"]}, "outcome.produced_artifacts"),
                 (
                     {**valid, "checks": [{"name": "x", "status": "failed", "evidence": ["sensitive"]}]},

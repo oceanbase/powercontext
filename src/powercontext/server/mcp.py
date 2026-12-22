@@ -22,7 +22,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
-from typing import Annotated, Any
+from typing import Any
 
 import httpx
 from fastapi import FastAPI
@@ -42,12 +42,10 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.lifespan import combine_lifespans
 from fastmcp.utilities.openapi import HTTPRoute
 from mcp.types import CallToolRequestParams, ToolAnnotations
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 from typing_extensions import override
 
-from powercontext.builtin.work import RecordTaskOutcome
-from powercontext.builtin.work.models import MAX_WORK_ITEMS, MAX_WORK_TEXT_LENGTH
-from powercontext.http import RecordTaskOutcomeRequest, TaskCheckStatus, TaskOutcomeStatus, TaskStopReasonKind
+from powercontext.http import RecordTaskOutcomeRequest
 from powercontext.http._generated.operations import (
     ACKNOWLEDGE_HANDOFF,
     ACTIVATE_HANDOFF,
@@ -101,7 +99,7 @@ from powercontext.http._generated.operations import (
     SET_SCOPE_BINDING,
 )
 from powercontext.server.access import McpAccessLogMiddleware
-from powercontext.server.app import REQUEST_ID_HEADER
+from powercontext.server.app import REQUEST_ID_HEADER, _validation_error_details
 from powercontext.server.context import (
     bind_internal_bridge,
     current_request_id,
@@ -254,12 +252,6 @@ _MCP_GUIDANCE_NOTES = {
     HANDOFF_CURRENT_WORK.operation_id: (
         " Prepared content is not proof of injection, a committed milestone, acceptance, or work execution."
     ),
-    RECORD_TASK_OUTCOME.operation_id: (
-        " Reuse the resolved scope_id and a source_id unique to this attempt, stable across retries."
-        " Compact outcome: objective, status, summary, observations (nonempty string array), optional checks"
-        " [{name, status, details?}], remaining_work and stop_reason {kind, condition} (blocked/cancelled only)."
-        " Use the full form for verified evidence, artifacts or an accepted Handoff Receipt."
-    ),
     QUERY_CODE.operation_id: " Code evidence is separate from durable history and grants no execution authority.",
     GENERATE_EXPERIENCE.operation_id: _PUBLICATION_REPORT_NOTE,
     GENERATE_SKILL.operation_id: _PUBLICATION_REPORT_NOTE,
@@ -332,65 +324,9 @@ class _ArtifactContentEtagMiddleware(Middleware):
             _artifact_http_response.reset(token)
 
 
-_OutcomeText = Annotated[str, Field(min_length=1, max_length=MAX_WORK_TEXT_LENGTH, pattern=r".*\S.*")]
+class _TaskOutcomeValidationMiddleware(Middleware):
+    """Report invalid outcome fields before the HTTP bridge using the same model as the route."""
 
-
-class _CompactCheck(BaseModel, extra="forbid"):
-    name: _OutcomeText
-    status: TaskCheckStatus
-    details: _OutcomeText | None = None
-
-
-class _CompactStopReason(BaseModel, extra="forbid"):
-    kind: TaskStopReasonKind
-    condition: _OutcomeText
-
-
-class _CompactOutcome(BaseModel, extra="forbid"):
-    objective: _OutcomeText
-    status: TaskOutcomeStatus
-    summary: _OutcomeText
-    observations: tuple[_OutcomeText, ...] = Field(min_length=1, max_length=MAX_WORK_ITEMS)
-    checks: tuple[_CompactCheck, ...] = Field(default=(), max_length=MAX_WORK_ITEMS)
-    remaining_work: tuple[_OutcomeText, ...] = Field(default=(), max_length=MAX_WORK_ITEMS)
-    stop_reason: _CompactStopReason | None = None
-
-
-class _CompactRequest(BaseModel, extra="forbid"):
-    scope_id: str
-    source_id: str
-    outcome: _CompactOutcome
-
-
-def _expand_compact_outcome(arguments: dict[str, Any]) -> dict[str, Any]:
-    try:
-        compact = _CompactRequest.model_validate(arguments)
-        fields = compact.outcome.model_dump()
-        fields["observations"] = tuple({"text": text} for text in compact.outcome.observations)
-        # The work model owns declared evidence, schema/trust defaults and cross-field rules.
-        record = RecordTaskOutcome.model_validate({"source_id": compact.source_id, "outcome": fields})
-        expanded = {"scope_id": compact.scope_id, **record.model_dump(mode="json", by_alias=True, exclude_none=True)}
-        RecordTaskOutcomeRequest.model_validate(expanded)
-    except ValidationError as error:
-        issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
-        loc = issue["loc"]
-        if issue["type"] == "extra_forbidden" and loc[-1] not in {
-            "basis",
-            "evidence",
-            "produced_artifacts",
-            "handoff_receipt_ref",
-            "trust",
-        }:
-            loc = loc[:-1]  # Unknown keys may themselves contain sensitive input.
-        elif loc == ("outcome",) and issue["type"] == "value_error" and "stop_reason" in issue["msg"]:
-            loc = ("outcome", "stop_reason")
-        path = "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in loc).lstrip(".")
-        message = f"Invalid compact task outcome at {path or 'request'} ({issue['type']})."
-        raise ToolError(message) from None
-    return expanded
-
-
-class _CompactOutcomeMiddleware(Middleware):
     @override
     async def on_call_tool(
         self,
@@ -398,11 +334,16 @@ class _CompactOutcomeMiddleware(Middleware):
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
         if context.message.name == RECORD_TASK_OUTCOME.operation_id:
-            arguments = context.message.arguments or {}
-            outcome = arguments.get("outcome")
-            if not isinstance(outcome, dict) or "schema" not in outcome:
-                message = context.message.model_copy(update={"arguments": _expand_compact_outcome(arguments)})
-                context = context.copy(message=message)
+            try:
+                RecordTaskOutcomeRequest.model_validate(context.message.arguments or {})
+            except ValidationError as error:
+                issue = _validation_error_details(error)[0]
+                loc = issue["loc"]
+                if issue["type"] == "extra_forbidden":
+                    loc = loc[:-1]  # Unknown keys are caller input too.
+                path = "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in loc).lstrip(".")
+                message = f"Invalid task outcome at {path or 'request'} ({issue['type']})."
+                raise ToolError(message) from None
         return await call_next(context)
 
 
@@ -519,7 +460,16 @@ def _describe_artifact_content_tool(route: HTTPRoute, component: OpenAPITool) ->
         )
 
 
-def _project_mcp_schema(route: HTTPRoute, component: OpenAPITool, openapi_spec: Mapping[str, Any]) -> None:
+def _annotate_mcp_component(
+    route: HTTPRoute,
+    component: OpenAPITool | OpenAPIResource | OpenAPIResourceTemplate,
+    *,
+    openapi_spec: Mapping[str, Any],
+) -> None:
+    """Describe the side effects that an MCP host should use for approval decisions."""
+
+    if not isinstance(component, OpenAPITool):
+        return
     operation = openapi_spec["paths"][route.path][route.method.lower()]
     request_schema = operation.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")
     if isinstance(request_schema, Mapping):
@@ -534,24 +484,6 @@ def _project_mcp_schema(route: HTTPRoute, component: OpenAPITool, openapi_spec: 
         # This operation returns either a JSON object or Markdown text. MCP's
         # object output schema would require structured content for both formats.
         component.output_schema = None
-    if route.operation_id == RECORD_TASK_OUTCOME.operation_id:
-        compact = _CompactOutcome.model_json_schema()
-        component.parameters.setdefault("$defs", {}).update(compact.pop("$defs"))
-        properties = component.parameters["properties"]
-        properties["outcome"] = {"anyOf": [compact, properties["outcome"]]}
-
-
-def _annotate_mcp_component(
-    route: HTTPRoute,
-    component: OpenAPITool | OpenAPIResource | OpenAPIResourceTemplate,
-    *,
-    openapi_spec: Mapping[str, Any],
-) -> None:
-    """Describe the side effects that an MCP host should use for approval decisions."""
-
-    if not isinstance(component, OpenAPITool):
-        return
-    _project_mcp_schema(route, component, openapi_spec)
     _describe_artifact_content_tool(route, component)
     component.description = (component.description or "") + _MCP_GUIDANCE_NOTES.get(route.operation_id, "")
     if route.operation_id in _MCP_READ_ONLY_OPERATION_IDS:
@@ -665,7 +597,7 @@ def create_mcp_server(
     # FastMCP's first middleware is outermost. Observe the final MCP outcome
     # after the content adapter has converted a real conditional HTTP 304.
     server.add_middleware(_ArtifactContentEtagMiddleware())
-    server.add_middleware(_CompactOutcomeMiddleware())
+    server.add_middleware(_TaskOutcomeValidationMiddleware())
     return server
 
 

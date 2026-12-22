@@ -29,6 +29,8 @@ from powercontext.builtin.artifacts.handoff import (
     HandoffStatement,
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.client import PowerContextClient
+from powercontext.http import RecordTaskOutcomeRequest
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 
@@ -284,7 +286,7 @@ def test_mcp_projects_curated_tools_at_the_configured_server_path(tmp_path: Path
     }
 
 
-def test_mcp_compact_outcomes_replay_as_full_requests(tmp_path: Path) -> None:
+def test_task_outcome_defaults_replay_across_mcp_http_and_sdk(tmp_path: Path) -> None:
     app = create_server_app(
         settings=ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'outcomes.db'}"))
     )
@@ -296,14 +298,23 @@ def test_mcp_compact_outcomes_replay_as_full_requests(tmp_path: Path) -> None:
         **kwargs: Any,
     ) -> httpx.AsyncClient:
         return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), headers=headers, timeout=timeout, auth=auth, **kwargs
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers=headers,
+            timeout=timeout,
+            auth=auth,
+            **kwargs,
         )
 
     async def exercise() -> None:
         transport = StreamableHttpTransport("http://testserver/mcp/", httpx_client_factory=create_http_client)
-        async with app.router.lifespan_context(app), Client(transport) as client:
+        async with app.router.lifespan_context(app), Client(transport) as client, create_http_client() as http:
+            sdk = PowerContextClient("http://testserver", http_client=http, trust_transport_security=True)
             tool = next(tool for tool in await client.list_tools() if tool.name == "record_task_outcome")
             validator = Draft202012Validator(tool.inputSchema)
+            properties = tool.inputSchema["properties"]["outcome"]["properties"]
+            for name in ("observations", "checks", "produced_artifacts"):
+                assert properties[name]["items"]["type"] == "object"
             scope = await client.call_tool(
                 "create_scope", {"title": "Test", "summary": "Test", "idempotency_key": "test"}
             )
@@ -312,7 +323,7 @@ def test_mcp_compact_outcomes_replay_as_full_requests(tmp_path: Path) -> None:
             for status in ("succeeded", "partial", "failed", "blocked", "cancelled", "unknown"):
                 ids = {"scope_id": scope_id, "source_id": f"attempt-{status}"}
                 fields = {"objective": "Check durations", "status": status, "summary": "Parsed three rows."}
-                compact: dict[str, Any] = {**fields, "observations": ["Three rows."]}
+                minimal: dict[str, Any] = {**fields, "observations": [{"text": "Three rows."}]}
                 full: dict[str, Any] = {
                     **fields,
                     "schema": "powercontext.task-outcome.v1",
@@ -326,23 +337,30 @@ def test_mcp_compact_outcomes_replay_as_full_requests(tmp_path: Path) -> None:
                     check = {"name": "Validate durations", "status": "passed"}
                     if status == "partial":
                         check.update(status="timed_out", details="Budget expired.")
-                        compact["remaining_work"] = full["remaining_work"] = ["Validate durations."]
-                    compact["checks"] = [check]
+                        minimal["remaining_work"] = full["remaining_work"] = ["Validate durations."]
+                    minimal["checks"] = [check]
                     full["checks"] = [{**check, **declared}]
                 if status in ("blocked", "cancelled"):
                     reason = {"kind": "authorization", "condition": "Permission required."}
-                    compact["stop_reason"] = reason
+                    minimal["stop_reason"] = reason
                     full["stop_reason"] = {**reason, **declared}
 
-                for outcome in (compact, full):
+                for outcome in (minimal, full):
                     validator.validate({**ids, "outcome": outcome})
-                receipt = await client.call_tool(tool.name, {**ids, "outcome": compact})
+                receipt = await client.call_tool(tool.name, {**ids, "outcome": minimal})
                 assert (receipt.structured_content or {})["source"]["source_id"] == ids["source_id"]
-                for retry in (compact, full):
-                    replay = await client.call_tool(tool.name, {**ids, "outcome": retry})
-                    assert replay.structured_content == receipt.structured_content
+                replay = await client.call_tool(tool.name, {**ids, "outcome": full})
+                assert replay.structured_content == receipt.structured_content
+                response = await http.post("/v1/work/outcomes/record", json={**ids, "outcome": minimal})
+                assert response.status_code == 202
+                assert response.json() == receipt.structured_content
+                request = RecordTaskOutcomeRequest.model_validate({**ids, "outcome": minimal})
+                assert request == RecordTaskOutcomeRequest.model_validate({**ids, "outcome": full})
+                assert (await sdk.record_task_outcome(request)).model_dump(mode="json") == receipt.structured_content
 
                 if status == "succeeded":
+                    another = await client.call_tool(tool.name, {**ids, "source_id": "another", "outcome": minimal})
+                    assert (another.structured_content or {})["source"]["source_id"] == "another"
                     source = (receipt.structured_content or {})["source"]
                     observation = {
                         "text": "The prior attempt parsed three rows.",
