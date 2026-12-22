@@ -550,14 +550,34 @@ class BuiltinAuthorizationProvider:
         self._repository = repository
         self._deployment_id = deployment_id
         self._clock = clock or (lambda: datetime.now(UTC))
+        self.scope_contribution_hint: str | None = None
 
     def with_repository(self, repository: AccessRepository) -> BuiltinAuthorizationProvider:
         """Use transaction-local relationships without changing policy semantics."""
         return BuiltinAuthorizationProvider(repository, deployment_id=self._deployment_id, clock=self._clock)
 
     async def check(self, request: AccessRequest, /) -> AccessDecision:
+        if self.scope_contribution_hint is not None and request.action is AccessAction.SCOPE_CONTRIBUTE:
+            decision = await self._recheck_contributor(request, self.scope_contribution_hint)
+            if decision is not None and decision.allowed:
+                return decision
         decisions = await self.check_batch((request,))
         return decisions[0]
+
+    async def _recheck_contributor(self, request: AccessRequest, binding_id: str) -> AccessDecision | None:
+        from powercontext.builtin.authz.repository import RelationalAccessRepository
+
+        # Builtin RBAC grants are additive. One currently valid direct grant
+        # suffices. On a miss, another binding may still authorize the request.
+        if type(self._repository) is not RelationalAccessRepository or request.context.subject_groups:
+            return None
+        current = await self._repository.binding_with_revision(binding_id, request.resource)
+        if current is None:
+            return None
+        binding, revision = current
+        if binding.subject != request.subject or not binding.active_at(self._clock()):
+            return None
+        return _binding_decision((binding,), request.action, request.resource, policy_revision=revision)
 
     async def prepare_point_decisions(
         self,

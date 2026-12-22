@@ -55,6 +55,7 @@ from powercontext.builtin.authz.repository import (
     ACCESS_TABLES,
     RelationalAccessRepository,
 )
+from powercontext.builtin.authz.worker import WorkerSecurity
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 
 ADMIN = PrincipalRef(type="service", id="admin", description="deployment administrator")
@@ -477,6 +478,65 @@ def test_resource_cursor_is_bound_to_policy_revision() -> None:
                     limit=2,
                     context=AUDIT,
                 )
+
+    asyncio.run(scenario())
+
+
+def test_worker_rechecks_current_scope_grants_and_audits_the_publication_revision() -> None:
+    async def scenario() -> None:
+        now = datetime(2030, 1, 1, tzinfo=UTC)
+        scope = ResourceRef.scope("scope-a")
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_server_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository, clock=lambda: now),
+                relationships=repository,
+                audit=repository,
+                clock=lambda: now,
+            )
+            worker = WorkerSecurity(service, BOB)
+            grant = CreateBinding(
+                subject=BOB,
+                resource=scope,
+                role=AccessRole.SCOPE_CONTRIBUTOR,
+                idempotency_key="initial-grant",
+            )
+            original = await service.create_binding(ADMIN, grant, context=AUDIT)
+            async with profile.database.transaction() as connection:
+                await worker.authorize_transaction(connection, "scope-a")
+                owner = await service.with_connection(connection).establish_artifact_owner(
+                    ResourceRef.artifact("scope-a", family="skill", artifact_id="artifact-a"),
+                    BOB,
+                    idempotency_key="owner-a",
+                    context=AUDIT,
+                )
+                await worker.authorize_transaction(connection, "scope-a")
+                with pytest.raises(AccessDeniedError):
+                    await worker.authorize_transaction(connection, "scope-b")
+            assert owner.policy_revision != original.policy_revision
+            checks = await repository.list_audit(resource=scope, action=AccessAction.SCOPE_CONTRIBUTE)
+            assert [(entry.binding_id, entry.policy_revision) for entry in checks] == [
+                (original.binding_id, original.policy_revision),
+                (original.binding_id, owner.policy_revision),
+            ]
+
+            expiry = now + timedelta(minutes=1)
+            alternative = await service.create_binding(
+                ADMIN, replace(grant, idempotency_key="alternate-grant", expires_at=expiry), context=AUDIT
+            )
+            revoked = await service.revoke_binding(
+                ADMIN, original.binding_id, expected_version=1, idempotency_key="revoke-original", context=AUDIT
+            )
+            async with profile.database.transaction() as connection:
+                await worker.authorize_transaction(connection, "scope-a")
+                now = expiry
+                with pytest.raises(AccessDeniedError):
+                    await worker.authorize_transaction(connection, "scope-a")
+            checks = await repository.list_audit(resource=scope, action=AccessAction.SCOPE_CONTRIBUTE)
+            assert checks[-2].binding_id == alternative.binding_id
+            assert checks[-2].policy_revision == revoked.policy_revision
+            assert not checks[-1].allowed
 
     asyncio.run(scenario())
 

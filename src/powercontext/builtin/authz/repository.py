@@ -416,6 +416,21 @@ class RelationalAccessRepository:
             row = await _binding_by_id(connection, binding_id)
         return None if row is None else _decode_binding(row)
 
+    async def binding_with_revision(
+        self, binding_id: str, resource: ResourceRef, /
+    ) -> tuple[AccessBinding, str] | None:
+        """Re-read a possible grant and both levels of policy in one SQL snapshot."""
+        bindings = ACCESS_BINDINGS_TABLE
+        scopes = frozenset((resource.scope_id,)) if resource.scope_id is not None else frozenset()
+        statement = select(bindings, policy_revision_expression(scopes).label("revision")).where(
+            bindings.c.binding_id == binding_id,
+            bindings.c.resource_type == resource.type.value,
+            bindings.c.resource_key_hash == _digest(resource.key),
+        )
+        async with self._database.connection(self._bound_connection) as connection:
+            row = (await connection.execute(statement)).mappings().one_or_none()
+        return None if row is None else (_decode_binding(row), str(row["revision"]))
+
     async def list_bindings(self, request: BindingSearchRequest, /) -> tuple[AccessBinding, ...]:
         statement = select(ACCESS_BINDINGS_TABLE).where(*_boundary_predicates(request.management_resource))
         if request.subject is not None:
