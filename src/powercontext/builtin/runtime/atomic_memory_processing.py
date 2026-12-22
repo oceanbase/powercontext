@@ -26,7 +26,7 @@ from functools import partial
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from sqlalchemy import func, literal, select, true, tuple_
+from sqlalchemy import literal, select, true, tuple_
 from sqlalchemy.exc import OperationalError
 
 from powercontext._logging import log_safely
@@ -1230,14 +1230,9 @@ class AtomicMemorySourceWindowProcessor:
         sources = tuple({(item.ref.source_type, item.ref.source_id): item for item in generation_sources}.values())
         policy = literal(None)
         if include_policy:
-            from powercontext.builtin.authz.repository import ACCESS_POLICY_HEADS_TABLE
+            from powercontext.builtin.authz.repository import policy_revision_expression
 
-            policy = func.coalesce(
-                select(ACCESS_POLICY_HEADS_TABLE.c.revision)
-                .where(ACCESS_POLICY_HEADS_TABLE.c.name == "authorization")
-                .scalar_subquery(),
-                0,
-            )
+            policy = policy_revision_expression(frozenset((scope_id,)))
         revision = None
         for offset in range(0, max(len(sources), 1), 100):
             source_rows = sources[offset : offset + 100]

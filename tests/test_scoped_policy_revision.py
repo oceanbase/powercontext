@@ -1,0 +1,199 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from powercontext.builtin.authz import (
+    AccessAction,
+    AccessAuditContext,
+    AccessConflictError,
+    AccessResourceType,
+    AccessRole,
+    BindingSearchRequest,
+    CreateBinding,
+    PrincipalRef,
+    ReplaceBinding,
+    ResourceRef,
+)
+from powercontext.builtin.authz.composition import open_builtin_access_control, open_casbin_access_control
+from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
+from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+
+ADMIN = PrincipalRef(type="service", id="admin")
+ALICE = PrincipalRef(type="user", id="alice")
+BOB = PrincipalRef(type="user", id="bob")
+AUDIT = AccessAuditContext(transport="http", operation="test")
+A, B = ResourceRef.scope("a"), ResourceRef.scope("b")
+
+pytestmark = pytest.mark.parametrize("open_access", [open_builtin_access_control, open_casbin_access_control])
+
+
+@pytest.mark.parametrize("mutation", ["revoke", "replace"])
+def test_prefetch_tracks_the_checked_scopes_and_inherited_server_authority(tmp_path: Path, open_access, mutation):
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'policy.db'}")
+        async with (
+            open_access(config, bootstrap_administrators=(ADMIN,)) as service,
+            SQLiteProfile.open(config, tables=ACCESS_TABLES) as reader,
+        ):
+            grant = await service.create_binding(
+                ADMIN, CreateBinding(ALICE, A, AccessRole.SCOPE_VIEWER, "read-a"), context=AUDIT
+            )
+            await service.create_binding(ADMIN, CreateBinding(BOB, B, AccessRole.SCOPE_VIEWER, "read-b"), context=AUDIT)
+            before_b = await service.check(ALICE, AccessAction.SCOPE_READ, B, context=AUDIT)
+
+            async def prefetched(scope, action, resources, *, observed_revision=None):
+                async with reader.database.transaction(consistent_snapshot=True) as connection:
+                    bound = service.with_connection(connection)
+                    async with bound.prefetch_point_decisions(
+                        connection, ALICE, resources, context=AUDIT, observed_revision=observed_revision
+                    ) as ready:
+                        if observed_revision is None and len(resources) == 1:
+                            assert ready
+                        return await bound.check(ALICE, action, scope, context=AUDIT)
+
+            async with service.point_decision_batch(ALICE, context=AUDIT):
+                # A and B each have one change. After one more mutation, A alone has the old A+B count.
+                first = await prefetched(A, AccessAction.SCOPE_READ, (A, B))
+                assert first.allowed
+                if mutation == "replace":
+                    await service.replace_binding(
+                        ADMIN, ReplaceBinding(grant.binding_id, grant.version, BOB, "replace-a"), context=AUDIT
+                    )
+                    await service.require(BOB, AccessAction.SCOPE_READ, A, context=AUDIT)
+                else:
+                    await service.revoke_binding(
+                        ADMIN,
+                        grant.binding_id,
+                        expected_version=grant.version,
+                        idempotency_key="revoke-a",
+                        context=AUDIT,
+                    )
+                current = await service.check(ALICE, AccessAction.SCOPE_READ, A, context=AUDIT)
+                assert not current.allowed and current.policy_revision is not None
+                assert first.policy_revision != current.policy_revision
+                # Recheck a model input with the new observation before refreshing the batch normally.
+                observed = await prefetched(A, AccessAction.SCOPE_READ, (A,), observed_revision=current.policy_revision)
+                assert not observed.allowed
+                assert not (await prefetched(A, AccessAction.SCOPE_READ, (A,))).allowed
+                after_b = await prefetched(B, AccessAction.SCOPE_READ, (B,))
+                assert not after_b.allowed
+                assert not (await prefetched(B, AccessAction.SCOPE_ADMIN, (B,))).allowed
+                server = await service.create_binding(
+                    ADMIN, CreateBinding(ALICE, ResourceRef.server(), AccessRole.SERVER_ADMIN, "admin"), context=AUDIT
+                )
+                assert (await prefetched(B, AccessAction.SCOPE_ADMIN, (B,))).allowed
+                await service.revoke_binding(
+                    ADMIN,
+                    server.binding_id,
+                    expected_version=server.version,
+                    idempotency_key="revoke-admin",
+                    context=AUDIT,
+                )
+                assert not (await prefetched(B, AccessAction.SCOPE_ADMIN, (B,))).allowed
+                assert before_b.policy_revision is not None and after_b.policy_revision == before_b.policy_revision
+
+    asyncio.run(scenario())
+
+
+def test_cross_scope_owners_and_server_lists_keep_a_complete_revision(open_access):
+    async def scenario():
+        async with open_access(SQLiteConfig(), bootstrap_administrators=(ADMIN,)) as service:
+            repository = service.relationships
+            assert isinstance(repository, RelationalAccessRepository)
+            start = int(await repository.policy_revision())
+            owners = (
+                (ResourceRef.artifact("b", family="skill", artifact_id="same"), "owner-b"),
+                (ResourceRef.artifact("a", family="skill", artifact_id="same"), "owner-a"),
+            )
+            created = await service.establish_artifact_owners(owners, ALICE, context=AUDIT)
+            assert tuple(item.resource for item in created) == tuple(resource for resource, _ in owners)
+            assert int(await repository.policy_revision()) == start + 2
+            assert await service.establish_artifact_owners(owners, ALICE, context=AUDIT) == created
+            assert int(await repository.policy_revision()) == start + 2
+
+            async def discover(cursor=None):
+                return await service.list_resources(
+                    ALICE,
+                    action=AccessAction.ARTIFACT_READ,
+                    resource_type=AccessResourceType.ARTIFACT,
+                    family="skill",
+                    cursor=cursor,
+                    limit=1,
+                    context=AUDIT,
+                )
+
+            page = await discover()
+            assert page.total == 2 and page.next_cursor
+            owned = owners[0][0]
+            before = await service.require(ALICE, AccessAction.ARTIFACT_READ, owned, context=AUDIT)
+            await service.establish_artifact_owner(
+                ResourceRef.artifact("c", family="skill", artifact_id="same"),
+                ALICE,
+                idempotency_key="owner-c",
+                context=AUDIT,
+            )
+            with pytest.raises(AccessConflictError, match="older policy revision"):
+                await discover(page.next_cursor)
+            assert (await discover()).total == 3
+            query = BindingSearchRequest(management_resource=ResourceRef.server(), limit=1)
+            bindings = await service.list_bindings(ADMIN, query, context=AUDIT)
+            assert bindings.next_cursor
+            await service.create_binding(ADMIN, CreateBinding(BOB, A, AccessRole.SCOPE_VIEWER, "viewer"), context=AUDIT)
+            with pytest.raises(AccessConflictError, match="older policy revision"):
+                await service.list_bindings(ADMIN, replace(query, cursor=bindings.next_cursor), context=AUDIT)
+            after = await service.require(ALICE, AccessAction.ARTIFACT_READ, owned, context=AUDIT)
+            assert before.policy_revision is not None and after.policy_revision == before.policy_revision
+
+    asyncio.run(scenario())
+
+
+def test_scope_pages_ignore_unrelated_writes_but_expire_after_local_or_server_changes(open_access):
+    async def scenario():
+        async with open_access(SQLiteConfig(), bootstrap_administrators=(ADMIN,)) as service:
+            for user in (ALICE, BOB):
+                await service.create_binding(
+                    ADMIN, CreateBinding(user, A, AccessRole.SCOPE_VIEWER, "read-" + user.id), context=AUDIT
+                )
+            query = BindingSearchRequest(management_resource=A, limit=1)
+
+            async def page(cursor=None):
+                return await service.list_bindings(ADMIN, replace(query, cursor=cursor), context=AUDIT)
+
+            first = await page()
+            assert first.next_cursor
+            await service.create_binding(
+                ADMIN, CreateBinding(ALICE, B, AccessRole.SCOPE_VIEWER, "other"), context=AUDIT
+            )
+            assert (await page(first.next_cursor)).items
+            await service.create_binding(
+                ADMIN, CreateBinding(ALICE, A, AccessRole.SCOPE_CONTRIBUTOR, "local"), context=AUDIT
+            )
+            with pytest.raises(AccessConflictError, match="older policy revision"):
+                await page(first.next_cursor)
+            fresh = await page()
+            assert fresh.next_cursor
+            await service.create_binding(
+                ADMIN, CreateBinding(BOB, ResourceRef.server(), AccessRole.SERVER_ADMIN, "server"), context=AUDIT
+            )
+            with pytest.raises(AccessConflictError, match="older policy revision"):
+                await page(fresh.next_cursor)
+
+    asyncio.run(scenario())

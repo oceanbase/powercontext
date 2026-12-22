@@ -171,9 +171,17 @@ class _PointDecisionBatch:
     task: asyncio.Task[Any] | None
     revision: str | None
     evaluations: dict[str, _PreparedPointDecisions]
+    scope_ids: frozenset[str] = frozenset()
     connection: AsyncConnection | None = None
     resource_keys: frozenset[str] = frozenset()
     has_expiring_bindings: bool = False
+
+    def observe(self, scope_ids: frozenset[str], revision: str) -> None:
+        if self.scope_ids != scope_ids or self.revision != revision:
+            self.scope_ids = scope_ids
+            self.revision = revision
+            self.evaluations.clear()
+            self.has_expiring_bindings = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -733,6 +741,8 @@ class AccessControlService:
                 return
         actor = _required_principal(principal)
         selected = tuple({resource.key: resource for resource in resources}.values())
+        # The same numeric revision can describe different sets of Scope heads.
+        scope_ids = frozenset(r.scope_id for r in selected if r.scope_id is not None)
         batch = self._point_batch.get()
         if batch is not None and (
             batch.principal != actor
@@ -744,21 +754,24 @@ class AccessControlService:
         if observed_revision is not None:
             if (
                 batch is None
+                or batch.scope_ids != scope_ids
                 or batch.revision != observed_revision
                 or any(resource.key not in batch.evaluations for resource in selected)
             ):
                 yield False
                 return
-        elif batch is None:
-            batch = _PointDecisionBatch(actor, context.subject_groups, type(provider), asyncio.current_task(), None, {})
+        elif batch is None or batch.connection is not None:
+            # Nested lookups must leave the outer snapshot and its keys intact.
+            batch = _PointDecisionBatch(
+                actor, context.subject_groups, type(provider), asyncio.current_task(), None, {}, scope_ids
+            )
         else:
-            revision = await repository.policy_revision()
-            if batch.revision != revision:
-                batch.revision = revision
-                batch.evaluations.clear()
-                batch.has_expiring_bindings = False
+            batch.observe(scope_ids, await repository.revision_for_scopes(scope_ids))
         missing = tuple(resource for resource in selected if resource.key not in batch.evaluations)
         if missing:
+            # Keep a single statement snapshot for decisions spanning several heads.
+            if len(scope_ids) > 1:
+                missing = selected
             evaluate = await cast(
                 "BuiltinAuthorizationProvider | CasbinAuthorizationProvider", provider
             ).prepare_point_decisions(actor, context.subject_groups, missing)
@@ -1187,6 +1200,17 @@ class AccessControlService:
         )
         return AuthorizedResourcePage(items=items, total=len(ordered), next_cursor=next_cursor)
 
+    async def _management_revision(self, decisions: Sequence[AccessDecision], boundary: ResourceRef) -> str | None:
+        """A Server-wide page includes all Scopes even though its admin check does not."""
+        from powercontext.builtin.authz.repository import RelationalAccessRepository
+
+        revision = next((decision.policy_revision for decision in decisions if decision.allowed), None)
+        if boundary.type is AccessResourceType.SERVER and type(self.relationships) is RelationalAccessRepository:
+            # Keep the decision's own membership/provider stamp in addition to
+            # the local collection version. Only an all-Scopes list needs this scan.
+            return f"{revision}:{await _access_call(self.relationships.policy_revision())}"
+        return revision
+
     async def list_bindings(
         self,
         principal: PrincipalRef | None,
@@ -1199,10 +1223,7 @@ class AccessControlService:
         actor = _required_principal(principal)
         checks = _binding_list_checks(request.management_resource, deployment_id=self.deployment_id)
         decisions = await self.require_any(actor, checks, context=context)
-        policy_revision = next(
-            (decision.policy_revision for decision in decisions if decision.allowed),
-            None,
-        )
+        policy_revision = await self._management_revision(decisions, request.management_resource)
         delegate_only = (
             request.management_resource.type is AccessResourceType.SCOPE
             and decisions[0].allowed
@@ -1264,10 +1285,7 @@ class AccessControlService:
         else:
             raise AccessInvalidRequestError("action-resource")
         decisions = await self.require_any(actor, checks, context=context)
-        policy_revision = next(
-            (decision.policy_revision for decision in decisions if decision.allowed),
-            None,
-        )
+        policy_revision = await self._management_revision(decisions, request.resource)
         query = _audit_query_identity(request)
         decoded_after = self._decode_scoped_cursor(
             request.cursor,
