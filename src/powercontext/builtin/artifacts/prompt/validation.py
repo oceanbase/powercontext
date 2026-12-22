@@ -110,6 +110,7 @@ def validate_demonstration(value: BaseModel, output: BaseModel) -> None:  # noqa
         _require(0 < len(selected) <= value.max_results and len(set(selected)) == len(selected))
         _require(set(selected) <= set(ranks))
     elif isinstance(value, ExperienceIncubationInput) and isinstance(output, ExperienceIncubationOutput):
+        _require(not output.has_unexpected_fields())
         evidence = _identities(item.evidence_id for item in value.evidence)
         for candidate in output.candidates:
             _require(bool(candidate.evidence_ids) and set(candidate.evidence_ids) <= evidence)

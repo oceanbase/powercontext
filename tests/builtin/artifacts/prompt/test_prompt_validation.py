@@ -219,6 +219,8 @@ def test_candidate_schema_and_demonstrations_require_explicit_citations(key: str
     schema = definition.output_type.model_json_schema()
     candidate_ref = schema["properties"]["candidates"]["items"]["$ref"]
     candidate = schema["$defs"][candidate_ref.rsplit("/", 1)[-1]]
+    assert schema["additionalProperties"] is False
+    assert candidate["additionalProperties"] is False
     assert "evidence_ids" in candidate["required"]
     assert candidate["properties"]["evidence_ids"]["minItems"] == 1
 

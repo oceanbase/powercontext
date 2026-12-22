@@ -58,6 +58,9 @@ class ExperienceIncubationInput(BaseModel):
 
     def check_citations(self, output: ExperienceIncubationOutput) -> None:
         """Keep ambiguous omissions within the existing structured-output correction budget."""
+        if output.has_unexpected_fields():
+            # Reject misplaced citations locally after generation, without asking for a correction.
+            return
         if len(self.evidence) != 1 and any(not candidate.evidence_ids for candidate in output.candidates):
             raise InvalidInferenceOutputError(
                 "experience-incubate", "each candidate must cite evidence_ids when multiple Task Outcomes are supplied"
@@ -67,7 +70,8 @@ class ExperienceIncubationInput(BaseModel):
 class ExperienceIncubationCandidate(BaseModel):
     """One schema-valid Experience proposal citing operation-local evidence."""
 
-    model_config = ConfigDict(json_schema_extra=require_candidate_citations)
+    # Preserve unexpected fields until the pipeline can distinguish a misplaced citation from an omission.
+    model_config = ConfigDict(extra="allow", json_schema_extra=require_candidate_citations)
 
     proposal: ExperienceContent
     evidence_ids: tuple[str, ...] = Field(default_factory=tuple, max_length=MAX_EXPERIENCE_CANDIDATE_EVIDENCE)
@@ -76,7 +80,12 @@ class ExperienceIncubationCandidate(BaseModel):
 class ExperienceIncubationOutput(BaseModel):
     """Schema-bound generator output; an empty tuple is a valid no-op."""
 
+    model_config = ConfigDict(extra="allow", json_schema_extra={"additionalProperties": False})
+
     candidates: tuple[ExperienceIncubationCandidate, ...] = ()
+
+    def has_unexpected_fields(self) -> bool:
+        return bool(self.model_extra) or any(candidate.model_extra for candidate in self.candidates)
 
 
 class ExperienceCandidateInput(BaseModel):
@@ -191,12 +200,17 @@ def _validated_output(result: GenerationResult[ExperienceIncubationOutput]) -> E
     if not isinstance(result, GenerationResult):
         raise InvalidInferenceOutputError("experience-incubate", "generator returned the wrong output type")
     try:
-        return ExperienceIncubationOutput.model_validate(result.output)
+        output = ExperienceIncubationOutput.model_validate(result.output)
     except ValidationError as error:
         raise InvalidInferenceOutputError(
             "experience-incubate",
             "generator returned an invalid output tree",
         ) from error
+    if output.has_unexpected_fields():
+        raise InvalidInferenceOutputError(
+            "experience-incubate", "unexpected output fields; cite evidence_ids only on individual candidates"
+        )
+    return output
 
 
 def _selected_sources(values: tuple[str, ...], evidence: dict[str, SourceRef]) -> tuple[SourceRef, ...]:

@@ -27,6 +27,7 @@ MAX_GENERATION_EVIDENCE_CHARS = 64_000
 
 def require_candidate_citations(schema: dict[str, Any]) -> None:
     """Keep asking the provider for citations even when Core can repair a single-source omission."""
+    schema["additionalProperties"] = False
     schema["required"].append("evidence_ids")
     schema["properties"]["evidence_ids"]["minItems"] = 1
 

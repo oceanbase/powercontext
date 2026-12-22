@@ -345,18 +345,25 @@ def test_recheck_accepts_every_evidence_id_of_the_window(tmp_path: Path) -> None
         return {"operations": [_write("create", BUDGET_200, evidence_ids=[evidence["budget"]])]}
 
     def run(
-        path: Path, *cited: str, text: str = f"{BUDGET_200} {OWNER}", repeat: bool = False
+        path: Path, *cited: str, text: str = f"{BUDGET_200} {OWNER}", repeat: Literal["same", "inherit"] | None = None
     ) -> tuple[Any, tuple[Any, ...], InvalidInferenceOutputError | None]:
         """Revise the recalled budget in step 3 to ``text``, citing ``cited`` or every Source of the window."""
 
         def recheck(listed: dict[str, Any]) -> dict[str, Any]:
             (entry,) = listed["recheck"]
             label = entry["existing_memories"][0]["id"]
-            evidence_ids = list(cited or evidence.values())
+            evidence_ids = [evidence.get(name, name) for name in cited] or list(evidence.values())
             operation = _write("revise", text, label, evidence_ids=evidence_ids, id=entry["id"])
             operations = [operation]
-            if repeat:
+            if repeat == "same":
                 operations.append({**operation, "evidence_ids": evidence_ids * 2, "reason": "Update the budget."})
+            elif repeat == "inherit":
+                operations.append({
+                    "action": "revise",
+                    "target_ids": [label],
+                    "id": entry["id"],
+                    "reason": "Apply the created memory.",
+                })
             return {"operations": operations}
 
         outcome: list[Any] = []
@@ -384,10 +391,21 @@ def test_recheck_accepts_every_evidence_id_of_the_window(tmp_path: Path) -> None
     assert revised.ref.artifact_id == original.ref.artifact_id
     assert {ref.source_id for ref in revised.artifact.lineage.sources} == {"budget", "owner"}
 
-    original, (revised,), rejected = run(tmp_path / "repeated", repeat=True)
+    original, (revised,), rejected = run(tmp_path / "repeated", repeat="same")
     assert rejected is None and revised.ref.revision == original.ref.revision + 1
     assert revised.artifact.content.text == f"{BUDGET_200} {OWNER}"
     assert sorted(ref.source_id for ref in revised.artifact.lineage.sources) == ["budget", "owner"]
+
+    # The repeated decision inherits its content and citations from the budget proposal alone.
+    original, (revised,), rejected = run(tmp_path / "inherited", "budget", text=BUDGET_200, repeat="inherit")
+    assert rejected is None and revised.ref.revision == original.ref.revision + 1
+    assert revised.ref.artifact_id == original.ref.artifact_id and revised.artifact.content.text == BUDGET_200
+    assert [ref.source_id for ref in revised.artifact.lineage.sources] == ["budget"]
+
+    # The same text explicitly citing the owner as well still conflicts with the inherited citation.
+    original, (unchanged,), rejected = run(tmp_path / "different", text=BUDGET_200, repeat="inherit")
+    assert rejected is not None and rejected.operation == "atomic-memory-recheck-conflict"
+    assert unchanged.ref == original.ref
 
     # An evidence id that is not in the window is still rejected.
     original, items, rejected = run(tmp_path / "unknown", "unknown")

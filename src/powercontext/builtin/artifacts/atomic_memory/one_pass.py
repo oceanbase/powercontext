@@ -209,6 +209,18 @@ class OnePassOperation(BaseModel):
     def distinct_ids(cls, ids: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(dict.fromkeys(ids))
 
+    def with_recheck_defaults(self, proposal: AtomicMemoryWorkingItem) -> OnePassOperation:
+        """Resolve the write against the step 2 proposal before comparing or applying it."""
+        if self.action == "noop":
+            return self
+        updates: dict[str, object] = {}
+        if not self.text:
+            content = proposal.content
+            updates.update(kind=content.kind, text=content.text, description=content.description or content.text[:200])
+        if not self.evidence_ids:
+            updates["evidence_ids"] = tuple(item.evidence_id for item in proposal.evidence)
+        return self.model_copy(update=updates) if updates else self
+
     def decision_key(self) -> tuple[object, ...]:
         """Compare the write and its ordered citations. The explanation is never written."""
         return self.id, self.action, self.target_ids, self.kind, self.text, self.description, self.evidence_ids
@@ -341,6 +353,26 @@ def apply_one_pass_operations(
     return result, tuple(created)
 
 
+def _recheck_operations(
+    reply: str, created: Mapping[str, str], workset: AtomicMemoryWindowWorkset
+) -> dict[str, OnePassOperation] | None:
+    grouped: dict[str | None, list[OnePassOperation]] = {}
+    for operation in _parse(reply, OnePassOperations).operations:
+        grouped.setdefault(operation.id, []).append(operation)
+    if grouped.keys() != created.keys():
+        _invalid("return exactly one operation for every listed memory id")
+
+    operations: dict[str, OnePassOperation] = {}
+    for label, key in created.items():
+        proposal = workset.items[workset.resolve(key)]
+        for operation in grouped[label]:
+            decision = operation.with_recheck_defaults(proposal)
+            if label in operations and operations[label].decision_key() != decision.decision_key():
+                return None
+            operations[label] = decision
+    return operations
+
+
 def apply_one_pass_recheck(
     workset: AtomicMemoryWindowWorkset,
     reply: str,
@@ -356,11 +388,8 @@ def apply_one_pass_recheck(
 
     result = workset.copy()
     evidence = {item.evidence_id: item for item in extraction_input.evidence}
-    distinct = {operation.decision_key(): operation for operation in _parse(reply, OnePassOperations).operations}
-    operations = {operation.id: operation for operation in distinct.values()}
-    if operations.keys() != created.keys():
-        _invalid("return exactly one operation for every listed memory id")
-    if len(operations) != len(distinct):
+    operations = _recheck_operations(reply, created, result)
+    if operations is None:
         return None
     written: set[str] = set()
     for label, key in created.items():
@@ -397,8 +426,8 @@ def apply_one_pass_recheck(
             action=operation.action,
             compared_ids=tuple(item.key for item in related),
             target_ids=resolved,
-            content=_content(operation, default=proposal.content) if writes else None,
-            evidence_ids=(cited or tuple(item.evidence_id for item in proposal.evidence)) if writes else (),
+            content=_content(operation) if writes else None,
+            evidence_ids=cited,
             reason=operation.reason,
         )
         try:
@@ -444,13 +473,7 @@ def _selected(
     _invalid("every create, revise or merge must cite evidence_ids")
 
 
-def _content(
-    operation: OnePassOperation, *, default: AtomicMemoryContent | None = None
-) -> AtomicMemoryReconciliationContent:
-    if default is not None and not operation.text:
-        return AtomicMemoryReconciliationContent(
-            kind=default.kind, text=default.text, description=default.description or default.text[:200]
-        )
+def _content(operation: OnePassOperation) -> AtomicMemoryReconciliationContent:
     try:
         return AtomicMemoryReconciliationContent.model_validate({
             "kind": operation.kind,

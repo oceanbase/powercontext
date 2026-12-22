@@ -86,7 +86,13 @@ In `atomic_memory.extract` and `experience.incubate` demonstrations, give each c
 `evidence_ids` list. In `atomic_memory.reconcile`, list each target once. Core can fill in a missing or empty
 citation list on a generated write when the model saw exactly one piece of evidence. For example, if a window
 contains a reminder and one Task Outcome, only the Task Outcome reaches Experience incubation. Core never
-guesses between multiple sources or replaces an unknown ID.
+guesses between multiple sources or replaces an unknown ID. Experience incubation rejects unexpected fields
+on a candidate or the response itself. For example, a singular `evidence_id` or a top-level `evidence_ids`
+stops the window without another model request. The cursor stays in place.
+
+When rechecking a newly created Atomic Memory, Core resolves omitted content and citations from that
+candidate before comparing repeated decisions. Equivalent revisions write once. Conflicting revisions
+leave the previous memory and cursor unchanged.
 
 For a plain-text Task Outcome, describe what failed and what happened next in the ordinary Experience fields.
 For example, a CSV export that passed after switching to UTF-8 can teach a useful lesson. When all cited
