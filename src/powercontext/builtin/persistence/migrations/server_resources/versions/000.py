@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add the claim and report columns to processing intents."""
+"""Add processing intent claim/queue storage and access relationship indexes."""
 
 import json
 from pathlib import Path

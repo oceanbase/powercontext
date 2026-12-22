@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add the processing intent claim and report columns through the registered MySQL DDL executor."""
+"""Add processing intent claim/queue storage and access relationship indexes through the MySQL DDL executor."""
 
 from alembic import context
 

@@ -5,6 +5,8 @@
     "ALTER TABLE pc_artifact_processing_intents ADD COLUMN last_report BLOB",
     "ALTER TABLE pc_artifact_processing_intents ADD COLUMN report_generation BIGINT DEFAULT '0' NOT NULL",
     "CREATE TABLE pc_artifact_processing_queue (\n\tbinding_name VARCHAR(128) NOT NULL, \n\tscope_id VARCHAR(256) NOT NULL, \n\tput_at DATETIME NOT NULL, \n\treport_generation BIGINT NOT NULL, \n\tPRIMARY KEY (binding_name, scope_id)\n)",
-    "CREATE INDEX ix_pc_processing_queue_put ON pc_artifact_processing_queue (binding_name, put_at)"
+    "CREATE INDEX ix_pc_processing_queue_put ON pc_artifact_processing_queue (binding_name, put_at)",
+    "CREATE INDEX ix_pc_access_relationships_subject_resource ON pc_access_relationships (subject_type, subject_id, state, resource_type, resource_key_hash)",
+    "CREATE INDEX ix_pc_access_relationships_scope_binding ON pc_access_relationships (scope_id, binding_id)"
   ]
 }
