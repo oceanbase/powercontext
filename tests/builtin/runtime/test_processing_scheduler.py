@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -1472,5 +1473,57 @@ def test_worker_blocked_log_carries_diagnostics(tmp_path, caplog):
                 assert record.failure_reason == "usage_limit"
                 assert record.failure_location == "window_attempt_limit"
                 assert supervisor.family_status["topic-memory"]["failed"] == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"discovery_page_delay_seconds": -0.01}, "discovery page delay"),
+        ({"discovery_page_delay_seconds": math.nan}, "discovery page delay"),
+        ({"discovery_page_delay_seconds": math.inf}, "discovery page delay"),
+        ({"discovery_page_delay_seconds": -math.inf}, "discovery page delay"),
+        ({"discovery_timeout_seconds": 0.0}, "discovery timeout"),
+        ({"discovery_timeout_seconds": math.nan}, "discovery timeout"),
+        ({"discovery_timeout_seconds": math.inf}, "discovery timeout"),
+        ({"admission_probe_timeout_seconds": 0.0}, "admission probe timeout"),
+        ({"admission_probe_timeout_seconds": math.nan}, "admission probe timeout"),
+        ({"admission_probe_timeout_seconds": math.inf}, "admission probe timeout"),
+    ],
+)
+def test_supervisor_rejects_non_finite_or_out_of_range_discovery_budgets(tmp_path, kwargs, match):
+    async def scenario():
+        async with _profile(tmp_path, "invalid-discovery-budgets") as profile:
+            launcher = _Launcher(profile.database)
+            binding = ArtifactProcessingBinding("memory-binding", "memory", launcher)
+            with pytest.raises(ValueError, match=match):
+                ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(binding,),
+                    lease_mode="single-process",
+                    **kwargs,
+                )
+
+    asyncio.run(scenario())
+
+
+def test_supervisor_accepts_zero_discovery_page_delay(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "zero-discovery-delay") as profile:
+            await _request(profile.database, "memory-binding", "scope-a")
+            await _request(profile.database, "memory-binding", "scope-b")
+            launcher = _Launcher(profile.database)
+            binding = ArtifactProcessingBinding("memory-binding", "memory", launcher)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(binding,),
+                lease_mode="single-process",
+                scan_interval_seconds=0.05,
+                discovery_page_size=1,
+                discovery_page_delay_seconds=0.0,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 2)
+                assert {a.scope_id for a in launcher.assignments} == {"scope-a", "scope-b"}
 
     asyncio.run(scenario())

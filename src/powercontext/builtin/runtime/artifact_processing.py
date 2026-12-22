@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import socket
 import struct
@@ -979,12 +980,18 @@ class ArtifactProcessingSupervisor:
         if pending_observation_interval_seconds <= 0:
             raise ValueError("pending observation interval must be positive")  # noqa: TRY003
         self._pending_observation_interval = pending_observation_interval_seconds
-        if discovery_page_size < 1 or discovery_timeout_seconds <= 0 or admission_probe_timeout_seconds <= 0:
+        if (
+            discovery_page_size < 1
+            or not math.isfinite(discovery_timeout_seconds)
+            or discovery_timeout_seconds <= 0
+            or not math.isfinite(admission_probe_timeout_seconds)
+            or admission_probe_timeout_seconds <= 0
+        ):
             raise ValueError(  # noqa: TRY003
-                "discovery page size, discovery timeout and admission probe timeout must be positive"
+                "discovery page size, discovery timeout and admission probe timeout must be finite and positive"
             )
-        if discovery_page_delay_seconds < 0:
-            raise ValueError("discovery page delay must be non-negative")  # noqa: TRY003
+        if not math.isfinite(discovery_page_delay_seconds) or discovery_page_delay_seconds < 0:
+            raise ValueError("discovery page delay must be finite and non-negative")  # noqa: TRY003
         self._discovery_page_size = discovery_page_size
         self._discovery_page_delay_seconds = discovery_page_delay_seconds
         self._discovery_timeout_seconds = discovery_timeout_seconds
