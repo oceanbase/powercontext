@@ -20,7 +20,7 @@ import logging
 import math
 from base64 import urlsafe_b64encode
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -124,7 +124,7 @@ from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, 
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
 from powercontext.builtin.runtime.models import MemoryFlushResult
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
-from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, reject_generated_output
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
@@ -772,8 +772,8 @@ class AtomicMemorySourceWindowProcessor:
             except PrefixedExtractionUnavailable as error:
                 reason = error.reason
             except InvalidInferenceOutputError as error:
-                # Sending the evidence the normal way only adds to an input that is already over its budget.
-                if error.operation == "atomic-memory-input-budget":
+                # Resending the evidence cannot resolve an over-budget input or contradictory recheck decisions.
+                if error.operation in {"atomic-memory-input-budget", "atomic-memory-recheck-conflict"}:
                     raise
                 reason = "invalid_output"
             else:
@@ -894,7 +894,9 @@ class AtomicMemorySourceWindowProcessor:
                     *(workset.items[workset.resolve(item)] for label in batch for item in unseen[label].values()),
                 ),
             )
-            try:
+            # A memory merged by an earlier batch holds several identities. Once identity correction is exhausted,
+            # keep this batch's creations unchanged and discard the rejected reply.
+            with suppress(AtomicMemoryRevisionIdentityError):
                 rechecked = await conversation.turn(
                     message,
                     partial(
@@ -906,11 +908,11 @@ class AtomicMemorySourceWindowProcessor:
                     ),
                     operations,
                 )
-            except AtomicMemoryRevisionIdentityError:
-                # A memory merged by an earlier batch holds several identities. Once correction is exhausted, keep
-                # this batch's created memories unchanged, as a create for each; the rejected reply is not applied.
-                pass
-            else:
+                if rechecked.output is None:
+                    reject_generated_output()
+                    raise InvalidInferenceOutputError(
+                        "atomic-memory-recheck-conflict", "conflicting decisions for the same rechecked memory"
+                    )
                 workset = rechecked.output
             for label in batch:
                 del pending[label]
