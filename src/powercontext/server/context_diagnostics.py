@@ -88,22 +88,40 @@ _SWEEP_LOCKS: dict[str, threading.Lock] = {}
 _SWEEP_LOCKS_GUARD = threading.Lock()
 
 
+def _sqlite_query(url) -> dict[str, str]:
+    return {name: str(value).lower() for name, value in url.query.items()}
+
+
+def _sqlite_is_memory_uri(url) -> bool:
+    raw = url.database or ""
+    query = _sqlite_query(url)
+    if not raw or raw == ":memory:":
+        return True
+    if not raw.startswith("file:"):
+        return False
+    if query.get("mode") == "memory" or query.get("vfs") == "memdb":
+        return True
+    return unquote(raw[5:]) in {"", ":memory:"}
+
+
 def _sqlite_lock_path(url) -> Path | None:
     """Return the effective SQLite filename, or None for in-memory databases."""
 
+    if _sqlite_is_memory_uri(url):
+        return None
     raw = url.database or ""
-    query = {name: str(value).lower() for name, value in url.query.items()}
-    if not raw:
+    return Path(unquote(raw[5:]) if raw.startswith("file:") else raw).resolve()
+
+
+def _sqlite_memory_identity(url) -> str | None:
+    """Identify a shared-memory URI; private :memory: uses the wrapper identity."""
+
+    if not _sqlite_is_memory_uri(url):
         return None
-    if raw.startswith("file:"):
-        if query.get("mode") == "memory":
-            return None
-        raw = unquote(raw[5:])
-        if raw in {"", ":memory:"}:
-            return None
-    elif raw == ":memory:":
+    raw = url.database or ""
+    if raw in {"", ":memory:"}:
         return None
-    return Path(raw).resolve()
+    return raw
 
 
 def _process_sweep_lock(key: str) -> threading.Lock:
@@ -162,7 +180,10 @@ async def _sweep_serialization(database: AsyncDatabase) -> AsyncIterator[None]: 
     if dialect == "sqlite":
         database_path = _sqlite_lock_path(database.engine.url)
         if database_path is None:
-            lock = _process_sweep_lock(f"memory:{id(database)}")
+            memory_identity = _sqlite_memory_identity(database.engine.url)
+            lock = _process_sweep_lock(
+                f"memory:{memory_identity}" if memory_identity is not None else f"memory:{id(database)}"
+            )
             while not lock.acquire(blocking=False):  # noqa: ASYNC110
                 await asyncio.sleep(0.05)
             try:

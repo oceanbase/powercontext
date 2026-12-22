@@ -41,6 +41,7 @@ from powercontext.server.context_diagnostics import (
     PrepareDiagnosticsRetention,
     _payload_bytes,
     _sqlite_lock_path,
+    _sqlite_memory_identity,
     retention_monitor,
 )
 from powercontext.server.factory import create_server_app
@@ -302,7 +303,12 @@ def test_sqlite_lock_path_resolves_uri_and_memory_urls(tmp_path: Path) -> None:
     assert _sqlite_lock_path(make_url(f"sqlite+aiosqlite:///file:{file_path.as_posix()}?uri=true")) == file_path
     assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///file::memory:?cache=shared&uri=true")) is None
     assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///file:memdb1?mode=memory&cache=shared&uri=true")) is None
+    assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///file:memdb2?vfs=memdb&uri=true")) is None
     assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///:memory:")) is None
+    shared = make_url("sqlite+aiosqlite:///file:shared?mode=memory&cache=shared&uri=true")
+    assert _sqlite_memory_identity(shared) == "file:shared"
+    assert _sqlite_memory_identity(make_url("sqlite+aiosqlite:///file:memdb2?vfs=memdb&uri=true")) == "file:memdb2"
+    assert _sqlite_memory_identity(make_url("sqlite+aiosqlite:///:memory:")) is None
 
 
 def test_sweep_counters_pass_the_logging_allowlist() -> None:
