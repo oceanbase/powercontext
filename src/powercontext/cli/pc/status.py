@@ -558,19 +558,7 @@ def _inspect_gateway(env_path: Path, environ: Mapping[str, str], notices: list[s
         # Only the location is kept: the parser may quote part of the offending line.
         notices.append(f"{str(error).split(': ', 1)[0]}; settings in {env_path} were ignored")
         gateway_env = {}
-    endpoint = endpoints.gateway_endpoint(gateway_env)
-    listen = gateway_env.get(endpoints.GATEWAY_LISTEN_ENV)
-    if listen is not None and endpoint.source is endpoints.EndpointSource.DEFAULT:
-        notices.append(
-            f"{endpoints.GATEWAY_LISTEN_ENV} in {env_path} is not an IP address:port; checked the default address"
-        )
-    core_base_setting = gateway_env.get(endpoints.GATEWAY_CORE_BASE_ENV)
-    core_base = endpoints.display_url(core_base_setting) if core_base_setting else None
-    if core_base_setting and core_base is None:
-        notices.append(
-            f"{endpoints.GATEWAY_CORE_BASE_ENV} in {env_path} is not an http(s) URL; "
-            "the Gateway's Core address was not checked"
-        )
+    endpoint, core_base = _gateway_addresses(gateway_env, env_path, notices)
     binding = _target_binding(environ, gateway_env)
 
     state, model_ready, detail = probe_gateway(endpoint.url)
@@ -614,6 +602,27 @@ def _inspect_gateway(env_path: Path, environ: Mapping[str, str], notices: list[s
         detail=detail,
         service=service,
     )
+
+
+def _gateway_addresses(
+    gateway_env: Mapping[str, str], env_path: Path, notices: list[str]
+) -> tuple[endpoints.Endpoint, str | None]:
+    """The Gateway's own address and the Core address it connects to, noting settings that cannot be used."""
+
+    endpoint = endpoints.gateway_endpoint(gateway_env)
+    listen = gateway_env.get(endpoints.GATEWAY_LISTEN_ENV)
+    if listen is not None and endpoint.source is endpoints.EndpointSource.DEFAULT:
+        notices.append(
+            f"{endpoints.GATEWAY_LISTEN_ENV} in {env_path} is not an IP address:port; checked the default address"
+        )
+    core_base_setting = gateway_env.get(endpoints.GATEWAY_CORE_BASE_ENV)
+    core_base = endpoints.display_url(core_base_setting) if core_base_setting else None
+    if core_base_setting and core_base is None:
+        notices.append(
+            f"{endpoints.GATEWAY_CORE_BASE_ENV} in {env_path} is not an http(s) URL; "
+            "the Gateway's Core address was not checked"
+        )
+    return endpoint, core_base
 
 
 def _target_binding(environ: Mapping[str, str], gateway_env: Mapping[str, str]) -> Mapping[str, str] | None:

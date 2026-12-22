@@ -29,6 +29,7 @@ Python that runs ``pc`` from this release's own metadata, so the ``powercontext`
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -47,6 +48,9 @@ from packaging.utils import canonicalize_name
 from powercontext.cli.pc import paths
 
 DATABASE_KIND_ENV = "POWERCONTEXT_SERVER_DATABASE_KIND"
+# The whole database configuration as one JSON object, and the prefix of its individual settings.
+DATABASE_JSON_ENV = "POWERCONTEXT_SERVER_DATABASE"
+DATABASE_SETTING_PREFIX = "POWERCONTEXT_SERVER_DATABASE_"
 PLUGINS_DIR_ENV = "POWERCONTEXT_SERVER_PLUGINS_DIR"
 KNOWLEDGE_BASE = "knowledge-base"
 KNOWLEDGE_BASE_EXTRAS = ("knowledge-base", "knowledge-base-formats")
@@ -103,7 +107,7 @@ def _run_installer(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
 def database_state(core_values: Mapping[str, str], *, profile_exists: bool, data_dir: Path) -> DatabaseState:
     """Read which database Core uses and whether it already holds data, without opening it."""
 
-    configured = core_values.get(DATABASE_KIND_ENV)
+    configured = core_values.get(DATABASE_KIND_ENV) or _implicit_kind(core_values)
     sqlite_path = data_dir / "powercontext.db"
     seekdb_path = data_dir / "seekdb"
     if configured is not None and configured not in {Database.SQLITE.value, Database.SEEKDB.value}:
@@ -117,6 +121,35 @@ def database_state(core_values: Mapping[str, str], *, profile_exists: bool, data
     if _has_entries(seekdb_path):
         return DatabaseState(Database.SEEKDB, True, seekdb_path)
     return DatabaseState(None, False)
+
+
+def _implicit_kind(core_values: Mapping[str, str]) -> str | None:
+    """The database kind Core settings name without ``DATABASE_KIND``, or ``None`` when they name none.
+
+    The explicit kind wins over these, as it does in Core. A JSON configuration without a kind is SQLite, like Core's
+    own default; unreadable JSON counts as SQLite too, so no conflicting kind is added and Core reports the error.
+
+    >>> _implicit_kind({"POWERCONTEXT_SERVER_DATABASE": '{"kind": "seekdb", "path": "/x"}'})
+    'seekdb'
+    >>> _implicit_kind({"POWERCONTEXT_SERVER_DATABASE_URL": "sqlite+aiosqlite:////x.db"})
+    'sqlite'
+    >>> _implicit_kind({}) is None
+    True
+    """
+
+    raw = core_values.get(DATABASE_JSON_ENV)
+    if raw is not None:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return Database.SQLITE.value
+        kind = parsed.get("kind", Database.SQLITE.value) if isinstance(parsed, dict) else None
+        return kind if isinstance(kind, str) else Database.SQLITE.value
+    if f"{DATABASE_SETTING_PREFIX}URL" in core_values:
+        return Database.SQLITE.value
+    if f"{DATABASE_SETTING_PREFIX}PATH" in core_values:
+        return Database.SEEKDB.value
+    return None
 
 
 def plan_database(
@@ -169,18 +202,50 @@ def _first_database(wanted: Database, explicit: Database | None, system: str) ->
     return DatabasePlan(Database.SEEKDB, install_extras=True)
 
 
-def switch_warning(state: DatabaseState, wanted: Database) -> str:
-    """Explain what a confirmed switch does, so the user knows the old data stays behind."""
+def switch_warning(state: DatabaseState, wanted: Database, removed: Sequence[str] = ()) -> str:
+    """Explain what a confirmed switch does, so the user knows the old data stays behind.
 
+    ``removed`` names the settings of the current database that the switch deletes from the Core settings.
+    """
+
+    back = "Switching back later shows it again."
+    if removed:
+        back = (
+            f"The switch removes {', '.join(removed)} from the Core settings, so switching back later uses the "
+            "default location; restore those settings to see the existing data again."
+        )
     return (
         f"Core uses {state.describe()}. Switching to {wanted.value} does not migrate anything: the existing data is "
-        f"left untouched on disk but is not visible from {wanted.value}. Switching back later shows it again."
+        f"left untouched on disk but is not visible from {wanted.value}. {back}"
     )
 
 
 def _switch_guidance(state: DatabaseState, wanted: Database) -> str:
     return (
         f"{switch_warning(state, wanted)} To switch anyway, run `pc up --switch-database {wanted.value}` and confirm."
+    )
+
+
+def switch_removals(core_values: Mapping[str, str], wanted: Database) -> list[str]:
+    """The database settings that the ``wanted`` database does not accept, which a switch must remove.
+
+    Raises :class:`ComponentError` for a JSON database configuration, which ``pc`` does not rewrite.
+    """
+
+    if DATABASE_JSON_ENV in core_values:
+        raise ComponentError(
+            f"the Core settings configure the database as JSON in {DATABASE_JSON_ENV}, which pc does not rewrite; "
+            f"change it to {wanted.value} in the Core settings by hand"
+        )
+    from powercontext.builtin.persistence.seekdb.profile import SeekDBConfig
+    from powercontext.builtin.persistence.sqlite.profile import SQLiteConfig
+
+    accepted = {Database.SQLITE: set(SQLiteConfig.model_fields), Database.SEEKDB: set(SeekDBConfig.model_fields)}
+    foreign = (accepted[Database.SQLITE] | accepted[Database.SEEKDB]) - accepted[wanted]
+    return sorted(
+        name
+        for name in core_values
+        if name.startswith(DATABASE_SETTING_PREFIX) and name.removeprefix(DATABASE_SETTING_PREFIX).lower() in foreign
     )
 
 

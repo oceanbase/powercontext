@@ -56,12 +56,14 @@ class Calls:
 @dataclass
 class FakeCore:
     calls: Calls
-    data_dir: Path
+    # Where Core keeps its data when its settings name no POWERCONTEXT_HOME: the platform's user data directory.
+    default_data_dir: Path
     owner: CoreOwner = CoreOwner.NOT_INSTALLED
     running: bool = False
     endpoint: str = CORE_URL
     definition: ServiceDefinition | None = None
     configure_error: up_module.CoreActionError | None = None
+    install_error: up_module.CoreActionError | None = None
 
     def inspect(self) -> up_module.CoreSnapshot:
         return up_module.CoreSnapshot(
@@ -78,19 +80,24 @@ class FakeCore:
         yield
 
     def _register(self, env_file: Path) -> None:
+        # Like the real controller, the service ignores this shell's POWERCONTEXT_HOME and reads its settings.
+        home = parse_environment(read_protected_file(env_file).content.decode()).get("POWERCONTEXT_HOME")
+        data_dir = Path(home) if home else self.default_data_dir
         self.definition = ServiceDefinition(
             ownership=OWNERSHIP_MARKER,
             definition_version=DEFINITION_VERSION,
             package_version=version("powercontext"),
             python_executable=sys.executable,
             endpoint=self.endpoint,
-            data_dir=str(self.data_dir),
+            data_dir=str(data_dir),
             env_file=read_protected_file(env_file).identity,
             isolated_runtime=self.owner is CoreOwner.DESKTOP,
         )
 
     def install(self, env_file: Path) -> None:
         self.calls.log.append("core:install")
+        if self.install_error is not None:
+            raise self.install_error
         self.owner = CoreOwner.CLI
         self._register(env_file)
         self.running = True
@@ -193,7 +200,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     for name in ("OPENAI_BASE_URL", "PC_GATEWAY_TARGET_BINDING", gateway_release.DOWNLOAD_URL_ENV):
         monkeypatch.delenv(name, raising=False)
     calls = Calls()
-    core = FakeCore(calls, data_dir=tmp_path / "data")
+    core = FakeCore(calls, default_data_dir=tmp_path / "platform-default")
     gateway = FakeGatewayAdapter(tmp_path / "systemd-home", calls)
     binary = tmp_path / "build" / "pc-gateway"
     binary.parent.mkdir()
@@ -836,3 +843,201 @@ def test_committing_identical_settings_keeps_the_registered_revision_runnable(wo
     assert revision.stat().st_mtime_ns == before
     world.calls.log.clear()
     assert _up(world, binary=False)[1]["changed"] is False
+
+
+def test_a_first_up_keeps_the_shells_data_directory_for_the_service(world: World) -> None:
+    code, result = _up(world, "--without", "seekdb")
+
+    assert code == 0, result
+    data_dir = str((world.root / "data").resolve())
+    assert world.values("core")["POWERCONTEXT_HOME"] == data_dir
+    assert world.core.definition is not None
+    assert world.core.definition.data_dir == data_dir
+
+
+def test_a_first_up_finds_existing_data_in_the_directory_the_core_settings_name(world: World) -> None:
+    other = world.root / "other"
+    other.mkdir()
+    (other / "powercontext.db").write_bytes(b"SQLite format 3\x00" + b"\x00" * 4096)
+    write_protected_file(world.config / "core.env", f"POWERCONTEXT_HOME={other}\n".encode())
+
+    code, result = _up(world)
+
+    assert code == 0, result
+    assert result["core"]["database"] == "sqlite"
+    assert "POWERCONTEXT_SERVER_DATABASE_KIND" not in world.values("core")
+    assert world.values("core")["POWERCONTEXT_HOME"] == str(other)
+
+
+def test_a_relative_data_directory_in_the_core_settings_is_refused(world: World) -> None:
+    write_protected_file(world.config / "core.env", b"POWERCONTEXT_HOME=relative/data\n")
+
+    code, result = _up(world)
+
+    assert code == 2
+    assert "absolute path" in result["error"]
+    assert world.calls.log == []
+    assert not (world.config / "revisions").exists()
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        'POWERCONTEXT_SERVER_DATABASE=\'{"kind":"sqlite","url":"sqlite+aiosqlite:///{root}/data/j.db"}\'',
+        "POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{root}/data/j.db",
+    ],
+)
+def test_a_first_up_keeps_a_sqlite_database_configured_without_its_kind(world: World, setting: str) -> None:
+    write_protected_file(world.config / "core.env", (setting.replace("{root}", str(world.root)) + "\n").encode())
+
+    code, result = _up(world)
+
+    assert code == 0, result
+    assert result["core"]["database"] == "sqlite"
+    assert "POWERCONTEXT_SERVER_DATABASE_KIND" not in world.values("core")
+
+
+def test_core_settings_that_would_not_load_are_refused_before_anything_changes(world: World) -> None:
+    write_protected_file(
+        world.config / "core.env",
+        b"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_PATH=/tmp/seekdb-SECRET\n",
+    )
+
+    code, result = _up(world)
+
+    assert code == 2
+    assert "would not load" in result["error"]
+    assert "path" in result["error"]
+    # Only the field is named; its value is never shown.
+    assert "SECRET" not in result["error"]
+    assert world.calls.log == []
+    assert not (world.config / "revisions").exists()
+
+
+def test_a_failed_first_install_does_not_leave_its_settings_active(world: World) -> None:
+    world.core.install_error = up_module.CoreActionError("the service failed readiness")
+
+    code, result = _up(world, "--without", "seekdb")
+
+    assert code == 1
+    assert result["core"]["action"] == "failed"
+    assert "core" not in world.state()
+
+
+def test_a_switch_removes_the_database_settings_the_new_database_does_not_accept(world: World) -> None:
+    custom = world.root / "data" / "custom.db"
+    write_protected_file(
+        world.config / "core.env",
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{custom}\n"
+        "POWERCONTEXT_SERVER_DATABASE_ECHO=false\n".encode(),
+    )
+    assert _up(world)[0] == 0
+
+    code, result = _up(world, "--switch-database", "seekdb", "--yes")
+
+    assert code == 0, result
+    after = world.values("core")
+    assert after["POWERCONTEXT_SERVER_DATABASE_KIND"] == "seekdb"
+    assert "POWERCONTEXT_SERVER_DATABASE_URL" not in after
+    assert after["POWERCONTEXT_SERVER_DATABASE_ECHO"] == "false"
+    assert any("removed POWERCONTEXT_SERVER_DATABASE_URL" in notice for notice in result["notices"])
+    assert world.calls.changes("core:configure")
+
+
+def test_a_switch_names_the_settings_it_removes_before_it_is_confirmed(world: World) -> None:
+    custom = world.root / "data" / "custom.db"
+    write_protected_file(
+        world.config / "core.env",
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{custom}\n".encode(),
+    )
+    assert _up(world)[0] == 0
+
+    code, result = _up(world, "--switch-database", "seekdb")
+
+    assert code == 2
+    assert "removes POWERCONTEXT_SERVER_DATABASE_URL" in result["error"]
+    assert "Switching back later shows it again" not in result["error"]
+
+
+def test_a_switch_of_a_json_database_configuration_is_refused(world: World) -> None:
+    write_protected_file(
+        world.config / "core.env",
+        f'POWERCONTEXT_SERVER_DATABASE=\'{{"kind":"sqlite","url":"sqlite+aiosqlite:///{world.root}/data/j.db"}}\'\n'.encode(),
+    )
+    assert _up(world)[0] == 0
+    world.calls.log.clear()
+
+    code, result = _up(world, "--switch-database", "seekdb", "--yes")
+
+    assert code == 2
+    assert "POWERCONTEXT_SERVER_DATABASE" in result["error"]
+    assert world.calls.changes("core:configure") == []
+
+
+def test_core_settings_saved_by_another_pc_while_pc_up_prepares_are_not_overwritten(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _existing_sqlite(world)
+    assert _up(world)[0] == 0
+    world.calls.log.clear()
+    monkeypatch.setattr(components, "extras_installed", lambda extras: tuple(extras) != components.SEEKDB_EXTRAS)
+    newer: list[Path] = []
+
+    def install(extras: tuple[str, ...], **_: object) -> list[str]:
+        # `pc gateway --share-with-core` saves new Core settings while the dependencies install.
+        newer.append(profiles.commit("core", world.active("core").read_text() + "# shared by pc gateway\n"))
+        return ["uv", "pip", "install"]
+
+    monkeypatch.setattr(components, "install_extras", install)
+
+    code, result = _up(world, "--switch-database", "seekdb", "--yes")
+
+    assert code == 1
+    assert "changed by another pc command" in result["error"]
+    assert world.active("core") == newer[0]
+    assert world.calls.changes("core:configure") == []
+
+
+def test_gateway_settings_saved_by_another_pc_while_pc_up_runs_are_not_overwritten(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    newer: list[Path] = []
+    add_secret = up_module._add_secret
+
+    def concurrent(redact: Any, value: str) -> None:
+        # `pc gateway` saves new Gateway settings after pc up read them, before it commits its own.
+        if not newer:
+            newer.append(profiles.commit("gateway", "PC_GATEWAY_UPSTREAM_API_KEY=sk-newer\n"))
+        add_secret(redact, value)
+
+    monkeypatch.setattr(up_module, "_add_secret", concurrent)
+    write_protected_file(world.config / "gateway.env", b"PC_GATEWAY_UPSTREAM_API_KEY=sk-older\n")
+
+    code, result = _up(world, "--without", "seekdb")
+
+    assert code == 1
+    assert "the Gateway was not changed" in result["error"]
+    assert world.active("gateway") == newer[0]
+    assert world.calls.changes("gateway:") == []
+
+
+@pytest.mark.parametrize("secret", ["1", "true", 'ab"c\\d'])
+def test_json_output_stays_valid_and_hides_a_key_that_looks_like_json(world: World, secret: str) -> None:
+    import shlex
+
+    write_protected_file(world.config / "gateway.env", f"PC_GATEWAY_UPSTREAM_API_KEY={shlex.quote(secret)}\n".encode())
+    world.gateway.log_file = world.root / "gateway.stderr.log"
+    world.gateway.failure_log = f"upstream rejected key {secret}"
+    world.gateway.fail_starts = 1
+
+    output = CliRunner().invoke(app, ["up", "--gateway-binary", str(world.binary), "--without", "seekdb", "--json"])
+
+    result = json.loads(output.output)
+    assert output.exit_code == 1
+    assert result["schema_version"] == 1
+    assert result["ok"] is False
+    assert isinstance(result["changed"], bool)
+    assert "upstream rejected key ***" in output.output
+    if secret not in {"1", "true"}:
+        assert secret not in output.output
+        assert json.dumps(secret)[1:-1] not in output.output

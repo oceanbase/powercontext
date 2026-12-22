@@ -53,7 +53,10 @@ import typer
 
 from powercontext.cli.pc import components, endpoints, gateway_release, gateway_service, paths, profiles, status
 from powercontext.cli.pc.components import Database
+from powercontext.cli.pc.redaction import redact_values
 from powercontext.cli.pc.status import CoreOwner, GatewayState
+from powercontext.env_file import parse_environment
+from powercontext.paths import POWERCONTEXT_HOME_ENV
 from powercontext.service.environment import read_protected_file
 from powercontext.transport import is_loopback_host
 
@@ -373,6 +376,10 @@ class CorePlan:
     extras: list[tuple[str, ...]] = field(default_factory=list)
     plugin: components.PluginPlan | None = None
     token: str | None = None
+    # The active Core profile this plan was based on; committing fails when another `pc` changed it since.
+    version: str | None = None
+    # Settings of the current database that a confirmed switch removes, because the new one does not accept them.
+    removed: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -480,6 +487,8 @@ def _plan_core(snapshot: CoreSnapshot, options: Options, gateway_url: str | None
     registered = None
     if snapshot.definition is not None and snapshot.definition.env_file is not None:
         registered = Path(snapshot.definition.env_file.path)
+    # Read before the profile, so a change made by another pc in between is refused at commit.
+    version = profiles.current_version("core")
     # The active revision wins: `pc gateway` may have published one that Core has not switched to yet.
     source = paths.active_revision("core") or registered
     with _refusals():
@@ -487,7 +496,7 @@ def _plan_core(snapshot: CoreSnapshot, options: Options, gateway_url: str | None
         if gateway_url is not None:
             for name in (OPENAI_BASE_URL_ENV, *CORE_MODEL_URL_ENVS):
                 _reject_self_loop(base.values.get(name), gateway_url, "the Core settings", name=name)
-        data_dir = Path(snapshot.definition.data_dir) if snapshot.definition is not None else paths.data_dir()
+        data_dir = _core_data_dir(snapshot, base)
         state = components.database_state(
             # A first install is judged by Core's registration, not by whether `pc gateway` already wrote settings.
             base.values,
@@ -497,25 +506,67 @@ def _plan_core(snapshot: CoreSnapshot, options: Options, gateway_url: str | None
         database = components.plan_database(
             state, without_seekdb="seekdb" in options.without, switch_to=options.switch_database
         )
-        plan = CorePlan(registered=registered, database=database, database_state=state)
+        plan = CorePlan(registered=registered, database=database, database_state=state, version=version)
         updates = _core_updates(base, plan, options, fresh=owner is CoreOwner.NOT_INSTALLED)
         content = base.content
         if updates:
             metadata = {**profiles.managed_metadata(base.content), "pc-config-version": profiles.CONFIG_VERSION}
             content = profiles.update_document(base.content, updates, metadata)
-    plan.publish = bool(updates) or (source is not None and source != registered) or owner is CoreOwner.NOT_INSTALLED
+        plan.publish = (
+            bool(updates) or (source is not None and source != registered) or owner is CoreOwner.NOT_INSTALLED
+        )
+        if plan.publish:
+            _check_core_settings(content, data_dir)
     plan.content = content if plan.publish else None
     plan.token = base.values.get(CORE_AUTH_TOKEN_ENV)
     return plan
 
 
+def _core_data_dir(snapshot: CoreSnapshot, base: profiles.Profile) -> Path:
+    """The directory Core keeps its data in: its registration's, else the one its settings name, else this shell's."""
+
+    if snapshot.definition is not None:
+        return Path(snapshot.definition.data_dir)
+    configured = base.values.get(POWERCONTEXT_HOME_ENV)
+    if not configured:
+        return paths.data_dir()
+    directory = Path(configured).expanduser()
+    if not directory.is_absolute():
+        # The service starts in another working directory, so a relative path would name another directory there.
+        raise components.ComponentError(
+            f"{POWERCONTEXT_HOME_ENV} in the Core settings must be an absolute path, not {configured}"
+        )
+    return directory.resolve()
+
+
+def _check_core_settings(content: str, data_dir: Path) -> None:
+    """Refuse Core settings that Core itself would not load, before anything is written or installed."""
+
+    try:
+        from pydantic import ValidationError
+
+        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+    except ImportError:
+        return
+    try:
+        with server_settings_context(environment=parse_environment(content, source="core profile"), data_dir=data_dir):
+            pass
+    except (ServerConfigurationError, ValueError) as error:
+        cause = getattr(error, "cause", None)
+        problem = str(error)
+        if isinstance(cause, ValidationError):
+            # Name the fields only: the values may hold keys that are not known to the redactor yet.
+            problem = "; ".join(
+                f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
+                for item in cause.errors(include_input=False, include_url=False)
+            )
+        raise components.ComponentError(f"the new Core settings would not load: {problem}") from error
+
+
 def _core_updates(base: profiles.Profile, plan: CorePlan, options: Options, *, fresh: bool) -> dict[str, str | None]:
     """Settings this run adds to Core, and the extras and plugin they need (recorded on ``plan``)."""
 
-    updates: dict[str, str | None] = {}
-    database, state = plan.database, plan.database_state
-    if database.kind is not None and state is not None and (state.kind is None or database.switching):
-        updates[components.DATABASE_KIND_ENV] = database.kind.value
+    updates = _storage_updates(base, plan, fresh=fresh)
     if options.dashboard is not None:
         wanted = "true" if options.dashboard else "false"
         if base.values.get(DASHBOARD_ENV) != wanted:
@@ -523,7 +574,7 @@ def _core_updates(base: profiles.Profile, plan: CorePlan, options: Options, *, f
     elif fresh and DASHBOARD_ENV not in base.values:
         # A first install on a personal machine gets the Dashboard, as Desktop does.
         updates[DASHBOARD_ENV] = "true"
-    if database.install_extras:
+    if plan.database.install_extras:
         plan.extras.append(components.SEEKDB_EXTRAS)
     if "knowledge-base" in options.add:
         configured = base.values.get(components.PLUGINS_DIR_ENV)
@@ -536,11 +587,27 @@ def _core_updates(base: profiles.Profile, plan: CorePlan, options: Options, *, f
     return updates
 
 
+def _storage_updates(base: profiles.Profile, plan: CorePlan, *, fresh: bool) -> dict[str, str | None]:
+    """The database Core uses and the directory it keeps its data in (removals recorded on ``plan``)."""
+
+    updates: dict[str, str | None] = {}
+    database, state = plan.database, plan.database_state
+    if database.kind is not None and state is not None and (state.kind is None or database.switching):
+        updates[components.DATABASE_KIND_ENV] = database.kind.value
+    if database.kind is not None and database.switching:
+        plan.removed = components.switch_removals(base.values, database.kind)
+        updates.update(dict.fromkeys(plan.removed))
+    if fresh and POWERCONTEXT_HOME_ENV not in base.values and os.environ.get(POWERCONTEXT_HOME_ENV):
+        # The service drops this shell's POWERCONTEXT_HOME, so Core keeps using this directory only from its settings.
+        updates[POWERCONTEXT_HOME_ENV] = str(paths.data_dir())
+    return updates
+
+
 def _confirm_switch(plan: CorePlan, options: Options) -> None:
     wanted = plan.database.kind
     if not plan.database.switching or wanted is None or plan.database_state is None:
         return
-    warning = components.switch_warning(plan.database_state, wanted)
+    warning = components.switch_warning(plan.database_state, wanted, plan.removed)
     if options.yes:
         return
     if not options.interactive:
@@ -621,7 +688,7 @@ def _apply_core(core: CoreControl, snapshot: CoreSnapshot, plan: CorePlan) -> Co
     if plan.publish and plan.content is not None:
         # Publish, activate and prune in one step under `.state.lock`, the same lock `pc gateway` commits under,
         # so neither command can prune a revision the other has just published.
-        revision = profiles.commit("core", plan.content, keep=(plan.registered, previous))
+        revision = profiles.commit("core", plan.content, keep=(plan.registered, previous), expected=plan.version)
     target = revision or plan.registered
     try:
         outcome.action = _change_core(
@@ -634,8 +701,8 @@ def _apply_core(core: CoreControl, snapshot: CoreSnapshot, plan: CorePlan) -> Co
             if error.restored
             else f"Core could not be started: {error}"
         )
-        if revision is not None and owner is CoreOwner.CLI:
-            # The active revision must again be the one Core runs with.
+        if revision is not None and owner in {CoreOwner.CLI, CoreOwner.NOT_INSTALLED}:
+            # The active revision must again be the one Core runs with, or the one before a failed first install.
             registered = (
                 plan.registered if plan.registered and plan.registered.parent == paths.revisions_dir() else None
             )
@@ -727,6 +794,8 @@ def _gateway_profile(
 ) -> tuple[Path, Path | None]:
     """Commit the Gateway profile this run needs; return it and the revision that was active before."""
 
+    # Read before the profile, so a change made by another pc in between is refused at commit.
+    version = profiles.current_version("gateway")
     base = profiles.load_profile("gateway")
     values = base.values
     updates: dict[str, str | None] = {endpoints.GATEWAY_CORE_BASE_ENV: core_url}
@@ -757,7 +826,7 @@ def _gateway_profile(
         return previous, previous
     # The revision the registered service runs with is kept for its rollback; see `_apply_gateway`.
     revision = profiles.commit(
-        "gateway", content, keep=(previous, gateway_service.registered_env_file(manager.adapter))
+        "gateway", content, keep=(previous, gateway_service.registered_env_file(manager.adapter)), expected=version
     )
     return revision, previous
 
@@ -933,6 +1002,10 @@ def run(options: Options, redact: _Redactor) -> UpResult:
             notices.append("--without seekdb only applies to a first install; Desktop manages this Core's database")
         plan = _plan_core(snapshot, options, gateway_plan.url if gateway_plan is not None else None)
         _confirm_switch(plan, options)
+        if plan.removed and plan.database.kind is not None:
+            notices.append(
+                f"removed {', '.join(plan.removed)} from the Core settings: {plan.database.kind.value} does not use them"
+            )
         if plan.database.notice is not None:
             notices.append(plan.database.notice)
         redact.add(plan.token)
@@ -978,9 +1051,16 @@ def _gateway_phase(
     )
     if notice is not None:
         notices.append(notice)
-    revision, previous_revision = _gateway_profile(
-        manager, core_outcome.endpoint, plan, scope, gateway_plan.listen, redact
-    )
+    try:
+        revision, previous_revision = _gateway_profile(
+            manager, core_outcome.endpoint, plan, scope, gateway_plan.listen, redact
+        )
+    except profiles.ProfileConflictError as error:
+        raise UpError(
+            "the Gateway settings were changed by another pc command while `pc up` ran, so the Gateway was not "
+            "changed; Core was already set up; run `pc up` again",
+            ExitCode.FAILED,
+        ) from error
     with manager.locked():
         outcome = _apply_gateway(
             manager,
@@ -1122,7 +1202,8 @@ def up(
     except Exception as error:  # Never let a traceback (and its local variables) show a key.
         _fail(f"pc up failed: {type(error).__name__}", ExitCode.FAILED, json_output=json_output, redact=redact)
     if json_output:
-        typer.echo(redact(json.dumps(result.as_json(), indent=2)))
+        # Redact the values, not the serialized text: a key such as `1` or one with quotes must not break the JSON.
+        typer.echo(json.dumps(redact_values(result.as_json(), redact), indent=2))
     else:
         typer.echo(redact(render_text(result)))
     raise typer.Exit(int(result.exit_code))

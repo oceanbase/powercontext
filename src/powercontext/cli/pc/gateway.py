@@ -37,7 +37,7 @@ import secrets
 import shlex
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from email.message import Message
@@ -54,6 +54,7 @@ import typer
 from typing_extensions import override
 
 from powercontext.cli.pc import endpoints, gateway_service, paths, profiles
+from powercontext.cli.pc.redaction import redact_values
 from powercontext.env_file import parse_environment
 from powercontext.transport import is_loopback_host
 
@@ -274,18 +275,6 @@ class _Redactor:
         for value in sorted(self._secrets, key=len, reverse=True):
             text = text.replace(value, "***")
         return text
-
-
-def _redact_values(value: object, redact: Callable[[str], str]) -> object:
-    """Redact every string inside a JSON-ready value, so field names and literals stay valid JSON."""
-
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, dict):
-        return {name: _redact_values(item, redact) for name, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [_redact_values(item, redact) for item in value]
-    return value
 
 
 def normalize_base_url(url: str) -> str:
@@ -1196,7 +1185,7 @@ def gateway(
         code = ExitCode.PARTIAL if progress.written or isinstance(error, KeyRejectedError) else ExitCode.USAGE
         _fail(message, code, json_output=json_output, redact=redact)
     if json_output:
-        typer.echo(json.dumps(_redact_values(result.as_json(), redact), indent=2))
+        typer.echo(json.dumps(redact_values(result.as_json(), redact), indent=2))
     else:
         typer.echo(redact(render_text(result)))
     raise typer.Exit(int(result.exit_code))
