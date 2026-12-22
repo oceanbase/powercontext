@@ -351,6 +351,8 @@ class DatabaseRecord:
     migration_started: bool = False
     # Set by `pc update --rollback` once the database and its migration records are back, so a rerun keeps them.
     restored: bool = False
+    # The stopped SQLite files just before `db-migrate apply`; a rollback compares them when no recovery point exists.
+    pre_migration_digest: str | None = None
 
 
 @dataclass
@@ -380,6 +382,8 @@ class UpdateRecord:
     core_was_running: bool = False
     core_env_file: str | None = None
     core_endpoint: str | None = None
+    # Core's persisted observability profile; registering Core again must keep it.
+    core_observability_home: str | None = None
     migration_consented: bool = False
     database: DatabaseRecord = field(default_factory=DatabaseRecord)
     gateway: GatewayRecord = field(default_factory=GatewayRecord)

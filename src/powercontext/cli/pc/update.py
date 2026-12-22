@@ -54,6 +54,7 @@ import importlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -65,7 +66,7 @@ from datetime import datetime
 from enum import IntEnum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated, NoReturn
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -74,14 +75,18 @@ import click
 import typer
 from packaging.version import InvalidVersion, Version
 
-from powercontext.cli.pc import endpoints, gateway_release, gateway_service, paths, profiles, status
+from powercontext.cli.pc import components, endpoints, gateway_release, gateway_service, paths, profiles, status
 from powercontext.cli.pc import up as up_module
 from powercontext.cli.pc import update_journal as journal
 from powercontext.cli.pc import update_snapshot as snapshots
+from powercontext.cli.pc.redaction import redact_values
 from powercontext.cli.pc.status import CoreOwner, GatewayState
 from powercontext.cli.pc.update_journal import Installation, InstallMethod, Status, UpdateRecord
 from powercontext.env_file import EnvironmentFileError, parse_environment
 from powercontext.service.environment import ProtectedEnvironmentFileError, read_protected_file
+
+if TYPE_CHECKING:
+    from powercontext.service.model import ServiceDefinition
 
 SCHEMA_VERSION = 1
 RELEASE_DOWNLOAD_URL_ENV = "POWERCONTEXT_RELEASE_DOWNLOAD_URL"
@@ -95,6 +100,8 @@ COMMAND_TIMEOUT = 300.0
 CORE_READY_TIMEOUT = 60.0
 GATEWAY_HEALTH_TIMEOUT = 15.0
 SPACE_MARGIN = 64 * 1024 * 1024
+OBSERVABILITY_HOME_ENV = "POWERCONTEXT_OBSERVABILITY_HOME"
+OBSERVABILITY_EXTRAS = ("tracing-otlp",)
 GATEWAY_DRAIN_SECONDS = gateway_service.STOP_TIMEOUT_SECONDS
 _RELEASE = re.compile(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")
 _COMPILED = re.compile(r"^powercontext==(?P<version>\S+)$", re.MULTILINE)
@@ -246,7 +253,14 @@ class Tools:
             raise UpdateError("pc update needs uv on PATH; install it from https://docs.astral.sh/uv/")
         return found
 
-    def run(self, command: Sequence[str], *, timeout: float | None, cwd: Path | None = None) -> _Result:
+    def run(
+        self,
+        command: Sequence[str],
+        *,
+        timeout: float | None,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> _Result:
         try:
             completed = subprocess.run(  # noqa: S603 - fixed programs with arguments, no shell.
                 list(command),
@@ -255,6 +269,7 @@ class Tools:
                 timeout=timeout,
                 check=False,
                 cwd=cwd,
+                env=dict(env) if env is not None else None,
                 stdin=subprocess.DEVNULL,
             )
         except (OSError, subprocess.SubprocessError) as error:
@@ -317,7 +332,9 @@ class Tools:
             return None
         return match.group("version")
 
-    def isolated(self, release: str, *arguments: str, timeout: float | None = UV_TIMEOUT) -> _Result:
+    def isolated(
+        self, release: str, *arguments: str, timeout: float | None = UV_TIMEOUT, cwd: Path | None = None
+    ) -> _Result:
         """Run ``powercontext`` of ``release`` from a throwaway uv environment; nothing installed is touched."""
 
         return self.run(
@@ -336,6 +353,7 @@ class Tools:
                 *arguments,
             ],
             timeout=timeout,
+            cwd=cwd,
         )
 
     def install(self, release: str, *, offline: bool = False) -> _Result:
@@ -363,9 +381,15 @@ class Tools:
             self._tool_bin = Path(location[0])
         return self._tool_bin
 
-    def powercontext(self, *arguments: str, timeout: float | None = COMMAND_TIMEOUT) -> _Result:
+    def powercontext(
+        self,
+        *arguments: str,
+        timeout: float | None = COMMAND_TIMEOUT,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> _Result:
         name = "powercontext.exe" if _platform() == "win32" else "powercontext"
-        return self.run([str(self.tool_bin() / name), *arguments], timeout=timeout)
+        return self.run([str(self.tool_bin() / name), *arguments], timeout=timeout, cwd=cwd, env=env)
 
     def installed_version(self) -> str | None:
         result = self.powercontext("--version", timeout=60)
@@ -589,10 +613,47 @@ def _survey(options: Options, tools: Tools, redact: Redactor) -> Survey:
         if definition is not None and core is not None and core.owner is CoreOwner.CLI
         else snapshots.DatabaseTarget("none")
     )
+    installation = _effective_extras(installation, database, values, definition, platform)
+    tools.installation = installation
     survey = Survey(installation, platform, current, core, manager, registration, database, core_env)
     _choose_target(survey, options, tools)
     _judge(survey)
     return survey
+
+
+def _effective_extras(
+    installation: Installation,
+    database: snapshots.DatabaseTarget,
+    core_values: Mapping[str, str],
+    core_definition: ServiceDefinition | None,
+    platform: str,
+) -> Installation:
+    """Add the extras ``pc up`` installed or Core uses, which uv's receipt does not list.
+
+    ``pc up`` installs seekdb and the knowledge-base dependencies with ``uv pip install``, which leaves the receipt
+    alone, so ``uv tool install --force`` of the receipt's extras alone would remove them.
+    """
+
+    if installation.method is not InstallMethod.UV_TOOL:
+        return installation
+    extras = set(installation.extras)
+    if (database.kind == "seekdb" and platform in components.SEEKDB_PLATFORMS) or components.extras_installed(
+        components.SEEKDB_EXTRAS
+    ):
+        extras.update(components.SEEKDB_EXTRAS)
+    configured = core_values.get(components.PLUGINS_DIR_ENV)
+    plugins = Path(configured) if configured else paths.plugins_dir()
+    if (
+        components.extras_installed(components.KNOWLEDGE_BASE_EXTRAS)
+        or (plugins / components.KNOWLEDGE_BASE / "plugin.py").is_file()
+    ):
+        extras.update(components.KNOWLEDGE_BASE_EXTRAS)
+    observed = core_definition is not None and core_definition.observability_home is not None
+    if observed and components.extras_installed(OBSERVABILITY_EXTRAS):
+        extras.update(OBSERVABILITY_EXTRAS)
+    if extras == set(installation.extras):
+        return installation
+    return dataclasses.replace(installation, extras=tuple(sorted(extras)))
 
 
 def _version(value: str | None) -> Version | None:
@@ -825,6 +886,8 @@ def run_update(options: Options, redact: Redactor) -> Report:
     with journal.update_lock():
         survey = _survey(options, tools, redact)
         _refuse_unless_managed(survey)
+        # Before "already up to date": after a failed migration or start the new release is already installed.
+        _refuse_unfinished()
         if survey.blockers:
             raise UpdateError("; ".join(survey.blockers))
         if not survey.update_needed:
@@ -863,17 +926,29 @@ def _refuse_unless_managed(survey: Survey) -> None:
         )
 
 
+def _refuse_unfinished() -> None:
+    """Refuse while an earlier update still has to be continued or undone."""
+
+    unfinished = journal.unfinished_records()
+    if not unfinished:
+        return
+    last = unfinished[-1]
+    if last.status == Status.ROLLBACK_FAILED.value:
+        raise UpdateError(
+            f"going back from update {last.update_id} failed earlier; run `pc update --rollback {last.update_id}` "
+            "again",
+            update_id=last.update_id,
+        )
+    raise UpdateError(
+        f"update {last.update_id} did not finish ({last.status}); continue it with `pc update --resume` or undo "
+        f"it with `pc update --rollback {last.update_id}`",
+        update_id=last.update_id,
+    )
+
+
 def _refuse_unless_safe(survey: Survey) -> None:
     if survey.blockers:
         raise UpdateError("; ".join(survey.blockers))
-    unfinished = journal.unfinished_records()
-    if unfinished:
-        last = unfinished[-1]
-        raise UpdateError(
-            f"update {last.update_id} did not finish ({last.status}); continue it with `pc update --resume` or undo "
-            f"it with `pc update --rollback {last.update_id}`",
-            update_id=last.update_id,
-        )
     registration = survey.registration
     if registration is not None and registration.state is gateway_service.RegistrationState.FOREIGN:
         raise UpdateError(f"the Gateway service file was not written by pc ({registration.detail}); move it away first")
@@ -1079,6 +1154,9 @@ def _new_record(
         core_was_running=bool(core is not None and core.running and survey.core_registered),
         core_env_file=str(survey.core_env) if survey.core_env is not None else None,
         core_endpoint=core.endpoint if core is not None else None,
+        core_observability_home=(
+            core.definition.observability_home if core is not None and core.definition is not None else None
+        ),
         migration_consented=consent,
         database=journal.DatabaseRecord(
             kind=survey.database.kind,
@@ -1180,11 +1258,29 @@ def _forward(context: _Context) -> Report:
     return _finish(context)
 
 
+def _env_file_args(record: UpdateRecord) -> list[str]:
+    """``--env-file`` for Core's commands; a Core registered without a settings file gets none."""
+
+    return ["--env-file", record.core_env_file] if record.core_env_file else []
+
+
+def _env_file_flag(record: UpdateRecord) -> str:
+    """The same option as text for a command shown to the user."""
+
+    return f" --env-file {shlex.quote(record.core_env_file)}" if record.core_env_file else ""
+
+
+def _migrate_cwd(record: UpdateRecord) -> Path | None:
+    """Without ``--env-file``, ``db-migrate`` reads ``./.env``; run it where no unrelated one can be."""
+
+    return record.directory if record.core_env_file is None else None
+
+
 def _migration_recovery(record: UpdateRecord) -> list[str]:
-    env = record.core_env_file or "<env>"
     return [
         "retry forward (db-migrate reuses its first recovery point): pc update --resume  "
-        f"(it runs `powercontext server db-migrate plan --env-file {env} --manage-service` and `apply` again)",
+        f"(it runs `powercontext server db-migrate plan{_env_file_flag(record)} --manage-service` and `apply` "
+        "again)",
         f"or go back to {record.from_version} and the data before the update: pc update --rollback {record.update_id}",
     ]
 
@@ -1213,8 +1309,9 @@ def _final_check(context: _Context) -> None:
         database.migration = "not_required"
         record.advance("checked")
         return
-    env = record.core_env_file or ""
-    payload = context.tools.isolated(record.to_version, "server", "db-migrate", "plan", "--env-file", env).payload()
+    payload = context.tools.isolated(
+        record.to_version, "server", "db-migrate", "plan", *_env_file_args(record), cwd=_migrate_cwd(record)
+    ).payload()
     state = payload.get("state")
     if state in {"ready", "uninitialized"}:
         database.migration = "not_required"
@@ -1233,7 +1330,7 @@ def _final_check(context: _Context) -> None:
         raise _Abort(
             f"db-migrate plan reports {context.redact(_migration_text(payload))}; the update stopped before any change",
             recovery=[
-                f"powercontext server db-migrate status --env-file {env}",
+                f"powercontext server db-migrate status{_env_file_flag(record)}",
                 "see docs/operate/database-migrations",
             ],
         )
@@ -1324,20 +1421,20 @@ def _database(context: _Context) -> None:
     record = context.record
     if record.database.migration == "required":
         _migrate(context)
-    elif record.core_registered:
-        result = context.tools.powercontext("service", "install", "--env-file", record.core_env_file or "")
-        if result.code != 0:
-            raise _Undo(f"Core's service could not be re-registered ({context.redact(result.reason())})")
+    else:
+        problems = _register_core(context)
+        if problems:
+            raise _Undo(problems[0])
     record.advance("database")
 
 
 def _migrate(context: _Context) -> None:
     record = context.record
     database = record.database
-    env = record.core_env_file or ""
     backup = database.backup or ("auto" if database.kind == "sqlite" else "manual")
-    common = ["--env-file", env, "--manage-service", "--backup", backup]
-    plan = context.tools.powercontext("server", "db-migrate", "plan", *common).payload()
+    common = [*_env_file_args(record), "--manage-service", "--backup", backup]
+    cwd = _migrate_cwd(record)
+    plan = context.tools.powercontext("server", "db-migrate", "plan", *common, cwd=cwd).payload()
     state, plan_id = plan.get("state"), plan.get("plan_id")
     if state == "ready" and not database.migration_started:
         return
@@ -1347,12 +1444,18 @@ def _migrate(context: _Context) -> None:
     if not isinstance(plan_id, str) or not (state == "migration_required" or retry):
         failure = _Undo if not database.migration_started else _MigrationFailed
         raise failure(f"db-migrate plan reports {context.redact(_migration_text(plan))}")
+    if database.kind == "sqlite" and database.location is not None and database.pre_migration_digest is None:
+        # Lets a rollback tell an apply that stopped before changing the database from one that lost its backup.
+        try:
+            database.pre_migration_digest = snapshots.sqlite_digest(Path(database.location))
+        except snapshots.SnapshotError as error:
+            raise _Undo(str(error)) from error
     database.migration_started = True
     record.save()
     arguments = ["server", "db-migrate", "apply", *common, "--plan-id", plan_id, "--maintenance-confirmed", "--yes"]
     if backup == "manual":
         arguments += ["--backup-confirmed", "--backup-ref", database.backup_ref or record.snapshot_dir]
-    result = context.tools.powercontext(*arguments, timeout=None).payload()
+    result = context.tools.powercontext(*arguments, timeout=None, cwd=cwd).payload()
     _remember_recovery_point(record)
     reference = result.get("backup_ref")
     if isinstance(reference, str) and database.kind == "sqlite":
@@ -1485,7 +1588,7 @@ def _undo(context: _Context, reason: str) -> Report:
         message = f"{reason}; putting {record.from_version} back failed too: {'; '.join(problems)}"
         recovery = [
             journal.uv_install_command(_installation_of(record), record.from_version),
-            "powercontext service install --env-file " + (record.core_env_file or "<env>"),
+            _register_core_text(record),
             "powercontext service start",
         ]
     else:
@@ -1526,13 +1629,28 @@ def _restore_programs(context: _Context, *, register_core: bool = True) -> list[
 
 
 def _register_core(context: _Context) -> list[str]:
+    """Register Core with the installed release again, keeping its settings file and observability profile."""
+
     record = context.record
     if not record.core_registered:
         return []
-    result = context.tools.powercontext("service", "install", "--env-file", record.core_env_file or "")
+    arguments = ["service", "install", *_env_file_args(record)]
+    environment = None
+    if record.core_observability_home is not None:
+        # `service install --observability` takes the profile's directory from this variable.
+        arguments.append("--observability")
+        environment = {**os.environ, OBSERVABILITY_HOME_ENV: record.core_observability_home}
+    result = context.tools.powercontext(*arguments, env=environment)
     if result.code != 0:
         return [f"Core's service could not be re-registered ({context.redact(result.reason())})"]
     return []
+
+
+def _register_core_text(record: UpdateRecord) -> str:
+    command = f"powercontext service install{_env_file_flag(record)}"
+    if record.core_observability_home is None:
+        return command
+    return f"{OBSERVABILITY_HOME_ENV}={shlex.quote(record.core_observability_home)} {command} --observability"
 
 
 def _reinstall(tools: Tools, release: str, redact: Redactor) -> list[str]:
@@ -1685,7 +1803,7 @@ def run_rollback(options: Options, redact: Redactor) -> Report:
             message=f"PowerContext is back on {record.from_version}"
             + ("" if started else "; not everything started, run `pc status`"),
             notices=["data written after the update was not kept; the replaced files were kept beside the originals"]
-            if plan.restore_database
+            if plan.restore_database and not plan.database_untouched
             else [],
         )
 
@@ -1722,10 +1840,10 @@ def _reregister_old_core(context: _Context) -> list[str]:
     if not record.core_registered:
         return []
     database = record.database
-    env = record.core_env_file or ""
     backup = "auto" if database.kind == "sqlite" else "manual"
-    common = ["--env-file", env, "--manage-service", "--backup", backup]
-    plan = context.tools.powercontext("server", "db-migrate", "plan", *common).payload()
+    common = [*_env_file_args(record), "--manage-service", "--backup", backup]
+    cwd = _migrate_cwd(record)
+    plan = context.tools.powercontext("server", "db-migrate", "plan", *common, cwd=cwd).payload()
     plan_id = plan.get("plan_id")
     if plan.get("state") != "ready" or not isinstance(plan_id, str):
         return [f"db-migrate plan of {record.from_version} reports {context.redact(_migration_text(plan))}"]
@@ -1733,7 +1851,7 @@ def _reregister_old_core(context: _Context) -> list[str]:
     if backup == "manual":
         reference = database.backup_ref or str(Path(record.snapshot_dir) / snapshots.DATABASE_DIR)
         arguments += ["--backup-confirmed", "--backup-ref", reference]
-    result = context.tools.powercontext(*arguments).payload()
+    result = context.tools.powercontext(*arguments, cwd=cwd).payload()
     if result.get("state") != "ready" or result.get("server_ready") is not True:
         return [
             f"Core's service could not be switched back to {record.from_version} "
@@ -1749,6 +1867,8 @@ class _RollbackPlan:
     saved_database: Path | None
     saved_state: Path | None
     recovery_point: Path | None
+    # ``db-migrate apply`` stopped before it changed the SQLite database: only its migration records go back.
+    database_untouched: bool = False
 
 
 def _rollback_plan(record: UpdateRecord) -> _RollbackPlan:
@@ -1763,6 +1883,7 @@ def _rollback_plan(record: UpdateRecord) -> _RollbackPlan:
     database = _database_target(record)
     restore = record.database.migration_started and database.local and database.location is not None
     saved_database = saved_state = recovery = None
+    untouched = False
     if restore and database.location is not None and database.state_dir is not None:
         name = f"{snapshots.DATABASE_DIR}/{database.location.name}"
         state_name = f"{snapshots.DATABASE_DIR}/{database.state_dir.name}"
@@ -1774,12 +1895,43 @@ def _rollback_plan(record: UpdateRecord) -> _RollbackPlan:
         else:
             point = record.database.recovery_point
             recovery = Path(point) if point else snapshots.find_recovery_point(database, since_ns=_created_ns(record))
-            if recovery is None or not snapshots.recovery_point_intact(recovery):
+            untouched = recovery is None and _sqlite_untouched(record, database)
+            if not untouched and (recovery is None or not snapshots.recovery_point_intact(recovery)):
                 raise UpdateError(
                     f"the SQLite recovery point of update {record.update_id} is missing or no longer matches its "
                     "recorded checksum; nothing was changed"
                 )
-    return _RollbackPlan(restore, database, saved_database, saved_state, recovery)
+    return _RollbackPlan(restore, database, saved_database, saved_state, recovery, untouched)
+
+
+def _sqlite_untouched(record: UpdateRecord, database: snapshots.DatabaseTarget) -> bool:
+    """Whether ``db-migrate apply`` failed before it backed up, and so before it changed, the SQLite database.
+
+    All three must hold: no recovery point was ever recorded, the migration records show at most a backup that never
+    started, and the database files are byte for byte what they were just before ``apply`` ran.
+    """
+
+    expected = record.database.pre_migration_digest
+    if expected is None or record.database.recovery_point is not None or database.location is None:
+        return False
+    if database.state_dir is not None:
+        evidence = database.state_dir / "maintenance.json"
+        if evidence.exists() or evidence.is_symlink():
+            try:
+                maintenance = json.loads(evidence.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                return False
+            if not (
+                isinstance(maintenance, dict)
+                and maintenance.get("state") == "preparing"
+                and maintenance.get("backup_state") == "pending"
+                and maintenance.get("backup") is None
+            ):
+                return False
+    try:
+        return snapshots.sqlite_digest(database.location) == expected
+    except snapshots.SnapshotError:
+        return False
 
 
 def _check_core_env_file(record: UpdateRecord) -> None:
@@ -1816,7 +1968,7 @@ def _confirm_rollback(record: UpdateRecord, plan: _RollbackPlan, options: Option
             + (
                 f"database   {plan.database.kind} {plan.database.location} is restored from the snapshot; "
                 "data written after the update is not kept (the current files are renamed, not deleted)\n"
-                if plan.restore_database
+                if plan.restore_database and not plan.database_untouched
                 else "database   not touched (it was not migrated)\n"
             )
             + f"snapshot   {record.snapshot_dir}"
@@ -1862,8 +2014,9 @@ def _verify_old(context: _Context) -> None:
     record = context.record
     if not record.core_registered or record.database.kind not in {"sqlite", "seekdb"}:
         return
-    env = record.core_env_file or ""
-    payload = context.tools.powercontext("server", "db-migrate", "verify", "--env-file", env).payload()
+    payload = context.tools.powercontext(
+        "server", "db-migrate", "verify", *_env_file_args(record), cwd=_migrate_cwd(record)
+    ).payload()
     if payload.get("server_ready") is not True:
         raise snapshots.SnapshotError(
             f"powercontext {record.from_version} does not accept the restored database "
@@ -1936,7 +2089,8 @@ def _status_text(survey: Survey) -> str:
 
 def _emit(report: Report, *, json_output: bool, redact: Redactor) -> NoReturn:
     if json_output:
-        typer.echo(redact(json.dumps(report.as_json(), indent=2)))
+        # Redact the values, not the serialized text: escaping would hide a key, and a key such as `true` would break it.
+        typer.echo(json.dumps(redact_values(report.as_json(), redact), indent=2))
     else:
         typer.echo(redact(render_text(report)), err=report.code is not ExitCode.OK and report.survey is None)
     raise typer.Exit(int(report.code))

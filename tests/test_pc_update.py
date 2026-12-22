@@ -38,9 +38,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
-from powercontext.cli.pc import gateway_release, gateway_service, status, update_journal
+from powercontext.cli.pc import components, gateway_release, gateway_service, status, update_journal
 from powercontext.cli.pc import up as up_module
 from powercontext.cli.pc import update as update_module
 from powercontext.cli.pc.app import app
@@ -75,6 +76,12 @@ def save():
 
 def option(name):
     return args[args.index(name) + 1] if name in args else None
+
+
+def env_file():
+    value = option("--env-file")
+    assert value != "", "an empty --env-file names the working directory"
+    return Path(value) if value else None
 
 
 location = Path(world["db_path"])
@@ -134,12 +141,18 @@ def recovery_point():
 
 
 def secret_in_settings():
-    values = dict(line.split("=", 1) for line in Path(option("--env-file")).read_text().splitlines() if "=" in line)
+    if env_file() is None:
+        return ""
+    values = dict(line.split("=", 1) for line in env_file().read_text().splitlines() if "=" in line)
     return values.get("OPENAI_API_KEY", "")
 
 
 def db_migrate(command):
     managed = "--manage-service" in args and world.get("real_service")
+    if env_file() is None and Path(".env").is_file():
+        # Without --env-file the real command reads ./.env, which is not Core's settings.
+        print(json.dumps({"state": "blocked", "error": "env_mismatch", "message": "read an unrelated ./.env"}))
+        sys.exit(1)
     if command in {"plan", "verify", "status"}:
         current = state()
         if current == "blocked":
@@ -147,7 +160,7 @@ def db_migrate(command):
             sys.exit(1)
         if managed:
             # The real plan validates the service registration against its maintenance record.
-            real_controller().maintenance_summary(env_file=Path(option("--env-file")))
+            real_controller().maintenance_summary(env_file=env_file())
         ready = current == "ready" and command == "verify"
         print(json.dumps({"state": current, "plan_id": f"plan-{VERSION}-{revision()}", "server_ready": ready}))
         return
@@ -157,8 +170,8 @@ def db_migrate(command):
         assert "--backup-confirmed" in args and Path(option("--backup-ref")).exists()
     if managed:
         controller = real_controller()
-        summary = controller.maintenance_summary(env_file=Path(option("--env-file")))
-        with controller.maintenance(expected_fingerprint=summary.fingerprint, env_file=Path(option("--env-file"))) as session:
+        summary = controller.maintenance_summary(env_file=env_file())
+        with controller.maintenance(expected_fingerprint=summary.fingerprint, env_file=env_file()) as session:
             result = migrate(backup)
             session.complete()
         save()
@@ -170,6 +183,13 @@ def db_migrate(command):
 def migrate(backup):
     if state() == "ready":
         return {"state": "ready", "server_ready": True, "changed": False}
+    if world.get("backup_fail"):
+        # db-migrate records that it is preparing, then cannot write its backup: the database is not touched.
+        state_dir.mkdir(exist_ok=True)
+        evidence = {"state": "preparing", "backup_state": "pending", "backup": None}
+        (state_dir / "maintenance.json").write_text(json.dumps(evidence))
+        print(json.dumps({"state": "blocked", "error": "backup_failed", "message": "no space for the backup"}))
+        sys.exit(1)
     point = recovery_point() if world["db_kind"] == "sqlite" and backup == "auto" else None
     state_dir.mkdir(exist_ok=True)
     (state_dir / "maintenance.json").write_text(json.dumps({"state": "active"}))
@@ -294,7 +314,7 @@ def service(command):
         controller = real_controller()
         try:
             if command == "install":
-                controller.install(env_file=Path(option("--env-file")))
+                controller.install(env_file=env_file())
             else:
                 getattr(controller, command)()
         except ServiceError as error:
@@ -307,6 +327,7 @@ def service(command):
         world["core_running"] = False
     elif command == "install":
         world["core_registered_version"] = VERSION
+        world.setdefault("observability_homes", []).append(os.environ.get("POWERCONTEXT_OBSERVABILITY_HOME"))
     elif VERSION in world.get("start_fail", []) or state() != "ready":
         print("Core refused to start", file=sys.stderr)
         sys.exit(1)
@@ -633,6 +654,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_server: tuple
     monkeypatch.setattr(up_module, "gateway_service_manager", lambda: gateway_service.GatewayService(gateway))
     monkeypatch.setattr(status, "probe_gateway", probe)
     monkeypatch.setattr(gateway_release, "platform_target", lambda: TARGET)
+    # The extras of this development environment are not those of the fake installation.
+    monkeypatch.setattr(components, "extras_installed", lambda _extras: False)
+    monkeypatch.delenv("POWERCONTEXT_OBSERVABILITY_HOME", raising=False)
     return current
 
 
@@ -1406,3 +1430,288 @@ def test_secrets_inside_json_settings_are_masked() -> None:
     })
 
     assert redact("failed: ob-json-secret-42 / sk-json-key-77") == "failed: *** / ***"
+
+
+# Regressions
+
+
+def _journal(world: World, update_id: str) -> dict[str, Any]:
+    return json.loads((world.data / "updates" / update_id / "journal.json").read_text())
+
+
+def test_a_rollback_after_an_sqlite_backup_failure_puts_the_old_release_back(world: World) -> None:
+    root = _real_service(world)
+    _sqlite_migration(world)
+    world.set(backup_fail=True)
+
+    code, result = _pc("--yes", "--accept-db-migrate")
+
+    assert code == 1
+    assert result["action"] == "migration_failed"
+    assert result["update"]["database"]["recovery_point"] is None
+    assert result["update"]["database"]["pre_migration_digest"]
+    assert _maintenance_phase(root) == "stopped"
+    world.set(backup_fail=False)
+
+    code, rolled = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 0, rolled
+    assert rolled["action"] == "rolled_back"
+    assert world.installed() == OLD
+    assert _registered_core(root) == (OLD, "active")
+    assert _maintenance_phase(root) is None
+    assert world.revision() == 1
+    assert world.notes() == ["before"]
+    # db-migrate's half-written evidence was set aside with the rest of its records.
+    assert not (world.data / "powercontext.db.pc-migration-state" / "maintenance.json").exists()
+    assert world.gateway is not None and world.gateway.running is True
+
+
+@pytest.mark.parametrize("change", ["database", "evidence"])
+def test_a_rollback_without_a_recovery_point_is_refused_once_the_database_may_have_changed(
+    world: World, change: str
+) -> None:
+    _real_service(world)
+    _sqlite_migration(world)
+    world.set(backup_fail=True)
+    code, result = _pc("--yes", "--accept-db-migrate")
+    assert code == 1
+    if change == "database":
+        with sqlite3.connect(world.database) as connection:
+            connection.execute("INSERT INTO notes VALUES ('written later')")
+    else:
+        (world.data / "powercontext.db.pc-migration-state" / "maintenance.json").write_text('{"state": "active"}')
+
+    code, refused = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 2, refused
+    assert "recovery point" in refused["message"]
+    assert world.installed() == NEW
+
+
+def test_extras_that_pc_up_installed_are_kept_through_the_update_and_the_rollback(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installed = {components.SEEKDB_EXTRAS, components.KNOWLEDGE_BASE_EXTRAS}
+    monkeypatch.setattr(components, "extras_installed", lambda extras: tuple(extras) in installed)
+    publish(world, NEW, migration_from=[])
+    requirement = "powercontext[cli,knowledge-base,knowledge-base-formats,seekdb,server]"
+
+    code, result = _pc("--yes")
+
+    assert code == 0, result
+    uv = world.read()["uv_log"]
+    isolated = [entry for entry in uv if entry.startswith("tool run --isolated")]
+    assert isolated and all(f"--from {requirement}=={NEW}" in entry for entry in isolated)
+    assert any("server db-migrate plan" in entry for entry in isolated)
+    assert any(entry.startswith("tool install") and f"{requirement}=={NEW}" in entry for entry in uv)
+    assert _journal(world, result["update_id"])["extras"] == [
+        "cli",
+        "knowledge-base",
+        "knowledge-base-formats",
+        "seekdb",
+        "server",
+    ]
+
+    code, rolled = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 0, rolled
+    assert any(
+        entry.startswith("tool install") and f"{requirement}=={OLD}" in entry for entry in world.read()["uv_log"]
+    )
+
+
+def test_a_seekdb_core_and_an_installed_plugin_name_their_extras(world: World) -> None:
+    seekdb = world.data / "seekdb"
+    seekdb.mkdir()
+    (seekdb / "revision").write_text("1")
+    core_env = world.config / "core.env"
+    write_protected_file(core_env, b"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\n")
+    assert world.core is not None and world.core.definition is not None
+    world.core.definition = dataclasses.replace(world.core.definition, env_file=read_protected_file(core_env).identity)
+    plugin = world.data / "plugins" / "knowledge-base" / "plugin.py"
+    plugin.parent.mkdir(parents=True)
+    plugin.write_text("")
+
+    code, result = _pc("--check")
+
+    assert code == 0, result
+    assert result["install"]["extras"] == ["cli", "knowledge-base", "knowledge-base-formats", "seekdb", "server"]
+
+
+@pytest.fixture
+def without_settings_file(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    """A Core registered without ``--env-file``, run from a directory that holds an unrelated ``.env``."""
+
+    assert world.core is not None and world.core.definition is not None
+    world.core.definition = dataclasses.replace(world.core.definition, env_file=None)
+    elsewhere = tmp_path / "project"
+    elsewhere.mkdir()
+    (elsewhere / ".env").write_text("POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\n")
+    monkeypatch.chdir(elsewhere)
+    return world
+
+
+@pytest.mark.parametrize("migration", [False, True])
+def test_a_core_without_a_settings_file_is_updated_and_rolled_back_without_env_file(
+    without_settings_file: World, migration: bool
+) -> None:
+    world = without_settings_file
+    if migration:
+        _sqlite_migration(world)
+    else:
+        publish(world, NEW, migration_from=[])
+
+    code, result = _pc("--yes", "--accept-db-migrate")
+
+    assert code == 0, result
+    assert world.revision() == (2 if migration else 1)
+    code, rolled = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 0, rolled
+    assert world.installed() == OLD
+    assert world.revision() == 1
+    log = world.log()
+    assert not any("--env-file" in entry for entry in log)
+    if migration:
+        assert any(entry.startswith(f"{NEW}:server db-migrate apply") for entry in log)
+        assert any(entry.startswith(f"{OLD}:server db-migrate verify") for entry in log)
+    else:
+        assert f"{NEW}:service install" in log
+        assert f"{OLD}:service install" in log
+
+
+def test_a_core_without_a_settings_file_is_put_back_after_a_failed_start(without_settings_file: World) -> None:
+    world = without_settings_file
+    publish(world, NEW, migration_from=[])
+    world.set(start_fail=[NEW])
+
+    code, result = _pc("--yes")
+
+    assert code == 1
+    assert result["action"] == "rolled_back"
+    assert world.installed() == OLD
+    assert f"{OLD}:service install" in world.log()
+    assert not any("--env-file" in entry for entry in world.log())
+
+
+@pytest.mark.parametrize("target", ["file", "read_only"])
+def test_an_unusable_snapshot_directory_brings_the_old_services_back(world: World, tmp_path: Path, target: str) -> None:
+    publish(world, NEW, migration_from=[])
+    place = tmp_path / "snapshots"
+    if target == "file":
+        place.write_text("not a directory")
+    else:
+        place.mkdir(mode=0o500)
+
+    try:
+        code, result = _pc("--yes", "--snapshot-dir", str(place))
+    finally:
+        place.chmod(0o700)
+
+    assert code == 1, result
+    assert result["action"] == "aborted"
+    assert world.installed() == OLD
+    assert world.read()["core_running"] is True
+    assert world.gateway is not None and world.gateway.running is True
+    assert _journal(world, result["update_id"])["status"] == "aborted"
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"), [({"apply_fail": True}, "migration_failed"), ({"start_fail": [NEW]}, "start_failed")]
+)
+def test_an_unfinished_update_is_reported_even_when_the_new_release_is_already_installed(
+    world: World, monkeypatch: pytest.MonkeyPatch, failure: dict[str, Any], status: str
+) -> None:
+    _sqlite_migration(world)
+    world.set(**failure)
+    code, result = _pc("--yes", "--accept-db-migrate")
+    assert code == 1
+    assert result["action"] == status
+    # The next pc is the newly installed release, next to a Gateway already on it.
+    monkeypatch.setattr(update_module, "version", lambda _name: NEW)
+
+    code, refused = _pc("--yes")
+
+    assert code == 2, refused
+    assert refused["action"] == "refused"
+    assert refused["update_id"] == result["update_id"]
+    assert "pc update --resume" in refused["message"]
+    assert f"pc update --rollback {result['update_id']}" in refused["message"]
+
+
+def test_json_output_stays_valid_when_a_key_is_a_json_literal(world: World) -> None:
+    core_env = world.config / "core.env"
+    write_protected_file(core_env, b"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nOPENAI_API_KEY=true\n")
+    assert world.core is not None and world.core.definition is not None
+    world.core.definition = dataclasses.replace(world.core.definition, env_file=read_protected_file(core_env).identity)
+
+    code, result = _pc("--check")
+
+    assert code == 0
+    assert result["ok"] is True
+
+
+def test_json_output_hides_a_key_with_quotes_backslashes_and_non_ascii_characters(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    secret = 's"e\\c密-0123'  # noqa: S105 - a fake key the test looks for.
+    redact = update_module.Redactor()
+    redact.add_environment({"OPENAI_API_KEY": secret})
+    report = update_module.Report("failed", update_module.ExitCode.FAILED, message=f"the API said {secret}")
+
+    with pytest.raises(typer.Exit):
+        update_module._emit(report, json_output=True, redact=redact)
+
+    output = capsys.readouterr().out
+    assert json.loads(output)["message"] == "the API said ***"
+    assert json.loads(output)["ok"] is False
+    assert secret not in output
+    assert json.dumps(secret)[1:-1] not in output
+
+
+@pytest.fixture
+def observed(world: World) -> str:
+    home = str(world.root / "custom-obs")
+    assert world.core is not None and world.core.definition is not None
+    world.core.definition = dataclasses.replace(world.core.definition, observability_home=home)
+    return home
+
+
+def test_an_update_registers_core_again_with_its_observability_profile(world: World, observed: str) -> None:
+    publish(world, NEW, migration_from=[])
+
+    code, result = _pc("--yes")
+
+    assert code == 0, result
+    assert f"{NEW}:service install --env-file {world.config / 'core.env'} --observability" in world.log()
+    assert world.read()["observability_homes"] == [observed]
+    assert _journal(world, result["update_id"])["core_observability_home"] == observed
+
+    code, rolled = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 0, rolled
+    assert f"{OLD}:service install --env-file {world.config / 'core.env'} --observability" in world.log()
+    assert world.read()["observability_homes"] == [observed, observed]
+
+
+def test_putting_the_old_release_back_keeps_the_observability_profile(world: World, observed: str) -> None:
+    publish(world, NEW, migration_from=[])
+    world.set(start_fail=[NEW])
+
+    code, result = _pc("--yes")
+
+    assert code == 1
+    assert result["action"] == "rolled_back"
+    assert f"{OLD}:service install --env-file {world.config / 'core.env'} --observability" in world.log()
+    assert world.read()["observability_homes"] == [observed, observed]
+
+
+def test_a_core_without_observability_is_registered_without_it(world: World) -> None:
+    publish(world, NEW, migration_from=[])
+
+    code, result = _pc("--yes")
+
+    assert code == 0, result
+    assert not any("--observability" in entry for entry in world.log())
+    assert world.read()["observability_homes"] == [None]

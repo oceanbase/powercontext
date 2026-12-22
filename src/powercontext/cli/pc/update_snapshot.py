@@ -220,10 +220,10 @@ class SnapshotRequest:
 def take(directory: Path, request: SnapshotRequest) -> dict[str, dict[str, object]]:
     """Save everything a rollback needs into ``directory``; on any failure the partial snapshot is removed."""
 
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory.chmod(0o700)
     saved: list[Path] = []
     try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.chmod(0o700)
         items = _save(directory, request, saved)
         write_protected_file(directory / MANIFEST_FILE, json.dumps(items, indent=2, sort_keys=True).encode())
     except (OSError, ProtectedEnvironmentFileError, shutil.Error, SnapshotError) as error:
@@ -398,6 +398,24 @@ def recovery_point_intact(recovery_point: Path) -> bool:
         return False
 
 
+def sqlite_digest(database: Path) -> str:
+    """Identify the bytes of a stopped SQLite database and which of its sidecar files exist; nothing is opened.
+
+    Raises :class:`SnapshotError` when a file cannot be read.
+    """
+
+    combined = hashlib.sha256()
+    for path in (database, *_sidecars(database)):
+        try:
+            content = _sha256(path) if path.is_file() and not path.is_symlink() else None
+            present = path.exists() or path.is_symlink()
+        except OSError as error:
+            raise SnapshotError(f"{path} cannot be read ({type(error).__name__})") from error
+        state = content or ("other" if present else "absent")
+        combined.update(f"{path.name}\0{state}\n".encode())
+    return combined.hexdigest()
+
+
 def _sidecars(database: Path) -> list[Path]:
     return [Path(str(database) + suffix) for suffix in SQLITE_SIDECARS]
 
@@ -450,6 +468,7 @@ __all__ = [
     "restore",
     "restore_sqlite",
     "set_aside",
+    "sqlite_digest",
     "take",
     "tree_size",
     "verify",
