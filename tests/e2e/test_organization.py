@@ -617,11 +617,11 @@ async def _create_entity(client, admin, kind="projects", name="Search"):
     return result.json()
 
 
-async def _bindings(client, actor, scope):
+async def _bindings(client, actor, scope, **filters):
     return await client.post(
         "/v1/access/bindings/list",
         headers=actor,
-        json={"management_resource": {"type": "scope", "scope_id": scope}, "state": "active"},
+        json={"management_resource": {"type": "scope", "scope_id": scope}, "state": "active", **filters},
     )
 
 
@@ -652,7 +652,9 @@ async def test_project_creator_can_contribute_without_exposing_content_to_other_
         ).status_code == 403
         for restricted in (scope, personal):
             assert (await client.get(f"/v1/scopes/{restricted}", headers=admin)).status_code == 403
-        assert (await _bindings(client, admin, personal)).status_code == 403
+        services = await _bindings(client, admin, personal)
+        assert services.status_code == 200, services.text
+        assert services.json() == {"items": [], "next_cursor": None}
         assert (await _grant(client, admin, personal, member["account_id"])).status_code == 403
         assert (await _bindings(client, admin, scope)).status_code == 200
         # A deployment credential manages independent Scopes, not the organization's resources.
@@ -1316,6 +1318,102 @@ async def test_managed_scope_archive_requires_same_organization_and_owner(tmp_pa
 
 
 @pytest.mark.anyio
+async def test_personal_service_grants_can_be_retired_after_rotation(tmp_path):
+    async with dream_server(tmp_path, worker="former", schedule=True) as (client, _):
+        admin, own_scope = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        owner, _ = await _join_organization(client, admin)
+        peer, peer_member = await _join_organization(client, admin, "peer@example.test")
+        scope = (await client.get("/v1/my/org-session", headers=owner)).json()["personal_scope_id"]
+        peer_scope = (await client.get("/v1/my/org-session", headers=peer)).json()["personal_scope_id"]
+
+    former = {"type": "service", "id": "former"}
+    async with dream_server(tmp_path, worker="current", schedule=True) as (client, _):
+        resource = {"type": "scope", "scope_id": scope}
+        grant = {
+            "resource": resource,
+            "subject": {"type": "service", "id": "current"},
+            "role": "scope.contributor",
+            "idempotency_key": "grant-current",
+        }
+        created = await client.post("/v1/access/bindings/create", headers=owner, json=grant)
+        assert created.status_code == 201, created.text
+        # An admin sees their own membership grants but only service grants on another owner's Scope.
+        own_items = (await _bindings(client, admin, own_scope)).json()["items"]
+        assert {item["subject"]["type"] for item in own_items} == {"user", "service"}
+        assert (await _bindings(client, peer, scope)).status_code == 403
+        first = await _bindings(client, admin, scope, limit=1)
+        assert first.status_code == 200, first.text
+        (one,) = first.json()["items"]
+        cursor = first.json()["next_cursor"]
+        assert cursor
+        changed = await _bindings(client, admin, scope, limit=1, cursor=cursor, subject=former)
+        assert changed.status_code == 422, changed.text
+        assert (await _bindings(client, owner, scope, limit=1, cursor=cursor)).status_code == 422
+        second = await _bindings(client, admin, scope, limit=1, cursor=cursor)
+        assert second.status_code == 200, second.text
+        (two,) = second.json()["items"]
+        assert second.json()["next_cursor"] is None
+        assert {(item["subject"]["type"], item["subject"]["id"]) for item in (one, two)} == {
+            ("service", "former"),
+            ("service", "current"),
+        }
+
+        items = (await _bindings(client, owner, scope)).json()["items"]
+        old = next(item for item in items if item["subject"]["id"] == "former")
+
+        # A cursor issued during a temporary promotion cannot outlive the admin role.
+        edit = f"/v1/orgs/example/members/{peer_member['id']}/edit"
+        assert (await client.post(edit, headers=admin, json={"member_kind": "admin"})).status_code == 204
+        page = await _bindings(client, peer, scope, limit=1)
+        peer_cursor = page.json()["next_cursor"]
+        assert peer_cursor
+        assert (await client.post(edit, headers=admin, json={"member_kind": "collaborator"})).status_code == 204
+        assert (await _bindings(client, peer, scope, limit=1, cursor=peer_cursor)).status_code == 403
+        assert (await _revoke(client, peer, old)).status_code == 403
+
+        stale = await _revoke(client, owner, {**old, "version": old["version"] + 1})
+        assert stale.status_code == 409, stale.text
+        revoked = await _revoke(client, owner, old)
+        assert revoked.status_code == 200, revoked.text
+        assert revoked.json()["state"] == "revoked"
+        replay = await _revoke(client, owner, old)
+        assert replay.status_code == 200 and replay.json() == revoked.json(), replay.text
+        denied = await client.post(
+            "/v1/access/bindings/create",
+            headers=owner,
+            json={**grant, "subject": former, "idempotency_key": "restore-former"},
+        )
+        assert denied.status_code == 403, denied.text
+        denied = await client.post(
+            "/v1/access/bindings/replace",
+            headers=owner,
+            json={
+                "binding_id": created.json()["binding_id"],
+                "expected_version": created.json()["version"],
+                "replacement": {"subject": former},
+                "idempotency_key": "replace-with-former",
+            },
+        )
+        assert denied.status_code == 403, denied.text
+        active = await _bindings(client, admin, scope)
+        assert [item["binding_id"] for item in active.json()["items"]] == [created.json()["binding_id"]]
+        retired = await _bindings(client, admin, scope, state="revoked")
+        assert retired.json()["items"] == [revoked.json()]
+
+        listed = await _bindings(client, admin, peer_scope)
+        assert listed.status_code == 200, listed.text
+        (old_peer,) = listed.json()["items"]
+        assert (await _revoke(client, admin, old_peer)).status_code == 200
+
+    async with dream_server(tmp_path, worker="former", schedule=True) as (client, _):
+        items = (await _bindings(client, owner, scope)).json()["items"]
+        assert [item["subject"]["id"] for item in items if item["subject"]["type"] == "service"] == ["current"]
+        source = {"scope_id": scope, "source_id": "after-rotation", "content": "Remember a new preference."}
+        assert (await client.post("/v1/sources/content", headers=owner, json=source)).status_code == 202
+        await _assert_automatic_memory_denied(client, owner, scope)
+
+
+@pytest.mark.anyio
 async def test_personal_scope_review_and_background_service_governance(tmp_path: Path):
     from tests.e2e.test_reviewed_generation import _ExperienceGenerator
 
@@ -1367,15 +1465,12 @@ async def test_personal_scope_review_and_background_service_governance(tmp_path:
         )
         assert approved.status_code == 200, approved.text
 
-        # Org admin cannot read personal Scope content or list unfiltered/human bindings.
+        # The owner's contributor grant shares the service's role but stays private.
         assert (await client.get(f"/v1/scopes/{personal_scope}", headers=admin)).status_code == 403
-        assert (
-            await client.post(
-                "/v1/access/bindings/list",
-                headers=admin,
-                json={"management_resource": {"type": "scope", "scope_id": personal_scope}},
-            )
-        ).status_code == 403
+        services = await _bindings(client, admin, personal_scope, role="scope.contributor")
+        assert services.status_code == 200, services.text
+        (service,) = services.json()["items"]
+        assert (service["subject"]["type"], service["subject"]["id"]) == ("service", worker_id)
         assert (
             await client.post(
                 "/v1/access/bindings/list",
@@ -1423,7 +1518,7 @@ async def test_personal_scope_review_and_background_service_governance(tmp_path:
             )
         ).status_code == 403
 
-        # Org admin and personal Scope owner can list, revoke, re-grant, and replace ONLY background_principal_id.
+        # Both actors can manage the currently configured background service.
         for actor, prefix in ((admin, "admin"), (mei, "owner")):
             listed = await client.post(
                 "/v1/access/bindings/list",
@@ -1478,32 +1573,19 @@ async def test_personal_scope_review_and_background_service_governance(tmp_path:
             )
             assert regranted.status_code == 201, regranted.text
 
-        # Org admin still cannot revoke or replace Mei's own personal Scope bindings.
-        with closing(sqlite3.connect(tmp_path / "personal-governance.sqlite")) as raw:
-            member_binding = raw.execute(
-                "SELECT binding_id, version FROM pc_access_relationships "
-                "WHERE scope_id = ? AND subject_type = 'user' AND subject_id = 'mei' AND state = 'active' LIMIT 1",
-                (personal_scope,),
-            ).fetchone()
-        assert member_binding is not None
-        assert (
-            await client.post(
-                "/v1/access/bindings/revoke",
-                headers=admin,
-                json={
-                    "binding_id": member_binding[0],
-                    "expected_version": member_binding[1],
-                    "idempotency_key": "admin-revoke-member-personal",
-                },
-            )
-        ).status_code == 403
+        # An owner can see the membership grant, but an admin cannot transfer it to the service.
+        items = (await _bindings(client, mei, personal_scope)).json()["items"]
+        member_binding = next(
+            item for item in items if item["subject"]["id"] == "mei" and item["role"] == "scope.contributor"
+        )
+        assert (await _revoke(client, admin, member_binding)).status_code == 403
         assert (
             await client.post(
                 "/v1/access/bindings/replace",
                 headers=admin,
                 json={
-                    "binding_id": member_binding[0],
-                    "expected_version": member_binding[1],
+                    "binding_id": member_binding["binding_id"],
+                    "expected_version": member_binding["version"],
                     "replacement": {"subject": {"type": "service", "id": worker_id}},
                     "idempotency_key": "admin-hijack-member-personal",
                 },
@@ -1693,15 +1775,19 @@ async def test_team_dream_and_automatic_memory_processing_use_distinct_permissio
             result = await dream_result(client, scope, author, run_id)
             assert result["status"] == "succeeded", result
 
-        async def status():
-            response = await client.get(
-                f"/v1/scopes/{scope}/processing-status", params={"family": "atomic-memory"}, headers=author
-            )
-            assert response.status_code == 200, response.text
-            return response.json()
+        await _assert_automatic_memory_denied(client, author, scope)
 
-        failed = await wait_for(status, lambda state: bool((state.get("executor") or {}).get("last_error_code")))
-        assert failed["executor"]["last_error_code"] == "access_denied", failed
+
+async def _assert_automatic_memory_denied(client, actor, scope):
+    async def status():
+        response = await client.get(
+            f"/v1/scopes/{scope}/processing-status", params={"family": "atomic-memory"}, headers=actor
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    failed = await wait_for(status, lambda state: bool((state.get("executor") or {}).get("last_error_code")))
+    assert failed["executor"]["last_error_code"] == "access_denied", failed
 
 
 @pytest.mark.anyio

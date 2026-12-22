@@ -20,7 +20,7 @@ from __future__ import annotations
 import pytest
 
 from tests.e2e.dream_server import dream_result, dream_server, submit_revision
-from tests.e2e.plugin_server import create_scope
+from tests.e2e.plugin_server import create_scope, wait_for
 
 
 @pytest.mark.anyio
@@ -56,6 +56,26 @@ async def test_standalone_dream_follows_the_requester_without_a_worker_grant(tmp
             await _grant_author(client, scope, "scope.reviewer")
         approved = await client.post("/v1/candidates/approve", headers=actor, json=approval)
         assert approved.status_code == 200 and approved.json()["status"] == "approved", approved.text
+
+
+@pytest.mark.anyio
+async def test_cold_dream_start_keeps_other_scopes_available(tmp_path):
+    # A short SQLite busy timeout makes an extended write lock visible through the public API.
+    async with dream_server(tmp_path, busy_timeout_ms=300) as (client, model):
+        target = await create_scope(client, "Dream")
+        other = await create_scope(client, "Independent")
+        run_id, _ = await submit_revision(client, target, {})
+
+        async def read_during_startup():
+            response = await client.get(f"/v1/scopes/{other}")
+            assert response.status_code == 200, response.text
+            status = await client.get(f"/v1/scopes/{target}/dream/{run_id}")
+            assert status.status_code == 200, status.text
+            return status.json()
+
+        result = await wait_for(read_during_startup, lambda run: run["status"] in {"succeeded", "failed"})
+        assert result["status"] == "succeeded", result
+        assert model.started.is_set()
 
 
 async def _grant_author(client, scope, role):

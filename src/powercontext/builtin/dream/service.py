@@ -285,15 +285,19 @@ class DreamService:
         operations = operations_for_binding(work.binding_name)
         if not operations:
             raise ValueError("Dream operation and processing binding do not match")  # noqa: TRY003
-        async with self.authorization_context(), self.database.transaction() as connection:
-            intent = await self.processing.start(connection)
-            record = await self.repository.next_pending(
+
+        async def next_pending(connection: AsyncConnection) -> DreamRecord | None:
+            return await self.repository.next_pending(
                 connection,
                 work.scope_id,
                 operations,
                 through_generation=work.claimed_request_generation,
                 binding=work.binding_name,
             )
+
+        async with self.authorization_context(), self.database.transaction() as connection:
+            intent = await self.processing.start(connection)
+            record = await next_pending(connection)
             if record is None:
                 return False
             yield_to_sources = (
@@ -320,8 +324,14 @@ class DreamService:
                 if intent.requested_generation == work.claimed_request_generation:
                     await self.intents.request(connection, work.scope_id, work.binding_name)
                 return False
-            if generator_factory is not None:
-                self.generator = await generator_factory(record.run.budget)
+
+        # Cold provider setup can outlive SQLite's busy timeout. Release the write
+        # lock, then recheck the invocation and the exact run before claiming it.
+        if generator_factory is not None:
+            self.generator = await generator_factory(record.run.budget)
+        async with self._transaction() as connection:
+            if await next_pending(connection) != record:
+                raise DreamError("attempt_conflict")
             record = await self.repository.claim(
                 connection, record, model_config_id=None if self.generator is None else self.generator.config_id
             )

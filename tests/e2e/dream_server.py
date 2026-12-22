@@ -70,7 +70,9 @@ class DreamModel:
 
 
 @asynccontextmanager
-async def dream_server(directory, *, identities=None, worker=None, personal=False, schedule=False):
+async def dream_server(
+    directory, *, identities=None, worker=None, personal=False, schedule=False, busy_timeout_ms=None
+):
     model = DreamModel()
     app = FastAPI()
     app.post("/v1/responses")(model.respond)
@@ -87,6 +89,12 @@ async def dream_server(directory, *, identities=None, worker=None, personal=Fals
                 "generation_api_key": "test-key",
             }),
         }
+        if busy_timeout_ms is not None:
+            env["POWERCONTEXT_SERVER_DATABASE"] = json.dumps({
+                "kind": "sqlite",
+                "url": f"sqlite+aiosqlite:///{directory / 'server.db'}",
+                "busy_timeout_ms": busy_timeout_ms,
+            })
         if personal:
             env.update({
                 "POWERCONTEXT_SERVER_AUTH_ENABLED": "false",

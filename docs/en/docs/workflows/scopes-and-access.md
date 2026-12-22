@@ -121,6 +121,17 @@ configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker c
 Scope ownership when it runs. Direct HTTP requests from the same service identity still follow the usual organization
 eligibility checks.
 
+Rotating or disabling a background service leaves existing grants in place. Personal Scope owners and organization
+administrators can use `POST /v1/access/bindings/list` to find former grants. Specify the personal Scope in
+`management_resource` and set `state` to `active`. The former service ID is optional. Owners can see all their
+bindings. Organization administrators inspecting another member's personal Scope can list only Scope roles granted
+to services. They cannot view member grants, Artifact shares, or personal content.
+
+To revoke the former service's `scope.contributor` grant, send the binding's `binding_id`, its `version` as
+`expected_version`, and a new `idempotency_key` to `POST /v1/access/bindings/revoke`. Restoring the former
+configuration does not restore a revoked grant. Only the currently configured background service is eligible for
+new or replacement service grants.
+
 Explicit Dream requests use the original requester's current permissions on both managed and standalone Scopes.
 Revoking the requester's required access before commit prevents publication. Revoking only the service grant
 blocks automatic processing and leaves the requester's Dream authorization intact.

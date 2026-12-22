@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
 from uuid import uuid4
 
 from anyio import CancelScope
@@ -211,6 +211,7 @@ class BindingSearchRequest:
     cursor: str | None = None
     limit: int = 100
     visible_roles: tuple[AccessRole, ...] = ()
+    scope_services_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -682,8 +683,17 @@ class ScopeEligibility(Protocol):
         background: bool = False,
     ) -> tuple[bool, ...]: ...
 
+    async def organization_binding_search(
+        self, actor: PrincipalRef, request: BindingSearchRequest
+    ) -> BindingSearchRequest | None: ...
+
     async def organization_binding_roles(
-        self, actor: PrincipalRef, subject: AccessSubjectRef | None, resource: ResourceRef, *, mutation: bool = False
+        self,
+        actor: PrincipalRef,
+        subject: AccessSubjectRef | None,
+        resource: ResourceRef,
+        *,
+        operation: Literal["host", "grant", "revoke"],
     ) -> tuple[AccessRole, ...]: ...
 
     async def validate_grant(
@@ -1414,12 +1424,10 @@ class AccessControlService:
         actor = _required_principal(principal)
         resource = request.management_resource
         policy = self.scope_eligibility
-        organization_roles = (
-            await _access_call(policy.organization_binding_roles(actor, request.subject, resource)) if policy else ()
-        )
-        if organization_roles and (request.role is None or request.role in organization_roles):
+        scoped = await _access_call(policy.organization_binding_search(actor, request)) if policy else None
+        if scoped is not None:
+            request = scoped
             policy_revision = None
-            visible_roles = organization_roles
         else:
             checks = await self._scope_management_checks(
                 resource, _binding_list_checks(resource, deployment_id=self.deployment_id)
@@ -1434,10 +1442,9 @@ class AccessControlService:
                 and decisions[0].allowed
                 and not any(decision.allowed for decision in decisions[1:])
             )
-            visible_roles = (
-                (AccessRole.HANDOFF_VIEWER, AccessRole.HANDOFF_RECEIVER) if delegate_only else request.visible_roles
-            )
-        query = _binding_query_identity(request, visible_roles=visible_roles)
+            if delegate_only:
+                request = replace(request, visible_roles=(AccessRole.HANDOFF_VIEWER, AccessRole.HANDOFF_RECEIVER))
+        query = _binding_query_identity(request)
         after = self._decode_scoped_cursor(
             request.cursor,
             actor=actor,
@@ -1446,9 +1453,7 @@ class AccessControlService:
             policy_revision=policy_revision,
         )
         rows = await _access_call(
-            self._relationship_reader().list_bindings(
-                replace(request, cursor=after, limit=request.limit + 1, visible_roles=visible_roles)
-            )
+            self._relationship_reader().list_bindings(replace(request, cursor=after, limit=request.limit + 1))
         )
         items = rows[: request.limit]
         next_cursor = (
@@ -1688,7 +1693,7 @@ class AccessControlService:
         resource = ResourceRef.scope(scope_id)
         policy = self.scope_eligibility
         if policy is not None and AccessRole.SCOPE_ADMIN in await _access_call(
-            policy.organization_binding_roles(actor, None, resource)
+            policy.organization_binding_roles(actor, None, resource, operation="host")
         ):
             return
         decision = await self.check(actor, AccessAction.SCOPE_ADMIN, resource, context=context)
@@ -1706,10 +1711,12 @@ class AccessControlService:
         resource: ResourceRef,
         role: AccessRole,
         context: AccessAuditContext,
+        *,
+        operation: Literal["grant", "revoke"] = "grant",
     ) -> None:
         policy = self.scope_eligibility
         if policy is not None and role in await _access_call(
-            policy.organization_binding_roles(actor, subject, resource, mutation=True)
+            policy.organization_binding_roles(actor, subject, resource, operation=operation)
         ):
             return
         checks = await self._scope_management_checks(
@@ -1795,7 +1802,9 @@ class AccessControlService:
             if decision.allowed:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
-        await self._require_binding_management(actor, binding.subject, binding.resource, binding.role, context)
+        await self._require_binding_management(
+            actor, binding.subject, binding.resource, binding.role, context, operation="revoke"
+        )
         revoked = await _access_call(
             self._relationship_writer().revoke_binding(
                 binding_id,
@@ -2287,18 +2296,17 @@ def _binding_list_checks(
     return _administrative_checks(resource, deployment_id=deployment_id)
 
 
-def _binding_query_identity(
-    request: BindingSearchRequest,
-    *,
-    visible_roles: tuple[AccessRole, ...],
-) -> dict[str, object]:
-    return {
+def _binding_query_identity(request: BindingSearchRequest) -> dict[str, object]:
+    query: dict[str, object] = {
         "management_resource": request.management_resource.key,
         "role": None if request.role is None else request.role.value,
         "state": None if request.state is None else request.state.value,
         "subject": None if request.subject is None else [request.subject.type, request.subject.id],
-        "visible_roles": [role.value for role in visible_roles],
+        "visible_roles": [role.value for role in request.visible_roles],
     }
+    if request.scope_services_only:
+        query["scope_services_only"] = True
+    return query
 
 
 def _audit_query_identity(request: AuditSearchRequest) -> dict[str, object]:

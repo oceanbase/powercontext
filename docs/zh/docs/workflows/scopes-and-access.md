@@ -92,6 +92,15 @@ Workspace 和 Session 的键由调用方共享。解析只取第一个命中的�
 配置的服务身份授予 `scope.contributor`。后台执行时校验当前 Access 授权和 Scope 归属。同一服务身份直接发起
 HTTP 请求时，仍遵循常规组织资格检查。
 
+轮换或停用后台服务不会自动撤销旧授权。个人 Scope 所有者和组织管理员都可以通过
+`POST /v1/access/bindings/list` 查询旧授权。在 `management_resource` 中指定个人 Scope，
+将 `state` 设为 `active`，无需提供旧服务 ID。所有者可查看自己的全部绑定。组织管理员查询其他成员的
+个人 Scope 时，只能列出该 Scope 上授予服务的角色，不能查看成员授权、Artifact 分享或个人内容。
+
+找到旧服务的 `scope.contributor` 绑定后，调用 `POST /v1/access/bindings/revoke`，提交
+`binding_id`、作为 `expected_version` 的绑定版本 `version` 和新的 `idempotency_key`。
+撤销后，恢复旧配置不会恢复该授权。新增和替换服务授权仍限于当前配置的后台服务。
+
 受管 Scope 和独立 Scope 上的显式 Dream 请求都使用原请求者的当前权限。提交结果前撤销请求者所需的权限，
 结果将无法发布。仅撤销服务授权会阻止自动处理，原请求者的 Dream 权限保持不变。
 

@@ -17,11 +17,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from copy import copy
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import and_, case, false, func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -38,6 +39,7 @@ from powercontext.builtin.authz.models import (
     ResourceRef,
 )
 from powercontext.builtin.authz.repository import ACCESS_BINDINGS_TABLE
+from powercontext.builtin.authz.service import BindingSearchRequest
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.scope_ownership import (
     MANAGED_SCOPE_BATCH_SIZE,
@@ -222,29 +224,57 @@ class RelationalScopeEligibility:
             for action, resource, ownership_only in checks
         )
 
-    async def organization_binding_roles(
-        self, actor: PrincipalRef, subject: AccessSubjectRef | None, resource: ResourceRef, *, mutation: bool = False
-    ) -> tuple[AccessRole, ...]:
-        """Extra authority over Scope bindings only. Content actions still require Access."""
+    async def _binding_manager(self, actor: PrincipalRef, resource: ResourceRef) -> Mapping[str, Any] | None:
         if resource.type is not AccessResourceType.SCOPE or resource.scope_id is None:
-            return ()
+            return None
         manager = (await self.membership(actor, (resource.scope_id,))).get(resource.scope_id)
         if manager is None or not _active_scope(manager):
-            return ()
+            return None
         if manager["owner_kind"] == "personal":
-            # Membership owns the personal grants. Losing one cannot be repaired by another member.
-            if mutation and subject is not None and not self._is_background_service(subject):
-                raise AccessDeniedError
-            if (
-                subject is not None
-                and self._is_background_service(subject)
-                and (_active_admin(manager) or _eligible(manager))
-            ):
-                return (AccessRole.SCOPE_CONTRIBUTOR,)
-            return ()
+            return manager
         # A delegated Scope admin already has the full Access listing, including Artifact shares.
         if _active_admin(manager) and not _eligible(manager, scope_management=True):
+            return manager
+        return None
+
+    async def organization_binding_search(
+        self, actor: PrincipalRef, request: BindingSearchRequest
+    ) -> BindingSearchRequest | None:
+        """Narrow organization-only listings before pagination. Owners use ordinary Access."""
+        manager = await self._binding_manager(actor, request.management_resource)
+        if manager is None or (request.role is not None and request.role not in _SCOPE_ROLES):
+            return None
+        if manager["owner_kind"] == "personal":
+            if _eligible(manager) or not _active_admin(manager):
+                return None
+            if request.subject is not None and request.subject.type != "service":
+                raise AccessDeniedError
+            return replace(request, scope_services_only=True)
+        return replace(request, visible_roles=_SCOPE_ROLES)
+
+    async def organization_binding_roles(
+        self,
+        actor: PrincipalRef,
+        subject: AccessSubjectRef | None,
+        resource: ResourceRef,
+        *,
+        operation: Literal["host", "grant", "revoke"],
+    ) -> tuple[AccessRole, ...]:
+        """Extra authority over Scope bindings only. Content actions still require Access."""
+        manager = await self._binding_manager(actor, resource)
+        if manager is None:
+            return ()
+        if manager["owner_kind"] != "personal":
             return _SCOPE_ROLES
+        if operation == "host":
+            return ()
+        # Membership owns the human grants. Former services remain revocable after rotation.
+        if subject is None or subject.type != "service":
+            raise AccessDeniedError
+        if operation == "grant" and not self._is_background_service(subject):
+            raise AccessDeniedError
+        if _active_admin(manager) or _eligible(manager):
+            return (AccessRole.SCOPE_CONTRIBUTOR,)
         return ()
 
     async def validate_grant(
