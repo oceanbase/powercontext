@@ -14,7 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% set global_page = page in ['runtime', 'observability'] %}
 {% set destination = 'home' if global_page or page_error else parent_page or page %}
 {% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ destination %}
 <form hx-get="{{ form_path }}" hx-trigger="change[target.id === 'scope']" hx-push-url="true" class="scope-form">

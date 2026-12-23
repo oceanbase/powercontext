@@ -25,7 +25,7 @@ limitations under the License.
     <div class="collapse d-lg-flex flex-column flex-fill w-100" id="dashboard-navigation">
     <div class="nav-scroll">
     <ul class="navbar-nav w-100" aria-label="{{ t.navigation }}">
-      {% for group, items in [('', ['home']), ('nav_content', ['notes', 'topics', 'methods', 'profile']), ('nav_work', ['review', 'handoff']), ('nav_runtime', ['source_records', 'dream_records']), ('nav_observation', ['usage_resources', 'context-diagnostics', 'runtime', 'observability']), ('nav_configuration', ['prompts'])] %}
+      {% for group, items in [('', ['home']), ('nav_content', ['notes', 'topics', 'methods', 'profile']), ('nav_work', ['review', 'handoff']), ('nav_runtime', ['source_records', 'dream_records']), ('nav_observation', ['usage_resources', 'context-diagnostics'] + deployment_pages|list), ('nav_configuration', ['prompts'])] %}
       {% if group %}
       <li class="nav-group">
         <details {% if group in ['nav_content','nav_work'] or page in items or parent_page in items or (group == 'nav_runtime' and page == 'processing') or (group == 'nav_observation' and page == 'usage') %}open{% endif %}>

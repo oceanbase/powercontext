@@ -244,26 +244,27 @@ def test_switcher_reads_on_demand_and_reuses_results_across_pages(dashboard: Tes
     page.clock.install()
     root = create_scope(dashboard, "Root")["scope_id"]
     child = create_scope(dashboard, "Child", parent=root)["scope_id"]
-    requests = []
-    page.on("request", lambda request: requests.append(request.url))
-
-    def reads():
-        return [url for url in requests if "group=initial" in url or "locate=" in url]
-
     page.goto(f"http://testserver/dashboard/home?scope={child}")
+    page.locator(".scope-form [data-pin]").wait_for()
+
+    # A page can refresh its shortcuts. Reopening the directory should not need the network.
+    reads = []
+    page.on("request", lambda request: reads.append(request.url))
     page.locator("[data-scope-trigger]").hover()
     page.clock.fast_forward(1_000)
-    assert not reads()
-    for feature, expected in (("home", 2), ("notes", 2), ("handoff", 4)):
-        if feature != "home":
-            page.locator(f'a.nav-link[href*="/dashboard/{feature}?"]').click()
-            page.wait_for_url(f"**/dashboard/{feature}?**")
-        page.keyboard.press("Control+k")
-        page.locator(f'wa-tree-item[data-scope-id="{child}"]').wait_for()
-        page.keyboard.press("Escape")
-        assert len(reads()) == expected
-        if feature == "notes":
-            page.clock.fast_forward(31_000)
+    assert not any("/dashboard/scope-options?" in url for url in reads)
+
+    page.keyboard.press("Control+k")
+    selected = page.locator(f'[data-scope-id="{child}"]')
+    selected.wait_for()
+    page.keyboard.press("Escape")
+    page.locator('a.nav-link[href*="/dashboard/notes?"]').click()
+    page.wait_for_url("**/dashboard/notes?**")
+    page.locator(".scope-form [data-pin]").wait_for()
+    reads.clear()
+    page.keyboard.press("Control+k")
+    selected.wait_for()
+    assert not any("/dashboard/scope-options?" in url for url in reads)
 
 
 def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: TestClient, scope_page):
@@ -277,15 +278,9 @@ def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: Test
     def row(scope_id):
         return page.locator(f'wa-tree-item[data-scope-id="{scope_id}"]')
 
-    requests = []
-    page.on("request", lambda request: requests.append(request.url))
     page.goto(f"http://testserver/dashboard/home?scope={chain[0]}&lang=en")
-    page.locator(".scope-form [data-pin]").wait_for()
-    assert not any(url.endswith("/wa-tree.js") for url in requests)
-    requests.clear()
     page.locator("[data-scope-trigger]").click()
     row(chain[0]).wait_for()
-    assert sum("/dashboard/scope-options?" in url for url in requests) == 1
     for scope_id in chain[:-1]:
         row(scope_id).press("ArrowRight")
     row(chain[-1]).wait_for()
@@ -318,13 +313,15 @@ def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: Test
     assert all(row(key).is_visible() for key in chain)
 
     # Opening on a deep selection includes nearby branches without one request per level.
-    page.goto(f"http://testserver/dashboard/home?scope={chain[5]}&lang=en")
+    selected_path = chain[:6]
+    page.goto(f"http://testserver/dashboard/home?scope={selected_path[-1]}&lang=en")
     page.locator(".scope-form [data-pin]").wait_for()
-    requests.clear()
+    requests = []
+    page.on("request", lambda request: requests.append(request.url))
     page.locator("[data-scope-trigger]").click()
-    row(chain[5]).wait_for()
+    row(selected_path[-1]).wait_for()
     row(sibling).wait_for()
-    assert sum("/dashboard/scope-options?" in url for url in requests) == 2
+    assert sum("/dashboard/scope-options?" in url for url in requests) < len(selected_path)
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])

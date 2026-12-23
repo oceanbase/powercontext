@@ -34,7 +34,6 @@ from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
-    GLOBAL_PAGES,
     collection_return,
     directory_context,
     positive_revision,
@@ -69,6 +68,7 @@ PARENTS = {
     "skill": "methods",
     "handoff-download": "handoff",
 }
+DEPLOYMENT_PAGES = ("runtime", "observability")
 PAGES = {
     "home",
     "handoff",
@@ -81,8 +81,7 @@ PAGES = {
     "usage",
     "review",
     "processing",
-    "runtime",
-    "observability",
+    *DEPLOYMENT_PAGES,
     "context-diagnostics",
     "context-diagnostic-detail",
     *RECORDS,
@@ -318,6 +317,8 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "request": request,
         "page": page,
         "parent_page": PARENTS.get(page),
+        "deployment_pages": DEPLOYMENT_PAGES,
+        "global_page": page in DEPLOYMENT_PAGES,
         "scope": request.query_params.get("scope"),
         "period": request.query_params.get("period", "7d"),
         "method_kind": method_kind,
@@ -994,7 +995,7 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
     api = DashboardAPI(request)
     try:
         validate_selection(page, ctx)
-        if ctx["scope"] is None and f"/dashboard/{page}" not in GLOBAL_PAGES:
+        if ctx["scope"] is None and not ctx["global_page"]:
             ctx["scope"] = await _member_scope(api)
         if page == "runtime":
             from powercontext.server.dashboard.runtime import load_runtime

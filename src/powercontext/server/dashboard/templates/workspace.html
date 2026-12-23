@@ -37,7 +37,7 @@ limitations under the License.
         {{ read_error(page_error, t.method_generation_failed if page == 'methods' and request.method == 'POST' else '') }}
       {% elif plugin_page %}
         {% include 'plugin.html' %}
-      {% elif not scope_descriptor and not record_only and not prompt_draft and page not in ['runtime', 'observability'] %}
+      {% elif not scope_descriptor and not record_only and not prompt_draft and not global_page %}
         {% from 'components/page-heading.html' import page_heading %}
         {{ page_heading(t.entry_heading, t.entry_body) }}
         {% if errors.get('default_scope') %}{{ read_error(errors.default_scope, t.default_scope) }}{% endif %}
