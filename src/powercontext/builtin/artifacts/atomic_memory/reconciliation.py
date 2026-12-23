@@ -476,15 +476,10 @@ def _checked_decision(
     ):
         _invalid("final text must retain explicit time qualifiers from the selected evidence")
     if output.content is not None:
-        target_evidence_ids = {identifier for item in targets for identifier in item.evidence_ids}
-        grounding = tuple(
-            evidence
-            for evidence in request.evidence
-            if evidence.evidence_id in output.evidence_ids or evidence.evidence_id in target_evidence_ids
-        )
         cited_values = (
             value
-            for evidence in grounding
+            for evidence in request.evidence
+            if evidence.evidence_id in output.evidence_ids
             for value in (
                 (evidence.content, evidence.source_metadata)
                 if isinstance(evidence, AtomicMemoryEvidence)
