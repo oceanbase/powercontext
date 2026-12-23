@@ -238,6 +238,34 @@ struct ManagedRelease {
     tools: VecDeque<u64>,
 }
 
+// Live delivery can precede both upstream EOF and Core's release check.
+// Keep only in-flight streams here. They never grant replay on their own.
+struct EarlyStream {
+    turn: TurnKey,
+    progress: LiveProgress,
+    released: watch::Receiver<()>,
+}
+
+pub(crate) struct PendingRelease<'a> {
+    cache: &'a ReplayCache,
+    progress: LiveProgress,
+    signal: watch::Sender<()>,
+}
+
+impl PendingRelease<'_> {
+    pub fn released(self) {
+        let _ = self.signal.send(());
+    }
+}
+
+impl Drop for PendingRelease<'_> {
+    fn drop(&mut self) {
+        // Withhold, transport errors and cancellation close the channel
+        // without a notification, so waiters cannot inherit another result.
+        lock(&self.cache.early).retain(|stream| !stream.progress.same_stream(&self.progress));
+    }
+}
+
 struct Entry {
     scope_id: String,
     conversation_id: String,
@@ -284,6 +312,7 @@ impl Entry {
 #[derive(Default)]
 pub(crate) struct ReplayCache {
     active: Mutex<HashMap<TurnKey, ActiveTurn>>,
+    early: Mutex<Vec<EarlyStream>>,
     preparing: Mutex<HashMap<TurnKey, watch::Sender<()>>>,
     entries: Mutex<VecDeque<Entry>>,
     has_omissions: AtomicBool,
@@ -432,6 +461,26 @@ impl ReplayCache {
         }
     }
 
+    pub(crate) fn pending_release(
+        &self,
+        scope: &str,
+        id: &str,
+        key: ManagedKey,
+        progress: LiveProgress,
+    ) -> PendingRelease<'_> {
+        let (signal, released) = watch::channel(());
+        lock(&self.early).push(EarlyStream {
+            turn: (scope.to_owned(), id.to_owned(), key.user),
+            progress: progress.clone(),
+            released,
+        });
+        PendingRelease {
+            cache: self,
+            progress,
+            signal,
+        }
+    }
+
     pub(crate) fn record_release(
         &self,
         scope: &str,
@@ -498,13 +547,34 @@ impl ReplayCache {
         }
     }
 
-    pub(crate) fn continuation_key(
+    pub(crate) async fn continuation_key(
         &self,
         scope: &str,
         id: &str,
         user: u64,
         parent: Option<u64>,
     ) -> Option<ManagedKey> {
+        // A completed tool ID is visible before its bytes reach the client.
+        // Wait only for that tool, outside the lock and under the caller's deadline.
+        let mut pending = if let Some(tool) = parent {
+            lock(&self.early)
+                .iter()
+                .filter(|stream| {
+                    stream.turn.0 == scope
+                        && stream.turn.1 == id
+                        && stream.turn.2 == user
+                        && stream.progress.replay_tools().contains(&Some(tool))
+                })
+                .map(|stream| stream.released.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        // If two parallel responses reused an ID, the first release alone
+        // cannot disambiguate them.
+        for released in &mut pending {
+            released.changed().await.ok()?;
+        }
         let mut entries = lock(&self.entries);
         let now = Instant::now();
         let now_ms = crate::executor::now_ms();
@@ -520,6 +590,9 @@ impl ReplayCache {
             let mut matched = candidates.clone().filter(|r| r.tools.contains(&tool));
             if let Some(release) = matched.next() {
                 return matched.next().is_none().then_some(release.key);
+            }
+            if !pending.is_empty() {
+                return None;
             }
         }
         // Some protocols omit tool IDs. Fall back to a unique result only

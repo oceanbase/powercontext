@@ -698,12 +698,10 @@ where
         let independent = self.independent();
         let mut original = None;
         let mut managed_key = None;
-        let replay = turn
-            .filter(|_| call.inject_context)
-            .and_then(|(id, anchor)| {
-                if independent {
-                    return Some((id, anchor));
-                }
+        let replay = match turn.filter(|_| call.inject_context) {
+            None => None,
+            Some(turn) if independent => Some(turn),
+            Some((id, anchor)) => {
                 let user = fingerprint((anchor, call.include_code, conversation.is_some()));
                 let key = if kind == TurnKind::UserTurn {
                     // Only initial requests share by rendered budget. A tool result can
@@ -711,18 +709,21 @@ where
                     let rendered = renderer.render(&call.request, None);
                     let budget = rendered.as_ref().map_or(0, |p| self.prepare_budget(p));
                     original = Some(rendered);
-                    ManagedKey::initial(user, budget)
+                    Some(ManagedKey::initial(user, budget))
                 } else {
-                    self.replays.continuation_key(
-                        &call.scope_id,
-                        id,
-                        user,
-                        crate::transcript::parent_tool(&pristine_request),
-                    )?
+                    self.replays
+                        .continuation_key(
+                            &call.scope_id,
+                            id,
+                            user,
+                            crate::transcript::parent_tool(&pristine_request),
+                        )
+                        .await
                 };
-                managed_key = Some((id, key));
-                Some((id, key.anchor))
-            });
+                managed_key = key.map(|key| (id, key));
+                key.map(|key| (id, key.anchor))
+            }
+        };
         let mut refreshed = false;
         let optional_recall =
             !independent && call.inject_context && call.prepared_contexts.is_empty();
@@ -1009,7 +1010,7 @@ where
             recording.live(live.progress());
         }
         let requested_choices = crate::transcript::requested_chat_choices(&call.request);
-        let raw = {
+        let (raw, pending_release) = {
             let mut attempt: u32 = 0;
             loop {
                 if let Err(stop) = execution.checkpoint() {
@@ -1035,6 +1036,12 @@ where
                     headers: call.headers.clone(),
                     stream: call.request.stream,
                 };
+                let pending = managed_key
+                    .zip(send.live.as_ref())
+                    .map(|((id, key), live)| {
+                        self.replays
+                            .pending_release(&call.scope_id, id, key, live.progress())
+                    });
 
                 let outcome = match self
                     .send_attempt(
@@ -1061,7 +1068,7 @@ where
                     SendOutcome::Delivered(raw) => {
                         recording.received(&raw);
                         execution.model_send(ModelSendState::ResponseReceived);
-                        break raw;
+                        break (raw, pending);
                     }
                     SendOutcome::IncompleteResponse {
                         reason,
@@ -1359,22 +1366,22 @@ where
                         if let Err(stop) = execution.checkpoint() {
                             return stop;
                         }
-                        if let Some((id, key)) = managed_key
-                            .filter(|_| !without_recall && (200..300).contains(&raw.status))
-                        {
+                        if let Some((id, key)) = managed_key.filter(|_| {
+                            !without_recall
+                                && (200..300).contains(&raw.status)
+                                && recording.stream_complete() != Some(false)
+                        }) {
                             // A withheld response cannot establish a tool branch.
-                            let mut tools = recording.take_stream_tools();
-                            if tools.is_empty() {
-                                let output = recording
-                                    .take_stream_projection()
-                                    .unwrap_or_else(|| raw.body.clone());
-                                tools = crate::transcript::response_state(
-                                    &output,
+                            let tools = if recording.stream_complete().is_some() {
+                                recording.take_stream_tools()
+                            } else {
+                                crate::transcript::response_state(
+                                    &raw.body,
                                     list_key,
                                     requested_choices.unwrap_or(1),
                                 )
-                                .tools;
-                            }
+                                .tools
+                            };
                             self.replays.record_release(
                                 &call.scope_id,
                                 id,
@@ -1383,6 +1390,9 @@ where
                                 constrained,
                                 tools,
                             );
+                            if let Some(pending) = pending_release {
+                                pending.released();
+                            }
                         }
                         recording.authorized();
                         ManagedOutcome::Released {

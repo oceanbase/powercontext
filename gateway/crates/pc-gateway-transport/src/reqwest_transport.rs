@@ -454,6 +454,21 @@ impl Transport for ReqwestTransport {
                 });
             }
             // Retain the original bytes for managed release and buffered Chat delivery.
+            // Track only metadata alongside the bounded wire body. A managed
+            // subscription converted to JSON is inspected after conversion.
+            let mut managed_events = (!self.independent
+                && status == 200
+                && sse
+                && !self.codeassist_chat
+                && !subscription_stream)
+                .then(|| {
+                    let mut events = EventStream::new(Budget::new(self.response_budget.clone()));
+                    events.projection.omit_body();
+                    events
+                        .projection
+                        .expect_chat_choices(observation.requested_chat_choices.unwrap_or(1));
+                    events
+                });
             let mut buffered = BufferedBody {
                 bytes: Vec::new(),
                 observation,
@@ -506,12 +521,21 @@ impl Transport for ReqwestTransport {
                             // 调用方已经收到前面的内容：继续交付到上游结束，只是不再缓冲，这次发送仍按超限返回。
                             overflowed = true;
                             *body = Vec::new();
+                            managed_events = None;
                         }
                         if !overflowed {
                             body.extend_from_slice(&chunk);
+                            if let Some(events) = &mut managed_events {
+                                events.push(&chunk);
+                            }
                         }
                         if let Some(live) = &live {
-                            live.forward(&content_type, chunk).await;
+                            live.forward_observed(
+                                &content_type,
+                                chunk,
+                                managed_events.as_ref().map(|events| &events.projection),
+                            )
+                            .await;
                         }
                     }
                 }
@@ -615,7 +639,11 @@ impl Transport for ReqwestTransport {
             } else {
                 None
             };
-            let usage = if project_sse {
+            let usage = if let Some(events) = managed_events {
+                observation.stream_complete = Some(events.projection.completed());
+                observation.stream_tools = events.projection.replay_tools();
+                events.projection.usage().cloned()
+            } else if project_sse {
                 // Chat subscriptions can stream without a live output. Reserve
                 // the wire body first so optional capture cannot starve delivery.
                 let mut events = EventStream::new(Budget::new(self.response_budget.clone()));
