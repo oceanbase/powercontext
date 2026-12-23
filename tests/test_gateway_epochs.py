@@ -60,6 +60,25 @@ def test_managed_epoch_storage_requires_explicit_selection(tmp_path, enabled) ->
     asyncio.run(scenario())
 
 
+def test_enabling_epoch_storage_rejects_database_migrated_without_it(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'managed-toggle.db'}")
+    disabled = deployment_runner(ServerSettings(database=config))
+    plan = disabled.plan()
+    disabled.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+    disabled.verify()
+
+    enabled = deployment_runner(
+        ServerSettings(
+            database=config,
+            http=HttpConfig(uds=Path("/tmp/pc-gateway-epoch-toggle.sock")),  # noqa: S108
+            access=AccessControlConfig(mode="enforced"),
+            gateway_state_token=SecretStr("channel"),
+        )
+    )
+    with pytest.raises(MigrationError, match="missing table pc_gateway_conversations"):
+        enabled.plan()
+
+
 def test_private_epoch_channel_opens_and_resolves_authorized_sessions(tmp_path) -> None:
     from powercontext.builtin.runtime import RuntimeConfig
     from powercontext.server.factory import create_server_app

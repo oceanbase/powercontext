@@ -100,10 +100,7 @@ class MigrationBundle:
         self.gateway_state = gateway_state
         if gateway_state:
             gateway_revision = manifest["gateway_state"]["revision"]
-            manifest["sqlite_fingerprints"][gateway_revision] = [
-                *manifest["sqlite_fingerprints"][gateway_revision],
-                manifest["gateway_state"]["sqlite_fingerprint"],
-            ]
+            manifest["sqlite_fingerprints"][gateway_revision] = [manifest["gateway_state"]["sqlite_fingerprint"]]
             manifest["affected_objects"].extend(("pc_gateway_conversations", "ix_pc_gateway_expiry"))
         self.vector_profile = (
             ServerVectorProfile(self.snapshot_directory, embedding_profile) if embedding_profile is not None else None
