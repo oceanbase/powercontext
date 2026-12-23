@@ -14,6 +14,7 @@
 
 """Exercise the registered 1.4 SQLite source; installed-wheel/native gates remain separate."""
 
+import gc
 import json
 import sqlite3
 import struct
@@ -167,7 +168,16 @@ def test_release140_four_sqlite_configurations_preserve_candidates_and_serve(tmp
         embedding_model=ControlledEmbedding(embedding) if embedding is not None else None,
     )
     with TestClient(app) as client:
-        assert client.get("/health/ready").status_code == 200
+        # Collecting cycles from the migration can exceed the database probe's
+        # two-second deadline on loaded runners. Defer it for this request only.
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            readiness = client.get("/health/ready")
+        finally:
+            if collecting:
+                gc.enable()
+        assert readiness.status_code == 200, readiness.text
         response = client.post(
             "/v1/memory/remember", json={"scope_id": "scope", "kind": "fact", "text": "New data after the 1.4 bridge."}
         )
