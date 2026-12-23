@@ -207,6 +207,23 @@ The timeout and flush controls are listed in the
 [configuration reference](#environment-variables). They apply to the Hook process; the MCP
 client remains managed by Claude Code.
 
+### Turn off prompt-time recall
+
+Before each prompt, the `UserPromptSubmit` Hook prepares context and adds it to the turn. To stop this and keep prompt
+capture, set the variable for one launch:
+
+```bash
+export POWERCONTEXT_CLAUDE_PROMPT_RECALL=false
+claude
+```
+
+To keep it off, set `pluginConfigs["powercontext@powercontext"].options.prompt_recall` to `false` in
+`~/.claude/settings.json`. Running setup again keeps the option.
+
+The Hook then sends no preparation request and adds no prepared context. It still captures the prompt and adds
+PowerContext's short task outcome guidance. With capture off as well, it sends no request and adds nothing. Bootstrap
+context and the MCP tools keep working, so the model can still search Memory when it needs to.
+
 ## Connect an authenticated Server
 
 Start the Server with its token loaded from your secret manager:
@@ -299,6 +316,7 @@ keeps.
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` | `false` | Inject the curated bootstrap profile on supported `SessionStart` events |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_MAX_BYTES` | `4096` | Bootstrap package limit; valid values are 512 through 8192 bytes |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF` | unset | JSON identity of one exact committed Handoff, for example `{"artifact_id":"...","revision":3}` |
+| `POWERCONTEXT_CLAUDE_PROMPT_RECALL` | `true` | Prepare and inject context for each prompt |
 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS` | `true` | Capture user prompts as ordinary Source evidence |
 | `POWERCONTEXT_CLAUDE_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
 | `POWERCONTEXT_CLAUDE_REQUEST_TIMEOUT_SECONDS` | `3` | Per-request Hook timeout |
