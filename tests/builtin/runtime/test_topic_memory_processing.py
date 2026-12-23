@@ -3368,6 +3368,76 @@ def test_topic_window_rechecks_the_deferred_embedding_when_pause_scope_changes(f
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("invalid_type", ["query", "db"])
+def test_topic_retry_checks_the_invalid_embedding_stage_before_repeating_probe(monkeypatch, invalid_type):
+    from dataclasses import replace
+
+    import httpx2
+
+    from powercontext.builtin.inference.minimax import MiniMaxEmbeddingModel
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, ProcessingRecovery
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock
+
+    clock = RecoveryClock(monkeypatch)
+    embedding = EmbeddingProfile(profile_id="topic", model="fixture", dimension=3)
+
+    async def scenario():
+        def respond(request):
+            body = json.loads(request.content)
+            vector = [1.0, 0.0] if failing and body["type"] == invalid_type else [1.0, 0.0, 0.0]
+            return httpx2.Response(200, json={"vectors": [vector for _ in body["texts"]]})
+
+        manager, profile, sources, topics = await _repositories(embedding_profile=embedding)
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            try:
+                async with profile.database.transaction() as connection:
+                    note = NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body="automation")
+                    await sources.add(connection, "scope-a", note)
+                    await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+                probe = TopicMemoryProbe(query="automation", evidence_ids=("evidence-0001",))
+                probes = _RepeatingGenerator(TopicMemoryProbeOutput(probes=(probe,)))
+                proposal = TopicMemoryProposal(content=_content("automation"), evidence_ids=probe.evidence_ids)
+                output = _RepeatingGenerator(TopicMemoryGlobalOutput(proposals=(proposal,)))
+                processor = TopicMemoryProcessor(
+                    database=profile.database,
+                    sources=sources,
+                    topics=topics,
+                    stages=replace(_stages(probe=None, global_output=None), probe=probes, global_evolver=output),
+                    publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                    embedding_model=MiniMaxEmbeddingModel(
+                        base_url="https://embedding.test", model=embedding.model, profile=embedding, http_client=client
+                    ),
+                )
+                recovery = ProcessingRecovery(
+                    profile.database,
+                    runtime=RuntimeConfig(
+                        artifact_processing_recovery_failure_threshold=2, artifact_processing_recovery_min_scopes=1
+                    ),
+                )
+                failing = True
+                for _ in range(2):
+                    async with recovery.invocation("scope-a"):
+                        with pytest.raises(InvalidInferenceOutputError):
+                            await processor.process(_assignment())
+
+                failing = False
+                async with recovery.invocation("scope-a"):
+                    with pytest.raises(ProcessingPaused):
+                        await processor.process(_assignment())
+                assert len(probes.inputs) == 2
+                row = await _budget_row(profile)
+                assert row is not None and row["attempts"] == 2
+
+                clock.advance(31)
+                async with recovery.invocation("scope-a"):
+                    assert (await processor.process(_assignment())).outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+                assert await _budget_row(profile) is None
+            finally:
+                await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 def test_paused_embedding_preserves_topic_windows_across_queue_turnover_and_flush(tmp_path, monkeypatch) -> None:
     from dataclasses import replace
     from unittest.mock import AsyncMock

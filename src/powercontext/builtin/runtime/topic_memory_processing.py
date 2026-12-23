@@ -137,6 +137,7 @@ from powercontext.builtin.runtime.processing_recovery import (
     current_invocation,
     reject_generated_output,
 )
+from powercontext.builtin.runtime.window_processing import record_window_failure
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_memory_evidence
 from powercontext.builtin.source_window import SourceWindowBudget
@@ -729,10 +730,8 @@ class TopicMemoryProcessor:
                     # call, so each recomputation spends from the frontier's request and token ceilings.
                     await budget.record_failure(TOPIC_MEMORY_HEAD_CONFLICT)
                     return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
-            except ProcessingPaused as paused:
-                # Earlier stages remain charged. Another flush at the same
-                # cursor must not run them again while this dependency is down.
-                await budget.record_failure(self._deferred_stages().get(paused.requested, "model_paused"))
+            except (ProcessingPaused, InvalidInferenceOutputError) as error:
+                await record_window_failure(budget, error, self._deferred_stages)
                 raise
             except InferenceBudgetExceededError:
                 await budget.record_failure("input_budget_exceeded")

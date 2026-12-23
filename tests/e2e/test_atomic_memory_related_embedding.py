@@ -66,6 +66,7 @@ from powercontext.builtin.inference import (
     character_token_estimator,
 )
 from powercontext.builtin.inference.minimax import MiniMaxEmbeddingModel
+from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
@@ -715,7 +716,8 @@ class _EmbeddingEndpoint:
             raise httpx2.ReadTimeout("Embedding deadline expired", request=request)  # noqa: TRY003
         if failure == "unavailable":
             return httpx2.Response(503, json={"error": "temporarily unavailable"})
-        vectors = [[1.0, 0.0, 0.0] for _ in body["texts"]]
+        vector = [1.0, 0.0] if failure == "wrong-dimension" else [1.0, 0.0, 0.0]
+        vectors = [vector for _ in body["texts"]]
         return httpx2.Response(
             200, json={"vectors": vectors, "total_tokens": len(vectors), "base_resp": {"status_code": 0}}
         )
@@ -789,14 +791,21 @@ def test_query_retry_after_defers_generation_without_spending_the_last_attempt(t
     asyncio.run(scenario())
 
 
-def test_switch_to_fts_preserves_the_last_attempt_until_document_embedding_recovers(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("query_failure", "document_failure", "error_type"),
+    [("unavailable", None, InferenceUnavailableError), (None, "wrong-dimension", AtomicMemoryIndexError)],
+)
+def test_switch_to_fts_preserves_the_last_attempt_until_document_embedding_recovers(
+    tmp_path, monkeypatch, query_failure, document_failure, error_type
+):
     from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
     from tests.builtin.runtime.recovery_helpers import RecoveryClock
 
     clock = RecoveryClock(monkeypatch)
     generations = []
     endpoint = _EmbeddingEndpoint()
-    endpoint.query_failure = "unavailable"
+    endpoint.query_failure = query_failure
+    endpoint.document_failure = document_failure
     settings = {"artifact_processing_recovery_failure_threshold": 2, "artifact_processing_recovery_min_scopes": 1}
 
     async def scenario():
@@ -805,7 +814,7 @@ def test_switch_to_fts_preserves_the_last_attempt_until_document_embedding_recov
                 scope = await _capture_preference(runtime)
                 memory = runtime.atomic_memory.for_scope(scope)
                 for _ in range(2):
-                    with pytest.raises(InferenceUnavailableError):
+                    with pytest.raises(error_type):
                         await memory.flush()
                 assert len(generations) == 2
             async with _managed_related_runtime(
@@ -816,9 +825,11 @@ def test_switch_to_fts_preserves_the_last_attempt_until_document_embedding_recov
                     await memory.flush()
                 assert len(generations) == 2
                 assert (await memory.cursor()).sequence == 0
+                endpoint.document_failure = None
                 clock.advance(31)
                 assert (await memory.flush()).current_cursor == 1
-                assert len(endpoint.query_requests) == 2 and len(endpoint.document_requests) == 1
+                assert len(endpoint.query_requests) == 2
+                assert len(endpoint.document_requests) == (3 if document_failure else 1)
 
     asyncio.run(scenario())
 

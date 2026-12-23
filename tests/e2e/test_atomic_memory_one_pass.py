@@ -618,12 +618,13 @@ def test_conflicting_decisions_leave_the_memory_unchanged_and_pause_only_recheck
             assert await _texts(sixth) == {NOTES}
             assert (await sixth.cursor()).sequence == 1
 
-            # Retrying the same cursor must not spend its remaining attempts on earlier turns.
+            # Both the window that triggered the pause and one that encountered it keep their remaining attempts.
             sent = len(calls)
-            for _ in range(2):
-                with pytest.raises(processing_recovery.ProcessingPaused):
-                    await sixth.flush(limit=1)
-            assert len(calls) == sent
+            for window in (memory, sixth):
+                for _ in range(3):
+                    with pytest.raises(processing_recovery.ProcessingPaused):
+                        await window.flush(limit=1)
+                assert len(calls) == sent
 
             # A window without rechecks cannot clear the pause when the cooldown expires.
             clock.advance(31)

@@ -25,7 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
 from powercontext.builtin.inference.budget import hard_limit_decision
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError, ProcessingPaused
+from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
+    InvalidInferenceOutputError,
+    ProcessingPaused,
+)
 from powercontext.builtin.inference.window_reservations import window_reservation
 from powercontext.builtin.persistence.topic_memory_budget import SourceWindowWorkBudget
 from powercontext.builtin.persistence.window_policy import WindowPolicy
@@ -39,19 +43,37 @@ def _deferred_code(error: Exception, deferred_stages: Callable[[], Mapping[Group
     # A provider can impose a wait on the last call itself. Remember
     # its stage before a retry spends another attempt on earlier work.
     invocation = current_invocation.get()
-    if invocation is not None:
-        stages = deferred_stages()
-        for group, stage in stages.items():
-            if invocation.retry_group(group[0]) == group:
-                return stage
-        # This failure can itself pause the deployment when the invocation
-        # settles, even if the provider gave no Retry-After.
+    if invocation is None:
+        return None
+    stages = deferred_stages()
+    for group, stage in stages.items():
+        if invocation.retry_group(group[0]) == group:
+            return stage
+    if not invocation.calls or not stages:
+        return None
+
+    # The failing call can itself trigger a pause when the invocation settles.
+    # Atomic indexing wraps invalid vectors. Require an observed rejection as
+    # well as the output error so a local publication failure cannot defer a stage.
+    last = invocation.calls[-1]
+    if last.result == "invalid_output" and (
+        isinstance(error, InvalidInferenceOutputError) or isinstance(error.__cause__, InvalidInferenceOutputError)
+    ):
+        return stages.get((last.kind, last.contract))
+    if last.kind == "embedding" and last.result in {"unavailable", "rate_limit", "configuration"}:
         diagnostics = diagnostics_of(error)
-        if invocation.calls and diagnostics is not None and diagnostics.stage is ProcessingStage.EMBEDDING:
-            last = invocation.calls[-1]
-            if last.kind == "embedding" and last.result in {"unavailable", "rate_limit", "configuration"}:
-                return stages.get((last.kind, last.contract))
+        if diagnostics is not None and diagnostics.stage is ProcessingStage.EMBEDDING:
+            return stages.get((last.kind, last.contract))
     return None
+
+
+async def record_window_failure(
+    budget: SourceWindowWorkBudget, error: Exception, deferred_stages: Callable[[], Mapping[Group, str]]
+) -> None:
+    """Save the stage to recheck before charging a retry. Workers leave other failures to the scheduler."""
+    code = _deferred_code(error, deferred_stages)
+    if code is not None or budget.claim_token is None:
+        await budget.record_failure(code or type(error).__name__[:64])
 
 
 class WindowDispatch(SourceWindowWorkBudget):
@@ -116,11 +138,8 @@ class WindowDispatch(SourceWindowWorkBudget):
         try:
             yield
         except Exception as error:
-            # Workers leave ordinary failures to the scheduler.
             if self._started:
-                code = _deferred_code(error, deferred_stages)
-                if code is not None or self.claim_token is None:
-                    await self.record_failure(code or type(error).__name__[:64])
+                await record_window_failure(self, error, deferred_stages)
             raise
         finally:
             window_reservation.reset(token)
