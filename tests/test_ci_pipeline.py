@@ -370,7 +370,10 @@ def test_preflight_uses_one_runner_and_keeps_all_admission_checks_mandatory():
     for step in (selection, license_check, upgrade_policy, quality, contract):
         assert not step.get("continue-on-error")
         assert "if" not in step  # A preceding failure prevents further admission work.
-    assert {"suites", "test-matrix", "required-jobs"} <= set(preflight["outputs"])
+    assert {"suites", "macos", "test-matrix", "required-jobs"} <= set(preflight["outputs"])
+    assert {"suites", "macos", "test-matrix", "required-jobs"} <= set(
+        workflow("ci-changes.yml")["on"]["workflow_call"]["outputs"]
+    )
     for name, job in jobs.items():
         if name not in {"quality", "ci-result"}:
             assert "quality" in job["needs"]
@@ -441,11 +444,12 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
 
 
 @pytest.mark.parametrize(
-    ("targets", "expected_hosted_runners", "linux_selected"),
+    ("targets", "macos_scopes", "expected_hosted_runners", "linux_selected"),
     [
-        (["linux-x86_64"], {}, True),
+        (["linux-x86_64"], "", {}, True),
         (
             ["windows-x86_64", "macos-arm64", "macos-x86_64"],
+            "",
             {
                 "windows-x86_64": "windows-2025",
                 "macos-arm64": "macos-15",
@@ -454,7 +458,20 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
             False,
         ),
         (
+            ["windows-x86_64", "macos-arm64", "macos-x86_64"],
+            '{"managed_resources":false}',
+            {"windows-x86_64": "windows-2025"},
+            False,
+        ),
+        (
             None,
+            '{"managed_resources":false}',
+            {"windows-x86_64": "windows-2025"},
+            True,
+        ),
+        (
+            None,
+            "",
             {
                 "windows-x86_64": "windows-2025",
                 "macos-arm64": "macos-15",
@@ -464,10 +481,16 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
         ),
     ],
 )
-def test_managed_resource_target_selection_preserves_hosted_budget(targets, expected_hosted_runners, linux_selected):
+def test_managed_resource_target_selection_preserves_hosted_budget(
+    targets, macos_scopes, expected_hosted_runners, linux_selected
+):
     selected = subprocess.run(
         [sys.executable, str(ROOT / "scripts/ci_managed_resource_matrix.py")],
-        env={**os.environ, "TARGETS": json.dumps(targets) if targets is not None else ""},
+        env={
+            **os.environ,
+            "TARGETS": json.dumps(targets) if targets is not None else "",
+            "MACOS_SCOPES": macos_scopes,
+        },
         capture_output=True,
         text=True,
         check=False,
@@ -497,6 +520,7 @@ def test_managed_resource_workflow_budget_and_linux_optionality():
     select_step = next(step for step in jobs["select-targets"]["steps"] if step.get("id") == "select")
     assert "ci_managed_resource_matrix.py" in select_step["run"]
     assert "inputs.targets" in select_step["env"]["TARGETS"]
+    assert "inputs.macos" in select_step["env"]["MACOS_SCOPES"]
     assert "inputs.concurrency_suffix" in managed["concurrency"]["group"]
     assert jobs["candidate"]["strategy"]["fail-fast"] is False
     assert jobs["candidate"]["strategy"]["max-parallel"] == 2
@@ -768,3 +792,70 @@ def test_gateway_distribution_runs_only_manually_or_from_release():
     release = workflow("release.yml")["jobs"]
     assert release["gateway-release-build"]["uses"].endswith("/gateway-distribution.yml")
     assert release["gateway-release-verify"]["with"]["published"] is True
+
+
+def test_hosted_macos_jobs_defer_on_runtime_pr_while_keeping_linux_and_windows_gates():
+    main = workflow("master.yml")["jobs"]
+    for caller in ("desktop-validation", "managed-resource-candidates", "script-installation", "native-service"):
+        assert main[caller]["with"]["macos"] == "${{ needs.quality.outputs.macos }}"
+
+    desktop = workflow("desktop.yml")["jobs"]
+    native = workflow("native-service.yml")["jobs"]
+    installation = workflow("installation.yml")["jobs"]
+    assert installation["installation"]["strategy"]["matrix"]["os"] == ["ubuntu-latest", "windows-latest"]
+    assert installation["installation-macos"]["runs-on"] == "macos-latest"
+    assert installation["installation"]["steps"] == installation["installation-macos"]["steps"]
+    for required_job in (installation["installation"], installation["installation-macos"]):
+        assert "continue-on-error" not in required_job
+
+    def resolve(
+        expression, *, suites_input, macos_input, changes_result="skipped", changes_suites="", changes_macos=""
+    ):
+        source = expression.strip().removeprefix("${{").removesuffix("}}")
+        source = re.sub(r"!(?!=)", "not ", source).replace("&&", " and ").replace("||", " or ").strip()
+        return bool(
+            eval(  # noqa: S307 -- trusted repository expressions with fixed contexts and no builtins
+                f"({source})",
+                {"__builtins__": {}},
+                {
+                    "inputs": SimpleNamespace(suites=suites_input, macos=macos_input),
+                    "needs": SimpleNamespace(
+                        changes=SimpleNamespace(
+                            result=changes_result,
+                            outputs=SimpleNamespace(suites=changes_suites, macos=changes_macos),
+                        ),
+                    ),
+                    "cancelled": lambda: False,
+                    "fromJSON": lambda value: json.loads(value, object_hook=lambda obj: SimpleNamespace(**obj)),
+                },
+            )
+        )
+
+    all_suites = json.dumps(dict.fromkeys(RULES["suites"], True))
+    deferred_macos = json.dumps(dict.fromkeys(RULES["macos"], False))
+    enabled_macos = json.dumps(dict.fromkeys(RULES["macos"], True))
+
+    for job in (
+        desktop["windows"],
+        desktop["linux"],
+        native["linux-systemd-user"],
+        native["windows-task-scheduler"],
+        installation["installation"],
+    ):
+        assert resolve(job["if"], suites_input=all_suites, macos_input=deferred_macos) is True
+
+    for job in (desktop["macos"], native["macos-launchagent"], installation["installation-macos"]):
+        assert resolve(job["if"], suites_input=all_suites, macos_input=deferred_macos) is False
+        assert resolve(job["if"], suites_input=all_suites, macos_input=enabled_macos) is True
+        assert resolve(job["if"], suites_input="", macos_input="", changes_result="skipped") is True
+        assert (
+            resolve(
+                job["if"],
+                suites_input="",
+                macos_input="",
+                changes_result="success",
+                changes_suites=all_suites,
+                changes_macos=deferred_macos,
+            )
+            is False
+        )

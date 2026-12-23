@@ -7,6 +7,11 @@ on:
         description: Scope already selected by the Main orchestrator
         required: true
         type: string
+      macos:
+        description: Hosted macOS scope selected by the Main orchestrator
+        required: false
+        type: string
+        default: ''
   push:
     branches: [codex/desktop-preview]
   workflow_dispatch:
@@ -141,7 +146,9 @@ jobs:
     needs: changes
     if: >-
       ${{ !cancelled() &&
-          ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop) }}
+          ((inputs.suites == '' && needs.changes.result != 'success') ||
+           (fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop &&
+            fromJSON(inputs.macos || needs.changes.outputs.macos || '{"desktop":true}').desktop)) }}
     strategy:
       fail-fast: false
       matrix:

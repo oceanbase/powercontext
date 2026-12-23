@@ -5,6 +5,7 @@ nightly_suites = ["database", "oceanbase_acceptance", "seekdb_lock"]
 full = [
   "Makefile", "tox.ini",
   ".mise.toml", ".pre-commit-config.yaml", ".github/actions/setup-python-env/**",
+  ".github/actions/upload-ci-diagnostics/**",
   ".github/workflows/ci-changes.yml", ".github/workflows/master.yml",
   ".github/ci-paths.toml", "scripts/ci_changes.py", "tests/test_ci_changes.py", "tests/test_ci_pipeline.py",
   "tests/conftest.py", "tests/**/conftest.py", "tests/fixtures/**", "integrations/capabilities.toml",
@@ -15,6 +16,7 @@ full = [
 # These files still receive the always-running preflight checks.
 ignore = [
   "AGENTS.md", "REVIEW.md", "CLAUDE.md", "CONTRIBUTING.md", "GOVERNANCE.md", "LICENSE", "LICENSES/**",
+  ".gitignore",
   ".github/workflows/AGENTS.md", ".github/ci-examples/README.md",
   ".github/ISSUE_TEMPLATE/**", ".github/pull_request_template.md", ".github/CODEOWNERS",
   ".github/dependabot.yml", ".licenserc.yaml",
@@ -53,8 +55,9 @@ tests = [
   # Release tooling is covered by unit tests; the packaging and publication workflows are manual.
   ".github/workflows/desktop-candidate.yml", "scripts/desktop_candidate.py",
   ".github/workflows/desktop-release.yml", "scripts/desktop_publication_manifest.py",
-  "scripts/publish_desktop_release.py", "scripts/prepare_desktop_product.py",
+  "scripts/publish_desktop_release.py", "scripts/prepare_desktop_product.py", "scripts/prepare_managed_resources.py",
   "scripts/desktop_linux_package.py",
+  ".env.example", ".gitattributes", "scripts/benchmark_*.py",
   # These evaluator suites still live under the root tests/ directory.
   "evaluation/memory/locomo/**", "evaluation/memory/locomo_plus/**", "evaluation/memory/write_gate/**",
   "evaluation/performance/input_encoding/**",
@@ -185,12 +188,13 @@ packaging = [
   "scripts/ci_installation_roles.py", "tests/test_ci_installation_roles.py", "release/**",
   ".github/workflows/release.yml", ".github/workflows/build-artifacts.yml",
   ".github/workflows/build-docker.yml", ".github/workflows/publish-docker.yml",
-  "scripts/ci_docker_release.py", "docker/**",
+  "scripts/ci_docker_release.py", "docker/**", ".dockerignore",
 ]
 desktop = [
   "desktop/**", "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_linux_installed.py", "website/assets/**",
   ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**", "scripts/desktop_linux_package.py",
-  "tests/test_desktop_linux_package.py",
+  "tests/test_desktop_linux_package.py", "tests/test_desktop_product.py", "tests/test_desktop_macos_bundle.py",
+  "scripts/prepare_desktop_product.py", "scripts/prepare_managed_resources.py",
 ]
 managed_resources = [
   "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",
@@ -233,6 +237,9 @@ database = [
   "tests/builtin/runtime/test_prepared_context.py", "tests/e2e/test_recall_sufficiency_gate.py",
   "tests/e2e/test_context_text_assembly.py",
 ]
+native = [
+  "tests/test_service_flow_observability.py",
+]
 
 # Packaged guidance and its generators are inputs to the native host tests.
 [shared.guidance]
@@ -251,7 +258,7 @@ suites = ["tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"
 # Shared Python changes still exercise all runtime consumers. Diagnostic source
 # capture and lock probes have their own inputs rather than joining every build.
 [shared.runtime]
-patterns = ["src/**", "openapi/**", "pyproject.toml", "uv.lock"]
+patterns = ["src/**", "openapi/**", "scripts/generate_api.py", "pyproject.toml", "uv.lock"]
 suites = [
   "tests", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub", "openclaw", "codex",
   "claude_code", "opendal", "website", "native", "harness", "oceanbase_acceptance", "zcode", "kimi", "upgrade",
@@ -333,3 +340,36 @@ upgrade = ["seekdb-managed-startup"]
 [dependency_suites.knowledge_base]
 extras = ["knowledge-base", "knowledge-base-formats"]
 groups = ["knowledge-base-tests"]
+
+# Hosted macOS runners run on PRs and pushes only when native macOS inputs or
+# unclassified paths change. Internal Linux and Windows checks in those suites
+# remain active for shared runtime and full-scope changes; nightly, manual and
+# ci:full runs exercise every macOS job.
+[macos]
+desktop = [
+  "desktop/**", "website/assets/**", "src/powercontext/ops/resources.py",
+  "scripts/prepare_desktop_product.py", "scripts/prepare_managed_resources.py",
+  "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_product.py",
+  "tests/test_desktop_macos_bundle.py",
+  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**",
+  ".github/actions/cache-pnpm/**",
+]
+managed_resources = [
+  "src/powercontext/ops/**", "src/powercontext/service/**",
+  "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",
+  "scripts/build_intel_managed_wheel.py",
+  "tests/test_managed_resource_producer.py", "tests/test_ops_resources.py",
+  ".github/workflows/managed-resource-candidates.yml",
+]
+native = [
+  "src/powercontext/service/**", "src/powercontext/paths.py", "src/powercontext/env_file.py",
+  "tests/native/test_personal_service_lifecycle.py", "tests/test_service*.py",
+  ".github/workflows/native-service.yml", ".github/actions/setup-python-env/**",
+]
+packaging = [
+  "website/public/install.sh",
+  "tests/test_installation_contract.py", "tests/native/test_installation.py",
+  "tests/native/test_install_sources.py", "tests/test_installation.py",
+  "tests/fixtures/installation/**",
+  ".github/workflows/installation.yml", ".github/actions/setup-python-env/**",
+]

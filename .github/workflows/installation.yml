@@ -7,6 +7,11 @@ on:
         description: Scope already selected by the Main orchestrator
         required: true
         type: string
+      macos:
+        description: Hosted macOS scope selected by the Main orchestrator
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
 
 permissions:
@@ -30,10 +35,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'powercontext-ci-light' || matrix.os }}
     timeout-minutes: 30
-    steps:
+    steps: &installation-steps
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -76,7 +81,7 @@ jobs:
         env:
           POWERCONTEXT_INSTALL_WHEEL: ${{ github.workspace }}/dist/installation/powercontext-1.2.0-py3-none-any.whl
           # Only the version/profile fixture consumes this dependency-index override.
-          POWERCONTEXT_INSTALL_TEST_INDEX_URL: ${{ matrix.os == 'ubuntu-latest' && 'https://mirrors.aliyun.com/pypi/simple/' || '' }}
+          POWERCONTEXT_INSTALL_TEST_INDEX_URL: ${{ runner.os == 'Linux' && 'https://mirrors.aliyun.com/pypi/simple/' || '' }}
         run: >-
           uv run --no-sync pytest -vv ${{ runner.os == 'Linux' && '-n auto' || '' }}
           --durations=20 tests/native/test_installation.py
@@ -87,10 +92,22 @@ jobs:
         if: always()
         uses: ./.github/actions/upload-ci-diagnostics
         with:
-          name: installation-${{ matrix.os }}
+          name: installation-${{ matrix.os || 'macos-latest' }}
           path: |
             ${{ runner.temp }}/installation.xml
             ${{ runner.temp }}/installation-contract.xml
             ${{ runner.temp }}/installation-tests/**/*.log
             ${{ runner.temp }}/installation-contract-tests/**/*.log
           if-no-files-found: ignore
+
+  installation-macos:
+    name: installation (macos-latest)
+    needs: changes
+    if: >-
+      ${{ !cancelled() &&
+          ((inputs.suites == '' && needs.changes.result != 'success') ||
+           (fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').packaging &&
+            fromJSON(inputs.macos || needs.changes.outputs.macos || '{"packaging":true}').packaging)) }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps: *installation-steps

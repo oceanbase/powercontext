@@ -185,6 +185,7 @@ jobs:
     runs-on: powercontext-ci-light
     outputs:
       suites: ${{ steps.select.outputs.suites }}
+      macos: ${{ steps.select.outputs.macos }}
       test-matrix: ${{ steps.select.outputs.test-matrix }}
       required-jobs: ${{ steps.select.outputs.required-jobs }}
     steps:
@@ -1833,6 +1834,7 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   managed-resource-candidates:
     needs: [quality, tests]
@@ -1843,6 +1845,7 @@ jobs:
     uses: ./.github/workflows/managed-resource-candidates.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
       # Windows and macOS are the required managed-resource platforms. Linux
       # qualification runs in a separate optional caller below.
       targets: '["windows-x86_64","macos-arm64","macos-x86_64"]'
@@ -1871,6 +1874,7 @@ jobs:
     uses: ./.github/workflows/installation.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   native-service:
     needs: [quality, tests]
@@ -1881,6 +1885,7 @@ jobs:
     uses: ./.github/workflows/native-service.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   kimi-acceptance:
     needs: [quality, tests]
