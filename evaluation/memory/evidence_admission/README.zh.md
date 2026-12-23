@@ -77,6 +77,12 @@ v9/v10 默认 `v1` 原子定义及历史评分仍通过原入口保留；归档�
 行级报告提供 `formal_review_required_calls` 和 `formal_semantics_resolved`；后者表示正式语义判断已解决，
 不代表输出正确。任一行仍需审阅时，配对比较不能标为语义已解决。
 
+正常返回的输出，以及包含 `parsed_output_hash` 的记录，都需要正式评分，即使 `score_required` 缺失或为 false。
+缺分会在全局和逐行计入 `scoring_incomplete`，使 `measurement_complete` 和 `formal_semantics_resolved`
+保持 false，并阻止两种最终决策。绑定字段表示需要评分，不证明输出有效；字段为空也不能豁免缺分记录。
+没有解析输出的传输或 schema 失败，不会仅因请求失败就被要求评分。拒绝输出仍不交付任何事实。
+仅凭缺分不能认定已接受输出丢失事实，报告生成不会修补缺失评分或改写历史记录。
+
 公开归档未修改，也未按正式审阅、负对照或字面量变体真值修正重新评分。
 其中 `validation-literal-offset` 的原子性和子原子保留指标采用历史单原子定义，不能证明四个独立事实。
 历史 `insufficient_evidence` 决策保持不变。

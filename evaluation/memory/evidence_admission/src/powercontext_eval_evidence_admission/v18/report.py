@@ -25,6 +25,11 @@ from .core import ARMS, contract, dump, offline_summary
 from .workflow import calls_for, charge, load, reservation, review_scores
 
 
+def _requires_scoring(record):
+    # A missing/false legacy flag cannot erase a returned or preserved parsed output.
+    return bool(record.get("score_required") or record["outcome"] == "returned" or "parsed_output_hash" in record)
+
+
 def summarize(directory):
     manifest = load(directory, committed=False)
     state = read_json(directory / "state.json")
@@ -58,8 +63,7 @@ def summarize(directory):
                 Decimal(record["known_charge_cny"]) if record.get("known_charge_cny") is not None else None
             ):
                 raise EvaluationError("v18_usage_receipt_changed")
-        score_required = record.get("score_required", record["outcome"] == "returned")
-        if score_required and score is None:
+        if _requires_scoring(record) and score is None:
             unscored_required += 1
         requires_review = (
             bool((score or {}).get("unresolved_candidates", 0)) or score is None and diagnostic is not None
@@ -92,9 +96,7 @@ def summarize(directory):
         c["executed_calls"] += len(actual)
         missing = row["planned_calls"] - len(actual)
         c["unrun_calls"] += missing
-        scoring_incomplete = sum(
-            r.get("score_required", r["outcome"] == "returned") and r.get("score") is None for r in actual
-        )
+        scoring_incomplete = sum(_requires_scoring(r) and r.get("score") is None for r in actual)
         missing_formal_reviews = sum(r["formal_review_required"] for r in actual)
         c["scoring_incomplete_calls"] += scoring_incomplete
         c["formal_review_required_calls"] += missing_formal_reviews
@@ -162,6 +164,7 @@ def summarize(directory):
             or known_literal_absence
             or eligible
             and missing == 0
+            and scoring_incomplete == 0
             and retained != required
             and unreviewed == 0
             and missing_formal_reviews == 0

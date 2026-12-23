@@ -96,6 +96,14 @@ Pipeline-rejected records without `score_required`. Rows expose `formal_review_r
 `formal_semantics_resolved`; the latter means formal semantic assessment is resolved, not that the output is correct.
 Paired comparisons cannot claim resolved semantics while either row still requires review.
 
+Returned outputs and records containing `parsed_output_hash` require a formal score even when `score_required`
+is absent or false. A missing score produces `scoring_incomplete` globally and per row, keeps `measurement_complete`
+and `formal_semantics_resolved` false, and blocks both final decisions. The binding field establishes a scoring
+requirement, not output validity; an empty field cannot exempt an unscored record. Transport or schema failures
+without parsed output do not require a score solely because the request failed. Rejected outputs still deliver
+no facts. Missing scores alone do not establish fact loss in accepted outputs, and report generation does not
+repair missing scores or rewrite historical records.
+
 The public archive is unchanged and has not been rescored with the formal-review, negative-control or literal-variant
 ground-truth corrections. Its `validation-literal-offset` atomicity and child-retention metrics use the historical
 one-atom definition and do not establish four independent facts. The historical `insufficient_evidence` decision

@@ -427,7 +427,7 @@ def test_bound_review_import_preserves_rejected_delivery_and_original_evidence(t
 def test_legacy_diagnostic_without_score_required_cannot_decide(tmp_path, monkeypatch, reviewable_attempt, version):
     from importlib import import_module
 
-    record, review_file, rejected = reviewable_attempt
+    record, review_file, _rejected = reviewable_attempt
     review = read_json(review_file)
     review["reviewer_kind"] = "assistant"
     core.dump(review_file, review)
@@ -462,8 +462,9 @@ def test_legacy_diagnostic_without_score_required_cannot_decide(tmp_path, monkey
     destination = tmp_path / "legacy-report.json"
     module.export(tmp_path, destination)
     summary = read_json(destination)
-    assert summary["execution_complete"] is rejected
-    assert summary["live_execution_complete"] is rejected
+    assert not summary["execution_complete"]
+    assert not summary["live_execution_complete"]
+    assert summary["scoring_incomplete_calls"] == 1
     assert summary["decision"] == "insufficient_evidence"
     assert "qualifying_human_review_missing" in summary["formal_blockers"]
     assert summary["human_review_required_calls"] == 1
@@ -825,6 +826,118 @@ def test_public_report_blocks_decision_when_a_returned_response_has_no_score(tmp
         assert result["scoring_incomplete_calls"] == 1
         assert "scoring_incomplete" in result["formal_blockers"]
         assert result["rows"][-1]["measurement_complete"] is False
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("missing", ["absent", "null", "false_flag", "invalid_binding"])
+def test_parsed_output_without_a_score_blocks_global_and_row_gates(tmp_path, reviewable_attempt, missing):
+    record, _, rejected = reviewable_attempt
+    manifest = workflow.load(tmp_path)
+    row = manifest["rows"][-1]
+    row["planned_calls"] = 1
+    row["sample"]["input_hashes"] = row["sample"]["input_hashes"][:1]
+    state = read_json(tmp_path / "state.json")
+    state.update(state="finished", mode="live", preparation_hash=digest(manifest))
+    current = state["records"][0]
+    current.pop("score_required", None)
+    assert digest(read_json(tmp_path / "audit" / (record["call_id"] + ".parsed.json"))) == current["parsed_output_hash"]
+    core.dump(tmp_path / "state.json", state)
+    scored = report.summarize(tmp_path)
+    assert scored["scoring_incomplete_calls"] == 0
+    assert scored["records"][0]["score"] is not None
+    assert scored["rows"][-1]["failed_output"] is rejected
+    if rejected:
+        assert scored["rows"][-1]["proven_delivered_atom_hashes"] == []
+
+    current.pop("score")
+    if missing == "null":
+        current["score"] = None
+    elif missing == "false_flag":
+        current["score_required"] = False
+    elif missing == "invalid_binding":
+        current["parsed_output_hash"] = ""
+    core.dump(tmp_path / "state.json", state)
+    original_state = (tmp_path / "state.json").read_bytes()
+    original_audit = {p.name: p.read_bytes() for p in (tmp_path / "audit").iterdir()}
+
+    result = report.summarize(tmp_path)
+    actual = result["rows"][-1]
+    assert result["decision"] == "insufficient_evidence"
+    assert not result["execution_complete"] and not result["live_execution_complete"]
+    assert result["scoring_incomplete_calls"] == actual["scoring_incomplete_calls"] == 1
+    assert "scoring_incomplete" in result["formal_blockers"]
+    assert not actual["measurement_complete"] and not actual["formal_semantics_resolved"]
+    assert not actual["literal_output_measured"]
+    assert all(not pair["both_semantics_resolved"] for pair in result["pairs"])
+    assert actual["failed_output"] is rejected
+    assert actual["known_quality_failure"] is rejected
+    assert actual["proven_delivered_atom_hashes"] == []
+    assert result["records"][0]["score"] is None
+    assert (tmp_path / "state.json").read_bytes() == original_state
+    assert {p.name: p.read_bytes() for p in (tmp_path / "audit").iterdir()} == original_audit
+
+
+@pytest.mark.parametrize("version", ["v18", "v19", "v20"])
+def test_versioned_exports_block_unscored_parsed_outputs(tmp_path, monkeypatch, reviewable_attempt, version):
+    from importlib import import_module
+
+    record, _, rejected = reviewable_attempt
+    manifest = workflow.load(tmp_path)
+    row = manifest["rows"][-1]
+    row["planned_calls"] = 1
+    row["sample"]["input_hashes"] = row["sample"]["input_hashes"][:1]
+    state = read_json(tmp_path / "state.json")
+    state.update(state="finished", mode="live", preparation_hash=digest(manifest))
+    state["records"][0].pop("score")
+    state["records"][0].pop("score_required", None)
+    assert state["records"][0]["parsed_output_hash"] == record["parsed_output_hash"]
+    core.dump(tmp_path / "state.json", state)
+    module = report if version == "v18" else import_module(f"powercontext_eval_evidence_admission.{version}.workflow")
+    if version != "v18":
+        monkeypatch.setattr(
+            module,
+            "session_data",
+            lambda *args, **kwargs: (
+                manifest,
+                state,
+                {"authorization": "controlled-fixture", "source_freeze": {}, "approved_total_cny": "5"},
+            ),
+        )
+        monkeypatch.setattr(module, "status", lambda directory: {})
+        monkeypatch.setattr(module, "load", lambda *args, **kwargs: manifest)
+    destination = tmp_path / "unscored-report.json"
+    module.export(tmp_path, destination)
+    result = read_json(destination)
+    assert result["decision"] == "insufficient_evidence"
+    assert result["scoring_incomplete_calls"] == result["rows"][-1]["scoring_incomplete_calls"] == 1
+    assert "scoring_incomplete" in result["formal_blockers"]
+    assert not result["rows"][-1]["formal_semantics_resolved"]
+    assert result["rows"][-1]["failed_output"] is rejected
+
+
+@pytest.mark.parametrize("failure", ["transport", "schema"])
+def test_failures_without_parsed_output_do_not_require_a_score(tmp_path, monkeypatch, failure):
+    async def scenario():
+        await controlled_session(tmp_path, monkeypatch)
+        response = mock_response()
+        response["model"] = "deepseek-flash"
+        response["choices"][0]["message"]["content"] = '{"candidates":123}'
+
+        def respond(request):
+            if failure == "transport":
+                raise httpx.ConnectError("synthetic connection failure", request=request)
+            return httpx.Response(200, json=response)
+
+        await workflow.run_next(tmp_path, transport=httpx.MockTransport(respond))
+        record = read_json(tmp_path / "state.json")["records"][0]
+        assert record["outcome"] == "output_or_inference_failed"
+        assert "parsed_output_hash" not in record and record.get("score") is None
+        assert not (tmp_path / "audit" / (record["call_id"] + ".parsed.json")).exists()
+        result = report.summarize(tmp_path)
+        assert result["scoring_incomplete_calls"] == result["rows"][-1]["scoring_incomplete_calls"] == 0
+        assert "scoring_incomplete" not in result["formal_blockers"]
+        assert result["decision"] == "insufficient_evidence"
 
     asyncio.run(scenario())
 
