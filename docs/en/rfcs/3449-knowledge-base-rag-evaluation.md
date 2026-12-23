@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Knowledge Base RAG Evaluation Built on Ragas and Public Datasets"
+title: "RFC 3449: Knowledge Base RAG Evaluation Built on Ragas and Public Datasets"
 description: "Add a reproducible, Ragas-based public dataset RAG evaluation suite driven through the production Knowledge Base HTTP API while keeping the existing offline parser script intact until the new suite stabilizes."
 ---
 
 - Proposal Name: `knowledge_base_rag_evaluation`
 - Start Date: 2026-12-22
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3449](https://github.com/oceanbase/powercontext/pull/3449)
 - Tracking Issue: [oceanbase/powercontext#3423](https://github.com/oceanbase/powercontext/issues/3423)
 
 # Summary

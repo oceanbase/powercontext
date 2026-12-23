@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：基于 Ragas 与公开数据集的知识库 RAG 评测体系"
+title: "RFC 3449：基于 Ragas 与公开数据集的知识库 RAG 评测体系"
 description: "新建基于 Ragas 与公开数据集的知识库 RAG 评测套件，通过生产 HTTP 接口对导入、解析、分片、检索与上下文装配建立可复现基线；旧的离线解析评测脚本先保持并行，待新套件稳定后再评估迁移与下线。"
 ---
 
 - Proposal Name: `knowledge_base_rag_evaluation`
 - Start Date: 2026-12-22
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3449](https://github.com/oceanbase/powercontext/pull/3449)
 - Tracking Issue: [oceanbase/powercontext#3423](https://github.com/oceanbase/powercontext/issues/3423)
 
 # Summary
