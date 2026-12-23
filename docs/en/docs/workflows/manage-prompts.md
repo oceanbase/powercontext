@@ -80,12 +80,39 @@ If an assigned entry is removed from deployment configuration, covered inference
 `system_prompt_entry_missing`. Restore the entry or clear the assignment to resume inference. The Prompt read view and
 traces expose the effective entry ID and version. Deployment guidance text stays on the Server.
 
+## Evidence in Atomic Memory and Experience prompts
+
+In `atomic_memory.extract` and `experience.incubate` demonstrations, give each candidate a nonempty
+`evidence_ids` list. In `atomic_memory.reconcile`, list each target once. Core can fill in a missing or empty
+citation list on a generated write when the model saw exactly one piece of evidence. For example, if a window
+contains a reminder and one Task Outcome, only the Task Outcome reaches Experience incubation. Core never
+guesses between multiple sources or replaces an unknown ID. Experience incubation rejects unexpected fields
+on a candidate or the response itself. For example, a singular `evidence_id` or a top-level `evidence_ids`
+stops the window without another model request. The cursor stays in place.
+
+When rechecking a newly created Atomic Memory, Core resolves omitted content and citations from that
+candidate before comparing repeated decisions. Equivalent revisions write once. Conflicting revisions
+leave the previous memory and cursor unchanged.
+
+For a plain-text Task Outcome, describe what failed and what happened next in the ordinary Experience fields.
+For example, a CSV export that passed after switching to UTF-8 can teach a useful lesson. When all cited
+outcomes are plain text, incubation keeps the lesson and its sources but drops any extra `failure` block.
+Tracking recurrence requires a matching verified check or observation with exact evidence. Structured outcomes
+and proposals submitted directly for review still go through that check when they include `failure`.
+
 ## Topic Memory content requirements
 
-Topic Memory's built-in stage instructions use version `v2`. Auto and custom generation must produce concrete
-business content supported by supplied material, preserve still-valid history on updates, and keep opaque IDs in
-routing fields. Counts are upper bounds, not quotas. Probe/global may return empty results and evolve may return
-`proposal: null`; temporary and reduction stages retain their existing non-empty evidence-preservation contracts.
+Topic Memory stages use Prompt definition version `v2` and built-in instructions version `v3`. Auto and custom
+generation must produce concrete business content supported by supplied material, preserve still-valid history
+on updates and keep opaque IDs in routing fields. Counts are upper bounds. Probe/global may return empty
+results and evolve may return `proposal: null`. Temporary and reduction stages still require nonempty results
+that preserve the evidence.
+
+In `topic_memory.reconcile`, update each bound target once or list its `candidate_id` once in the optional
+`keep_candidate_ids` array to leave that Topic unchanged. When keeping a bound target, the other results
+must cover all evidence IDs from its draft. The array may also list an unbound historical candidate from
+the group. This only leaves that candidate unchanged. You must still account for every bound target.
+Do not list duplicate IDs, IDs outside the group or targets selected for update.
 
 Custom demonstrations that teach recognizable placeholder or coordination-only output are rejected with
 `prompt_definition_incompatible`, including when an existing custom revision is resolved for inference. Stored Prompt
