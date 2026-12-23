@@ -1,11 +1,5 @@
 {
   "statements": [
-    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_token VARCHAR(36)",
-    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_expires_at DATETIME",
-    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN last_report BLOB",
-    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN report_generation BIGINT DEFAULT '0' NOT NULL",
-    "CREATE TABLE pc_artifact_processing_queue (\n\tbinding_name VARCHAR(128) NOT NULL, \n\tscope_id VARCHAR(256) NOT NULL, \n\tput_at DATETIME NOT NULL, \n\treport_generation BIGINT NOT NULL, \n\tPRIMARY KEY (binding_name, scope_id)\n)",
-    "CREATE INDEX ix_pc_processing_queue_put ON pc_artifact_processing_queue (binding_name, put_at)",
     "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs (scope_id, operation, accepted_at, run_id)"
   ]
 }
