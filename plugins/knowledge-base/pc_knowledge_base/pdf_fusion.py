@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reconcile native text with full-page OCR in displayed page coordinates."""
+"""Reconcile native text with full-page OCR along the unrotated PDF baselines."""
 
 import unicodedata
 from dataclasses import replace
@@ -23,81 +23,70 @@ def normalized(text):
     return "".join(unicodedata.normalize("NFKC", text).split())
 
 
-def display_box(polygon, geometry, size):
-    points = [geometry.canonical(x, y) for x, y in geometry.from_raster(polygon, size.width, size.height)]
-    return min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points)
+def _bounds(polygon):
+    xs, ys = zip(*polygon, strict=True)
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 def raster_envelope(characters):
-    points = [p for _, polygon in characters for p in polygon]
-    left, top, right, bottom = (
-        min(p[0] for p in points),
-        min(p[1] for p in points),
-        max(p[0] for p in points),
-        max(p[1] for p in points),
-    )
+    left, top, right, bottom = _bounds(p for _, polygon in characters for p in polygon)
     return ((left, top), (right, top), (right, bottom), (left, bottom))
+
+
+def _native_span(regions, left, right):
+    return "".join(value for region in regions for value, x in region.glyph_centers if left <= x <= right)
 
 
 def fuse_regions(native, facts, geometry, size):  # noqa: C901
     remaining, conflicts = [], []
+    lines = sorted(((r, _bounds(r.polygon)) for r in native), key=lambda line: line[1][0])
     for fact in facts:
-        left, top, right, bottom = display_box(fact.polygon, geometry, size)
-        height = bottom - top
-        matches = sorted(
-            (
-                r
-                for r in native
-                if abs((r.box[1] + r.box[3] - top - bottom) / 2) < height * 0.6 and r.box[0] < right and r.box[2] > left
-            ),
-            key=lambda r: r.box[0],
-        )
+        left, bottom, right, top = _bounds(geometry.from_raster(fact.polygon, size.width, size.height))
+        height = top - bottom
+        matches = [
+            (region, box)
+            for region, box in lines
+            if abs((box[1] + box[3] - top - bottom) / 2) < height * 0.6 and box[0] < right and box[2] > left
+        ]
         if not matches:
             remaining.append(fact)
             continue
+        regions, boxes = zip(*matches, strict=True)
         # A whole-region duplicate needs contiguous native coverage, not merely
         # a bounding box around distant native fragments.
-        native_height = min(r.box[3] - r.box[1] for r in matches)
-        common_band = max(r.box[1] for r in matches) < min(r.box[3] for r in matches)
+        native_height = min(b[3] - b[1] for b in boxes)
+        common_band = max(b[1] for b in boxes) < min(b[3] for b in boxes)
         covered = (
             common_band
-            and top >= min(r.box[1] for r in matches) - native_height * 0.4
-            and bottom <= max(r.box[3] for r in matches) + native_height * 0.4
-            and left >= matches[0].box[0] - native_height * 0.4
-            and right <= matches[-1].box[2] + native_height * 0.4
-            and all(b.box[0] - a.box[2] < height for a, b in pairwise(matches))
-        )
-        same_span = (
-            left <= matches[0].box[0] + native_height * 0.4 and right >= matches[-1].box[2] - native_height * 0.4
+            and bottom >= min(b[1] for b in boxes) - native_height * 0.4
+            and top <= max(b[3] for b in boxes) + native_height * 0.4
+            and left >= boxes[0][0] - native_height * 0.4
+            and right <= boxes[-1][2] + native_height * 0.4
+            and all(b[0] - a[2] < height for a, b in pairwise(boxes))
         )
         if covered:
-            # A fact inside a native line is only a fragment. Compare text
-            # when the OCR and native regions cover the same displayed span.
-            if (
-                same_span
-                and fact.state == "recognized"
-                and normalized(fact.text) != normalized("".join(r.text for r in matches))
-            ):
-                conflicts.extend(matches)
+            if fact.state == "recognized" and normalized(fact.text) != normalized(_native_span(regions, left, right)):
+                conflicts.extend(regions)
             continue
         if fact.state != "recognized":
-            remaining.extend(remaining_gaps(fact, matches, geometry, size))
+            remaining.extend(remaining_gaps(fact, regions, geometry, size))
             continue
         if not fact.characters:
             raise ValueError("Cannot separate a region without model alignment")  # noqa: TRY003
-        groups, group, matched = [], [], []
+        groups, group = [], []
+        matched = [[] for _ in matches]
         for character in fact.characters:
             value, polygon = character
-            box = display_box(polygon, geometry, size)
-            center = (box[0] + box[2]) / 2
+            x1, y1, x2, y2 = _bounds(geometry.from_raster(polygon, size.width, size.height))
+            cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
             owners = [
-                r
-                for r in matches
-                if r.box[0] - native_height * 0.15 <= center <= r.box[2] + native_height * 0.15
-                and r.box[1] - native_height * 0.25 <= (box[1] + box[3]) / 2 <= r.box[3] + native_height * 0.25
+                i
+                for i, b in enumerate(boxes)
+                if b[0] - native_height * 0.15 <= cx <= b[2] + native_height * 0.15
+                and b[1] - native_height * 0.25 <= cy <= b[3] + native_height * 0.25
             ]
             if owners:
-                matched.append(value)
+                matched[owners[0]].append((value, x1, x2))
                 if group:
                     groups.append(group)
                     group = []
@@ -105,10 +94,14 @@ def fuse_regions(native, facts, geometry, size):  # noqa: C901
                 group.append(character)
         if group:
             groups.append(group)
-        if not matched:
+        if not any(matched):
             raise ValueError("Overlapping sources have no reliable model alignment")  # noqa: TRY003
-        if fact.state == "recognized" and normalized("".join(matched)) != normalized("".join(r.text for r in matches)):
-            conflicts.extend(matches)
+        for region, characters in zip(regions, matched, strict=True):
+            if characters:
+                values, starts, ends = zip(*characters, strict=True)
+                span = _native_span([region], min(starts), max(ends))
+                if normalized("".join(values)) != normalized(span):
+                    conflicts.append(region)
         for group in groups:
             text = "".join(value for value, _ in group).strip()
             if text:

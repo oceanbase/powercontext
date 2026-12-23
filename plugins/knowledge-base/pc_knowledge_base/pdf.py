@@ -159,6 +159,7 @@ class TextRegion:
     box: tuple[float, float, float, float]  # canonical top-left coordinates
     polygon: tuple[tuple[float, float], ...]  # unrotated canvas coordinates
     spans_columns: bool = False
+    glyph_centers: tuple[tuple[str, float], ...] = ()
 
 
 class NativeOcrRequired(ValueError):
@@ -569,10 +570,6 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 if allow_unreliable:
                     continue
                 raise
-            if unicodedata.bidirectional(value) in {"R", "AL", "AN"} or unicodedata.category(value) == "Cc":
-                raise ValueError("Unsupported text direction")  # noqa: TRY003
-            if abs(raw.FPDFText_GetCharAngle(textpage, index)) > 0.01:
-                raise ValueError("Unsupported text direction")  # noqa: TRY003
             object_id = ctypes.cast(obj.raw, ctypes.c_void_p).value
             if text_pixels is not None and not value.isspace():
                 glyph_indices[object_id].append(index)
@@ -612,7 +609,7 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                     continue
                 if partial_glyph or object_id in composited:
                     boxes_to_verify[object_id][index] = (x1, y1, x2, y2)
-            chars.append((object_id, TextRegion(value, (left, -top, right, -bottom), polygon)))
+            chars.append((object_id, index, TextRegion(value, (left, -top, right, -bottom), polygon)))
         if text_pixels is not None:
             for object_id in boxes_to_verify.keys() - unreliable:
                 if _glyph_ink_is_ambiguous(
@@ -620,7 +617,18 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 ):
                     # Keeping a partial native line could suppress complete OCR.
                     unreliable.add(object_id)
-    return [region for object_id, region in chars if object_id not in unreliable]
+        visible = []
+        for object_id, index, region in chars:
+            if object_id in unreliable:
+                continue
+            if (
+                unicodedata.bidirectional(region.text) in {"R", "AL", "AN"}
+                or unicodedata.category(region.text) == "Cc"
+                or abs(raw.FPDFText_GetCharAngle(textpage, index)) > 0.01
+            ):
+                raise ValueError("Unsupported text direction")  # noqa: TRY003
+            visible.append(region)
+        return visible
 
 
 def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
@@ -664,7 +672,10 @@ def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
                 max(p[1] for p in points),
             )
             if value.strip():
-                regions.append(TextRegion(value.strip(), box, polygon))
+                glyph_centers = (
+                    tuple((char.text, (char.box[0] + char.box[2]) / 2) for char in group) if allow_unreliable else ()
+                )
+                regions.append(TextRegion(value.strip(), box, polygon, glyph_centers=glyph_centers))
     return _reading_order(regions)
 
 
@@ -960,13 +971,12 @@ class PdfSession:
         except Exception:
             raise self.fail("pdf_layout_ambiguous", "layout", page=index) from None
 
-    def annotations(self, page, geometry, index):
+    def _visible_annotations(self, page, index):
         import pypdfium2.raw as raw
 
         count = raw.FPDFPage_GetAnnotCount(page)
         if count < 0:
             raise self.fail("pdf_render_failed", "render", page=index)
-        visible = False
         for ordinal in range(count):
             annotation = raw.FPDFPage_GetAnnot(page, ordinal)
             if not annotation:
@@ -980,16 +990,31 @@ class PdfSession:
                     if not raw.FPDFAnnot_SetFlags(annotation, flags | raw.FPDF_ANNOT_FLAG_HIDDEN):
                         raise self.fail("pdf_render_failed", "render", page=index)
                     continue
-                visible = True
-                # Static widgets need a normal appearance, never synthesized field
-                # values or JS form callbacks. Flatten only the in-memory render view.
-                if (
-                    raw.FPDFAnnot_GetSubtype(annotation) == raw.FPDF_ANNOT_WIDGET
-                    and raw.FPDFAnnot_GetAP(annotation, raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) <= 2
-                ):
-                    raise self.fail("pdf_unsupported_form", "render", page=index)
+                yield annotation
             finally:
                 raw.FPDFPage_CloseAnnot(annotation)
+
+    def annotations(self, page, geometry, index):
+        """Let PDFium generate missing static appearances before flatten drops the annotations."""
+        import pypdfium2.raw as raw
+
+        normal = raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL
+        rendered = False
+        visible = False
+        with closing(self._visible_annotations(page, index)) as annotations:
+            for annotation in annotations:
+                if raw.FPDFAnnot_GetAP(annotation, normal, None, 0) <= 2:
+                    subtype = raw.FPDFAnnot_GetSubtype(annotation)
+                    if subtype == raw.FPDF_ANNOT_WIDGET:
+                        raise self.fail("pdf_unsupported_form", "render", page=index)
+                    if subtype in (raw.FPDF_ANNOT_LINK, raw.FPDF_ANNOT_POPUP):
+                        continue
+                    if not rendered:
+                        self.render(page, geometry, index)
+                        rendered = True
+                    if raw.FPDFAnnot_GetAP(annotation, normal, None, 0) <= 2:
+                        raise self.fail("pdf_render_failed", "render", page=index)
+                visible = True
         if visible:
             # Flatten reads only page-local boxes. Pin the effective visible
             # bounds on the render copy so inherited boxes survive a reload.

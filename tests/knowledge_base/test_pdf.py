@@ -507,6 +507,33 @@ def test_static_annotation_and_existing_form_appearance_are_visible_content(subt
     assert result.pages[0].raster_size.width <= 2000
 
 
+def test_free_text_without_an_appearance_survives_alongside_native_content():
+    builder = PdfBuilder()
+    note = builder.add(
+        b"<< /Type /Annot /Subtype /FreeText /Rect [30 200 370 300] /F 4 /DA (/F1 24 Tf 0 g) "
+        b"/BS << /W 0 >> /Contents (Review note) >>"
+    )
+    link = builder.add(b"<< /Type /Annot /Subtype /Link /Rect [30 445 100 465] /Border [0 0 0] >>")
+    builder.page(text("Ordinary text", 30, 450), annots=(note, link))
+
+    document = parse_pdf(builder.build())
+
+    assert [block.text for block in document.blocks] == ["Ordinary text", "Review note"]
+    assert document.pages[0].method == "mixed" and document.coverage.covered == 1
+
+
+def test_visible_stamp_without_a_renderable_appearance_cannot_report_complete_coverage():
+    builder = PdfBuilder()
+    stamp = builder.add(b"<< /Type /Annot /Subtype /Stamp /Rect [30 200 370 300] /Name /Approved >>")
+    builder.page(text("Ordinary text", 30, 450), annots=(stamp,))
+
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(builder.build())
+    report = caught.value.report
+    assert report is not None and report.code == "pdf_render_failed" and report.failed_page == 0
+    assert report.coverage.covered == 0 and report.coverage.total == 1
+
+
 @pytest.mark.parametrize("cropbox", [None, (20, 30, 300, 400)])
 def test_annotated_page_inherits_boxes_for_ocr_and_checkpoint_recovery(cropbox):
     boxes = b"/MediaBox [0 0 400 500]"
@@ -788,37 +815,60 @@ def test_fusion_settles_stage_facts_after_native_reconciliation(monkeypatch, sta
         assert min(p[0] for p in warning.locator.region.canonical_polygon) > 0.25
 
 
-def test_ocr_fragment_inside_native_line_does_not_create_conflict():
-    from pc_knowledge_base.parser_contract import RasterSize
-    from pc_knowledge_base.pdf import PageGeometry, TextRegion
-    from pc_knowledge_base.pdf_fusion import fuse_regions
-    from pc_knowledge_base.pdf_ocr import OcrRegion
+@pytest.mark.parametrize("word", ["world", "Hello"])
+@pytest.mark.parametrize("suffix", ["", "tail"])
+def test_ocr_fragment_compares_only_the_native_word_at_its_position(monkeypatch, word, suffix):
+    from pc_knowledge_base.pdf_ocr import OcrRegion, PdfOcr
 
-    geometry = PageGeometry((0, 0, 100, 100), 0, 1)
-    size = RasterSize(width=100, height=100)
-    native = (TextRegion("Hello world", (0.1, 0.4, 0.9, 0.6), ((10, 60), (90, 60), (90, 40), (10, 40))),)
-    characters = tuple(
-        (value, ((left, 40), (left + 5, 40), (left + 5, 60), (left, 60)))
-        for value, left in zip("world", (55, 62, 69, 76, 83), strict=True)
+    def box(left, right):
+        return ((left, 86), (right, 86), (right, 124), (left, 124))
+
+    source = mixed_pdf(text("Hello world", 28.8, 210), scan_text=suffix, scan_xy=(263, 84))
+    characters = tuple((c, box(165 + 16 * i, 181 + 16 * i)) for i, c in enumerate(word))
+    characters += tuple((c, box(265 + 15 * i, 280 + 15 * i)) for i, c in enumerate(suffix))
+    fact = OcrRegion(word + suffix, 0.99, box(165, 325 if suffix else 245), "recognized", characters)
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: (fact,))
+
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == ["Hello world tail" if suffix else "Hello world"]
+    features = {warning.feature for warning in document.pages[0].warnings}
+    assert features == (set() if word == "world" else {"pdf_native_ocr_conflict"})
+    assert document.coverage.covered == (1 if word == "world" else 0)
+
+
+@pytest.mark.parametrize("rotation", [90, 270])
+def test_short_ocr_fragment_on_a_rotated_native_line_is_not_a_second_line(monkeypatch, rotation):
+    from pc_knowledge_base.pdf_ocr import OcrRegion, PdfOcr
+
+    commands = text("Hello world", 28.8, 210) + "BT /F1 12 Tf 30 160 Td 3 Tr (Hidden) Tj ET"
+    source = pdf_bytes([commands], width=360, height=252, rotation=rotation)
+    corners = ((207, 86), (245, 86), (245, 124), (207, 124))
+    polygon = tuple((700 - y, x) if rotation == 90 else (y, 1000 - x) for x, y in corners)
+    fact = OcrRegion("rld", 0.99, polygon, "recognized")
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: (fact,))
+
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == ["Hello world"]
+    assert document.coverage.covered == 1 and not document.pages[0].warnings
+
+
+@pytest.mark.parametrize("mode,cropbox", [(3, None), (0, (0, 400, 400, 500)), (0, None)])
+def test_only_visible_rtl_text_fails_native_direction_validation(mode, cropbox):
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def "
+        b"/CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange "
+        b"1 beginbfchar <58> <05D0> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
     )
-    fact = OcrRegion("world", 0.99, ((55, 40), (90, 40), (90, 60), (55, 60)), "recognized", characters)
-
-    remaining, conflicts = fuse_regions(native, (fact,), geometry, size)
-
-    assert not remaining and not conflicts
-
-
-def test_invisible_rtl_text_does_not_fail_native_direction_validation(monkeypatch):
-    from pc_knowledge_base import pdf as pdf_module
-
-    original = pdf_module._unicode_characters
-
-    def rtl_character(textpage, *, allow_unreliable=False):
-        for index, value in original(textpage, allow_unreliable=allow_unreliable):
-            yield index, "א" if value == "X" else value
-
-    monkeypatch.setattr(pdf_module, "_unicode_characters", rtl_character)
-    source = pdf_bytes([text("Visible heading", 30, 450) + "BT /F1 12 Tf 30 360 Td 3 Tr <58> Tj ET"])
+    commands = text("Visible heading", 30, 450) + f"BT /F1 12 Tf 30 360 Td {mode} Tr <58> Tj ET"
+    source = pdf_bytes([commands], cropbox=cropbox, to_unicode=cmap)
+    if mode == 0 and cropbox is None:
+        with pytest.raises(ContentError) as caught:
+            parse_pdf(source)
+        assert caught.value.report is not None and caught.value.report.code == "pdf_layout_ambiguous"
+        return
 
     document = parse_pdf(source)
 
