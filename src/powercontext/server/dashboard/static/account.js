@@ -70,28 +70,40 @@ function submit(id, action) {
   });
 }
 
+function element(tag, classes, ...children) {
+  const node = document.createElement(tag);
+  node.className = classes;
+  node.append(...children);
+  return node;
+}
+
 function button(label, action) {
-  const node = document.createElement('button');
+  const node = element('button', 'btn btn-sm', label);
   node.type = 'button';
-  node.className = 'btn btn-sm ms-2';
-  node.textContent = label;
   node.addEventListener('click', () => run(action, node));
   return node;
 }
 
-function row(list, title, detail, ...buttons) {
-  const item = document.createElement('div');
-  item.className = 'py-2 border-bottom d-flex align-items-center flex-wrap gap-2';
-  const summary = document.createElement('div');
-  summary.className = 'me-auto text-break';
-  const heading = document.createElement('strong');
-  heading.textContent = title;
-  const description = document.createElement('div');
-  description.className = 'small text-secondary';
-  description.textContent = detail;
-  summary.append(heading, description);
-  item.append(summary, ...buttons);
+function row(list, title, badge, ...buttons) {
+  const heading = element('div', 'col d-flex align-items-center flex-wrap gap-2', element('strong', 'text-break', title));
+  if (badge) heading.append(element('span', 'badge bg-blue-lt', badge));
+  const header = element('div', 'row g-2 align-items-center', heading);
+  if (buttons.length) {
+    const width = buttons.length > 1 ? 'col-12 col-sm-auto' : 'col-auto';
+    header.append(element('div', width + ' btn-list', ...buttons));
+  }
+  const item = element('div', 'list-group-item px-0', header);
   byId(list).append(item);
+  return item;
+}
+
+function timestamps(...entries) {
+  const grid = element('dl', 'row row-cols-1 row-cols-sm-3 g-2 mt-1 mb-0');
+  for (const [label, value] of entries) {
+    grid.append(element('div', 'col d-flex flex-sm-column justify-content-between gap-1',
+      element('dt', 'datagrid-title mb-0', label), element('dd', 'mb-0', date(value))));
+  }
+  return grid;
 }
 
 function date(value) {
@@ -136,12 +148,10 @@ async function sessions() {
   byId('sessions').replaceChildren();
   for (const item of data) {
     const actions = item.current ? [] : [revoke('/v1/my/sessions/', item.session_id, sessions)];
-    row('sessions', (item.current ? labels.current + ' · ' : '') + labels.created + ' ' + date(item.created_at),
-      [
-        labels.active + ' ' + date(item.last_seen_at),
-        labels.idle + ' ' + date(item.idle_expires_at),
-        labels.expires + ' ' + date(item.absolute_expires_at),
-      ].join(' · '), ...actions);
+    const entry = row('sessions', labels.created + ' ' + date(item.created_at), item.current && labels.current, ...actions);
+    entry.append(timestamps(
+      [labels.active, item.last_seen_at], [labels.idle, item.idle_expires_at], [labels.expires, item.absolute_expires_at],
+    ));
   }
 }
 
@@ -151,12 +161,16 @@ async function tokens() {
   if (!data.length) byId('tokens').textContent = labels.empty;
   for (const item of data) {
     const actions = item.revoked_at ? [] : [revoke('/v1/my/tokens/', item.token_id, tokens)];
+    const entry = row('tokens', item.name, item.permission_profile, ...actions);
+    if (item.description) entry.append(element('div', 'text-break mt-1', item.description));
     const scopes = item.resource_mode === 'selected' ? item.scope_ids.join(', ') : labels.all;
-    row('tokens', item.name + ' · ' + item.selector, [
-      item.description, item.permission_profile, scopes,
-      labels.created + ' ' + date(item.created_at), labels.active + ' ' + date(item.last_used_at),
-      item.revoked_at ? labels.revoked + ' ' + date(item.revoked_at) : labels.expires + ' ' + date(item.expires_at),
-    ].filter(Boolean).join(' · '), ...actions);
+    entry.append(
+      element('div', 'd-flex flex-wrap align-items-baseline gap-2 mt-1 text-secondary',
+        element('span', 'font-monospace', item.selector),
+        element('span', 'text-break', labels.resources + ' ', element('span', 'font-monospace', scopes))),
+      timestamps([labels.created, item.created_at], [labels.active, item.last_used_at],
+        item.revoked_at ? [labels.revoked, item.revoked_at] : [labels.expires, item.expires_at]),
+    );
   }
 }
 

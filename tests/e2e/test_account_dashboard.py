@@ -307,6 +307,7 @@ async def test_token_scope_picker_preserves_choices_across_pages(tmp_path: Path,
         scope = (await owner.get("/v1/my/org-session")).json()["personal_scope_id"]
         await _login(page, EMAIL, password, personal_scope=scope)
         await page.locator('a[href="/dashboard/account"]').click()
+        await page.set_viewport_size({"width": 412, "height": 915})
         await page.fill("#token-name", "Paged")
         picker = page.get_by_role("combobox", name="Selected Scopes")
         await picker.fill("Picker project")
@@ -314,6 +315,13 @@ async def test_token_scope_picker_preserves_choices_across_pages(tmp_path: Path,
         first_page = [item["scope_id"] for item in listing.json()["items"]]
         first = first_page[0]
         later = min(projects.difference(first_page))
+        await page.get_by_role("option").filter(has_text=first).click()
+        # The selected scope and its remove action must fit on a phone.
+        remove = page.get_by_title("Remove", exact=True)
+        await expect(remove).to_be_in_viewport()
+        await remove.click()
+        await expect(remove).to_have_count(0)
+        await picker.fill("Picker project")
         await page.get_by_role("option").filter(has_text=first).click()
         await picker.fill("Picker project")
         await page.get_by_role("listbox").hover()

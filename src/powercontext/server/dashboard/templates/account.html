@@ -61,7 +61,7 @@ limitations under the License.
   <script type="application/json" id="labels">{{ {
     'done':t.account_done, 'resetDone':t.account_reset_done, 'error':t.account_error, 'denied':t.error_403, 'invalid':t.account_invalid_code,
     'throttled':t.auth_throttled, 'reauth':t.account_reauth_needed, 'current':t.account_current,
-    'empty':t.account_empty, 'created':t.account_created, 'expires':t.account_expires, 'idle':t.account_idle_expiry, 'active':t.account_last_seen,
+    'resources':t.account_resources, 'empty':t.account_empty, 'created':t.account_created, 'expires':t.account_expires, 'idle':t.account_idle_expiry, 'active':t.account_last_seen,
     'accept':t.account_accept, 'reject':t.account_reject, 'revoke':t.account_revoke, 'revoked':t.account_revoked,
     'pending':t.account_invite_pending, 'invite':t.account_invite_link, 'confirm':t.account_confirm_all,
     'inviteTitle':t.account_invite_title, 'tokenTitle':t.account_token_title,
@@ -80,7 +80,7 @@ limitations under the License.
         <button class="btn btn-primary">{{ t.account_preview }}</button>
       </form>
       <form method="post" id="register" hidden>
-        <h2 id="organization"></h2>
+        <h2 class="text-break" id="organization"></h2>
         <label for="email" class="form-label">{{ t.account_email }}</label>
         {{ email_input("email", readonly=true) }}
         <label for="name" class="form-label">{{ t.account_name }}</label>
@@ -90,7 +90,7 @@ limitations under the License.
       </form>
     </div></section>
   {% elif page == 'organizations' %}
-    <div id="organizations"></div>
+    <div class="list-group list-group-flush" id="organizations"></div>
   {% elif page == 'reset' %}
     <form class="card card-body" method="post" id="reset">
       <p>{{ t.account_recovery_hint }}</p>
@@ -101,9 +101,9 @@ limitations under the License.
     </form>
   {% else %}
     <section class="card card-body mb-3">
-      <h2 id="account-name"></h2><p class="text-secondary" id="email"></p>
+      <h2 class="text-break" id="account-name"></h2><p class="text-secondary text-break" id="email"></p>
       <h3>{{ t.account_organizations }}</h3>
-      <div id="organizations"></div>
+      <div class="list-group list-group-flush" id="organizations"></div>
       <form method="post" id="invite" hidden>
         <label class="form-label mt-3" for="invitee">{{ t.account_email }}</label>
         <div class="input-group">{{ email_input("invitee", username=false) }}<button class="btn">{{ t.account_invite }}</button></div>
@@ -126,19 +126,19 @@ limitations under the License.
     </form>
     <section class="card card-body mb-3">
       <h2>{{ t.account_sessions }}</h2>
-      <div id="sessions"></div>
+      <div class="list-group list-group-flush" id="sessions"></div>
       <button class="btn align-self-start mt-3" id="revoke-others">{{ t.account_revoke_others }}</button>
     </section>
     <section class="card card-body">
       <h2>{{ t.account_tokens }}</h2>
-      <div id="tokens"></div>
+      <div class="list-group list-group-flush" id="tokens"></div>
       <button id="revoke-all" class="btn btn-outline-danger align-self-start my-3">{{ t.account_revoke_all }}</button>
       <form id="create-token" class="border-top pt-3" method="post">
         <label for="token-name" class="form-label">{{ t.account_token_name }}</label>
         <input class="form-control mb-3" id="token-name" name="name" maxlength="255" required>
         <label for="description" class="form-label">{{ t.account_token_description }}</label>
         <input class="form-control mb-3" id="description" name="description" maxlength="1024">
-        <div class="row mb-3">
+        <div class="row gy-3 mb-3">
           <div class="col-sm">
             <label for="profile" class="form-label">{{ t.account_profile }}</label>
             <select class="form-select" id="profile" name="permission_profile">
@@ -154,7 +154,7 @@ limitations under the License.
         <select id="resources" class="form-select mb-2" name="resource_mode">
           {% for mode in resource_modes %}<option value="{{ mode }}">{{ t['account_' ~ mode] }}</option>{% endfor %}
         </select>
-        <fieldset id="scopes">
+        <fieldset class="text-break" id="scopes">
           <label for="choices" class="form-label">{{ t.account_selected }}</label>
           <select id="choices" name="scope_id" class="form-select" multiple data-no-results="{{ t.scope_no_match }}" data-limit="{{ scope_limit }}"></select>
           <p class="text-danger small" data-scope-error role="status" hidden>{{ t.account_error }}</p>
