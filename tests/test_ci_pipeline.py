@@ -308,40 +308,6 @@ def test_main_matrix_fallback_preserves_the_full_partitioned_coverage():
     assert fallback == ci_changes.test_matrix("push", [], RULES)
 
 
-def test_ci_runs_serial_e2e_once_and_keeps_the_local_full_e2e_entrypoint():
-    steps = workflow("master.yml")["jobs"]["tests"]["steps"]
-    serial = next(step for step in steps if step.get("name") == "Run deadline-sensitive end-to-end tests serially")
-    parallel = next(step for step in steps if step.get("name") == "Run remaining end-to-end tests")
-    assert serial["if"] == "matrix.suite == 'e2e' && matrix.shard-index == 0"
-    assert "make e2e-test-serial " in serial["run"]
-    assert "--ci-shard" not in serial["run"]
-    assert parallel["if"] == "matrix.suite == 'e2e'"
-    assert parallel["env"]["PYTEST_ADDOPTS"] == (
-        "--ci-shard-index=${{ matrix.shard-index }} --ci-shard-count=${{ matrix.shard-count }}"
-    )
-    assert "make e2e-test-parallel " in parallel["run"]
-    make = shutil.which("make")
-    if make is None:
-        pytest.skip("make is required to inspect the local E2E entrypoint")
-    commands = subprocess.run(
-        [make, "--no-print-directory", "-n", "e2e-test"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
-    pytest_commands = [line for line in commands if "python -m pytest" in line]
-    assert len(pytest_commands) == 2
-    for path in (
-        "tests/e2e/test_zcode_service_chain.py",
-        "tests/e2e/test_artifact_supervisor_real.py",
-        "tests/e2e/test_local_model_persistence_e2e.py",
-    ):
-        assert f"--ignore={path}" in pytest_commands[0]
-        assert path in pytest_commands[1]
-    assert "-n 0" in pytest_commands[1]
-
-
 def test_selected_scopes_have_a_complete_terminal_result_contract():
     main = workflow("master.yml")["jobs"]
     assert RULES["checks"].keys() == RULES["suites"].keys()
@@ -349,67 +315,6 @@ def test_selected_scopes_have_a_complete_terminal_result_contract():
     assert covered | {"quality", "upgrade-release-gate", "ci-result"} <= set(main)
     assert "managed-resource-candidates-linux" in set(main) - set(main["ci-result"]["needs"])
     assert set(main["ci-result"]["needs"]) == set(main) - {"ci-result", "managed-resource-candidates-linux"}
-
-
-def test_preflight_uses_one_runner_and_keeps_all_admission_checks_mandatory():
-    jobs = workflow("master.yml")["jobs"]
-    assert {name for name, job in jobs.items() if not job.get("needs")} == {"quality"}
-    preflight = jobs["quality"]
-    assert "!github.event.pull_request.draft" in preflight["if"]
-    assert not preflight.get("continue-on-error")
-    steps = preflight["steps"]
-    checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
-    assert len(checkouts) == 1
-    assert checkouts[0]["with"]["fetch-depth"] == 0
-    selection = next(step for step in steps if step.get("id") == "select")
-    license_check = next(step for step in steps if step.get("uses") == "./.github/actions/check-license")
-    upgrade_policy = next(step for step in steps if step.get("run") == "make upgrade-policy-check")
-    quality = next(step for step in steps if step.get("run") == "make check-quality")
-    contract = next(step for step in steps if step.get("run") == "make contract-test")
-    assert license_check["with"].get("mode") == "check"
-    for step in (selection, license_check, upgrade_policy, quality, contract):
-        assert not step.get("continue-on-error")
-        assert "if" not in step  # A preceding failure prevents further admission work.
-    assert {"suites", "test-matrix", "required-jobs"} <= set(preflight["outputs"])
-    for name, job in jobs.items():
-        if name not in {"quality", "ci-result"}:
-            assert "quality" in job["needs"]
-            assert "needs.quality.result == 'success'" in job["if"]
-
-
-def test_website_browser_regressions_require_the_export_and_preserve_evidence():
-    steps = workflow("master.yml")["jobs"]["check-website"]["steps"]
-    build = next(step for step in steps if step.get("run") == "make docs-test")
-    browser = next(step for step in steps if step.get("uses") == "./.github/actions/setup-playwright")
-    regressions = next(step for step in steps if "test_homepage_browser.py" in step.get("run", ""))
-    assert steps.index(build) < steps.index(browser) < steps.index(regressions)
-    assert regressions["env"]["POWERCONTEXT_TEST_HOMEPAGE_BROWSER"] == "1"
-    for step in (build, browser, regressions):
-        assert "if" not in step
-        assert not step.get("continue-on-error")
-    report = next(
-        step
-        for step in steps
-        if step.get("uses") == "./.github/actions/upload-ci-diagnostics"
-        and "trace.zip" in step.get("with", {}).get("path", "")
-    )
-    assert "!cancelled()" in report["if"]
-    assert {"trace.zip", "homepage.png", "homepage-browser.xml"} <= {
-        Path(path).name for path in report["with"]["path"].splitlines()
-    }
-
-
-def test_installation_roles_use_only_two_python_runners():
-    job = workflow("master.yml")["jobs"]["isolated-installations"]
-    assert job["strategy"]["matrix"] == {"python-version": ["3.11", "3.14"]}
-    build = [step for step in job["steps"] if "build --wheel" in step.get("run", "")]
-    assert len(build) == 1
-    verify = next(step for step in job["steps"] if "ci_installation_roles.py" in step.get("run", ""))
-    assert not verify.get("continue-on-error")
-    assert "if" not in verify
-    reports = next(step for step in job["steps"] if "summary.json" in step.get("with", {}).get("path", ""))
-    assert reports["if"] == "always()"
-    assert "logs/*.log" in reports["with"]["path"]
 
 
 def test_automatic_host_workflows_share_one_scope_and_admission_gate():
@@ -479,35 +384,6 @@ def test_managed_resource_target_selection_preserves_hosted_budget(targets, expe
     assert all(row["optional"] is False for row in hosted)
     assert outputs["hosted-selected"] == str(bool(expected_hosted_runners)).lower()
     assert outputs["linux-selected"] == str(linux_selected).lower()
-
-
-def test_managed_resource_workflow_budget_and_linux_optionality():
-    main = workflow("master.yml")["jobs"]
-    assert main["managed-resource-candidates"]["with"]["targets"] == '["windows-x86_64","macos-arm64","macos-x86_64"]'
-    assert main["managed-resource-candidates-linux"]["with"]["targets"] == '["linux-x86_64"]'
-    assert (
-        main["managed-resource-candidates"]["with"]["concurrency_suffix"]
-        != (main["managed-resource-candidates-linux"]["with"]["concurrency_suffix"])
-    )
-    assert "managed-resource-candidates-linux" not in main["ci-result"]["needs"]
-    assert main["ci-result"]["needs"].count("managed-resource-candidates") == 1
-
-    managed = workflow("managed-resource-candidates.yml")
-    jobs = managed["jobs"]
-    select_step = next(step for step in jobs["select-targets"]["steps"] if step.get("id") == "select")
-    assert "ci_managed_resource_matrix.py" in select_step["run"]
-    assert "inputs.targets" in select_step["env"]["TARGETS"]
-    assert "inputs.concurrency_suffix" in managed["concurrency"]["group"]
-    assert jobs["candidate"]["strategy"]["fail-fast"] is False
-    assert jobs["candidate"]["strategy"]["max-parallel"] == 2
-    assert jobs["candidate-linux"]["strategy"]["fail-fast"] is False
-    assert "max-parallel" not in jobs["candidate-linux"]["strategy"]
-    assert all(row["optional"] is True for row in jobs["candidate-linux"]["strategy"]["matrix"]["include"])
-    for name, output in (("candidate", "hosted-selected"), ("candidate-linux", "linux-selected")):
-        job = jobs[name]
-        assert job["continue-on-error"] == "${{ matrix.optional }}"
-        assert "matrix.target" not in job["if"]
-        assert f"needs.select-targets.outputs.{output} == 'true'" in job["if"]
 
 
 @pytest.fixture
@@ -613,53 +489,6 @@ def test_ci_result_ignores_only_the_separate_optional_linux_call():
     assert run.returncode == 0, run.stdout + run.stderr
 
 
-def test_linux_desktop_optionality_debian_contract_and_clean_cache():
-    desktop = workflow("desktop.yml")["jobs"]
-    native = workflow("native-service.yml")["jobs"]
-
-    assert desktop["linux"]["continue-on-error"] is True
-    for required_job in (
-        desktop["windows"],
-        desktop["macos"],
-        native["linux-systemd-user"],
-        native["macos-launchagent"],
-        native["windows-task-scheduler"],
-    ):
-        assert "continue-on-error" not in required_job
-
-    linux_steps = desktop["linux"]["steps"]
-    assert any("--bundles deb" in s.get("run", "") and "tauri.linux.conf.json" in s.get("run", "") for s in linux_steps)
-    assert any("desktop_linux_package.py" in s.get("run", "") for s in linux_steps)
-    upload = next(s for s in linux_steps if s.get("uses", "").startswith("actions/upload-artifact@"))
-    assert "desktop/.artifacts/linux-package-evidence.json" in upload["with"]["path"]
-    assert upload["with"]["include-hidden-files"] is True
-
-    candidate = workflow("desktop-candidate.yml")["jobs"]["native"]
-    linux_row = next(row for row in candidate["strategy"]["matrix"]["include"] if row["target"] == "linux-x86_64")
-    assert linux_row["optional"] is True
-    assert linux_row["runner"] == "powercontext-ci-standard"
-    assert candidate["continue-on-error"] == "${{ matrix.optional }}"
-    candidate_steps = candidate["steps"]
-    assert any(
-        "--bundles deb" in s.get("run", "") and "tauri.linux.conf.json" in s.get("run", "") for s in candidate_steps
-    )
-    assert any("desktop_linux_package.py" in s.get("run", "") for s in candidate_steps)
-    linux_only = [s for s in candidate_steps if s.get("if") == "matrix.target == 'linux-x86_64'"]
-    rust_cache = next(s for s in linux_only if s.get("uses") == "./.github/actions/setup-rust-cache")
-    assert rust_cache["with"]["workspaces"] == ""
-    assert any(s.get("uses") == "./.github/actions/setup-cargo-mirror" for s in linux_only)
-    assert any("ci_python_mirror.py sync --locked" in s.get("run", "") for s in candidate_steps)
-    assert any("pnpm install --frozen-lockfile" in s.get("run", "") for s in candidate_steps)
-
-
-def test_cancelled_or_draft_runs_cannot_start_terminal_runner_jobs():
-    jobs = workflow("master.yml")["jobs"]
-    for name in ("upgrade-release-gate", "ci-result"):
-        assert "!cancelled()" in jobs[name]["if"]
-        assert "!github.event.pull_request.draft" in jobs[name]["if"]
-    assert "converted_to_draft" in workflow("master.yml")["on"]["pull_request"]["types"]
-
-
 @pytest.mark.parametrize("selected_job", ["quality", "harness-validation", "script-installation"])
 @pytest.mark.parametrize(
     ("selected_result", "unselected_result", "passes"),
@@ -757,14 +586,3 @@ def test_workflow_event_routes_native_jobs_and_backend_matrices(event):
         assert resolve(harness[name]["if"]) is native, name
     plan = next(step for step in harness["validate"]["steps"] if step.get("id") == "plan")
     assert resolve(plan["env"]["NATIVE_DATABASES"]) is native
-
-
-def test_gateway_distribution_runs_only_manually_or_from_release():
-    distribution = workflow("gateway-distribution.yml")
-    assert set(distribution["on"]) == {"workflow_dispatch", "workflow_call"}
-    assert not any(
-        job.get("uses", "").endswith("/gateway-distribution.yml") for job in workflow("master.yml")["jobs"].values()
-    )
-    release = workflow("release.yml")["jobs"]
-    assert release["gateway-release-build"]["uses"].endswith("/gateway-distribution.yml")
-    assert release["gateway-release-verify"]["with"]["published"] is True

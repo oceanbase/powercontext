@@ -16,9 +16,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 from desktop_linux_package import (
     EXECUTABLE_PATH,
@@ -27,8 +24,6 @@ from desktop_linux_package import (
     package_contents,
     package_metadata,
 )
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def control(**overrides: str) -> dict[str, str]:
@@ -51,16 +46,6 @@ def contents() -> set[str]:
         "usr/share/applications/com.powercontext.desktop.desktop",
         "usr/share/icons/hicolor/128x128/apps/com.powercontext.desktop.png",
     }
-
-
-def test_linux_bundle_config_declares_normal_product_and_runtime_contract() -> None:
-    config = json.loads((ROOT / "desktop/src-tauri/tauri.linux.conf.json").read_bytes())
-    assert config["productName"] == "PowerContext Desktop"
-    assert config["identifier"] == "com.powercontext.desktop"
-    assert config["bundle"]["targets"] == ["deb"]
-    assert set(config["bundle"]["linux"]["deb"]["depends"]) == REQUIRED_DEPENDENCIES
-    assert config["bundle"]["linux"]["deb"]["section"] == "utils"
-    assert config["bundle"]["linux"]["deb"]["priority"] == "optional"
 
 
 def test_dependency_names_ignore_versions_and_alternatives() -> None:

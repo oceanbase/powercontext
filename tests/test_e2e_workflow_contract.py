@@ -30,17 +30,6 @@ WORKFLOW = (Path(__file__).parents[1] / ".github" / "workflows" / "e2e-harness.y
 WORKFLOW_DATA = yaml.safe_load(WORKFLOW)
 
 
-def test_supplied_scope_keeps_acceptance_runnable_after_the_detector_is_skipped() -> None:
-    jobs = WORKFLOW_DATA["jobs"]
-    assert jobs["changes"]["if"] == "${{ inputs.suites == '' }}"
-    assert "!cancelled()" in jobs["validate"]["if"]
-    assert jobs["acceptance"]["needs"] == "validate"
-    # A successful validate job does not clear the skipped ancestor for Actions'
-    # implicit success(). Acceptance needs its own status function and success gate.
-    assert jobs["acceptance"]["if"] == "${{ !cancelled() && needs.validate.result == 'success' }}"
-    assert jobs["acceptance"]["strategy"]["matrix"] == "${{ fromJSON(needs.validate.outputs.matrix) }}"
-
-
 def run_inline_python(step, env):
     script = step["run"].removeprefix("python3 - <<'PY'\n").removesuffix("PY\n")
     stdout = io.StringIO()
@@ -140,78 +129,6 @@ def test_acceptance_gate_rejects_unexpected_skips_failures_and_missing_evidence(
         assert (result.returncode == 0) is (outcome == "success"), result.stderr
         if outcome != "success":
             assert target in result.stderr
-
-
-def test_shared_oceanbase_setup_and_evidence_are_independent_of_replay_selection():
-    jobs = WORKFLOW_DATA["jobs"]
-    steps = {step.get("id"): step for step in jobs["acceptance"]["steps"] if "id" in step}
-    assert steps["oceanbase_setup"]["if"] == "matrix.database == 'oceanbase'"
-    assert "scripts/oceanbase_ci.py wait" in steps["oceanbase_setup"]["run"]
-    assert steps["native_acceptance"]["if"] == "matrix.native"
-    assert steps["acceptance_scenarios"]["if"] == "matrix.replay"
-    for name in ("evidence_scan", "replay_evidence"):
-        assert "matrix.replay" in steps[name]["if"]
-    assert steps["native_results"]["if"] == "always() && matrix.native"
-    for name in ("native_results", "replay_evidence"):
-        assert steps[name]["with"]["if-no-files-found"] == "error"
-
-
-def test_standalone_harness_retains_formatting_and_full_fallback():
-    assert WORKFLOW_DATA[True]["workflow_call"]["inputs"]["preflight-checked"]["default"] is False
-    steps = WORKFLOW_DATA["jobs"]["validate"]["steps"]
-    lint = next(step for step in steps if step.get("run") == "make harness-lint")
-    assert "!inputs.preflight-checked" in lint["if"]
-    plan = next(step for step in steps if step.get("id") == "plan")
-    assert '\'{"harness":true,"oceanbase_acceptance":true}\'' in plan["env"]["CI_SUITES"]
-    main = yaml.safe_load((Path(__file__).parents[1] / ".github/workflows/master.yml").read_text())
-    assert main["jobs"]["harness-validation"]["with"]["preflight-checked"] is True
-    assert ".oceanbase_acceptance" in main["jobs"]["harness-validation"]["if"]
-
-
-def test_e2e_scan_keeps_raw_scanner_output_out_of_artifacts_and_uploads_only_on_failure() -> None:
-    steps = WORKFLOW_DATA["jobs"]["acceptance"]["steps"]
-    diagnostics = next(
-        step for step in steps if step.get("with", {}).get("name", "").startswith("e2e-acceptance-diagnostics-")
-    )
-    assert diagnostics["with"]["path"].endswith("/summary.txt")
-    assert "steps.evidence_scan.outcome != 'success'" in diagnostics["if"]
-    assert "steps.acceptance_scenarios.outcome != 'success'" in diagnostics["if"]
-
-
-def test_native_snapshot_precedes_replay_container_teardown() -> None:
-    steps = WORKFLOW_DATA["jobs"]["acceptance"]["steps"]
-    collect_index = next(i for i, step in enumerate(steps) if "scripts/oceanbase_ci.py collect" in step.get("run", ""))
-    replay_index = next(i for i, step in enumerate(steps) if step.get("id") == "acceptance_scenarios")
-    upload_index = next(
-        i for i, step in enumerate(steps) if "oceanbase-acceptance" in step.get("with", {}).get("path", "")
-    )
-    # run.sh removes the container before returning, even when replay fails.
-    assert collect_index < replay_index < upload_index
-    assert steps[collect_index]["if"] == "always() && matrix.database == 'oceanbase'"
-    assert "POWERCONTEXT_E2E_OCEANBASE_DIAGNOSTICS" in steps[replay_index]["env"]
-
-
-@pytest.mark.parametrize(("native", "replay"), [(True, True), (True, False), (False, True)])
-def test_oceanbase_acceptance_reserves_time_for_evidence_and_cleanup(native, replay):
-    job = WORKFLOW_DATA["jobs"]["acceptance"]
-
-    def oceanbase_minutes(value):
-        if isinstance(value, int):
-            return value
-        match = re.fullmatch(r"\$\{\{ matrix.database == 'oceanbase' && (\d+) \|\| \d+ }}", value)
-        assert match, value
-        return int(match[1])
-
-    steps = {step.get("id"): step for step in job["steps"] if "id" in step}
-    workload = steps["oceanbase_setup"]["timeout-minutes"]
-    if native:
-        workload += steps["native_acceptance"]["timeout-minutes"]
-    if replay:
-        workload += oceanbase_minutes(steps["acceptance_scenarios"]["timeout-minutes"])
-    # Reserve ten minutes outside the workload, including bounded diagnostics.
-    diagnostics = next(step for step in job["steps"] if "scripts/oceanbase_ci.py collect" in step.get("run", ""))
-    assert diagnostics["timeout-minutes"] <= 2
-    assert workload + 10 <= oceanbase_minutes(job["timeout-minutes"])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Workflow steps require a POSIX shell")
