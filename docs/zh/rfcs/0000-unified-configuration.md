@@ -170,7 +170,9 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 | HTTP 监听端口 | 部署配置或本机 Ops | 只展示当前进程的运行值 |
 | 日志级别、召回权重、Worker 并发 | 配置参数表 | 按参数定义的作用域修改配置值 |
 | 模型用量队列容量 | 配置参数表 | 保存后等待相关进程重启 |
-| 模型选择及向量空间定义 | 原部署与受管服务配置 | 保留原入口及现有兼容性检查，统一接口暂不提供写入 |
+| Generation、Rerank、Decision 模型选择 | 配置参数表 | 分别保存完整模型标识，按 Server 级 `static` 管理 |
+| Embedding Profile | 受管向量库的 `pc_server_storage_profile.embedding_profile` | 统一入口只读，启动时复用已有声明 |
+| 模型服务地址和认证凭据 | 部署环境或受保护的本机配置 | 统一入口不导入、不展示、不修改 |
 
 **每个受管参数只在首次接管时读取原部署输入。** 初始化或升级时，有显式设置的写入该值，未设置的写入当前版本的默认值。此后只从配置参数表取值。原环境变量、文件赋值和兼容名称一律忽略，不校验旧值，不发出提示。
 
@@ -197,7 +199,7 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 | `default_value` | 默认值 |
 | `edit_level` | 参数修改及生效方式 |
 | `allowed_levels` | 允许的作用域类别。每个可写参数只指定一种，首批可选 `server` 或 `artifact` |
-| 管理归属 | 由配置参数表管理，或仅展示原部署信息 |
+| 管理归属 | 由配置参数表管理，或只读展示部署信息及受管数据库中的声明 |
 | 旧名称与适用版本 | 识别初始化和升级时的显式输入及其兼容名称 |
 | 使用组件和读取时机 | 明确由请求、调度器、Worker 或启动过程使用。同一参数可以有多个使用方 |
 | `constraints` | 取值范围、依赖关系及其他约束 |
@@ -225,6 +227,8 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 | `profile_cron`、`profile_timezone` | runtime | Profile 的调度时间及其时区 |
 | `worker_timeout_seconds` | runtime | Worker 执行超时 |
 | `model_usage_queue_capacity` | runtime | 模型用量队列容量 |
+| `generation_model`、`rerank_model`、`decision_model` | inference | 生成、重排和决策分别使用的模型 |
+| `embedding_profile` | inference | 受管向量库登记的向量空间声明，只读 |
 | `generation_timeout_seconds` | inference | 生成请求超时 |
 | ~~`gateway_max_concurrent`~~ | ~~gateway~~ | ~~Gateway 并发限制~~ |
 
@@ -242,7 +246,7 @@ Core 负责配置管理，各模块决定何时可以安全采用新值。Server
 |---|---|
 | `server` | Server 服务、访问、日志、网络及运行限制 |
 | `runtime` | 召回、上下文组装、Artifact 处理及后台调度 |
-| `inference` | 允许独立管理的推理超时、批量大小及请求预算 |
+| `inference` | 模型选择、只读 Embedding Profile，以及可独立管理的推理超时、批量大小和请求预算 |
 | ~~`gateway`~~ | ~~Gateway 的共享运行参数~~ |
 | `desktop` | 预留给由 Server 下发的 Desktop 共享策略 |
 
@@ -258,7 +262,7 @@ Desktop 的窗口大小、主题、个人偏好等继续保存在本地。
 |---|---|---|
 | `dynamic` | 修改配置值 | 使用该参数的组件在运行中采用新值，无需重启 |
 | `static` | 修改已接入项的配置值 | 相关进程下次成功启动并加载 |
-| `readonly` | 查看允许公开的部署信息 | 由部署环境或原有维护流程决定 |
+| `readonly` | 查看允许公开的部署信息或数据库声明 | 由部署环境或原有维护流程决定 |
 
 #### dynamic
 
@@ -268,11 +272,11 @@ Desktop 的窗口大小、主题、个人偏好等继续保存在本地。
 
 需要重新建立队列、连接等资源的参数先按 `static` 处理。保存后，正在运行的进程保留原值。查询时，只有确认该进程的实际值与期望值不同时，才标明待重启。
 
-模型切换及改变向量计算结果的参数也统一按 `static` 对待，**本次保留原入口，不开放通用修改**。静态分类仅说明不能热更新。已有数据与新配置不兼容时，Server 仍会拒绝启动。切换和迁移方案由独立 RFC 设计。
+Generation、Rerank 和 Decision 的模型选择按 `static` 管理，具体规则见第 11.3 节。静态分类仅说明不能热更新。已有数据与新配置不兼容时，Server 仍会拒绝启动。切换和迁移方案由独立 RFC 设计。
 
 #### readonly
 
-只读项限于允许公开的部署信息，例如数据库后端类型、进程角色及后台处理模式。可以标明由哪个部署或维护入口管理。
+只读项可来自部署环境或受管数据库，例如数据库后端类型、进程角色、后台处理模式及 Embedding Profile。
 
 统一配置管理不为凭据定义参数，也不创建相应的只读条目。
 
@@ -314,6 +318,7 @@ Desktop 的窗口大小、主题、个人偏好等继续保存在本地。
 | `profile_cron`、`profile_timezone` | — | — | ✓ | — |
 | `worker_timeout_seconds` | — | — | ✓ | — |
 | `model_usage_queue_capacity` | ✓ | — | — | — |
+| `generation_model`、`rerank_model`、`decision_model` | ✓ | — | — | — |
 | ~~`gateway_max_concurrent`~~ | ~~✓~~ | ~~—~~ | ~~—~~ | ~~—~~ |
 
 表中列出各参数的适用范围，实际开放仍取决于交付和验收。提交的作用域与参数定义不匹配时，拒绝整批修改。
@@ -447,6 +452,8 @@ Profile 通过 `profile_schedule_enabled` 控制启停。设为 `false` 时保�
 
 端口、监听地址、进程角色等本机属性在查询时由当前进程提供，不为每个实例创建配置记录。
 
+Embedding Profile 直接读取受管向量库已有的声明，不在 `pc_config_parameters` 中复制整份声明或拆分保存各字段。
+
 ### 6.4 配置历史
 
 初期不增加独立的配置历史表。
@@ -485,7 +492,7 @@ CLI 的 `config show --live`、`config set` 与 Dashboard、Desktop 复用上述
 | `default_value` | 当前版本为该 Server 或 Family 定义的产品默认值，仅供参考 |
 | `desired_value` | 该对象的期望值，取自对应的配置记录 |
 | `effective_value` | 查询指定参数时能够核实的运行值，无法确认时标为未知 |
-| `source` | 默认赋值、显式赋值或只读部署信息 |
+| `source` | 默认赋值、显式赋值、只读部署信息或受管数据库声明 |
 | `level`、`dimensions` | 该记录的作用域类别和对象标识 |
 | `edit_level` | 修改级别 |
 | `pending_restart` | 查询静态参数时，能确认实际值才判断是否需要重启 |
@@ -617,17 +624,15 @@ PC 的 `server.admin` 不隐含 `server.observe` 或 `scope.read`。本方案复
 
 ### 9.1 配置同步模型
 
-同一主库的 Server 副本共享期望值，各角色按使用时机读取。SQLite 和 embedded SeekDB 维持单宿主 `all` 角色，OceanBase 可分离部署 API 与后台进程。进程角色与 `global`、`dedicated` 两种调度模式相互独立。
+**连接同一主库的 Server 副本共享受管参数的期望值，各进程采用新值的时间可以不同。** 第 11 章按模块列出哪些参数纳入统一管理，第 8 章说明这些参数如何生效。
 
-| 角色 | 何时读取 | 怎样采用新值 |
-|---|---|---|
-| Server API 进程 | 需要动态参数的请求直接批量读表 | 在请求内保持一致，下一次读取即可看到已提交的配置 |
-| 后台调度进程 | 启动、接管时加载，进程共用周期检查 | 各 Supervisor 独立刷新调度规则，并在派发时读取本次所需的动态业务参数 |
-| Worker | 派发时取得本次执行所需的参数 | 本次执行保持稳定，不轮询配置版本表 |
-| 使用静态资源的进程 | 启动时读取对应静态参数 | 重启并成功建立资源后生效 |
-| ~~Gateway~~ | ~~启动时通过 Core 读取允许下发的共享参数~~ | ~~当前范围内随 Gateway 重启生效~~ |
-| Gateway | 继续从自身部署环境读取 | 保留现有独立启动和能力发现流程 |
-| Dashboard、Desktop | 提交时确认保存结果，按需查询指定参数 | 展示期望值和可核实的运行信息 |
+SQLite 和 embedded SeekDB 采用单宿主 `all` 部署，同一 Server 进程负责 API 请求和后台调度。OceanBase 还可以将这两项职责拆分到 `api` 和 `background` 进程。拆分进程不会改变参数的作用域，进程角色与 `global`、`dedicated` 两种调度模式相互独立。
+
+例如，管理员只需修改一次 Runtime 的 Server 级召回权重。提交后，无论请求路由到哪个 API 副本，使用默认权重的新混合检索都会从主库读取新值。后台进程在派发需要这些权重的任务时读取同一份配置并交给 Worker。在途请求和任务继续使用已取得的值。
+
+例如，管理员修改一次 Generation 模型，连接同一主库的各副本共享新的期望值。使用该模型的 API 和后台进程分别重启并成功加载后生效。分批重启期间，各副本可能使用不同模型。
+
+Dashboard 和 Desktop 通过 Core 提交变更，按需查询指定参数的生效情况。~~Gateway 启动时从 Core 读取允许下发的共享参数，重启后生效。~~ Gateway 继续使用独立部署配置（第 11.4 节）。
 
 ### 9.2 配置版本与生效状态
 
@@ -653,7 +658,7 @@ PC 的 `server.admin` 不隐含 `server.observe` 或 `scope.read`。本方案复
 |---|---|
 | 调度额度、Worker 超时 | 当前 Supervisor 已成功采用的规则 |
 | 召回权重等动态业务参数 | 调度进程在派发时按任务需要，从主库一次批量读取已提交的适用值。首批召回权重只取 Server 级 |
-| 队列容量等静态资源参数 | 负责该资源的进程实际启用的值，不提前使用待重启值 |
+| 队列容量、模型选择等静态参数 | 负责该资源的进程实际启用的值，不提前使用待重启值 |
 
 以第 7.2 节为例，新的 Topic Memory 任务若需要默认混合检索，派发时读取到新值便使用向量权重 1.5，无需等待下一轮调度版本检查。此前已派发的任务沿用原值。即使调度规则暂时仍是旧版本，也不能用旧的启动配置替代本次所需的动态业务参数。
 
@@ -695,6 +700,16 @@ Provider API Key、Server 和 Gateway 认证凭据、签名与验证密钥、数
 - 不允许通过任意 JSON、请求头或带认证信息的服务地址间接写入凭据。
 
 Desktop 连接凭据和本机模型凭据的现有管理路径见第 11.5 节。
+
+### 10.3 为什么暂不统一管理模型服务地址？
+
+**当前基线**　Core 没有远程修改模型服务地址的接口。部署方负责配置地址和凭据。本机 Ops 在检查或修改 Generation、Embedding 连接时，[只允许对原地址复用已有凭据](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/ops/model_configuration.py#L584-L645)。
+
+**本次范围与风险**　统一入口不接管地址和凭据。若允许配置管理员直接更改地址，新服务即使拒绝认证，也可能已收到原服务的凭据。
+
+即使不修改地址字段，模型选择也可能改变实际请求目标。例如，[Rerank](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L1945-L1968) 从复用 Generation 改为单独指定模型时，若未配置独立地址，可能从 Generation 的自定义地址转到 Provider 默认地址。[Decision](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L2074-L2096) 同理。
+
+**后续方向**　将来如需跨副本统一模型服务地址，可由部署方将凭据与允许使用它的地址绑定，发送前核对实际请求目标，不匹配时拒绝发送。本次不引入该机制。
 
 ---
 
@@ -757,13 +772,28 @@ Atomic Memory 和 Topic Memory 搜索请求显式指定的 `fusion` 完整替代
 
 | 配置组 | 当前方式 | 建议方式 | 必要改造 |
 |---|---|---|---|
-| Generation、Rerank、Decision 模型选择 | 部署配置，部分支持本机 Ops | static，保留原入口 | 沿用现有模型能力及处理能力检查 |
-| 模型服务地址 | 部署配置或本机 Ops | static，保留原入口 | 继续由原入口处理服务地址和凭据绑定 |
-| Embedding 模型、Profile ID、维度、距离、归一化及其他影响向量计算的选项 | 部署及维护配置 | static，保留原入口 | 维持现有数据库兼容性限制，另行设计向量空间切换 |
+| Generation、Rerank、Decision 模型选择 | 部署配置，Generation 也可通过本机 Ops 设置 | Server 级 `static`，通过 Core 修改 | 从配置参数表加载模型标识，调整启动校验顺序 |
+| 模型服务地址和认证凭据 | 部署配置，部分支持本机 Ops | 保留原入口，不纳入统一管理 | 沿用现有解析规则，实际请求目标可能随模型选择变化，见第 10.3 节 |
+| Embedding Profile | Server 将部署配置或外部注入模型的 Profile 与受管向量库声明核对 | `readonly`，直接展示已有声明 | 连接已初始化的受管向量库时，Server 从声明中读取模型配置 |
+| 其他影响向量计算的选项 | 部署及维护配置 | 保留原入口 | 不开放统一修改或热更新 |
 | 推理超时、批量大小、请求预算 | 随模型资源初始化 | 可独立管理的项仅按 Server 级 static 接入 | 保留 Inference 内部的取值和预算规则。仅接入不会改变模型身份、向量计算结果或已接受任务预算的项 |
 | 推理隐私保护策略 | 部署配置 | 暂留原入口 | 在跨组件保护策略能一致生效前不开放修改 |
 
-**召回权重改变的是检索结果如何排序。Embedding 参数可能改变向量本身。** 前者在验收后按请求或任务派发读取，后者必须遵守已有向量空间契约。把模型切换标为 `static` 不代表更换模型后重启就能成功。
+#### 模型选择与启动校验
+
+**当前基线**　Server 在读取主库前就[校验模型、服务地址和请求头等配置是否配套](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/config.py#L803-L885)。例如，指定 Generation 服务地址时必须同时配置 Generation 模型。Rerank 或 Decision 未单独指定模型时，沿用 Generation 模型。
+
+**本次新增**　`generation_model`、`rerank_model`、`decision_model` 分别将完整的模型标识写入配置参数表，不单独拆出 Provider。未单独指定的 Rerank 或 Decision 保留 `null`，按现有规则解析。
+
+接管后，启动时须先合并库中的模型配置与部署侧的连接配置，再按现有 Inference 规则完整校验。部署方无需在环境中重复填写已接管的模型标识。
+
+#### Embedding Profile 的存储与使用
+
+**当前基线**　[受管向量库](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/database-migrations.md#L107)已登记 Profile ID、模型、维度、距离度量和归一化方式。服务地址与凭据不属于 Profile。
+
+**本次新增**　各副本普通启动时直接读取同一份声明，无需在部署环境重复填写这五项。统一入口只读展示整份声明，不允许更换 Embedding 模型或改写其他字段。
+
+**召回权重改变的是检索结果如何排序。Embedding 参数可能改变向量本身。** 召回权重按第 11.2 节处理。已有数据与新配置不兼容时，Server 仍会拒绝启动。向量空间切换和存量数据迁移由独立 RFC 设计。
 
 本次不提供模型迁移、向量重算或凭据管理能力。现有本机模型设置与 Server 启动检查的关系见第 11.5 节。
 
@@ -830,7 +860,8 @@ Desktop 已有两条与凭据相关的本机路径，分别服务于客户端连
 #### 接入统一配置后的分工
 
 - Desktop 与 Dashboard 通过 Core 管理已接入的 Server、Runtime、Inference ~~和 Gateway~~ 共享运行参数。
-- 本机模型设置、配套凭据、服务端口及启动选项仍通过原有本机入口管理。模型名称与绑定的凭据不拆成两条独立的保存路径。
+- 接管后，Desktop 通过 Core 修改 Generation、Rerank 和 Decision 的模型选择。模型服务地址、凭据、服务端口及启动选项仍由本机入口管理。
+- 本机 Ops 目前一并处理模型名称、地址和凭据。接管后，Ops 使用库中的模型配置和本机连接配置完成预检，切换或恢复本机环境文件不得覆盖已接管的参数。
 - 连接、个人偏好等保存在本机，`desktop` 分类仅预留给共享策略。
 - 新部署可用 `config init` 在 `.env` 中设置初始值。接管后，向导或本机工具修改文件不会更新库中的受管参数，后续修改通过 Core 提交。
 
@@ -860,7 +891,7 @@ Desktop 已有两条与凭据相关的本机路径，分别服务于客户端连
 ### 12.1 新部署
 
 1. **准备部署配置。** 可继续用 `config init` 离线生成 `.env`，也可以沿用部署环境直接注入的配置。向导无需预先连接数据库。
-2. **初始化数据库。** 本地首次启动可初始化空的持久化 SQLite 或嵌入式 SeekDB。OceanBase 沿用显式的 `server db-migrate` 维护流程。
+2. **初始化数据库。** 本地首次启动可初始化空的持久化 SQLite 或嵌入式 SeekDB。OceanBase 沿用显式的 `server db-migrate` 维护流程。新建向量库时，按现有流程校验并登记 Embedding Profile。
 3. **写入初值。** 负责初始化的进程在建表后、业务就绪前，为每个已接管的可写参数写入配置记录。按第 12.2 节识别出的部署设置优先，其余采用当前版本默认值。
 参见[配置向导](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/get-started/configure-server-environment.md)和[数据库初始化与就绪检查](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/database-migrations.md)。
 
@@ -912,6 +943,8 @@ Desktop 已有两条与凭据相关的本机路径，分别服务于客户端连
 | 旧 `profile_schedule_enabled`、`profile_cron` 或 `profile_timezone` 有显式赋值 | 仅迁入 `profile` 对应的显式设置，不影响其他 Family |
 | `profile_max_concurrency` 显式设置为 4，与旧默认值相同 | 给 `profile` 的 `max_workers` 写入 4，`is_explicit=true` |
 | 首次接管 `recall_vector_weight`，原部署未设置，假设默认值从 1.0 改为 1.5 | 写入当前版本默认值 1.5，`is_explicit=false` |
+| 原部署仅指定 Generation 模型 | 导入 `generation_model` 的完整标识，`rerank_model` 和 `decision_model` 保留默认值 `null`。服务地址和凭据不导入 |
+| 已有受管向量库 | 沿用现有 Profile 兼容性检查。不兼容时停止升级，不用部署输入覆盖已有声明 |
 | 已知 API 与后台分别为 Memory 显式设置并发 8 和 3 | 同一条记录存在冲突，不能任选其一。跨进程核对方式见本节 TODO |
 | 旧名称与新名称在同一来源中同时存在且取值冲突 | 沿用旧版本的参数校验，要求先消除歧义 |
 
@@ -924,6 +957,10 @@ Desktop 已有两条与凭据相关的本机路径，分别服务于客户端连
 例如，数据库中 Memory 的并发已改为 3，环境里仍有 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=0`。普通重启使用 3。若首次导入或管理接口提交的值为 0，仍须按参数规则报错。
 
 启动时沿用存储就绪、向量空间和处理所有权检查。静态参数从表中读取并用于初始化资源。API 按请求读取动态参数，常驻后台进程按第 8.3 节加载并刷新配置，Worker 在派发时按第 9.3 节取得动态业务参数。
+
+已初始化的受管向量库以库中登记的 Embedding Profile 为准。Server 仍须核对向量索引与声明是否兼容。若由外部注入模型，还须将该模型提供的 Profile 与声明核对。必要声明缺失、无效或兼容性检查失败时拒绝启动。
+
+上述检查无法确认远端服务实际提供的向量空间是否发生变化。部署方仍须保证各副本使用的 Embedding 服务与已有向量空间一致。
 
 ~~Gateway 按第 11.4 节从 Core 获取所需设置。~~ Gateway 保持独立启动，不参与 Server 的配置加载流程。
 
@@ -1061,11 +1098,14 @@ Desktop 已有两条与凭据相关的本机路径，分别服务于客户端连
 
 - ~~Gateway 在启动时通过 Core 获取已接入的共享静态参数。~~
 - Desktop 和 Dashboard 使用同一套配置查询与修改能力，保留原有本机 Ops 管理路径。
-- 逐项接入独立的推理超时、批量和预算参数。模型切换、向量空间迁移及运行中替换模型资源均不在本次范围内。
+- 接入 Generation、Rerank 和 Decision 的模型选择，支持只读查询 Embedding Profile，并在普通启动时复用已有声明。
+- 逐项接入独立的推理超时、批量和预算参数。本次不接管模型服务地址和凭据，不迁移向量空间，不在运行中替换模型资源。
 
 **验收标准**
 
-使用真实 Core 和对应宿主验证各入口的配置值及生效语义。确认 Desktop 仍通过本机 Ops 校验候选模型配置，不兼容的 Embedding 变更会在切换前被拒绝。
+- 使用真实 Core 和对应宿主验证各副本重启后采用新模型，Worker 使用派发进程已加载的模型。覆盖 Rerank 和 Decision 单独指定及复用 Generation 两种情况。
+- 验证部署环境仅提供模型连接信息时，Server 能合并库中的模型配置并完成校验。本机 Ops 预检和配置切换不得覆盖已接管参数。
+- 验证统一入口只读展示已有 Embedding Profile。本机 Ops 在切换前拒绝不兼容的变更。向量索引或外部注入模型与声明不兼容时，Server 拒绝启动。
 
 ~~验证 Gateway 缺少必要配置时的行为和两阶段检查。~~
 

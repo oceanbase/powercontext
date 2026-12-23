@@ -170,7 +170,9 @@ Authority transfers once for each parameter as it comes under management. The ex
 | HTTP port | Deployment settings or local Ops | Shows only the current process's runtime value |
 | Log level, recall weights, Worker concurrency | Parameter table | Editable at the scope in the parameter definition |
 | Model usage queue capacity | Parameter table | Waits for the relevant processes to restart after a save |
-| Model selection and vector space definition | Existing deployment and managed service settings | Existing interfaces and compatibility checks remain in place. The unified API does not yet accept writes |
+| Generation, Rerank, and Decision model selection | Parameter table | Store each full model identifier separately as a Server-level `static` parameter |
+| Embedding Profile | `pc_server_storage_profile.embedding_profile` in the managed vector database | Read-only in the unified interface. Server reuses the existing declaration at startup |
+| Model service endpoints and credentials | Deployment environment or protected local settings | The unified interface does not import, display, or modify them |
 
 **The system reads the original deployment input for a parameter only when it first takes over that parameter.** Initialization or upgrade writes the explicit setting if present and the current release's default otherwise. All subsequent reads use the parameter table. The system silently ignores the old environment variables, file assignments, and aliases without validating their values.
 
@@ -197,7 +199,7 @@ Every parameter covered by unified configuration management must specify the fol
 | `default_value` | Default value |
 | `edit_level` | How to change the parameter and when changes take effect |
 | `allowed_levels` | Permitted scope types. Each writable parameter specifies exactly one, initially either `server` or `artifact` |
-| Management responsibility | Managed in the parameter table or displayed from the original deployment settings |
+| Management responsibility | Managed in the parameter table or displayed read-only from deployment settings or a declaration in the managed database |
 | Legacy names and applicable versions | Identify explicit inputs and their aliases during initialization and upgrades |
 | Consumers and read points | Identify uses by requests, Supervisors, Workers, or startup procedures. A parameter can have multiple consumers |
 | `constraints` | Value ranges, dependencies, and other constraints |
@@ -225,6 +227,8 @@ Parameters use **flat, globally unique names** consisting of lowercase letters, 
 | `profile_cron`, `profile_timezone` | runtime | Schedule and time zone for Profile |
 | `worker_timeout_seconds` | runtime | Worker execution timeout |
 | `model_usage_queue_capacity` | runtime | Model usage queue capacity |
+| `generation_model`, `rerank_model`, `decision_model` | inference | Models used for generation, reranking, and decisions, respectively |
+| `embedding_profile` | inference | Read-only vector space declaration recorded in the managed vector database |
 | `generation_timeout_seconds` | inference | Generation request timeout |
 | ~~`gateway_max_concurrent`~~ | ~~gateway~~ | ~~Gateway concurrency limit~~ |
 
@@ -242,7 +246,7 @@ A single `section` column classifies parameters.
 |---|---|
 | `server` | Server operation, access, logging, networking, and runtime limits |
 | `runtime` | Recall, context assembly, Artifact processing, and background scheduling |
-| `inference` | Inference timeouts, batch sizes, and request budgets that can be managed independently |
+| `inference` | Model selection, the read-only Embedding Profile, and independently manageable inference timeouts, batch sizes, and request budgets |
 | ~~`gateway`~~ | ~~Shared Gateway runtime parameters~~ |
 | `desktop` | Reserved for shared Desktop policies distributed by Server |
 
@@ -258,7 +262,7 @@ First determine whether Core manages a parameter. Then use `edit_level` to descr
 |---|---|---|
 | `dynamic` | Change the configured value | The component using the parameter adopts the new value while running, without a restart |
 | `static` | Change the value of a managed parameter | The next time the relevant process starts successfully and loads the value |
-| `readonly` | View deployment information approved for disclosure | Determined by the deployment environment or existing maintenance procedure |
+| `readonly` | View deployment information or database declarations approved for disclosure | Determined by the deployment environment or existing maintenance procedure |
 
 #### dynamic
 
@@ -268,11 +272,11 @@ First determine whether Core manages a parameter. Then use `edit_level` to descr
 
 Parameters that require rebuilding queues, connections, or similar resources initially use `static`. Running processes retain their previous values after a save. A query reports a pending restart only when the actual value in that process is confirmed to differ from the desired value.
 
-Model switches and parameters that change vector computation results also count as `static`. **This proposal keeps their existing interfaces and excludes them from general configuration writes.** Static classification only rules out live updates. Server will still refuse to start if the new settings are incompatible with existing data. A separate RFC will cover switching and migration.
+Generation, Rerank, and Decision model selection is `static`. See Section 11.3 for details. Static classification only rules out live updates. Server will still refuse to start if the new settings are incompatible with existing data. A separate RFC will cover switching and migration.
 
 #### readonly
 
-Read-only parameters are limited to deployment information approved for disclosure, such as database backend type, process role, and background processing mode. They can indicate which deployment or maintenance interface manages them.
+Read-only parameters can come from the deployment environment or the managed database. Examples include the database backend type, process role, background processing mode, and Embedding Profile.
 
 Unified configuration management defines no credential parameters and creates no read-only entries for credentials.
 
@@ -314,6 +318,7 @@ A request may read the primary Scope and several referenced Scopes. Recall weigh
 | `profile_cron`, `profile_timezone` | — | — | ✓ | — |
 | `worker_timeout_seconds` | — | — | ✓ | — |
 | `model_usage_queue_capacity` | ✓ | — | — | — |
+| `generation_model`, `rerank_model`, `decision_model` | ✓ | — | — | — |
 | ~~`gateway_max_concurrent`~~ | ~~✓~~ | ~~—~~ | ~~—~~ | ~~—~~ |
 
 The table shows where each parameter applies. Availability depends on delivery and acceptance checks. A scope that conflicts with a parameter definition causes the entire batch to fail.
@@ -447,6 +452,8 @@ Deployment initialization or a controlled maintenance procedure updates read-onl
 
 The current process supplies local properties such as ports, listen addresses, and process roles at query time. These properties require no per-instance configuration records.
 
+Server reads the Embedding Profile directly from the existing declaration in the managed vector database. The parameter table `pc_config_parameters` stores neither a copy of the declaration nor its individual fields.
+
 ### 6.4 Configuration history
 
 The initial design adds no separate configuration history table.
@@ -485,7 +492,7 @@ The list shows parameter definitions, configured values, and scopes. Queries for
 | `default_value` | Product default for this Server or Family in the current release, for reference only |
 | `desired_value` | Desired value for the object, taken from its configuration record |
 | `effective_value` | Verifiable runtime value when querying a specific parameter, marked unknown if it cannot be confirmed |
-| `source` | Default assignment, explicit assignment, or read-only deployment information |
+| `source` | Default assignment, explicit assignment, read-only deployment information, or a declaration in the managed database |
 | `level`, `dimensions` | Scope type and object identifier for this record |
 | `edit_level` | Edit level |
 | `pending_restart` | For a static parameter, assess the need for a restart only when the actual value can be verified |
@@ -617,17 +624,15 @@ In-flight operations keep the values they already obtained. A process's runtime 
 
 ### 9.1 Configuration synchronization
 
-Server replicas on the same primary database share desired values. Each role reads them when needed. SQLite and embedded SeekDB retain the single-host `all` role. OceanBase can run API and background processes separately. Process roles are independent of the `global` and `dedicated` scheduling modes.
+**Server replicas connected to the same primary database share desired values for managed parameters. Processes can apply changes at different times.** Chapter 11 lists the parameters under unified management by module. Chapter 8 explains how changes take effect.
 
-| Role | When it reads | How it applies new values |
-|---|---|---|
-| Server API process | Requests needing dynamic parameters read the table directly in a batch | Consistent throughout a request. The next read can see committed settings |
-| Background scheduling process | Loads on startup and takeover. Supervisors in the process share a periodic check | Each Supervisor refreshes scheduling rules independently and reads the dynamic business parameters needed at dispatch |
-| Worker | Receives the parameters for this execution at dispatch | Keeps them stable for the execution without polling the version table |
-| Process using static resources | Reads the corresponding static parameters at startup | Changes take effect after restart and successful resource creation |
-| ~~Gateway~~ | ~~Reads shared parameters approved for distribution through Core at startup~~ | ~~Within this scope, changes take effect on Gateway restart~~ |
-| Gateway | Continues to read from its own deployment environment | Keeps its existing independent startup and capability discovery procedures |
-| Dashboard, Desktop | Confirm the save result on submission and query specific parameters as needed | Display desired values and verifiable runtime information |
+SQLite and embedded SeekDB use a single host with the `all` role. The same Server process handles API requests and background scheduling. OceanBase also supports separate `api` and `background` processes. Splitting these responsibilities across processes leaves parameter scopes unchanged. Process roles are independent of the `global` and `dedicated` scheduling modes.
+
+For example, an administrator changes the Server-level recall weights in Runtime once. After the change commits, each new hybrid search that uses the default weights reads the new values from the primary database, regardless of which API replica handles the request. When dispatching a task that needs these weights, the background process reads the same settings and passes them to the Worker. Requests and tasks in progress keep the values they already received.
+
+When an administrator changes the Generation model, all replicas connected to the same primary database share the new desired value. Each API or background process that uses the model adopts it after restarting and loading it successfully. Replicas may use different models during a staged restart.
+
+Dashboard and Desktop submit changes through Core and query individual parameters as needed to check what has taken effect. ~~Gateway reads approved shared parameters from Core at startup and applies changes on restart.~~ Gateway retains its own deployment settings (Section 11.4).
 
 ### 9.2 Configuration revision and effective values
 
@@ -653,7 +658,7 @@ A newly dispatched Worker may retrieve historical candidates for Topic Memory or
 |---|---|
 | Scheduling limits and Worker timeouts | Rules successfully applied by the current Supervisor |
 | Dynamic business parameters such as recall weights | The scheduling process reads the applicable committed values from the primary database in one batch at dispatch according to the task's needs. Initially, recall weights come only from the Server level |
-| Static resource parameters such as queue capacity | The value actually in use by the process that owns the resource. Values pending restart cannot be used early |
+| Static parameters such as queue capacity and model selection | The value actually in use by the process that owns the resource. Values pending restart cannot be used early |
 
 In the example from Section 7.2, a new Topic Memory task that needs default hybrid search uses a vector weight of 1.5 if it reads that new value at dispatch. It need not wait for the next scheduling revision check. Previously dispatched tasks keep their original values. Even if scheduling rules are temporarily behind, the process cannot substitute old startup settings for the dynamic business parameters needed by this task.
 
@@ -695,6 +700,16 @@ Running processes read only the credentials they need from existing sources. Uni
 - Arbitrary JSON, request headers, and service URLs containing authentication information cannot be used to write credentials indirectly.
 
 Section 11.5 describes the existing management paths for Desktop connection credentials and local model credentials.
+
+### 10.3 Why defer unified management of model service endpoints?
+
+**Current behavior**　Core has no remote API for changing model service endpoints. Operators configure endpoints and credentials. When checking or updating Generation or Embedding connections, local Ops [allows reuse of existing credentials only for the original endpoint](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/ops/model_configuration.py#L584-L645).
+
+**Scope and risks**　The unified interface leaves endpoints and credentials under their existing management. If configuration administrators could change an endpoint directly, the new service could receive the original credentials even if it rejected authentication.
+
+Model selection can change the actual request destination even when the endpoint fields stay unchanged. For example, when [Rerank](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L1945-L1968) switches from reusing Generation to a model of its own without a separate endpoint, requests may move from the custom Generation endpoint to the provider's default endpoint. The same applies to [Decision](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/composition.py#L2074-L2096).
+
+**Future option**　If replicas need to share centrally managed model service endpoints, operators could bind credentials to permitted endpoints. The process would check the actual destination before sending a request and refuse to send it on a mismatch. This mechanism is outside the scope of this proposal.
 
 ---
 
@@ -757,13 +772,28 @@ See [Existing scheduling parameters](https://github.com/oceanbase/powercontext/b
 
 | Settings | Current behavior | Proposed behavior | Required changes |
 |---|---|---|---|
-| Generation, Rerank, and Decision model selection | Deployment settings, partial support in local Ops | static, keep existing interfaces | Retain existing model and processing capability checks |
-| Model service endpoints | Deployment settings or local Ops | static, keep existing interfaces | Keep endpoint and credential bindings under their existing interfaces |
-| Embedding model, Profile ID, dimensions, distance, normalization, and other options affecting vector computation | Deployment and maintenance settings | static, keep existing interfaces | Preserve database compatibility restrictions. Cover vector space switching in a separate design |
+| Generation, Rerank, and Decision model selection | Deployment settings. Local Ops also supports Generation | Server-level `static` parameters editable through Core | Load model identifiers from the parameter table and adjust the order of startup validation |
+| Model service endpoints and credentials | Deployment settings, with partial support in local Ops | Keep existing interfaces and exclude these settings from unified management | Retain existing resolution rules. Model selection can change the actual request destination (Section 10.3) |
+| Embedding Profile | Server compares the Profile from deployment settings or an externally supplied model with the declaration in the managed vector database | `readonly`, display the existing declaration directly | When connecting to an initialized managed vector database, Server reads model settings from its declaration |
+| Other options affecting vector computation | Deployment and maintenance settings | Keep existing interfaces | No changes through the unified interface or live updates |
 | Inference timeouts, batch sizes, request budgets | Initialized with model resources | Only independently manageable items, as Server-level static settings | Preserve internal Inference value and budget rules. Admit only items that leave model identity, vector computation results, and accepted task budgets unchanged |
 | Inference privacy policies | Deployment settings | Keep existing interfaces for now | Allow changes only when protection policies can take effect consistently across components |
 
-**Recall weights change the ranking of search results. Embedding parameters can change the vectors themselves.** Once verified, the former are read per request or at task dispatch. The latter must follow the existing vector space contract. Classifying a model switch as `static` does not guarantee a successful restart after the switch.
+#### Model selection and startup validation
+
+**Current behavior**　Before reading the primary database, Server [checks that models, endpoints, and request headers are configured consistently](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/config.py#L803-L885). For example, specifying a Generation endpoint requires a Generation model. Rerank and Decision each use the Generation model unless configured with a model of their own.
+
+**Proposed change**　The parameter table stores the full model identifier for each of `generation_model`, `rerank_model`, and `decision_model`. There is no separate provider parameter. Rerank and Decision settings without an explicit model remain `null` and follow the existing resolution rules.
+
+Once these settings come under management, Server must combine model settings from the database with connection settings from the deployment environment before running the full set of existing Inference checks at startup. Operators no longer need to repeat managed model identifiers in the environment.
+
+#### Storing and using the Embedding Profile
+
+**Current behavior**　The [managed vector database](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/database-migrations.md#L107) already records the Profile ID, model, dimension, distance metric, and normalization method. Service endpoints and credentials are outside the Profile.
+
+**Proposed change**　On routine startup, each replica reads the same declaration directly. Operators no longer need to repeat these five settings in the deployment environment. The unified interface displays the full declaration as read-only. It cannot change the Embedding model or any other Profile field.
+
+**Recall weights change the ranking of search results. Embedding parameters can change the vectors themselves.** Section 11.2 covers recall weights. Server will still refuse to start if the new settings are incompatible with existing data. A separate RFC will cover vector space changes and migration of existing data.
 
 This proposal provides no model migration, vector recomputation, or credential management. Section 11.5 explains how existing local model settings interact with Server startup checks.
 
@@ -830,7 +860,8 @@ See [Desktop model settings](https://github.com/oceanbase/powercontext/pull/3082
 #### Responsibilities under unified management
 
 - Desktop and Dashboard use Core to manage shared runtime parameters brought under management for Server, Runtime, Inference, ~~and Gateway~~.
-- Local model settings, associated credentials, service ports, and startup options stay under their existing local interfaces. Model names and bound credentials retain a single save path.
+- Once the parameters come under management, Desktop uses Core to change the Generation, Rerank, and Decision model selections. Model service endpoints, credentials, service ports, and startup options remain under local management.
+- Local Ops currently handles model names, endpoints, and credentials together. After the transition, Ops runs preflight checks using model settings from the database and local connection settings. Switching or restoring the local environment file must leave managed parameters unchanged.
 - Connections and personal preferences stay on the local machine. The `desktop` section is reserved for shared policies.
 - New deployments can set initial values in `.env` with `config init`. Once management begins, edits made to the file by the wizard or local tools do not update managed parameters in the database. Subsequent changes go through Core.
 
@@ -860,7 +891,7 @@ See [Manage Prompts](https://github.com/oceanbase/powercontext/blob/37b924f22497
 ### 12.1 New installations
 
 1. **Prepare deployment settings.** Continue using `config init` offline to generate `.env` or inject settings directly through the deployment environment. The wizard needs no advance database connection.
-2. **Initialize the database.** The first local startup can initialize an empty persistent SQLite or embedded SeekDB database. OceanBase retains its explicit `server db-migrate` maintenance procedure.
+2. **Initialize the database.** The first local startup can initialize an empty persistent SQLite or embedded SeekDB database. OceanBase retains its explicit `server db-migrate` maintenance procedure. When creating a vector database, follow the existing procedure to validate and register the Embedding Profile.
 3. **Write initial values.** After creating the tables and before the service is ready, the initializing process writes a record for each managed writable parameter. Deployment settings identified under Section 12.2 take precedence. The rest use the current version's defaults.
 See [Configuration wizard](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/get-started/configure-server-environment.md) and [Database initialization and readiness checks](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/database-migrations.md).
 
@@ -912,6 +943,8 @@ See [Personal service registration and updates](https://github.com/oceanbase/pow
 | Explicit assignment to the old `profile_schedule_enabled`, `profile_cron`, or `profile_timezone` | Migrate the explicit settings for `profile` only. Leave other Families unaffected |
 | `profile_max_concurrency` explicitly set to 4, equal to the old default | Write 4 to `max_workers` for `profile` with `is_explicit=true` |
 | `recall_vector_weight` comes under management for the first time and was unset. Assume the default changed from 1.0 to 1.5 | Write the current release's default of 1.5 with `is_explicit=false` |
+| The original deployment specifies only the Generation model | Import the full `generation_model` identifier. Keep `rerank_model` and `decision_model` at their default of `null`. Exclude endpoints and credentials from the import |
+| Existing managed vector database | Retain the existing Profile compatibility checks. Stop the upgrade on incompatibility and never overwrite the declaration with deployment inputs |
 | The API and background processes are known to set Memory concurrency explicitly to 8 and 3 respectively | The assignments conflict on one record. Neither can be chosen arbitrarily. See this section's TODO on verification across processes |
 | Old and new names in the same source have conflicting values | Follow the old version's parameter validation and require the ambiguity to be resolved first |
 
@@ -924,6 +957,10 @@ A routine restart reads only the settings still managed by deployment operators 
 For example, Memory concurrency has changed to 3 in the database, but the environment still contains `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=0`. A routine restart uses 3. A value of 0 during initial import or through the management API still raises a validation error.
 
 Startup retains existing checks for storage readiness, vector space compatibility, and processing ownership. Processes read static parameters from the table to initialize resources. The API reads dynamic parameters per request, long-running background processes load and refresh settings under Section 8.3, and Workers receive dynamic business parameters at dispatch under Section 9.3.
+
+For an initialized managed vector database, the stored Embedding Profile is authoritative. Server still checks that the vector index is compatible with the declaration. If an external application supplies a model, Server also compares that model's Profile with the declaration. Server refuses to start if the required declaration is missing or invalid, or if a compatibility check fails.
+
+These checks cannot determine whether the remote service has changed the vector space it actually provides. Operators must ensure that the Embedding service each replica uses remains consistent with the existing vector space.
 
 ~~Gateway obtains the settings it needs from Core under Section 11.4.~~ Gateway starts independently and takes no part in Server configuration loading.
 
@@ -1061,11 +1098,14 @@ Dynamic parameters take effect without a restart. Focus verification on the foll
 
 - ~~Gateway retrieves managed shared static parameters from Core at startup.~~
 - Desktop and Dashboard share configuration query and modification capabilities. Keep the existing local Ops management path.
-- Bring independent inference timeouts, batch sizes, and budgets under management individually. Model switching, vector space migration, and replacement of model resources at runtime are outside this proposal.
+- Bring Generation, Rerank, and Decision model selection under unified management. Support read-only queries for the Embedding Profile and reuse the existing declaration on routine startup.
+- Bring independent inference timeouts, batch sizes, and budgets under management individually. This proposal excludes management of model service endpoints and credentials, vector space migration, and replacement of model resources at runtime.
 
 **Acceptance criteria**
 
-Verify values and update behavior at each interface using a real Core and the corresponding host. Confirm that Desktop still validates candidate model settings through local Ops and rejects incompatible Embedding changes before switching.
+- Use a real Core and the corresponding host to verify that each replica adopts the new model after restart and that Workers use the model loaded by the dispatching process. Cover both independent model selection and reuse of Generation for Rerank and Decision.
+- Verify that Server loads model settings from the database and validates the combined configuration when the deployment environment supplies only connection details for those models. Local Ops preflight checks and configuration changes must leave managed parameters unchanged.
+- Verify that the unified interface displays the existing Embedding Profile as read-only. Local Ops must reject incompatible changes before switching. Server must refuse to start if the vector index or an externally supplied model is incompatible with the declaration.
 
 ~~Verify Gateway behavior when required settings are missing and verify the two-phase checks.~~
 
