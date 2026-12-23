@@ -94,14 +94,6 @@ function row(list, title, detail, ...buttons) {
   byId(list).append(item);
 }
 
-function reveal(label, value) {
-  const dialog = byId('secret');
-  byId('secret-label').textContent = label;
-  byId('value').value = value;
-  dialog.showModal();
-  byId('value').select();
-}
-
 function date(value) {
   return value ? new Date(value).toLocaleString(document.documentElement.lang) : '—';
 }
@@ -187,22 +179,29 @@ function tokenScopePicker() {
 
 function manageAccount() {
   const dialog = byId('secret');
+  const modal = tabler.Modal.getOrCreateInstance(dialog);
+  const field = byId('value');
+  function reveal(title, label, value, trigger) {
+    byId('secret-title').textContent = title;
+    byId('secret-label').textContent = label;
+    field.value = value;
+    dialog.addEventListener('hidden.bs.modal', () => trigger.focus(), {once: true});
+    modal.show();
+    field.select();
+  }
   byId('copy').onclick = () => run(async () => {
-    await navigator.clipboard.writeText(byId('value').value);
-    dialog.close();
+    await navigator.clipboard.writeText(field.value);
+    modal.hide();
   });
-  byId('hide').onclick = () => dialog.close();
-  dialog.onclose = () => { byId('value').value = ''; };
-  window.addEventListener('pagehide', () => {
-    byId('value').value = '';
-    dialog.close();
-  });
+  dialog.addEventListener('hidden.bs.modal', () => { field.value = ''; });
+  window.addEventListener('pagehide', () => modal.hide());
   submit('invite', async ({email}, form) => {
     const result = await request('/v1/orgs/' + encodeURIComponent(form.dataset.slug) + '/members/invite', 'POST',
       {email, org_member_kind: 'collaborator'});
     form.reset();
     if (result.invitation_code) {
-      reveal(labels.invite, location.origin + '/dashboard/join#code=' + encodeURIComponent(result.invitation_code));
+      const link = location.origin + '/dashboard/join#code=' + encodeURIComponent(result.invitation_code);
+      reveal(labels.inviteTitle, labels.invite, link, byId('invitee'));
     } else announce(labels.pending);
   });
   submit('change', async (data, form) => {
@@ -233,7 +232,7 @@ function manageAccount() {
     form.reset();
     picker.clear();
     byId('resources').onchange();
-    if (result.token) reveal(labels.token, result.token);
+    if (result.token) reveal(labels.tokenTitle, labels.token, result.token, byId('token-name'));
     else announce(result.selector + ' · ' + labels.unavailable, true);
     await tokens();
   });

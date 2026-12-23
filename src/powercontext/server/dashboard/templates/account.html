@@ -64,6 +64,7 @@ limitations under the License.
     'empty':t.account_empty, 'created':t.account_created, 'expires':t.account_expires, 'idle':t.account_idle_expiry, 'active':t.account_last_seen,
     'accept':t.account_accept, 'reject':t.account_reject, 'revoke':t.account_revoke, 'revoked':t.account_revoked,
     'pending':t.account_invite_pending, 'invite':t.account_invite_link, 'confirm':t.account_confirm_all,
+    'inviteTitle':t.account_invite_title, 'tokenTitle':t.account_token_title,
     'token':t.account_token_once, 'unavailable':t.account_token_unavailable, 'all':t.account_all_authorized, 'failed':t.invalid_credentials
   }|tojson }}</script>
   {% macro password_input() %}
@@ -161,13 +162,27 @@ limitations under the License.
         <button class="btn btn-primary mt-3">{{ t.account_create_token }}</button>
       </form>
     </section>
-    <dialog id="secret" class="card-body border rounded" aria-labelledby="secret-label">
-      <label id="secret-label" class="form-label" for="value"></label>
-      <input class="form-control mb-3" readonly id="value" autocomplete="off">
-      <button id="copy" class="btn btn-primary">{{ t.account_copy }}</button>
-      <button id="hide" class="btn">{{ t.account_hide }}</button>
-    </dialog>
   {% endif %}
 </main>
+{% if page == 'account' %}
+<div class="modal" tabindex="-1" id="secret" aria-labelledby="secret-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="secret-title"></h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t.account_hide }}"></button>
+      </div>
+      <div class="modal-body">
+        <label id="secret-label" class="form-label" for="value"></label>
+        <textarea class="form-control font-monospace" id="value" rows="4" readonly spellcheck="false" autocomplete="off"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="hide" class="btn" data-bs-dismiss="modal">{{ t.account_hide }}</button>
+        <button type="button" id="copy" class="btn btn-primary">{{ t.account_copy }}</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
 </body>
 </html>

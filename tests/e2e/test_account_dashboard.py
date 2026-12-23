@@ -78,10 +78,15 @@ async def _walk_invitations(browser, page, context, origin, session_response, ex
     async def invite():
         await page.fill("#invitee", member_email)
         await page.click("#invite button")
-        await expect(page.locator("#secret")).to_be_visible()
-        link = await page.input_value("#value")
+        dialog = page.get_by_role("dialog", name="Invitation link")
+        field = dialog.get_by_role("textbox")
+        await expect(field).to_be_visible()
+        assert await field.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+        link = await field.input_value()
         assert link.startswith(origin + "/dashboard/join#code=")
-        await page.click("#hide")
+        await dialog.get_by_role("button", name="Copy").click()
+        await expect(dialog).to_be_hidden()
+        assert await page.evaluate("navigator.clipboard.readText()") == link
         return link
 
     async def remove():
@@ -152,7 +157,7 @@ async def _walk_account(admin, browser, expect):
     bootstrap = await admin.post("/v1/org-bootstrap", json={"name": "Example", "slug": "example", "email": email})
     assert bootstrap.status_code == 200, bootstrap.text
     code = bootstrap.json()["invitation_code"]
-    context = await browser.new_context(base_url=origin)
+    context = await browser.new_context(base_url=origin, permissions=["clipboard-read", "clipboard-write"])
     page = await context.new_page()
     page.set_default_timeout(10000)
     errors = []
@@ -187,10 +192,11 @@ async def _walk_account(admin, browser, expect):
     await picker.fill("Mei")
     await page.get_by_role("option").filter(has_text=scope_id).click()
     await page.get_by_role("button", name="Create token", exact=True).click()
-    await expect(page.locator("#secret")).to_be_visible()
-    token = await page.input_value("#value")
+    dialog = page.get_by_role("dialog", name="Personal access token")
+    token = await dialog.get_by_role("textbox").input_value()
     assert token.startswith("pc_pat_")
-    await page.click("#hide")
+    await page.keyboard.press("Escape")
+    await expect(dialog).to_be_hidden()
     await expect(page.locator("#value")).to_have_value("")
     async with httpx.AsyncClient(base_url=origin, headers={"Authorization": "Bearer " + token}) as agent:
         assert (await agent.get("/v1/scopes/" + scope_id)).status_code == 200
