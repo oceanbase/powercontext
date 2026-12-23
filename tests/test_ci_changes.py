@@ -307,7 +307,12 @@ def test_runtime_and_dependency_scope_boundaries(
 def test_non_src_precision_fixes_avoid_false_positive_suites() -> None:
     assert {s for s, on in select_suites(["tests/test_api_contract.py"], RULES).items() if on} == {"tests"}
     assert {s for s, on in select_suites(["tests/test_api_generation.py"], RULES).items() if on} == {"tests"}
-    assert {s for s, on in select_suites(["tests/test_server.py"], RULES).items() if on} == {"tests"}
+    assert {s for s, on in select_suites(["tests/test_server.py"], RULES).items() if on} == {"tests", "native"}
+    assert {s for s, on in select_suites(["deploy/observability/init.py"], RULES).items() if on} == {
+        "tests",
+        "observability",
+    }
+    assert select_suites(["src/powercontext_service_bootstrap/__main__.py"], RULES)["native"]
     assert {s for s, on in select_suites(["tests/claude_code_plugin/conftest.py"], RULES).items() if on} == {
         "tests",
         "windows_portability",
@@ -328,6 +333,7 @@ def test_windows_unit_portability_inputs_retain_windows_validation() -> None:
         assert selected["windows_portability"], f"{path} must trigger windows_portability"
 
     for input_path in (
+        "src/powercontext/cli/minimax.py",
         "src/powercontext/cli/opencode.py",
         "src/powercontext/cli/openclaw.py",
         "src/powercontext/cli/guidance.py",

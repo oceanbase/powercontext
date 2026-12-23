@@ -65,7 +65,7 @@ tests = [
   "scripts/inference_budget_matrix.py", "scripts/mcp_catalog.py",
   "scripts/parallel_upgrade_release_gate.py", "scripts/run_upgrade_release_gate.py",
   "scripts/prepare_bundle_dependencies.py", "scripts/release_version.py",
-  "deploy/ci-package-cache/**",
+  "deploy/ci-package-cache/**", "deploy/observability/**",
   # Release tooling is covered by unit tests; the packaging and publication workflows are manual.
   ".github/workflows/desktop-candidate.yml", "scripts/desktop_candidate.py",
   ".github/workflows/desktop-release.yml", "scripts/desktop_publication_manifest.py",
@@ -80,7 +80,7 @@ windows_portability = [
   "src/powercontext_service_bootstrap/**", "src/powercontext/paths.py",
   "src/powercontext/builtin/code/**", "src/powercontext/builtin/portability/**",
   "src/powercontext/builtin/artifacts/skill/**",
-  "src/powercontext/cli/guidance.py", "src/powercontext/cli/opencode.py",
+  "src/powercontext/cli/guidance.py", "src/powercontext/cli/minimax.py", "src/powercontext/cli/opencode.py",
   "src/powercontext/cli/openclaw.py", "src/powercontext/cli/zcode.py",
   "src/powercontext/cli/archive.py", "src/powercontext/cli/native_transport.py",
   "src/powercontext/cli/transport.py",
@@ -187,7 +187,10 @@ website = [
 # Root tests assert exact sentences in published docs, so documentation edits must
 # exercise them without paying for the complete tests matrix.
 docs_tests = ["docs/**", "README*.md"]
-native = ["tests/native/**", "tests/test_service*.py", "tests/test_cursor_secret.py"]
+native = [
+  "src/powercontext_service_bootstrap/**", "tests/native/**", "tests/test_service*.py",
+  "tests/test_cursor_secret.py", "tests/test_server.py",
+]
 harness = [
   "src/powercontext/server/**",
   "scripts/oceanbase_ci.py",

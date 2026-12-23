@@ -170,6 +170,9 @@ def test_report_workflow_accepts_daily_and_manual_completions(event, expected):
         )
         assert result is expected
     assert workflow["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}
+    assert job["concurrency"]["cancel-in-progress"] is False
+    assert "nightly-ci-report-schedule" in job["concurrency"]["group"]
+    assert "github.event.workflow_run.event == 'schedule'" in job["concurrency"]["group"]
     checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert "ref" not in checkout["with"]  # Never execute the manually selected branch's report code.
     sync_step = next(step for step in job["steps"] if "--sync-issue" in step.get("run", ""))
