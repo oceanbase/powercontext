@@ -24,6 +24,8 @@ from powercontext.builtin.artifacts.topic_memory import TopicMemoryContent
 from powercontext.builtin.artifacts.topic_memory.generation import (
     BudgetedTopicMemoryGenerator,
     TopicMemoryEvidence,
+    TopicMemoryEvolveInput,
+    TopicMemoryEvolveOutput,
     TopicMemoryGenerationError,
     TopicMemoryGlobalOutput,
     TopicMemoryHistoricalSlot,
@@ -34,6 +36,8 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryProbeOutput,
     TopicMemoryProposal,
     TopicMemoryReconcileInput,
+    TopicMemoryReductionInput,
+    TopicMemoryReductionOutput,
     TopicMemoryTemporaryOutput,
     topic_memory_stage_budget,
     validate_topic_memory_stage_capacity,
@@ -115,16 +119,53 @@ def test_budgeted_generator_rejects_before_provider_call() -> None:
     asyncio.run(scenario())
 
 
+def test_reduction_derives_evidence_from_full_coverage_and_evolution_uses_only_visible_sources() -> None:
+    topic = _content("shared", "detail")
+    first = TopicMemoryProposal(content=topic, evidence_ids=("e2", "e3"))
+    second = TopicMemoryProposal(content=topic, evidence_ids=("e3", "e4"))
+    request = TopicMemoryReductionInput(temporary=(first, second), max_result_tokens=512)
+    output = TopicMemoryReductionOutput(covered_indices=(0, 1), temporary=TopicMemoryProposal(content=topic))
+    restored = TopicMemoryReductionOutput.model_validate_json(output.model_dump_json())
+    reduced = restored.normalized_result(request)
+    assert isinstance(reduced, TopicMemoryProposal)
+    assert reduced.evidence_ids == ("e2", "e3", "e4")
+    work = TopicMemoryEvolveInput(work_id="w", temporary=(reduced,))
+    for ids in ((), ("e1",), ("e2", "e1")):
+        draft = TopicMemoryEvolveOutput(proposal=TopicMemoryProposal(content=topic, evidence_ids=ids))
+        with pytest.raises(TopicMemoryGenerationError, match="invalid_work_item"):
+            draft.normalized_proposal(work)
+    selected = TopicMemoryEvolveOutput(proposal=first)
+    assert selected.normalized_proposal(work) == first
+
+
+def test_evolve_cannot_override_the_target_of_a_work_item() -> None:
+    target = TopicMemoryHistoricalSlot(candidate_id="old", title="Subject", summary="First", detail="Detail")
+    request = TopicMemoryEvolveInput(
+        work_id="w",
+        historical=target,
+        evidence=(TopicMemoryEvidence(evidence_id="e7", source_type="note", content="New information"),),
+    )
+    content = _content("subject", "updated")
+    update = TopicMemoryEvolveOutput(proposal=TopicMemoryProposal(content=content))
+    assert update.normalized_proposal(request) == TopicMemoryProposal(
+        candidate_id="old", content=content, evidence_ids=("e7",)
+    )
+    assert TopicMemoryEvolveOutput().normalized_proposal(request) is None
+    conflict = TopicMemoryEvolveOutput(proposal=TopicMemoryProposal(candidate_id="other", content=content))
+    with pytest.raises(TopicMemoryGenerationError, match="invalid_work_item"):
+        conflict.normalized_proposal(request)
+
+
 def test_schema_caps_and_opaque_evidence_are_fail_closed() -> None:
     with pytest.raises(ValidationError):
         TopicMemoryProbeOutput(
             probes=tuple(TopicMemoryProbe(query=str(index), evidence_ids=("e1",)) for index in range(21))
         )
-    with pytest.raises(ValidationError):
-        TopicMemoryProposal(
-            content=_content("topic", "detail"),
-            evidence_ids=("e1", "e1"),
-        )
+    for item in (
+        TopicMemoryProbe(query="topic", evidence_ids=("e2", "e1", "e2")),
+        TopicMemoryProposal(content=_content("topic", "detail"), evidence_ids=("e2", "e1", "e2")),
+    ):
+        assert item.evidence_ids == ("e2", "e1")
     with pytest.raises(ValidationError, match=r"artifact_id|revision"):
         TopicMemoryProposal.model_validate({
             "artifact_id": "model-owned-id",
