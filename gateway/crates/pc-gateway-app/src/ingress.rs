@@ -32,7 +32,7 @@ use pc_gateway_protocol::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::hash::{BuildHasher, Hasher, RandomState};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::{Arc, LazyLock};
 
 #[derive(Debug, Deserialize)]
@@ -913,9 +913,9 @@ async fn ingress_model(
     let identity = conversation.as_deref().or(history_id.as_deref());
     // Identify the original guided history before any omission. A later tool
     // result can exceed the limit even when memory injection is off.
-    let guidance_anchor = identity
-        .filter(|_| track_guidance)
-        .and_then(|_| pc_gateway_core::message_anchor(&canonical));
+    let guidance_anchor = identity.filter(|_| track_guidance).and_then(|_| {
+        pc_gateway_core::message_anchor_for_route(&canonical, renderer.message_list_key())
+    });
     let omitted = match identity.zip(guidance_anchor) {
         Some((id, anchor)) => channel.executor.omit_turn_guidance(
             scope_id,
@@ -1805,30 +1805,16 @@ fn history_conversation_id(request: &CanonicalRequest, format: &Format) -> Optio
             "responses"
         }
     };
-    // The opening user message can contain a multi-megabyte data URI.
-    // Hash in place without materializing a second copy of the prefix.
-    struct Digest(std::collections::hash_map::DefaultHasher);
-    impl std::io::Write for Digest {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.write(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    let mut digest = Digest(HASHER.build_hasher());
-    serde_json::to_writer(
+    let mut digest = HASHER.build_hasher();
+    (&request.model, &request.instructions).hash(&mut digest);
+    pc_gateway_protocol::turn_message::hash_replay_messages(
+        &request.messages[..=first_user],
+        matches!(format, Format::Responses),
         &mut digest,
-        &(
-            &request.model,
-            &request.instructions,
-            &request.messages[..=first_user],
-        ),
     )
     .ok()?;
-    Some(format!("history:{route}:{:016x}", digest.0.finish()))
+    Some(format!("history:{route}:{:016x}", digest.finish()))
 }
 
 /// Codex supplies these IDs as flat fields, a JSON string, or a compatibility

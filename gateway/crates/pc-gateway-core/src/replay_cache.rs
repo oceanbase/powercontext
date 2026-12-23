@@ -19,9 +19,9 @@
 //! 区分工具续写（锚点相同 → 重放同一内容与绑定）和新的用户消息（锚点变化 → 准备一次）。
 //! 锚点只在同一重放会话内比较，不用作会话身份。
 
-use crate::turn_message::last_user_index;
+use crate::turn_message::{hash_replay_messages, last_user_index};
 use crate::{ExecutionObservation, LocalDeliveryState};
-use pc_gateway_protocol::CanonicalRequest;
+use pc_gateway_protocol::{CanonicalRequest, RESPONSES_LIST_KEY};
 use pc_gateway_transport::LiveProgress;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -214,22 +214,20 @@ pub(crate) struct ReplayCache {
 
 /// 消息锚点：截至最后一条用户消息（含）的原始消息摘要；没有用户消息时为 `None`。
 pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
+    message_anchor_for_route(request, "messages")
+}
+
+/// Match tool continuations using the input format's default message fields.
+pub fn message_anchor_for_route(request: &CanonicalRequest, list_key: &str) -> Option<u64> {
     let last_user = last_user_index(request)?;
-    // Stream the canonical representation into the digest. A second copy of
-    // every data URI or tool result would be retained just to hash the prefix.
-    struct Digest(DefaultHasher);
-    impl std::io::Write for Digest {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.write(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut digest = Digest(DefaultHasher::new());
-    serde_json::to_writer(&mut digest, &request.messages[..=last_user]).ok()?;
-    Some(digest.0.finish())
+    let mut digest = DefaultHasher::new();
+    hash_replay_messages(
+        &request.messages[..=last_user],
+        list_key == RESPONSES_LIST_KEY,
+        &mut digest,
+    )
+    .ok()?;
+    Some(digest.finish())
 }
 
 fn fingerprint(id: &str) -> u64 {

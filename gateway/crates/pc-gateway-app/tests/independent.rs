@@ -640,6 +640,88 @@ async fn chat_json_requires_all_requested_finishes_and_captures_index_zero() {
 }
 
 #[tokio::test]
+async fn responses_tool_replay_and_retirement_accept_the_default_message_type() {
+    let user = json!({"role":"user","content":"检查文件"});
+    let typed = json!({"type":"message","role":"user","content":"检查文件"});
+    for (prompt, mut first, continuation, steering, conversation) in [
+        (
+            json!("检查文件"),
+            user.clone(),
+            typed.clone(),
+            "off",
+            Some("type-default"),
+        ),
+        (json!([typed]), typed, user, "on", None),
+    ] {
+        let gw = Gateway::configured(Some(4096), "direct", steering, "on", false).await;
+        *gw.peer.next_tool.lock().unwrap() = Some("one");
+        let mut history = json!([
+            continuation,
+            {"type":"function_call","name":"read","call_id":"one","arguments":"{}"},
+            {"type":"function_call_output","call_id":"one","output":"done"}
+        ]);
+        for input in [&prompt, &history, &prompt] {
+            let mut request = gw.client.post(format!("{}/gateway/v1/responses", gw.base));
+            if let Some(id) = conversation {
+                request = request.header("x-powercontext-conversation-id", id);
+            }
+            let response = request
+                .json(&json!({"model":"test-model","input":input}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+        }
+        let sent = gw.peer.requests.lock().unwrap();
+        let start = usize::from(steering == "on");
+        first["content"] = json!("检查文件\n\nmemo-1");
+        history[0]["content"] = first["content"].clone();
+        assert_eq!(sent[0]["input"][start], first);
+        assert_eq!(
+            &sent[1]["input"].as_array().unwrap()[start..],
+            history.as_array().unwrap()
+        );
+        first["content"] = json!("检查文件\n\nmemo-2");
+        assert_eq!(sent[2]["input"][start], first);
+    }
+}
+
+#[tokio::test]
+async fn other_responses_fields_and_chat_type_still_distinguish_turns() {
+    let user = json!({"role":"user","content":"question"});
+    for (route, key, first, second) in [
+        (
+            "responses",
+            "input",
+            json!({"role":"user","content":"question","metadata":{"value":0}}),
+            json!({"role":"user","content":"question","metadata":{"value":0.0}}),
+        ),
+        (
+            "chat/completions",
+            "messages",
+            user,
+            json!({"role":"user","content":"question","type":"message"}),
+        ),
+    ] {
+        let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+        *gw.peer.next_tool.lock().unwrap() = Some("one");
+        for message in [first, second] {
+            let response = gw
+                .request(route)
+                .header("x-powercontext-conversation-id", "extensions")
+                .json(&json!({"model":"test-model",key:[message]}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+        }
+        let sent = gw.peer.requests.lock().unwrap();
+        assert_eq!(sent[0][key][0]["content"], "question\n\nmemo-1");
+        assert_eq!(sent[1][key][0]["content"], "question\n\nmemo-2");
+    }
+}
+
+#[tokio::test]
 async fn image_only_turns_do_not_recall_from_earlier_user_messages() {
     for (route, key, image) in [
         (

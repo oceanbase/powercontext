@@ -50,7 +50,7 @@ pub use prefix_store::{
     PrefixBudget, PrefixEntry, PrefixOutput, SharedMemoryBudget, PREFIX_TTL_MS,
     UPSTREAM_SESSION_HEADER,
 };
-pub use replay_cache::message_anchor;
+pub use replay_cache::{message_anchor, message_anchor_for_route};
 pub use transcript::source_token_limit;
 pub use turn::TurnCounterSnapshot;
 pub use uds_gate_client::*;

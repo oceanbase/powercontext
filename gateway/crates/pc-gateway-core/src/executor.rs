@@ -25,7 +25,7 @@ use crate::disambiguation::{
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
-use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
+use crate::replay_cache::{message_anchor_for_route, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
 use crate::turn_message::{is_text_part, last_user_index, text_part};
@@ -639,7 +639,8 @@ where
         // compatible-mode degradation. Prepared memory must never enter that fallback.
         let pristine_request = call.request.clone();
         // 回合类型只由原始请求尾部决定；在重放与准备之前判定一次，供证据、计数与召回决策共用。
-        let kind = turn_kind(&pristine_request, renderer.message_list_key());
+        let list_key = renderer.message_list_key();
+        let kind = turn_kind(&pristine_request, list_key);
         let (replay_identity, guidance_anchor, max_attempts) = match purpose {
             CallPurpose::Turn {
                 replay_identity,
@@ -658,7 +659,9 @@ where
         let turn = identity.and_then(|id| {
             let anchor = match guidance_anchor {
                 Some(anchor) => anchor,
-                None if call.inject_context => message_anchor(&pristine_request)?,
+                None if call.inject_context => {
+                    message_anchor_for_route(&pristine_request, list_key)?
+                }
                 None => return None,
             };
             Some((id, anchor))
@@ -688,7 +691,6 @@ where
                     .map(|live| (live.progress(), execution.lifecycle().observation())),
             )
         });
-        let list_key = renderer.message_list_key();
         let (payload, mut managed) = loop {
             if let Err(stop) = execution.checkpoint() {
                 return stop;
