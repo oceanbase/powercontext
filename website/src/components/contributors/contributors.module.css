@@ -29,6 +29,7 @@
   --halo: radial-gradient(60% 62% at 50% 44%, #aab6ee3d, transparent 72%);
   --floor: #1b25501f;
   --mono: var(--font-mono, ui-monospace, monospace);
+  position: relative;
   width: min(100% - 32px, 1120px);
   margin: 0 auto;
   padding: 40px 0 72px;
@@ -529,6 +530,10 @@
   gap: 12px;
   min-width: 0;
 }
+.portrait {
+  position: relative;
+  flex: none;
+}
 .roster header img,
 .initial {
   flex: none;
@@ -577,6 +582,13 @@
 .title {
   font-size: 0.9rem;
   color: var(--quiet);
+}
+.titleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
 }
 .roster ul {
   display: grid;
@@ -916,6 +928,227 @@
   color: var(--quiet);
 }
 
+/* The keyword follows the text of the summary line on a contributor's own page. */
+.summary:has(> span) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+/* The Christmas palette. Text turns cold and strong enough for the sky behind it, and every surface that
+   carries text becomes a pane of ice, dark or clear, that lets only a hint of the snow through. */
+:global(html[data-xmas='on']:not(.dark)) .main,
+:global(html[data-xmas='on']:not(.dark)) .profile {
+  --ink: #101b2d;
+  --quiet: #45556c;
+  --line: rgb(52 94 156 / 0.15);
+  --line-strong: rgb(46 86 150 / 0.3);
+  --surface: rgb(255 255 255 / 0.64);
+  --surface-raised: rgb(255 255 255 / 0.86);
+  --gold: #684f20;
+  --floor: rgb(22 46 98 / 0.3);
+  --halo: radial-gradient(56% 58% at 50% 44%, rgb(255 255 255 / 0.88), rgb(165 208 250 / 0.3) 46%, transparent 74%);
+  --hush: 244 250 255;
+  --hush-strength: 0.42;
+  --pane: rgb(255 255 255 / 0.8);
+  --plate: rgb(255 255 255 / 0.62);
+}
+:global(html.dark[data-xmas='on']) .main,
+:global(html.dark[data-xmas='on']) .profile {
+  --quiet: #cbd4e2;
+  --line: rgb(148 197 255 / 0.16);
+  --line-strong: rgb(148 197 255 / 0.34);
+  --surface: rgb(7 12 24 / 0.74);
+  --surface-raised: rgb(12 20 38 / 0.84);
+  --floor: rgb(2 6 16 / 0.78);
+  --halo: radial-gradient(60% 62% at 50% 44%, rgb(141 160 255 / 0.3), rgb(192 132 252 / 0.14) 48%, transparent 74%);
+  --hush: 3 8 18;
+  --hush-strength: 0.72;
+  --pane: var(--surface);
+  --plate: rgb(7 12 24 / 0.72);
+}
+/* A calm patch behind the title and lead. It scrolls with them, so the sky can stay as bright as it likes. */
+:global(html[data-xmas='on']) .main::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: -40px;
+  left: -260px;
+  width: min(1120px, 100vw + 260px);
+  height: 380px;
+  background: radial-gradient(
+    50% 50%,
+    rgb(var(--hush) / var(--hush-strength)),
+    rgb(var(--hush) / calc(var(--hush-strength) * 0.92)) 28%,
+    rgb(var(--hush) / calc(var(--hush-strength) * 0.7)) 50%,
+    rgb(var(--hush) / calc(var(--hush-strength) * 0.34)) 72%,
+    rgb(var(--hush) / calc(var(--hush-strength) * 0.1)) 88%,
+    transparent
+  );
+  pointer-events: none;
+}
+:global(html.dark[data-xmas='on']) .main h1 {
+  text-shadow:
+    0 2px 24px rgb(3 8 18 / 0.82),
+    0 0 36px rgb(56 189 248 / 0.14);
+}
+:global(html[data-xmas='on']) :is(.search, .roles, .modes, .group),
+:global(html[data-xmas='on']) :is(.controls, .controlPair) > :is(a, button):not(:hover),
+:global(html[data-xmas='on']) .roster article {
+  background: var(--pane);
+}
+:global(html[data-xmas='on']) .roster article:hover {
+  background: var(--surface-raised);
+}
+:global(html[data-xmas='on']:not(.dark)) :is(.search, .roles, .modes, .group),
+:global(html[data-xmas='on']:not(.dark)) :is(.controls, .controlPair) > :is(a, button):not(:hover),
+:global(html[data-xmas='on']:not(.dark)) .roster article {
+  border-color: rgb(120 166 222 / 0.4);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.92),
+    0 6px 20px -14px rgb(28 66 130 / 0.22);
+}
+:global(html[data-xmas='on']:not(.dark)) .roster article:hover {
+  border-color: rgb(96 150 220 / 0.6);
+  background: rgb(255 255 255 / 0.92);
+}
+@media (min-width: 761px) {
+  :global(html[data-xmas='on']) :is(.roster article, .search, .roles) {
+    backdrop-filter: blur(8px);
+  }
+}
+/* Small print that would otherwise stand on the sky itself. The plate is a shadow, so it takes no room. */
+:global(html[data-xmas='on']) .scrub output,
+:global(html[data-xmas='on']) .pager > * {
+  border-radius: 4px;
+  background: var(--plate);
+  box-shadow: 0 0 0 6px var(--plate);
+}
+:global(html[data-xmas='on']) .history {
+  border-radius: 6px;
+  background: var(--plate);
+  box-shadow: 0 0 0 10px var(--plate);
+}
+:global(html[data-xmas='on']:not(.dark)) .depthScrim {
+  background: #eff6fe;
+}
+:global(html.dark[data-xmas='on']) .depthScrim {
+  background: rgb(5 10 22);
+}
+:global(html[data-xmas='on']:not(.dark)) .stage {
+  filter: drop-shadow(0 18px 26px rgb(38 82 156 / 0.2));
+}
+:global(html[data-xmas='on']:not(.dark)) .stage .face {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.95),
+    0 0 0 1px rgb(120 166 222 / 0.55);
+}
+/* Phones skip the blur behind each pane, so the panes themselves are denser. */
+@media (max-width: 760px) {
+  :global(html[data-xmas='on']:not(.dark)) .main {
+    --pane: rgb(255 255 255 / 0.9);
+  }
+  :global(html.dark[data-xmas='on']) .main {
+    --surface: rgb(7 12 24 / 0.84);
+  }
+  :global(html[data-xmas='on']) .main::before {
+    top: -30px;
+    left: 50%;
+    width: 100vw;
+    height: 310px;
+    margin-left: -50vw;
+    background: linear-gradient(
+      180deg,
+      transparent,
+      rgb(var(--hush) / calc(var(--hush-strength) * 0.94)) 22%,
+      rgb(var(--hush) / calc(var(--hush-strength) * 0.94)) 66%,
+      transparent
+    );
+  }
+}
+
+/* The Christmas directory. Every addition is placed over the card, so none of them moves its text. */
+.winter article {
+  position: relative;
+}
+.winter article > :not(.frost) {
+  position: relative;
+}
+/* The hat rises above the portrait; only this layer, with the light and the watermark, is clipped. */
+.frost {
+  --corner: color-mix(in srgb, var(--iris) 42%, transparent);
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 13px;
+  color: var(--iris);
+  pointer-events: none;
+}
+.winter article[data-appointed] .frost {
+  --corner: color-mix(in srgb, var(--gold) 75%, transparent);
+  color: var(--gold);
+}
+.frost > svg {
+  position: absolute;
+  right: -20px;
+  bottom: -24px;
+  width: 112px;
+  height: 112px;
+  opacity: 0.13;
+  transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.winter article:hover .frost > svg {
+  transform: rotate(20deg);
+}
+/* Four corner marks, after the registration marks around a seal. */
+.frost::before {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  background:
+    linear-gradient(var(--corner), var(--corner)) 0 0 / 13px 1px,
+    linear-gradient(var(--corner), var(--corner)) 0 0 / 1px 13px,
+    linear-gradient(var(--corner), var(--corner)) 100% 0 / 13px 1px,
+    linear-gradient(var(--corner), var(--corner)) 100% 0 / 1px 13px,
+    linear-gradient(var(--corner), var(--corner)) 0 100% / 13px 1px,
+    linear-gradient(var(--corner), var(--corner)) 0 100% / 1px 13px,
+    linear-gradient(var(--corner), var(--corner)) 100% 100% / 13px 1px,
+    linear-gradient(var(--corner), var(--corner)) 100% 100% / 1px 13px;
+  background-repeat: no-repeat;
+}
+.frost::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(280px circle at var(--glow-x, 50%) var(--glow-y, 0), color-mix(in srgb, currentColor 16%, transparent), transparent 70%);
+  opacity: 0;
+  transition: opacity 0.24s;
+}
+.winter article[data-lit] .frost::after {
+  opacity: 1;
+}
+.hat {
+  position: absolute;
+  top: -15px;
+  right: -8px;
+  width: 38px;
+  height: 32px;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px rgb(27 37 80 / 0.22));
+}
+.winter header em {
+  background: linear-gradient(color-mix(in srgb, var(--gold) 20%, transparent), color-mix(in srgb, var(--gold) 7%, transparent));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4);
+}
+:global(.dark) .winter header em {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+}
+/* What the server drew stays hidden for a visitor who turned the look off, until the page removes it. */
+:global(html[data-xmas='off']) :is(.main, .profile) :global(.festive-only) {
+  display: none;
+}
+
 @media (max-width: 760px) {
   .roster {
     grid-template-columns: minmax(0, 1fr);
@@ -984,7 +1217,8 @@
   .modePill,
   .fan,
   .glare,
-  .stage {
+  .stage,
+  .frost > svg {
     transition: none;
   }
 }
