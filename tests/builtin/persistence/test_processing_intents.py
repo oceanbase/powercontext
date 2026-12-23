@@ -370,7 +370,8 @@ def _failure(failures: int, generation: int, worker_id: str) -> FailureReport:
     )
 
 
-def test_a_late_blocked_report_does_not_suppress_a_manual_lift() -> None:
+@pytest.mark.parametrize("retained_failure", [False, True], ids=["no-report", "retained-failure"])
+def test_a_late_blocked_report_does_not_suppress_a_manual_lift(retained_failure: bool) -> None:
     async def scenario() -> None:
         intents = ArtifactProcessingIntentRepository()
         expires = datetime(2026, 1, 1, 13, tzinfo=UTC).replace(tzinfo=None)
@@ -380,6 +381,10 @@ def test_a_late_blocked_report_does_not_suppress_a_manual_lift() -> None:
             profile.database.transaction() as connection,
         ):
             first = await intents.request(connection, "a", BINDING)
+            failure = _failure(3, first.requested_generation, "failed-worker") if retained_failure else None
+            if failure is not None:
+                await intents.claim(connection, "a", BINDING, "failed-worker", expires)
+                await intents.release(connection, "a", BINDING, "failed-worker", report=failure)
             await intents.claim(connection, "a", BINDING, "worker", expires)
             claimed = await intents.schedule(connection, "a", BINDING)
             assert claimed is not None
@@ -396,14 +401,16 @@ def test_a_late_blocked_report_does_not_suppress_a_manual_lift() -> None:
                     request_generation=first.requested_generation,
                     block_code="input_budget_exceeded",
                     stage="atomic_memory",
+                    failure=failure,
                 ),
                 claimed_report_generation=claimed.report_generation,
             )
             stored = await intents.schedule(connection, "a", BINDING)
             assert stored is not None
-            assert (stored.claim_token, stored.claim_expires_at, stored.report) == (None, None, None)
+            assert (stored.claim_token, stored.claim_expires_at, stored.report) == (None, None, failure)
             assert stored.report_generation == claimed.report_generation + 1
             assert stored.requested_generation == newer.requested_generation
+            assert stored.handled_generation < stored.requested_generation
 
     asyncio.run(scenario())
 

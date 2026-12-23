@@ -549,24 +549,22 @@ class ArtifactProcessingIntentRepository:
     async def lift_block(self, connection: AsyncConnection, scope_id: str, binding_name: str, /) -> None:
         """Lift a stored block for a manual disposition or an accepted Dream request, so the next scan puts the Scope.
 
-        The generation advances even when no report was stored yet, so a claim that started under the earlier
-        block cannot write its late report after this disposition. Nothing else lifts a block before its recheck
-        time. A failure report is left to its own backoff, and so is the unresolved failure a block carries: it
-        becomes the report again, with its count and failure time.
+        The generation advances even when no report or only a failure was stored yet, so a claim that started
+        under the earlier block cannot write its late report after this disposition. Nothing else lifts a block
+        before its recheck time. A failure report is left to its own backoff, and so is the unresolved failure a
+        block carries: it becomes the report again, with its count and failure time.
         """
 
         row = await self.schedule(connection, scope_id, binding_name, for_update=True)
-        if row is None or (row.report is not None and row.report.category != "blocked"):
+        if row is None:
             return
-        failure = None if row.report is None else row.report.failure
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        values: dict[str, object] = {"report_generation": table.c.report_generation + 1}
+        if isinstance(row.report, BlockedReport):
+            failure = row.report.failure
+            values["last_report"] = None if failure is None else canonical_json(failure.model_dump(mode="json"))
         await connection.execute(
-            update(table)
-            .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
-            .values(
-                last_report=None if failure is None else canonical_json(failure.model_dump(mode="json")),
-                report_generation=table.c.report_generation + 1,
-            )
+            update(table).where(table.c.scope_id == scope_id, table.c.binding_name == binding_name).values(**values)
         )
 
     async def defer_claim(

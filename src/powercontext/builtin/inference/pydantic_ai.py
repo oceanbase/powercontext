@@ -562,7 +562,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
         with suppress_provider_observation(), request_budget_preflight():
             await self.generate(value)
 
-    async def generate(self, value: InputT, /) -> GenerationResult[OutputT]:  # noqa: C901 - retain failure evidence and usage
+    async def generate(self, value: InputT, /) -> GenerationResult[OutputT]:
         """Generate one structured value within the configured request and time limits."""
 
         if not isinstance(value, self._input_type):
@@ -611,28 +611,16 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                # An exhausted retry budget reports the rule the last response broke, not a generic failure.
-                rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
-                mapped = rejected or _map_error(
+                mapped = _map_generation_error(
                     error,
-                    operation="generate",
                     timeout_seconds=self._limits.timeout_seconds,
+                    run_usage=run_usage,
+                    raw_usage=raw_usage,
+                    evidence=evidence,
                     output_fields=self._output_fields,
                 )
-                if mapped is not None and raw_usage:
-                    prior = approved_usage(raw_usage)
-                    mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-                elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                    prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
-                    if isinstance(mapped, InferenceBudgetExceededError):
-                        prior = prior.model_copy(update={"requests": mapped.requests_sent})
-                    mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-                if mapped is None:
+                if mapped is None or mapped is error:
                     raise
-                if mapped is error:
-                    raise
-                if rejected is None and evidence.latest is not None:
-                    _enrich_output_failure(mapped, evidence.latest)
                 raise mapped from error
 
             usage = (
@@ -776,23 +764,15 @@ async def _run_bounded(
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            # An exhausted retry budget reports the rule the last response broke, not a generic failure.
-            rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
-            mapped = rejected or _map_error(error, operation="generate", timeout_seconds=limits.timeout_seconds)
-            if mapped is not None and raw_usage:
-                prior = approved_usage(raw_usage)
-                mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-            elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
-                if isinstance(mapped, InferenceBudgetExceededError):
-                    prior = prior.model_copy(update={"requests": mapped.requests_sent})
-                mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-            if mapped is None:
+            mapped = _map_generation_error(
+                error,
+                timeout_seconds=limits.timeout_seconds,
+                run_usage=run_usage,
+                raw_usage=raw_usage,
+                evidence=evidence,
+            )
+            if mapped is None or mapped is error:
                 raise
-            if mapped is error:
-                raise
-            if rejected is None and evidence.latest is not None:
-                _enrich_output_failure(mapped, evidence.latest)
             raise mapped from error
     usage = (
         approved_usage(raw_usage)
@@ -999,6 +979,42 @@ def _generation_usage(value: RunUsage, *, cache_read_missing: bool) -> Inference
         reasoning_tokens=value.details.get("reasoning_tokens"),
         incomplete=value.input_tokens == 0 and value.output_tokens == 0,
     )
+
+
+def _map_generation_error(
+    error: Exception,
+    *,
+    timeout_seconds: float,
+    run_usage: RunUsage,
+    raw_usage: list[InferenceUsage],
+    evidence: _GenerationResponseEvidence,
+    output_fields: frozenset[str] = frozenset(),
+) -> InferenceError | None:
+    rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
+    mapped = rejected or _map_error(
+        error, operation="generate", timeout_seconds=timeout_seconds, output_fields=output_fields
+    )
+    if mapped is None:
+        return None
+    if mapped is not error and isinstance(mapped, InvalidInferenceOutputError):
+        # Domain and schema failures both consume responses. Provider and SDK totals cover the same attempts.
+        if raw_usage:
+            mapped.usage = approved_usage(raw_usage)
+        elif mapped.usage is None and run_usage.requests:
+            mapped.usage = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
+        if rejected is None and evidence.latest is not None:
+            _enrich_output_failure(mapped, evidence.latest)
+        return mapped
+
+    if raw_usage:
+        prior = approved_usage(raw_usage)
+        mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
+    elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
+        prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
+        if isinstance(mapped, InferenceBudgetExceededError):
+            prior = prior.model_copy(update={"requests": mapped.requests_sent})
+        mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
+    return mapped
 
 
 def _enrich_output_failure(error: InferenceError, response: ProcessingDiagnostics) -> None:
