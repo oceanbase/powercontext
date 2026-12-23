@@ -372,7 +372,11 @@ class ProcessingStatusInspector:
         after = progress.source_cursor
         through = progress.source_head if progress.target_source_through is None else progress.target_source_through
         budget = await load_topic_memory_work_budget(connection, scope_id, binding, after)
-        if through <= after or budget is None or not (reason := exhausted_reason(budget)):
+        if (
+            through <= after
+            or budget is None
+            or not (reason := exhausted_reason(budget, now=await database_utc_now(connection)))
+        ):
             return None
         table = TOPIC_MEMORY_WORK_BLOCKS_TABLE
         row = (

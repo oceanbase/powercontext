@@ -126,7 +126,7 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "000": [
-      "4d8a01cee7b3a00085a74d81829bcfa11a467d5c0df21411d74bca09c717ea19"
+      "ca4499259609240413af1aa635dbcfd081a95b7e8dd4d33db0396445d7ab304f"
     ]
   },
   "affected_objects": [
@@ -159,6 +159,7 @@
     "pc_artifact_processing_migration_receipts",
     "pc_artifact_processing_pending",
     "pc_artifact_processing_recovery_states",
+    "pc_artifact_processing_queue",
     "pc_artifact_processing_schema",
     "pc_artifact_processing_sequences",
     "pc_artifact_publications",

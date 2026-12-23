@@ -19,7 +19,7 @@ Topic Memory 将单个 Scope 内持续累积的 Source 提炼为 `title`、`summ
 ### 拒绝与重试机制
 
 - **整窗原子回退**：任一 proposal 被准入规则拒绝时，整个 Window 均不发布，原 Head、检索索引和游标保持不变。
-- **错误码与预算**：Worker 记录 `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`，并在剩余尝试次数与模型预算内重试。预算耗尽后 Scope 保留当前待处理前沿等待排查，重复 `flush` 或重启服务不会重置预算。
+- **错误码与预算**：Worker 记录 `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`，并在剩余尝试次数与模型预算内重试。额度耗尽后，Scope 保留待处理的 Source 和游标，按下文的等待时间自动重试。重复 `flush` 或重启服务不会重置额度。
 - **适用范围**：准入校验同样作用于自定义 Prompt 自动生成；通过通用 Artifact 接口直接写入仅做结构校验。已发布 revision 不会被自动修改，如需修正请读取精确历史后通过通用替换接口追加新 revision。
 
 <details>
@@ -93,7 +93,15 @@ Content-Type: application/json
 
 ## 查询并恢复阻塞的处理
 
-处理额度耗尽后，同一 Scope 后续 Source 会保持待处理，Supervisor 停止为该 frontier 启动 Worker，其他 Scope 照常推进。普通 `flush` 和重启不会增加额度。
+阻塞期间，Scope 保留待处理的 Source 和游标。Supervisor 定期检查元数据，暂停为该窗口启动 Worker，其他 Scope 照常推进。普通 `flush` 和重启都会保留计数和等待时间。
+
+新窗口在首次尝试时固定[配置的额度](../operate/configuration.md)，其他 Server 接手后仍沿用这组额度。恢复方式取决于阻塞原因。
+
+- 可恢复错误用完常规尝试次数（默认 3 次）后，等待 5 分钟再尝试一次。此后每次失败，依次等待 10、20、30 分钟，之后每次等待 30 分钟。
+- 请求数或 token 额度用完，或剩余额度不足以预留下次调用时，等待 30 分钟。下一次尝试按当前配置的请求和 token 上限补充容量，保留累计消耗计数。
+- 对于 `source_complexity_limit` 等确定性输入错误，以及未保存策略且已耗尽额度的旧窗口，仍需显式重试。
+
+例如，采用默认配置且请求数和 token 都有余量时，第三次尝试在 10:00 失败，调度器最早可以在 10:05 启动一次重试。若重试在 10:06 又失败，下次最早在 10:16 重试。
 
 > [!IMPORTANT]
 > 已有数据库须先执行显式的 [Topic 恢复迁移](../operate/database-migrations.md#topic-memory-恢复-bundle)。普通启动仅在写入前校验格式，不执行迁移。
@@ -106,22 +114,22 @@ Content-Type: application/json
 powercontext --json topic-memory status --scope-id "$SCOPE_ID"
 ```
 
-状态为 `idle`、`pending` 或 `blocked`。修复失败原因后，具备 `scope.admin` 权限的管理员可将阻塞 ID 填入 `BLOCK_ID`，显式申请一次新的有限额度并触发后台处理：
+状态为 `idle`、`pending` 或 `blocked`。如果窗口额度连单次调用的预留量都无法覆盖，等待期满后仍会被拒绝。请先调高配置，再由具备 `scope.admin` 权限的管理员将阻塞 ID 填入 `BLOCK_ID`，显式重试以使用新额度。其他原因修复后也可这样提前重试：
 
 ```bash
 powercontext --json topic-memory retry --scope-id "$SCOPE_ID" --block-id "$BLOCK_ID"
 powercontext --json topic-memory block --scope-id "$SCOPE_ID" --block-id "$BLOCK_ID"
 ```
 
-- **权限与幂等**：`retry` 要求 `scope.admin`，查询需额外具备 `scope.read`。重复提交同一 `BLOCK_ID` 返回原接受结果且不重置后续尝试；若未重试且记录已不再对应当前 frontier，返回 HTTP `409`。
-- **额度语义**：`accepted` 表示请求已提交，每次接受的 `retry` 享有相同的三次尝试与 Provider 上限；Cursor、target、Source 及原阻塞记录均持久保留。
+- **权限与幂等**：`retry` 要求 `scope.admin`，查询需额外具备 `scope.read`。重复提交同一 `BLOCK_ID` 返回原接受结果且不重置后续尝试；若该记录尚未显式重试，但已被后续尝试（包括自动重试）取代，返回 HTTP `409`。
+- **额度语义**：`accepted` 表示重试请求已提交。显式重试按下次尝试启动时的配置重新分配额度，保留 Cursor、target、Source 和原阻塞记录。
 - **SDK 与 HTTP 对应**：Python Client 提供 `get_topic_memory_processing_status`、`get_topic_memory_processing_block` 和 `retry_topic_memory_processing`；HTTP 路由分别为 `POST /v1/topic-memory/processing/status`、`POST /v1/topic-memory/processing/blocks/get` 和 `POST /v1/topic-memory/processing/retry`（不作为 MCP 工具提供）。
 
 <details>
 <summary>展开查看阻塞记录字段说明与 Head 冲突预算行为</summary>
 
-- **阻塞记录字段**：包含 `block_id`、已尝试范围、保留 target、尝试/请求/token 计数、终止原因 `error_code`、最后错误类别 `last_error_code` 和 UTC 时间 `blocked_at`（仍在执行的第三次尝试显示为 `pending`）。`source_through` 表示准确选择终点，`budget_source_through` 独立记录累计额度覆盖，`legacy_source_through` 保留旧 attempts 表原值（新阻塞为 `null`）。阻塞快照与回执永久可查。
-- **Head 冲突处理**：Worker 生成期间若手动 replace 或 Dream 推进了 Topic head，发布会被 head 检查拦截，记录 `head_conflict` 后重新读取 head 计算。此类冲突不计入三次尝试上限，但计入 Provider 预留预算；若 head 持续变动，最终以 `window_provider_budget_exceeded` 阻塞（表现为 `attempts` 很小但预算已耗尽）。
+- **阻塞记录字段**：包含 `block_id`、已尝试范围、保留 target、尝试/请求/token 计数、阻塞原因 `error_code`、最后错误类别 `last_error_code` 和 UTC 时间 `blocked_at`（仍在执行的尝试显示为 `pending`）。`source_through` 表示准确选择终点，`budget_source_through` 独立记录累计额度覆盖，`legacy_source_through` 保留旧 attempts 表原值（新阻塞为 `null`）。阻塞快照与回执永久可查。
+- **Head 冲突处理**：Worker 生成期间若手动 replace 或 Dream 推进了 Topic head，发布会被 head 检查拦截，记录 `head_conflict` 后重新读取 head 计算。此类冲突不消耗常规尝试次数，已预留的 Provider 请求数和 token 仍然计入额度。因此即使 `attempts` 很小，持续的冲突也可能触发 `window_provider_budget_exceeded`，需要等待 30 分钟。
 
 </details>
 

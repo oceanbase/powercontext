@@ -252,9 +252,9 @@ powercontext server run
 ## 制品处理被暂缓
 
 1. 在共享数据库的所有 Server 的[日志](observability.md)中搜索 `artifact_processing.model.paused`，查看 `stage` 和 `reason`。遇到 `configuration` 时核对服务地址、凭据和配额，遇到 `invalid_output` 时检查对应阶段的提示词和预期输出。
-2. 遇到 `artifact_processing.recovery.failed` 时检查共享数据库的连接和[迁移](database-migrations.md)状态。无法确认准入时，系统会暂缓受管调用。
+2. 遇到 `artifact_processing.recovery.failed` 时查看日志消息。若提示配置与集群当前策略不一致，请核对共享数据库的所有实例的 [8 项制品处理配置](configuration.md#制品处理的集群恢复)，按当前策略重启配置冲突的实例。若提示数据库故障，请检查连接和[迁移状态](database-migrations.md)。无法确认准入时，系统会暂缓受管调用。
 3. [冷却](configuration.md#制品处理的集群恢复)结束后，由一个符合条件的任务试用该依赖。Server 的 readiness 探针和重启都不会清除暂停状态。试跑成功时输出 `artifact_processing.model.resumed`，开始逐步恢复。
-4. 检查对应 Scope 的游标和审核状态。若主题记忆窗口额度已耗尽，管理员需修复原因并对当前阻塞显式重试。
+4. 检查对应 Scope 的游标和审核状态。可恢复错误达到窗口上限后会进入长退避。确认后台处理器仍在运行，等待下次自动试跑。单条必需证据超限时需先修复限制。主题记忆的确定性阻塞或旧版额度耗尽仍需管理员修复原因并对当前阻塞显式重试。
 
 ## 宿主可见的集成诊断与降级行为
 

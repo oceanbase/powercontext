@@ -58,6 +58,46 @@ def test_artifact_processing_configuration_defaults_match_the_rfc() -> None:
     assert InferenceConfig().generation_model_context_window_tokens == 125_000
 
 
+def test_shared_processing_limits_from_server_environment(monkeypatch):
+    settings = {
+        "recovery_window_seconds": 45.5,
+        "recovery_failure_threshold": 2,
+        "recovery_min_scopes": 1,
+        "recovery_initial_cooldown_seconds": 8.5,
+        "recovery_max_cooldown_seconds": 200,
+        "max_window_attempts": 7,
+        "max_window_requests": 111,
+        "max_window_reserved_tokens": 12345,
+    }
+    for field, value in settings.items():
+        monkeypatch.setenv(f"POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_{field.upper()}", str(value))
+    runtime = ServerSettings().runtime
+    values = {f"artifact_processing_{field}": value for field, value in settings.items()}
+    assert runtime.model_dump(include=set(values)) == values
+    assert RuntimeConfig.model_validate(values).model_dump(include=set(values)) == values
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"recovery_window_seconds": float("inf")},
+        {"recovery_failure_threshold": 129},
+        {"recovery_min_scopes": 0},
+        {"recovery_failure_threshold": 2, "recovery_min_scopes": 3},
+        {"recovery_initial_cooldown_seconds": 0},
+        {"recovery_max_cooldown_seconds": float("nan")},
+        {"recovery_initial_cooldown_seconds": 10, "recovery_max_cooldown_seconds": 5},
+        {"max_window_attempts": False},
+        {"max_window_attempts": 2**31},
+        {"max_window_requests": 0},
+        {"max_window_reserved_tokens": 2**63},
+    ],
+)
+def test_invalid_shared_processing_limits_are_rejected(settings):
+    with pytest.raises(ValidationError):
+        RuntimeConfig.model_validate({f"artifact_processing_{field}": value for field, value in settings.items()})
+
+
 def test_worker_reuse_requires_explicit_runtime_opt_in(monkeypatch) -> None:
     monkeypatch.delenv("POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE", raising=False)
     assert ServerSettings().runtime.worker_reuse is False

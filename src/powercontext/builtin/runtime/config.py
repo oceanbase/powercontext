@@ -62,6 +62,7 @@ from powercontext.builtin.persistence.atomic_memory_index import DEFAULT_ATOMIC_
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.processing_policy import DEFAULT_WINDOW_LIMITS
 from powercontext.builtin.runtime._scope_cache import DEFAULT_SCOPE_CACHE_SIZE
 from powercontext.builtin.runtime.decision_policy import DecisionPolicyMode, DecisionPrivacyBoundary
 from powercontext.limits import (
@@ -313,6 +314,17 @@ class RuntimeConfig(BaseModel):
     topic_memory_history_min_candidates: int = Field(default=5, ge=1, le=MAX_TOPIC_MEMORY_SEARCH_LIMIT)
     artifact_processing_max_workers: int = Field(default=10, ge=1)
     artifact_processing_worker_timeout_seconds: float = Field(default=600, gt=0)
+    artifact_processing_recovery_window_seconds: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+    artifact_processing_recovery_failure_threshold: int = Field(default=5, ge=1, le=MAX_MODEL_RECOVERY_SAMPLES)
+    artifact_processing_recovery_min_scopes: int = Field(default=3, ge=1)
+    artifact_processing_recovery_initial_cooldown_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
+    artifact_processing_recovery_max_cooldown_seconds: float = Field(default=1800.0, gt=0, allow_inf_nan=False)
+    # Keep every cumulative charge representable by the corresponding SQL column.
+    artifact_processing_max_window_attempts: int = Field(default=DEFAULT_WINDOW_LIMITS.attempts, ge=1, le=2**31 - 1)
+    artifact_processing_max_window_requests: int = Field(default=DEFAULT_WINDOW_LIMITS.requests, ge=1, le=2**63 - 1)
+    artifact_processing_max_window_reserved_tokens: int = Field(
+        default=DEFAULT_WINDOW_LIMITS.tokens, ge=1, le=2**63 - 1
+    )
     artifact_processing_role: Literal["all", "api", "background"] = "all"
     artifact_processing_supervisor_mode: Literal["global", "dedicated"] = "global"
     artifact_processing_families: tuple[str, ...] | None = None
@@ -342,6 +354,39 @@ class RuntimeConfig(BaseModel):
     recall_token_queue_capacity: int = Field(default=256, ge=1, le=16_384)
     recall_token_write_timeout_seconds: float = Field(default=1.0, gt=0, le=30)
     recall_token_flush_timeout_seconds: float = Field(default=0.5, gt=0, le=30)
+
+    @field_validator(
+        "artifact_processing_recovery_window_seconds",
+        "artifact_processing_recovery_failure_threshold",
+        "artifact_processing_recovery_min_scopes",
+        "artifact_processing_recovery_initial_cooldown_seconds",
+        "artifact_processing_recovery_max_cooldown_seconds",
+        "artifact_processing_max_window_attempts",
+        "artifact_processing_max_window_requests",
+        "artifact_processing_max_window_reserved_tokens",
+        mode="before",
+    )
+    @classmethod
+    def reject_boolean_processing_limits(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Artifact processing limits must be numeric")  # noqa: TRY003, TRY004
+        return value
+
+    @model_validator(mode="after")
+    def validate_processing_recovery(self) -> RuntimeConfig:
+        if self.artifact_processing_recovery_min_scopes > self.artifact_processing_recovery_failure_threshold:
+            raise ValueError(  # noqa: TRY003
+                "artifact_processing_recovery_min_scopes must not exceed artifact_processing_recovery_failure_threshold"
+            )
+        if (
+            self.artifact_processing_recovery_initial_cooldown_seconds
+            > self.artifact_processing_recovery_max_cooldown_seconds
+        ):
+            raise ValueError(  # noqa: TRY003
+                "artifact_processing_recovery_initial_cooldown_seconds must not exceed "
+                "artifact_processing_recovery_max_cooldown_seconds"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_topic_memory_history_candidates(self) -> RuntimeConfig:

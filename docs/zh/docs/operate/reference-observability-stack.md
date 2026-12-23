@@ -247,7 +247,7 @@ uv run --locked --extra tracing-otlp python deploy/observability/verify.py
 - **下钻日志与实例关联**：点击曲线数据点固定提示框后选择“查看此时的相关日志”，可打开该时间点前后 5 分钟的诊断日志并保留筛选标签（模型表按实例与当前范围跳转，通过 `service_owner_role` 包含对应 Worker；精确实例关联要求 `service_target` 与 Prometheus `instance` 一致，未标记目标的旧日志仅在“全部实例”下可见，字段定义见[身份与关联约定](observability.md#operational-fields-与关联)）。服务诊断页默认暂停自动刷新（可通过右上角开启，带 `refresh=15s` 的链接保持自动刷新）。
 - **典型告警下钻**：
   - *请求持续失败*：按操作与 HTTP 状态码展示最近 5 分钟失败数并跳转对应日志（`401` 表示认证被拒，`403`、参数错误与 `5xx` 分开排查；MCP 失败不虚构 HTTP 状态码）。
-  - *后台处理停滞*：打开同实例/同 family 最近 24 小时至多 30 天的阻塞证据；`window_attempt_limit` 说明停止重试原因，具体报错请看日志（`activeAt` 为规则开始满足条件时间）。
+  - *后台处理停滞*：打开同实例/同 family 最近 24 小时至多 30 天的阻塞证据；`window_attempt_limit` 表示常规尝试次数耗尽后暂停处理，具体报错请看日志（`activeAt` 为规则开始满足条件时间）。
   - *日志最近记录*：展示最近 24 小时最新事件时间（有流量无新日志时检查采集链路，旧进程须正常重启才能加载 OTLP 日志直传配置；勿反复重启 Collector 触发容器挂载文件重复补采）。
 - **Provider 与状态码边界**：服务页 HTTP 状态码排除健康检查、metrics 与 MCP bridge，反映对外 REST 状态而非上游 Provider 状态（流式响应可能保留 HTTP 200 同时执行失败，详见[响应计数约定](observability.md)）。开启 Provider 观测需重启加载新 Server 代码、更新 `pc-providers.json` 并向 Collector 白名单合并 `provider`、`model_capability`、`provider_retry`、`provider_error_code`（详细字段见[Provider 观测约定](observability.md#provider-调用观测)）。
 - **Business 统计与 Scope 活动**：

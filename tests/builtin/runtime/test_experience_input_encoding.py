@@ -607,9 +607,9 @@ def test_incubation_deadline_preserves_usage_of_completed_response(controlled_mo
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("oversize_case", [False, True])
+@pytest.mark.parametrize(("oversize_case", "expected"), [(False, 2), (True, 2), (False, 3)])
 def test_incubation_only_sends_complete_prefixes_and_retains_the_tail(
-    controlled_model, oversize_case, tmp_path
+    controlled_model, oversize_case, expected, tmp_path
 ) -> None:
     sent: list[list[str]] = []
 
@@ -639,23 +639,24 @@ def test_incubation_only_sends_complete_prefixes_and_retains_the_tail(
                     ScopeDraft(title="Incubate", summary="Incubate", idempotency_key="incubation-prefix")
                 )
             ).scope_id
-            # Two complete cases fit. Four collectively exceed the request budget.
-            normal = "Test passed. " * 1_200
+            # Both sizes overflow together. The smaller cases allow a three-case prefix.
+            normal = "Test passed. " * (1_200 if expected == 2 else 900)
             third = "x" * (MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 1) if oversize_case else normal
+            fourth = "Test passed. " * 1_200
             receipts = await runtime.sources.for_scope(scope).capture_many(
                 tuple(
                     CaptureSource(source_id=f"task-{index}", content=content, metadata={"kind": "task-outcome"})
-                    for index, content in enumerate((normal, normal, third, normal))
+                    for index, content in enumerate((normal, normal, third, fourth))
                 )
             )
             consumer = runtime.experience.for_scope(scope)
             prefix = await consumer.incubate()
-            assert (prefix.previous_cursor, prefix.current_cursor, prefix.high_watermark) == (0, 2, 4)
-            assert sent == [["source:content/task-0", "source:content/task-1"]]
+            assert (prefix.previous_cursor, prefix.current_cursor, prefix.high_watermark) == (0, expected, 4)
+            assert sent == [[f"source:content/task-{index}" for index in range(expected)]]
             inbox = await runtime.review.for_scope(scope).list(ListCandidatesRequest(family="experience"))
             assert len(inbox.candidates) == 1
             assert inbox.candidates[0].status == "pending"
-            assert inbox.candidates[0].sources == tuple(item.source_ref for item in receipts[:2])
+            assert inbox.candidates[0].sources == tuple(item.source_ref for item in receipts[:expected])
             if oversize_case:
                 with pytest.raises(InferenceBudgetExceededError) as failure:
                     await consumer.incubate()
@@ -663,8 +664,8 @@ def test_incubation_only_sends_complete_prefixes_and_retains_the_tail(
                 assert len(sent) == 1
             else:
                 tail = await consumer.incubate()
-                assert (tail.previous_cursor, tail.current_cursor) == (2, 4)
-                assert sent[1] == ["source:content/task-2", "source:content/task-3"]
+                assert (tail.previous_cursor, tail.current_cursor) == (expected, 4)
+                assert sent[1] == [f"source:content/task-{index}" for index in range(expected, 4)]
 
     asyncio.run(scenario())
 

@@ -75,6 +75,7 @@ from powercontext.builtin.inference.processing_calls import (
 )
 from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange
 from powercontext.builtin.inference.usage import approved_usage, collect_approved_usage
+from powercontext.builtin.inference.window_reservations import reserve_embedding_batch
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -1005,6 +1006,7 @@ class PydanticAIEmbeddingModel:
         usage = InferenceUsage(requests=0)
         for batch in batches:
             try:
+                await reserve_embedding_batch(self._budget, batch)
                 with collect_approved_usage() as raw_usage:
                     result = await asyncio.wait_for(
                         self._embedder.embed(batch, input_type=input_type),
@@ -1023,6 +1025,8 @@ class PydanticAIEmbeddingModel:
                 mapped = _map_error(error, operation="embed", timeout_seconds=self._limits.timeout_seconds)
                 if mapped is not None and usage.requests:
                     mapped.usage = usage if mapped.usage is None else combine_inference_usage(usage, mapped.usage)
+                    if isinstance(mapped, InferenceBudgetExceededError):
+                        mapped.requests_sent += usage.requests
                 if mapped is not None and mapped is not error:
                     raise mapped from error
                 raise

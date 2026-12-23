@@ -149,6 +149,82 @@ async def test_dedicated_supervisors_share_configured_model_recovery_with_the_ru
 
 
 @pytest.mark.anyio
+async def test_runtime_applies_shared_thresholds_and_cooldowns(tmp_path, monkeypatch):
+    clock = RecoveryClock(monkeypatch)
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'tuned.db'}"),
+        runtime=RuntimeConfig(
+            artifact_processing_recovery_window_seconds=10,
+            artifact_processing_recovery_failure_threshold=2,
+            artifact_processing_recovery_min_scopes=1,
+            artifact_processing_recovery_initial_cooldown_seconds=4,
+            artifact_processing_recovery_max_cooldown_seconds=6,
+            artifact_processing_max_window_attempts=5,
+            artifact_processing_max_window_requests=100,
+            artifact_processing_max_window_reserved_tokens=5000,
+        ),
+        inference=InferenceConfig(generation_model="test"),
+    )
+    async with open_builtin_runtime(config) as runtime:
+        controller = runtime._model_recovery
+        async with controller.invocation("only"):
+            await _call("unavailable")
+        clock.advance(11)
+        async with controller.invocation("only"):
+            await _call("unavailable")
+        assert not await controller.waiting("only", ("generation", ""))
+        supervisors = runtime.artifact_processing_supervisor
+        assert supervisors is not None
+        async with supervisors.supervisors[0]._model_recovery.invocation("only"):
+            await _call("unavailable")
+        for delay in (4, 6):
+            clock.advance(delay - 1)
+            assert await controller.waiting("only", ("generation", ""))
+            clock.advance(1)
+            async with controller.invocation("only"):
+                await _call("unavailable")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("setting", ["recovery_min_scopes", "max_window_attempts"])
+async def test_policy_mismatch_defers_calls_until_the_previous_cluster_is_idle(tmp_path, monkeypatch, setting, caplog):
+    clock = RecoveryClock(monkeypatch)
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'policy.db'}")
+    async with (
+        SQLiteProfile.open(config, tables=SHARED_TABLES) as first,
+        SQLiteProfile.open(config, tables=SHARED_TABLES) as second,
+    ):
+        current = ProcessingRecovery(first.database)
+        peer = ProcessingRecovery(second.database)
+        changed = ProcessingRecovery(
+            second.database, runtime=RuntimeConfig.model_validate({f"artifact_processing_{setting}": 1})
+        )
+        async with current.invocation("first"):
+            await _call()
+        async with changed.invocation("model-free"):
+            pass
+        with pytest.raises(ProcessingPaused):
+            async with changed.invocation("blocked"):
+                await _call()
+        assert any(getattr(r, "event", "") == "artifact_processing.recovery.failed" for r in caplog.records)
+        assert await changed.waiting("blocked", ("generation", "probe"))
+        # A peer with the active policy renews it. Conflicting calls cannot extend the lease.
+        clock.advance(31)
+        async with peer.invocation("second"):
+            await _call(kind="embedding")
+        clock.advance(59)
+        with pytest.raises(ProcessingPaused):
+            async with changed.invocation("blocked"):
+                await _call()
+        clock.advance(1)
+        async with changed.invocation("new-cluster"):
+            await _call()
+        with pytest.raises(ProcessingPaused):
+            async with current.invocation("old-cluster"):
+                await _call(kind="embedding")
+
+
+@pytest.mark.anyio
 async def test_cluster_single_trial_and_bounded_ramp(tmp_path, monkeypatch):
     clock = RecoveryClock(monkeypatch)
     config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'concurrent.db'}")
@@ -369,8 +445,8 @@ def _worker(assignment: ArtifactProcessingWorkAssignment):
 
 
 async def _work(assignment):
-    if assignment.scope_id == "outage":
-        await _call("configuration")
+    if assignment.scope_id in {"outage", "single-failure"}:
+        await _call("configuration" if assignment.scope_id == "outage" else "unavailable")
         raise RuntimeError("upstream rejected the deployment")  # noqa: TRY003
     # A healthy first stage finished before the paused generation stage.
     await _call(kind="embedding")
@@ -383,12 +459,24 @@ async def _work(assignment):
     raise AssertionError("a paused call reached the provider")  # noqa: TRY003
 
 
-@pytest.mark.parametrize("kind", ["memory", "database", "redis"])
-def test_cluster_pause_releases_claim_preserving_request_and_report(tmp_path, kind):
+@pytest.mark.parametrize(
+    ("kind", "outage"),
+    [("memory", "outage"), ("database", "outage"), ("redis", "outage"), ("memory", "single-failure")],
+)
+def test_cluster_pause_releases_claim_preserving_request_and_report(tmp_path, kind, outage):
     async def scenario():
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'pending.db'}")
         async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile, _open_queue(kind, tmp_path) as queue:
-            await _request(profile.database, "outage")
+            recovery = None
+            if outage == "single-failure":
+                recovery = ProcessingRecovery(
+                    profile.database,
+                    runtime=RuntimeConfig(
+                        artifact_processing_recovery_failure_threshold=1,
+                        artifact_processing_recovery_min_scopes=1,
+                    ),
+                )
+            await _request(profile.database, outage)
             usage = []
             providers = []
             binding = ArtifactProcessingBinding(
@@ -413,6 +501,7 @@ def test_cluster_pause_releases_claim_preserving_request_and_report(tmp_path, ki
                 bindings=(binding,),
                 lease_mode="single-process",
                 queue=queue(),
+                model_recovery=recovery,
                 processing_observer=observe,
                 retry_base_seconds=180,
             ) as supervisor:

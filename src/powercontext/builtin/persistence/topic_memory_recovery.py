@@ -66,7 +66,11 @@ async def read_topic_memory_processing_status(connection: AsyncConnection, scope
     budget = await load_topic_memory_work_budget(connection, scope_id, binding_name, after)
     block = None
     through = head if target is None else target
-    if budget is not None and through > after and (reason := exhausted_reason(budget)):
+    if (
+        budget is not None
+        and through > after
+        and (reason := exhausted_reason(budget, now=await database_utc_now(connection)))
+    ):
         row = (
             (
                 await connection.execute(
@@ -115,7 +119,7 @@ async def observe_topic_memory_block(
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name)
     after = 0 if cursor is None else cursor.cursor.sequence
     row = await load_topic_memory_work_budget(connection, scope_id, binding_name, after)
-    if row is None or not exhausted_reason(row):
+    if row is None or not exhausted_reason(row, now=await database_utc_now(connection)):
         return None
     observed_attempt = row
     # Serialize observation with capture, begin, publication and explicit retry.
@@ -123,7 +127,7 @@ async def observe_topic_memory_block(
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
     after = 0 if cursor is None else cursor.cursor.sequence
     row = await load_topic_memory_work_budget(connection, scope_id, binding_name, after, for_update=True)
-    if row is None or not (reason := exhausted_reason(row)):
+    if row is None or not (reason := exhausted_reason(row, now=await database_utc_now(connection))):
         return None
     target = await connection.scalar(
         select(TARGETS.c.source_through)

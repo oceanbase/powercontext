@@ -35,6 +35,7 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingStage,
     attach_diagnostics,
 )
+from powercontext.builtin.source_window import SourceWindowBudget
 from powercontext.builtin.sources import CONTENT_SOURCE_NAME, ContentSource
 from powercontext.sources import Source, SourceRef
 
@@ -119,8 +120,11 @@ class LLMExperienceCandidatePipeline:
     def __init__(
         self,
         generator: StructuredGenerator[ExperienceIncubationInput, ExperienceIncubationOutput],
+        *,
+        window_budget: SourceWindowBudget | None = None,
     ) -> None:
         self._generator = generator
+        self.window_budget = window_budget
 
     async def incubate(self, sources: tuple[Source, ...], /) -> tuple[ExperienceCandidateInput, ...]:
         incubation_input, evidence, narrative_ids = _incubation_input(sources)
@@ -158,17 +162,26 @@ def _is_task_outcome(source: Source) -> TypeGuard[ContentSource]:
     return isinstance(source, ContentSource) and source.metadata.get("kind") == TASK_OUTCOME_SOURCE_KIND
 
 
-def incubation_case_limit(sources: tuple[Source, ...]) -> int:
-    """Count only Task Outcomes against the generator's evidence limit."""
+def incubation_case_limit(sources: tuple[Source, ...], budget: SourceWindowBudget | None = None) -> int:
+    """Keep whole Task Outcomes and count intervening records in the Source cursor."""
+    count = 0
+    limit = len(sources)
+    for index, source in enumerate(sources):
+        if _is_task_outcome(source):
+            count += 1
+            if count > MAX_EXPERIENCE_INCUBATION_SOURCES or (
+                budget is not None and len(source.content) > MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS
+            ):
+                limit = max(1, index)
+                break
+    if budget is None:
+        return limit
 
-    if len(sources) > MAX_EXPERIENCE_INCUBATION_SOURCES:
-        count = 0
-        for index, source in enumerate(sources):
-            if _is_task_outcome(source):
-                count += 1
-                if count > MAX_EXPERIENCE_INCUBATION_SOURCES:
-                    return index
-    return len(sources)
+    def request(size: int) -> ExperienceIncubationInput | None:
+        value, _, _ = _incubation_input(sources[:size])
+        return value
+
+    return budget.fitting_prefix(limit, request)
 
 
 def smaller_incubation_prefix(sources: tuple[Source, ...], error: InferenceBudgetExceededError) -> int | None:

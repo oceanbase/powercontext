@@ -87,7 +87,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 - **通用 Outcome**：常用值为 `success`、`failure`、`cancelled`、`noop` 与 `blocked`（准入阻塞）。Worker 控制结果还包括 `cursor_conflict`、`head_conflict`、`leadership_lost`。
 - **有限 Error Category**：不适用时省略，取值为 `authentication`、`authorization`、`configuration`、`rate_limit`、`dependency`、`unavailable`、`timeout`、`not_found`、`conflict`、`invalid_request`、`internal`、`cancelled`、`blocked`。数据库连接失败且错误码为 `storage_connection_unavailable` 时，类别为 `unavailable`。Server Span 在 `powercontext.error.category` 中使用同一词表；`blocked` 与 `cancelled` 不标记为错误 Span 状态。
 - 更新共享依赖状态的 Server 在首次或再次暂停时以 `WARNING` 输出 `artifact_processing.model.paused`，试跑成功并开始逐步恢复时以 `INFO` 输出 `artifact_processing.model.resumed`。`stage` 区分 `generation`、`embedding` 和 `gateway`，`reason` 标识 `configuration`、`unavailable`、`rate_limit` 或 `invalid_output`。其他 Server 可直接遵守暂停状态，无需重复输出状态切换事件。
-- Worker 的 `outcome=deferred` 表示请求保留待处理，不增加失败计数。级别为 `WARNING` 且 `outcome=failure` 的 `artifact_processing.recovery.failed` 表示通过数据库协调恢复时发生故障，请检查数据库健康状况和迁移状态。业务是否完成需另查游标或审核状态。详见[集群恢复](configuration.md#制品处理的集群恢复)。
+- Worker 的 `outcome=deferred` 表示请求保留待处理，不增加失败计数。级别为 `WARNING` 且 `outcome=failure` 的 `artifact_processing.recovery.failed` 表示配置与集群当前策略冲突，或通过数据库协调恢复时发生故障。若发生策略冲突，请核对各实例的 8 项制品处理配置。若发生数据库故障，请检查数据库健康状况和迁移状态。业务是否完成需另查游标或审核状态。详见[集群恢复](configuration.md#制品处理的集群恢复)。
 - **Supervisor 生命周期事件**：把 Scope 放入处理队列时输出 `artifact_processing.queued`，登记该 Scope 并启动 attempt 时输出 `artifact_processing.dispatched`，结束输出 `artifact_processing.attempt.completed`（控制冲突时 `outcome=conflict`）；`outcome=leadership_lost` 表示 attempt 提交时已不再持有该 Scope 的登记，Scope 属于另一次 attempt，本次没有改动任何内容；结束登记的失败报告写不进去时以 `WARNING` 输出 `artifact_processing.claim_release_failed`，登记保留到到期，在此之前不重试该 Scope；子进程返回输出 `artifact_processing.worker.returned`，Supervisor 校验持久化确认后输出 `artifact_processing.worker.acknowledged`（业务完成以此为准）。持久阻塞以 `WARNING` 输出 `artifact_processing.worker.blocked`（含 `source_after` 与已知 `source_through`）；子进程取消时 Supervisor 以 `INFO` 输出 `artifact_processing.failed`（`error_code=worker_cancelled`）。
 
 #### 领域专用事件
@@ -340,16 +340,16 @@ Processing 看板顶部展示正在执行、排队等待、并发上限、结果
 
 看板中的“被规则阻止”（策略阻塞）表示同一批 Source 达到重试或资源预算上限，系统主动停止继续调用模型。常见 `error_code` 如下：
 
-- `window_attempt_limit`：同一 Cursor 后的 Source 窗口已尝试 3 次仍未完成（并发 replace 或 Dream 引发的 Topic `head_conflict` 不计入尝试次数）。
-- `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`：这批 Source 已尝试 3 次，且最后一次以该[可恢复拒绝码](#topic-生成拒绝码)被拒绝；若最后一次尝试因其他原因失败，即使更早的尝试曾以这些码被拒绝，阻塞也报告 `window_attempt_limit`。
-- `window_provider_budget_exceeded`：该批 Source 已耗尽请求数或 Token 预算。
+- `window_attempt_limit` 表示窗口已用完常规尝试次数（默认 3 次），请求数和 token 可能还有余量。并发 replace 或 Dream 引发的 Topic `head_conflict` 不消耗常规尝试次数。
+- `invalid_topic_placeholder` 或 `invalid_topic_coordination_content` 表示已达到尝试次数上限，最近一次尝试以该[可恢复拒绝码](#topic-生成拒绝码)被拒绝。若最近一次因其他原因失败，即使更早的尝试曾以这些码被拒绝，阻塞也报告 `window_attempt_limit`。
+- `window_provider_budget_exceeded` 表示下次预留会超过请求数或 token 额度。
 - `source_complexity_limit`：该窗口的 Source 结构超过处理上限。
 
 排查与恢复步骤：
 
 1. 在“被规则阻止”面板读取 `scope`、`source_after`、`source_through`、`attempts`、`requests` 与 `tokens`，展开查看 `last_error_code`、`last_error_stage`、`last_error_worker_id` 与 `last_error_trace_id`（该组字段保存在该 Scope 的处理 intent 上，保持至确认完成，重启和更换 Leader 后仍在）。
 2. 用同一 Scope 筛选日志中的 `artifact_processing.failed` 或 `artifact_processing.worker.failed`，对照下表中的错误码和类别定位根因。
-3. 修正源数据或配额边界后，等待约 5 分钟 metadata recheck、下轮自动准入或执行显式 flush 即可恢复（重复 flush 与重启不会自动重置额度）。统计接口的逐 Scope 重试诊断读取自该 Scope 的处理 intent，只保留最近一次失败，参见[Scope 与业务看板](reference-observability-stack.md#scope-与业务看板)。
+3. 新 Topic 窗口在等待期满后的下一次调度检查时可以恢复。常规尝试次数耗尽后，可恢复错误依次等待 5、10、20、30 分钟，之后每次等待 30 分钟。请求数或 token 额度耗尽后等待 30 分钟。`flush` 与重启都会保留计数。确定性输入错误和旧窗口额度耗尽时，修复原因后[显式重试阻塞记录](../workflows/topic-memory.md#查询并恢复阻塞的处理)。统计接口的逐 Scope 重试诊断读取自该 Scope 的处理 intent，只保留最近一次失败，参见[Scope 与业务看板](reference-observability-stack.md#scope-与业务看板)。
 
 Worker 将以下访问和数据库错误码传给 Supervisor，不携带 Principal、绑定、异常消息或凭据。
 未分类的失败记为 `processing_failed`。

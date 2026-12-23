@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic import JsonValue
+from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
@@ -35,14 +37,20 @@ from powercontext.builtin.artifacts.memory import MemoryHit
 from powercontext.builtin.artifacts.profile.service import _generate_within_budget
 from powercontext.builtin.inference import InferenceBudgetExceededError
 from powercontext.builtin.inference.budget import RequestEstimate, admit_request
+from powercontext.builtin.inference.tokens import character_token_estimator
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import composition
 from powercontext.builtin.runtime.config import (
+    BuiltinConfig,
     GenerationOperationBudgetConfig,
     GenerationRequestBudgetConfig,
     InferenceConfig,
     RuntimeConfig,
 )
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
+from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWindowSelector
+from powercontext.builtin.scope import ScopeDraft
+from powercontext.builtin.source_eligibility import is_generation_eligible
+from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY, ContentCapture
 from powercontext.sources import SourceRef
 
 
@@ -164,6 +172,77 @@ def test_profile_generation_rejects_a_single_source_that_does_not_fit() -> None:
     with pytest.raises(InferenceBudgetExceededError):
         asyncio.run(scenario())
     assert generator.calls == [2, 1]
+
+
+def test_memory_windows_keep_mixed_logs_and_skip_only_explicit_progress(monkeypatch) -> None:
+    seen: dict[str, list[str]] = {}
+
+    async def respond(messages, info):
+        prompt = next(part.content for msg in messages for part in msg.parts if isinstance(part, UserPromptPart))
+        payload = json.loads(prompt)
+        if "previous_content" in payload:
+            seen["profile"] = [json.loads(source)["name"] for source in payload["sources"]]
+            return ModelResponse(parts=[TextPart('{"content":null}')])
+        seen["atomic"] = [item["source_ref"]["source_id"] for item in payload["evidence"]]
+        return ModelResponse(parts=[TextPart('{"candidates":[]}')])
+
+    async def open_model(*args, **kwargs):
+        model = FunctionModel(respond)
+        return model, model
+
+    monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
+
+    async def scenario():
+        log: dict[str, JsonValue] = {"kind": "log"}
+        noise = "heartbeat\nprogress: 70%\n---\n" * 4000
+        sources = (
+            ContentCapture(source_id="progress", content=noise, metadata=log),
+            ContentCapture(source_id="unmarked", content="heartbeat"),
+            ContentCapture(source_id="error", content="heartbeat\nERROR: migration failed", metadata=log),
+            ContentCapture(source_id="test", content="Test passed.", metadata=log),
+            ContentCapture(source_id="annotated", content="progress: 80% # important", metadata=log),
+            ContentCapture(source_id="metadata", content="heartbeat", metadata={**log, "exit_code": 1}),
+            ContentCapture(source_id="large", content="界" * 10_000, metadata=log),
+        )
+        expected = [source.source_id for source in sources[1:-1]]
+        budget = GenerationOperationBudgetConfig(input_tokens_limit=6000)
+        config = BuiltinConfig(
+            database=SQLiteConfig(),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_operation_budgets={"profile.generate": budget, "atomic_memory.extract": budget},
+            ),
+        )
+        async with AsyncExitStack() as resources:
+            profile, atomic, *_ = await composition._generation_pipelines(
+                config.inference, config.runtime, resources, None, BUILTIN_SOURCE_REGISTRY
+            )
+            async with composition.open_builtin_contexts(config, candidate_pipeline=atomic) as ctx:
+                scope = (
+                    await ctx.scopes.create(ScopeDraft(title="Logs", summary="Logs", idempotency_key="logs"))
+                ).scope_id
+                context = await ctx.get(scope)
+                ctx.profiles.generator = profile
+                await ctx.profiles.put_policy(scope, generation_enabled=True, expected_version=0)
+                await ctx.records.capture_sources(scope, sources)
+                selector = TopicMemoryWindowSelector(
+                    ctx.database,
+                    ctx.repositories.sources,
+                    character_token_estimator(),
+                    context_window_tokens=7500,
+                    probe_fixed_prompt="",
+                )
+                assert await selector.select(scope, 0, len(sources)) == 6
+                assert (await context.triggers.flush(limit=7)).current_cursor == 6
+                assert (await ctx.profiles.flush(scope)).current_cursor == 6
+                assert seen == {"atomic": expected, "profile": expected}
+                with pytest.raises(InferenceBudgetExceededError) as failure:
+                    await ctx.profiles.flush(scope)
+                assert failure.value.requests_sent == 0
+                assert (await ctx.records.get_source(scope, "content", "progress")).content == noise
+                assert is_generation_eligible((await context.sources.list())[0])
+
+    asyncio.run(scenario())
 
 
 def _hits() -> tuple[MemoryHit, ...]:

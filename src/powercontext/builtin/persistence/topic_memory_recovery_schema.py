@@ -48,9 +48,16 @@ _BOOTSTRAP_COMPANIONS = frozenset({
 })
 
 
+BUDGET_RESOURCE = RESOURCE.with_name("budget-v2.json")
+
+
 @lru_cache
 def recovery_resource() -> dict[str, Any]:
-    return json.loads(RESOURCE.read_text(encoding="utf-8"))
+    resource = json.loads(RESOURCE.read_text(encoding="utf-8"))
+    resource["schemas"]["budget_v2"] = json.loads(BUDGET_RESOURCE.read_text(encoding="utf-8"))
+    resource["revision"] = "powercontext.topic-memory-recovery.v2"
+    resource["initialization"] = ["blocks_v1", "budget_v2"]
+    return resource
 
 
 def recovery_statements(shape: str, dialect: str) -> list[str]:
@@ -230,7 +237,8 @@ def recovery_layout(connection: Connection) -> str:
     for name, shapes in (
         ("budget-v0", ("budget_v0",)),
         ("attempts-v0", ("budget_v0", "attempts_v0")),
-        ("ready", ("budget_v1", "blocks_v1")),
+        ("budget-v1", ("budget_v1", "blocks_v1")),
+        ("ready", ("budget_v2", "blocks_v1")),
     ):
         expected = {}
         for shape in shapes:
@@ -264,7 +272,7 @@ async def prepare_topic_memory_recovery_schema(engine: AsyncEngine, *, initializ
                     )
             actual = await connection.run_sync(recovery_inventory)
             for shape in recovery_resource()["initialization"]:
-                name = {"blocks_v1": BLOCKS, "budget_v1": BUDGET}[shape]
+                name = {"blocks_v1": BLOCKS, "budget_v2": BUDGET}[shape]
                 if name in actual:
                     continue
                 for statement in recovery_statements(shape, connection.dialect.name):

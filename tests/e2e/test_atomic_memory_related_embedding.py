@@ -60,6 +60,7 @@ from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.inference import (
     EmbeddingResult,
     GenerationResult,
+    InferenceBudgetExceededError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     character_token_estimator,
@@ -718,6 +719,90 @@ class _EmbeddingEndpoint:
         return httpx2.Response(
             200, json={"vectors": vectors, "total_tokens": len(vectors), "base_resp": {"status_code": 0}}
         )
+
+
+@pytest.mark.parametrize("max_requests", [1, 2])
+def test_source_window_charges_query_and_publication_embeddings_together(tmp_path, max_requests):
+    endpoint = _EmbeddingEndpoint()
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'embeddings.db'}"),
+        runtime=RuntimeConfig(
+            atomic_memory_related_mode="vector", artifact_processing_max_window_requests=max_requests
+        ),
+    )
+
+    async def scenario():
+        async with (
+            httpx2.AsyncClient(transport=httpx2.MockTransport(endpoint.respond)) as client,
+            open_builtin_contexts(config, embedding_model=_minimax(client), candidate_pipeline=_pipeline()) as contexts,
+        ):
+            context = await contexts.get("project")
+            memory = contexts.atomic_memory.for_scope("project")
+            await contexts.records.create_source("project", "content", ORIGINAL)
+            if max_requests == 1:
+                with pytest.raises(InferenceBudgetExceededError) as failure:
+                    await context.triggers.flush(limit=1)
+                assert failure.value.decision.stage == "window_provider_budget_exceeded"
+                assert (await context.triggers.cursor()).sequence == 0
+                assert not (await memory.list()).items
+                assert not endpoint.document_requests
+            else:
+                assert (await context.triggers.flush(limit=1)).current_cursor == 1
+                assert len((await memory.list()).items) == 1
+                assert [body["texts"] for body in endpoint.document_requests] == [[f"fact\n{ORIGINAL}"]]
+            assert [body["texts"] for body in endpoint.query_requests] == [[ORIGINAL]]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("provider", ["minimax", "pydantic-ai"])
+def test_embedding_trial_keeps_sent_batches_when_the_next_reservation_fails(tmp_path, monkeypatch, provider):
+    from pydantic_ai import Embedder
+    from pydantic_ai.embeddings import TestEmbeddingModel
+
+    from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
+    from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock, model_call
+
+    clock = RecoveryClock(monkeypatch)
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'trial.db'}"),
+        runtime=RuntimeConfig(atomic_memory_related_mode="vector", artifact_processing_max_window_requests=1),
+    )
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(_EmbeddingEndpoint().respond)) as client:
+            model = (
+                MiniMaxEmbeddingModel(
+                    base_url="https://api.minimaxi.com/v1",
+                    model="embo-01",
+                    profile=PROFILE,
+                    http_client=client,
+                    batch_size=1,
+                )
+                if provider == "minimax"
+                else PydanticAIEmbeddingModel(
+                    embedder=Embedder(TestEmbeddingModel(dimensions=3)), profile=PROFILE, batch_size=1
+                )
+            )
+            async with open_builtin_contexts(config, embedding_model=model, candidate_pipeline=_pipeline()) as contexts:
+                context = await contexts.get("project")
+                for text in (ORIGINAL, EQUIVALENT):
+                    await contexts.records.create_source("project", "content", text)
+                recovery = ProcessingRecovery(contexts.database, config.inference, config.runtime)
+                async with recovery.invocation("other"):
+                    await model_call("configuration", kind="embedding")
+                clock.advance(30)
+                with pytest.raises(InferenceBudgetExceededError) as failure:
+                    async with recovery.invocation("project"):
+                        await context.triggers.flush(limit=2)
+                assert failure.value.usage is not None
+                assert failure.value.usage.requests == failure.value.requests_sent == 1
+                assert (await context.triggers.cursor()).sequence == 0
+                # An incomplete trial that reached the provider restarts the cooldown.
+                assert await recovery.waiting("other", ("embedding", ""))
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("query_failure", [None, "unavailable"])

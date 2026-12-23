@@ -136,7 +136,7 @@ def test_configured_encoding_preserves_model_input_and_observes_only_generation(
 
 
 @pytest.mark.parametrize("mode", ["off", "active"])
-def test_stage_budget_uses_the_exact_input_sent_and_rejects_uncompressed_overflow(
+def test_stage_budget_admits_the_largest_complete_prefix_of_the_actual_input(
     monkeypatch, tmp_path, mode: Literal["off", "active"]
 ) -> None:
     prompts: list[str] = []
@@ -195,10 +195,28 @@ def test_stage_budget_uses_the_exact_input_sent_and_rejects_uncompressed_overflo
 
                 with collect_input_encodings() as reports:
                     if mode == "off":
-                        with pytest.raises(InferenceBudgetExceededError, match=r"atomic_memory\.extract"):
-                            await context.triggers.flush(limit=3)
-                        assert (await context.triggers.cursor()).sequence == 0
-                        assert prompts == reports == []
+                        expected_count = max(
+                            count
+                            for count in range(1, 3)
+                            if pipeline.estimator.estimate(
+                                f"{instructions}\n{AtomicMemoryExtractionInput(evidence=evidence[:count]).model_dump_json()}"
+                            )
+                            <= limit
+                        )
+                        first = await context.triggers.flush(limit=3)
+                        assert first.current_cursor == first.source_count == expected_count
+                        assert prompts == [
+                            AtomicMemoryExtractionInput(evidence=evidence[:expected_count]).model_dump_json()
+                        ]
+                        while (await context.triggers.cursor()).sequence < 3:
+                            assert (await context.triggers.flush(limit=3)).source_count > 0
+                        sent = tuple(
+                            item
+                            for prompt in prompts
+                            for item in AtomicMemoryExtractionInput.model_validate_json(prompt).evidence
+                        )
+                        assert sent == evidence
+                        assert reports == []
                     else:
                         assert pipeline.input_renderer is not None
                         expected = pipeline.input_renderer(value)
@@ -471,14 +489,25 @@ def test_operation_budget_shrinks_the_window_without_skipping_sources(monkeypatc
                 scope = await contexts.get("bounded-operation")
                 for index in range(3):
                     await scope.sources.capture(ContentCapture(source_id=f"s-{index}", content="Fact " + "X" * 8000))
-                with pytest.raises(InferenceBudgetExceededError):
-                    await scope.triggers.flush(limit=3)
-                assert (await scope.triggers.cursor()).sequence == 0
                 first = await scope.triggers.flush(limit=3)
                 assert first.source_count == 1
                 assert (await scope.triggers.cursor()).sequence == 1
-                await scope.triggers.flush(limit=3)
-                await scope.triggers.flush(limit=3)
+                while (await scope.triggers.cursor()).sequence < 3:
+                    assert (await scope.triggers.flush(limit=3)).source_count > 0
                 assert (await scope.triggers.cursor()).sequence == 3
+
+                for index in range(4):
+                    await scope.sources.capture(
+                        ContentCapture(
+                            source_id=f"tail-{index}", content="Evidence " + "界" * (10000 if index == 3 else 50)
+                        )
+                    )
+                prefix = await scope.triggers.flush(limit=4)
+                assert prefix.current_cursor == 6
+                assert prefix.source_count == 3
+                with pytest.raises(InferenceBudgetExceededError) as failure:
+                    await scope.triggers.flush(limit=4)
+                assert failure.value.requests_sent == 0
+                assert (await scope.triggers.cursor()).sequence == 6
 
     asyncio.run(scenario())

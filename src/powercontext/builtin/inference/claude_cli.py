@@ -104,7 +104,7 @@ class ClaudeCliModel(Model):
         prompt = self._prompt(self.prepare_messages(messages, parameters))
         from powercontext.builtin.inference.request_accounting import admit_claude_cli_request
 
-        admit_claude_cli_request(prompt, max_tokens)
+        await admit_claude_cli_request(prompt, max_tokens)
         with tempfile.TemporaryDirectory(prefix="powercontext-claude-") as directory:
             status = await self._run(["auth", "status"], directory=directory)
             if status.get("authMethod") != "claude.ai":

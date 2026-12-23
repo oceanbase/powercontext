@@ -16,6 +16,7 @@ import asyncio
 import logging
 import sqlite3
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import insert, update
@@ -33,17 +34,25 @@ from powercontext.builtin.persistence.processing_intents import ArtifactProcessi
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS
-from powercontext.builtin.persistence.topic_memory_budget import record_topic_memory_work_failure
+from powercontext.builtin.persistence.topic_memory_budget import TopicMemoryWorkBudget, record_topic_memory_work_failure
+from powercontext.builtin.persistence.topic_memory_recovery import read_topic_memory_processing_status
 from powercontext.builtin.persistence.topic_memory_recovery_schema import recovery_statements
+from powercontext.builtin.processing_policy import WindowLimits
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
+from powercontext.builtin.runtime.composition import open_builtin_contexts
+from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
+from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingBlockedError
 from powercontext.builtin.runtime.topic_memory_processing import (
     TopicMemoryAtomicPublisher,
     TopicMemoryProcessor,
     TopicMemoryStageSet,
     TopicMemoryWindowSelector,
+    TopicMemoryWorkerSpec,
+    run_topic_memory_worker,
 )
 from powercontext.builtin.runtime.topic_memory_recovery import TopicMemoryRecoveryService
 from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor, topic_memory_processing_block
+from powercontext.builtin.sources import ContentCapture
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import NoteSource
 from tests.builtin.runtime.test_processing_scheduler import _Launcher, _wait
@@ -51,6 +60,181 @@ from tests.builtin.runtime.test_topic_memory_processing import _repositories
 from tests.builtin.runtime.test_topic_memory_scope import BINDING, _assignment, _capture, _Probe, _processor, _state
 from tests.builtin.runtime.test_topic_memory_terminal_frontier import _budget, _seed
 from tests.processing_claims import claim_intent
+
+
+async def _age_attempt(database, minutes):
+    async with database.transaction() as connection:
+        previous = await database_utc_now(connection) - timedelta(minutes=minutes)
+        await connection.execute(update(BUDGETS).values(started_at=previous, finished_at=previous))
+
+
+def test_topic_worker_applies_runtime_token_limit_and_honors_explicit_retry_during_cooldown(tmp_path):
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime-limit.db'}"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(artifact_processing_max_window_reserved_tokens=1),
+        )
+        async with open_builtin_contexts(config) as contexts:
+            scope = await contexts.get("scope-a")
+            await scope.sources.capture(ContentCapture(source_id="first", content="project decision"))
+            async with contexts.database.transaction() as connection:
+                await ArtifactProcessingIntentRepository().request(connection, "scope-a", BINDING)
+
+            assignment = await _assignment(contexts)
+            with pytest.raises(ArtifactProcessingBlockedError, match="window_provider_budget_exceeded"):
+                await asyncio.to_thread(run_topic_memory_worker, TopicMemoryWorkerSpec(config=config), assignment)
+
+            service = TopicMemoryRecoveryService(contexts.database)
+            block = (await service.status("scope-a")).block
+            assert block is not None and block.attempts == 1 and block.requests == block.tokens == 0
+            accepted = await service.retry("scope-a", block.block_id)
+            assert accepted.block.retried_at is not None
+            assert (await service.status("scope-a")).state == "pending"
+            assert await service.retry("scope-a", block.block_id) == accepted
+
+    asyncio.run(scenario())
+
+
+def test_topic_retry_delays_survive_restart_and_only_the_current_attempt_can_be_retried(tmp_path):
+    async def unavailable(_count):
+        raise TopicMemoryGenerationError("probe_unavailable")
+
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'retry.db'}")
+        manager, profile, sources, topics = await _repositories(config)
+        try:
+            await _capture(profile, sources, 1)
+            processor = _processor(profile, sources, topics, _Probe(unavailable), limits=WindowLimits(attempts=1))
+            with pytest.raises(TopicMemoryGenerationError, match="probe_unavailable"):
+                await processor.process(await _assignment(profile))
+            first = (await TopicMemoryRecoveryService(profile.database).status("scope-a")).block
+            assert first is not None and first.attempts == 1
+        finally:
+            await manager.__aexit__(None, None, None)
+
+        manager, profile, sources, topics = await _repositories(config)
+        try:
+            # A different Worker with the default limits must honor the original policy.
+            assignment = await _assignment(profile)
+            service = TopicMemoryRecoveryService(profile.database)
+            probe = _Probe(unavailable)
+            processor = _processor(profile, sources, topics, probe)
+            for spent, minutes in enumerate((5, 10, 20, 30, 30), start=1):
+                await _age_attempt(profile.database, minutes - 1)
+                block = (await service.status("scope-a")).block
+                assert block is not None and block.attempts == spent
+                async with profile.database.transaction() as connection:
+                    assert await topic_memory_processing_block(connection, "scope-a", BINDING) is not None
+                    snapshot = await read_topic_memory_processing_status(connection, "scope-a", BINDING)
+                    assert snapshot["state"] == "blocked" and snapshot["block"]["block_id"] == block.block_id
+                assert len(probe.inputs) == spent - 1
+                await _age_attempt(profile.database, minutes)
+                assert (await service.status("scope-a")).state == "pending"
+                async with profile.database.transaction() as connection:
+                    assert await topic_memory_processing_block(connection, "scope-a", BINDING) is None
+                    snapshot = await read_topic_memory_processing_status(connection, "scope-a", BINDING)
+                    assert snapshot["state"] == "pending" and snapshot["block"] is None
+                with pytest.raises(TopicMemoryGenerationError, match="probe_unavailable"):
+                    await processor.process(assignment)
+                with pytest.raises(TopicMemoryBlockConflictError):
+                    await service.retry("scope-a", block.block_id)
+                assert (await _budget(profile.database))["attempts"] == spent + 1
+            assert await service.get_block("scope-a", first.block_id) == first
+            await _age_attempt(profile.database, 30)
+            result = await _processor(profile, sources, topics, _Probe()).process(assignment)
+            assert result.outcome.value == "succeeded"
+            assert (await service.status("scope-a")).state == "idle"
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("resource", ["requests", "tokens"])
+def test_topic_provider_cooldown_replenishes_capacity_without_refunding_prior_charges(resource):
+    async def scenario():
+        manager, profile, sources, _ = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            assignment = await _assignment(profile)
+
+            def budget(limits=None):
+                return TopicMemoryWorkBudget(
+                    profile.database,
+                    scope_id="scope-a",
+                    binding_name=BINDING,
+                    source_after=0,
+                    source_through=1,
+                    cursor_generation=None,
+                    claim_token=assignment.worker_id,
+                    limits=limits or WindowLimits(),
+                )
+
+            current = budget(WindowLimits(requests=3) if resource == "requests" else WindowLimits(tokens=30))
+            await current.begin()
+            await current.reserve(requests=2, tokens=20)
+            # A rejected reservation can hit the ceiling even with both stored counters below it.
+            with pytest.raises(TopicMemoryGenerationError, match="window_provider_budget_exceeded"):
+                await current.reserve(requests=2, tokens=20)
+            await current.record_failure("window_provider_budget_exceeded")
+            await _age_attempt(profile.database, 29)
+            with pytest.raises(TopicMemoryGenerationError, match="window_provider_budget_exceeded"):
+                await budget().begin()
+            await _age_attempt(profile.database, 30)
+            trial = budget(current.limits)
+            await trial.begin()
+            await trial.reserve(requests=2, tokens=20)
+            with pytest.raises(TopicMemoryGenerationError, match="window_provider_budget_exceeded"):
+                await trial.reserve(requests=2, tokens=20)
+            spent = await _budget(profile.database)
+            assert (spent["requests"], spent["tokens"], spent["attempts"]) == (4, 40, 2)
+            # Increasing capacity cannot shorten a cooldown. The new period
+            # adopts the corrected limit without refunding the failed work.
+            await trial.record_failure("window_provider_budget_exceeded")
+            with pytest.raises(TopicMemoryGenerationError, match="window_provider_budget_exceeded"):
+                await budget().begin()
+            await _age_attempt(profile.database, 30)
+            corrected = budget()
+            await corrected.begin()
+            await corrected.reserve(requests=4, tokens=40)
+            spent = await _budget(profile.database)
+            assert (spent["requests"], spent["tokens"], spent["attempts"]) == (8, 80, 3)
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_topic_legacy_and_deterministic_blocks_still_require_explicit_retry(legacy):
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            if legacy:
+                await _seed(profile.database)
+            else:
+
+                async def rejected(_count):
+                    raise TopicMemoryGenerationError("source_complexity_limit")
+
+                processor = _processor(profile, sources, topics, _Probe(rejected))
+                with pytest.raises(ArtifactProcessingBlockedError):
+                    await processor.process(await _assignment(profile))
+            service = TopicMemoryRecoveryService(profile.database)
+            block = (await service.status("scope-a")).block
+            assert block is not None
+            await _age_attempt(profile.database, 60)
+            assert (await service.status("scope-a")).block == block
+            accepted = await service.retry("scope-a", block.block_id)
+            assert accepted.block.retried_at is not None
+            assert await service.retry("scope-a", block.block_id) == accepted
+            assert await service.get_block("scope-a", block.block_id) == accepted.block
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
 
 
 def test_inspection_cannot_block_or_reset_an_active_third_attempt():
@@ -554,6 +738,7 @@ def test_startup_requires_offline_migration_and_preserves_legacy_budget(tmp_path
             if name
             not in {
                 "attempt_source_through",
+                "window_policy",
                 "started_at",
                 "finished_at",
                 "supervisor_group",

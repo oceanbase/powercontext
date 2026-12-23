@@ -100,6 +100,11 @@ def test_upgrade_adds_empty_shared_recovery_state_and_preserves_pending_work(tmp
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("INSERT INTO pc_artifact_processing_sequences VALUES (1,1)")
         connection.execute(
+            "INSERT INTO pc_topic_memory_work_budgets "
+            "(scope_id,binding_name,source_after,source_through,attempt_id,attempts,requests,tokens,failure_code) "
+            "VALUES ('pending','topic-memory-source-window',0,3,'retained',3,6,4200,'')"
+        )
+        connection.execute(
             "INSERT INTO pc_artifact_processing_intents "
             "(binding_name,scope_id,pending_sequence,requested_generation,is_requested) "
             "VALUES ('memory-source-window','pending',1,3,1)"
@@ -109,10 +114,14 @@ def test_upgrade_adds_empty_shared_recovery_state_and_preserves_pending_work(tmp
     plan = runner.plan()
     assert plan.source_revision == revision
     assert "pc_artifact_processing_recovery_states" in plan.affected_objects
+    assert "pc_topic_memory_work_budgets" in plan.affected_objects
     assert apply(runner).changed
     assert runner.verify().state == "ready" and not apply(runner).changed
     with closing(sqlite3.connect(database)) as connection:
         assert connection.execute("SELECT COUNT(*) FROM pc_artifact_processing_recovery_states").fetchone() == (0,)
+        assert connection.execute(
+            "SELECT attempt_id,attempts,requests,tokens,window_policy FROM pc_topic_memory_work_budgets"
+        ).fetchall() == [("retained", 3, 6, 4200, None)]
         assert connection.execute(
             "SELECT scope_id,requested_generation,is_requested FROM pc_artifact_processing_intents"
         ).fetchall() == [("pending", 3, 1)]

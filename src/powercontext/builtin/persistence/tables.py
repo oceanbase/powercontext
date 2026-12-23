@@ -725,6 +725,7 @@ TOPIC_MEMORY_WORK_BUDGETS_TABLE = Table(
     Column("supervisor_generation", BigInteger, nullable=True),
     Column("holder_id", identity_string(36), nullable=True),
     Column("last_error_code", String(64), nullable=True),
+    Column("window_policy", _canonical_payload_type(), nullable=True),
     CheckConstraint("source_after >= 0 AND source_through > source_after", name="ck_pc_topic_budget_window"),
     CheckConstraint("attempts > 0 AND requests >= 0 AND tokens >= 0", name="ck_pc_topic_budget_usage"),
     CheckConstraint(

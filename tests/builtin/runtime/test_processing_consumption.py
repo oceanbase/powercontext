@@ -502,6 +502,31 @@ def test_failure_backoff_survives_a_restart(tmp_path, caplog):
     asyncio.run(scenario())
 
 
+def test_window_cooldown_survives_a_new_request_and_supervisor_restart(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "window-backoff") as profile:
+            await _request(profile.database, BINDING, "scope")
+            launcher = _Launcher(profile.database, on_work=_fail)
+
+            async def cooldown(connection, _scope, _binding, _code):
+                return await database_utc_now(connection) + timedelta(minutes=5)
+
+            binding = ArtifactProcessingBinding(BINDING, "memory", launcher, work_failure=cooldown)
+            async with _supervisor(profile, launcher, binding=binding) as first:
+                await _wait(lambda: first.family_status["memory"]["failed"] == 1)
+            # Age only the generic failure. The absolute window deadline must
+            # still apply even when a subsequent request advances the intent.
+            await _elapse(profile.database, BINDING, "scope", RETRY_SECONDS)
+            await _request(profile.database, BINDING, "scope", dirty=False)
+            observed = _ObservedIntents()
+            async with _supervisor(profile, launcher, binding=binding, intents=observed) as second:
+                await observed.more_request_scans()
+                assert len(launcher.assignments) == 1
+                assert second.family_status["memory"]["retry_wait"] == 1
+
+    asyncio.run(scenario())
+
+
 def test_block_is_checked_again_only_after_the_interval_or_a_manual_disposition(tmp_path, caplog):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
 

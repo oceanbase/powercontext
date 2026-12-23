@@ -102,6 +102,7 @@ class FailureReport(BaseModel):
     failures: int = Field(ge=1)
     # Naive UTC from the database clock.
     failed_at: datetime
+    window_retry_at: datetime | None = None
     request_generation: int = Field(ge=0)
     error_code: str
     stage: str

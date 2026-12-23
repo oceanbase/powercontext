@@ -141,9 +141,11 @@ identifies `configuration`, `unavailable`, `rate_limit`, or `invalid_output`. Ot
 without emitting another transition event.
 
 A Worker attempt with `outcome=deferred` leaves the request pending without recording another failure.
-`artifact_processing.recovery.failed` at `WARNING` with `outcome=failure` signals a failure to coordinate recovery
-through the database. Check database health and migration status. To confirm business completion, inspect the
-cursor or review state separately. See [cluster recovery](configuration.md#cluster-recovery-for-artifact-processing).
+`artifact_processing.recovery.failed` at `WARNING` with `outcome=failure` signals a conflict with the active
+cluster policy or a failure to coordinate recovery through the database. For a policy conflict, compare the eight
+processing settings across instances. For a database error, check database health and migration status.
+To confirm business completion, inspect the cursor or review state separately.
+See [cluster recovery](configuration.md#cluster-recovery-for-artifact-processing).
 
 The supervisor emits `artifact_processing.queued` when it puts a Scope into the processing queue,
 `artifact_processing.dispatched` when it has claimed the Scope and starts an attempt, and
@@ -670,13 +672,13 @@ The dashboard labels a policy block as “被规则阻止” (“blocked by a ru
 another failure; it means the same Source frontier has reached its retry or resource allowance and the system stopped
 starting more model work. Common `error_code` values are:
 
-- `window_attempt_limit`: the same frontier has used three attempts and has not completed. Attempts that lost a
-  Topic head conflict to a concurrent replace or Dream are not counted. Request and token budgets may still be available.
-- `invalid_topic_placeholder` or `invalid_topic_coordination_content`: the frontier used its three attempts and the
-  final one was rejected with this [recoverable code](#topic-generation-rejection-codes). When the final attempt failed
-  for another reason, the block reports `window_attempt_limit` even if an earlier attempt was rejected with one of
-  these codes.
-- `window_provider_budget_exceeded`: the same frontier reached its request or token budget.
+- `window_attempt_limit` means the window used its regular attempts (three by default). Concurrent replace or
+  Dream operations that cause a Topic head conflict do not spend a regular attempt. Request and token capacity
+  may remain.
+- `invalid_topic_placeholder` or `invalid_topic_coordination_content` identifies the [recoverable rejection](#topic-generation-rejection-codes)
+  on the most recent attempt when the attempt limit applies. If that attempt failed for a different reason, the
+  block reports `window_attempt_limit` even if an earlier attempt was rejected with one of these codes.
+- `window_provider_budget_exceeded` means the next reservation would exceed request or token capacity.
 - `source_complexity_limit`: the Source window exceeds the processing limit.
 
 Start with the `scope`, `source_after`, `source_through`, `attempts`, `requests` and `tokens` in the “被规则阻止” panel,
@@ -685,11 +687,10 @@ Filter all processing logs by the same Scope and inspect `artifact_processing.fa
 `artifact_processing.worker.failed` to identify the last model, input or execution error. If no trace exists, keep the
 trace evidence unknown.
 
-After repair, the backend rechecks metadata after about five minutes, on the next automatic admission, or on a new
-explicit flush. If the allowance and input conditions changed, processing can resume without a restart. Refreshing the
-page, repeating a flush and restarting the process do not reset the allowance; there is no retry/reset API. A durable
-input defect must be handled within the Topic Memory operational boundary, not by skipping evidence or pretending the
-attempt succeeded.
+New Topic windows can resume at the next scheduler check after the wait expires. Recoverable failures beyond
+the regular allowance lead to waits of 5, 10, 20, then 30 minutes, capped at 30 minutes. Request or token
+exhaustion requires a 30-minute wait. Flushes and restarts preserve the counters. For deterministic input
+errors and exhausted legacy windows, fix the underlying problem and [retry the block explicitly](../workflows/topic-memory.md#inspect-and-retry-blocked-processing).
 
 A by-family row opens logs for that instance and family. Logs show queue, dispatch, Worker return, acknowledgement and
 completion events with available event duration, queue wait, worker identity and trace identity. Expand a record to open

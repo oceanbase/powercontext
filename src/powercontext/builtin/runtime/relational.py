@@ -189,6 +189,7 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
     diagnostics_of,
 )
+from powercontext.builtin.processing_policy import DEFAULT_WINDOW_LIMITS, WindowLimits
 from powercontext.builtin.publication import ArtifactPublicationApplication
 from powercontext.builtin.review.errors import InvalidCandidateError
 from powercontext.builtin.review.generation import (
@@ -231,6 +232,7 @@ from powercontext.builtin.runtime.recall import RecallTokenRecorder, RelationalR
 from powercontext.builtin.runtime.recurrence import RelationalRecurrenceLedger
 from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
+from powercontext.builtin.runtime.window_processing import WindowDispatch
 from powercontext.builtin.scope import ScopeApplication
 from powercontext.builtin.scope.subject_sources import SubjectSourceService
 from powercontext.builtin.source_eligibility import require_source_eligible
@@ -340,6 +342,7 @@ class _ScopedServices:
     """Centralize relational service wiring for one scope."""
 
     database: AsyncDatabase
+    window_limits: WindowLimits
     scope_id: str
     repositories: _Repositories
     experience_index: ExperienceIndex
@@ -560,6 +563,7 @@ class RelationalContexts:
         atomic_memory_preview_signing_key_id: str = "atomic-memory-v1",
         atomic_memory_preview_ttl_seconds: int = 300,
         atomic_memory_restore_retry_budget: int = 3,
+        window_limits: WindowLimits = DEFAULT_WINDOW_LIMITS,
         atomic_memory_processing_config: AtomicMemoryProcessingConfig | None = None,
         experience_index: ExperienceIndex | None = None,
         candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
@@ -731,6 +735,7 @@ class RelationalContexts:
             assignment_reader=self._read_prompt_assignment,
             assignment_writer=self._write_prompt_assignment,
         )
+        self.window_limits = window_limits
         self.atomic_memory_processor = AtomicMemorySourceWindowProcessor(
             self.atomic_memory,
             self.repositories.sources,
@@ -738,6 +743,7 @@ class RelationalContexts:
             pipeline=candidate_pipeline,
             prompts=self.prompts,
             config=atomic_memory_processing_config,
+            window_limits=window_limits,
             memory_write_gate=memory_write_gate,
             decision_observations=self.repositories.decision_observations,
             decision_observation_retention_days=decision_observation_retention_days,
@@ -782,6 +788,7 @@ class RelationalContexts:
             self.repositories.candidates,
             id_factory=id_factory,
             prompt_service=self.prompts,
+            window_limits=window_limits,
         )
         self.subject_sources = SubjectSourceService(database, self.repositories.sources)
         self.tags = RelationalTagService(
@@ -1777,6 +1784,7 @@ class RelationalContexts:
         scope = validate_scope_id(scope_id)
         return _ScopedServices(
             database=self.database,
+            window_limits=self.window_limits,
             scope_id=scope,
             repositories=self.repositories,
             experience_index=self.experience_index,
@@ -2055,6 +2063,16 @@ class _RelationalExperienceIncubator:
                 )
 
             action = transition.actions[0]
+            budget = WindowDispatch(
+                self._services.database,
+                scope_id=self._services.scope_id,
+                binding_name=EXPERIENCE_INCUBATION_CURSOR_NAME,
+                source_after=action.after,
+                source_through=action.through,
+                cursor_generation=None if state_row is None else state_row.generation,
+                claim_token=None if processing is None else processing.assignment.worker_id,
+                limits=self._services.window_limits,
+            )
             if rows:
                 # Cold model setup uses the worker timeout. Only generation and
                 # its prefix reselections share the operation deadline.
@@ -2063,14 +2081,19 @@ class _RelationalExperienceIncubator:
                     pipeline = await self._services.experience_pipeline_factory()
                 if pipeline is None:
                     raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
-                async with generation_deadline("experience.incubate", getattr(pipeline, "timeout_seconds", None)):
+                async with (
+                    budget.track(),
+                    generation_deadline("experience.incubate", getattr(pipeline, "timeout_seconds", None)),
+                ):
                     eligible_rows, plans, through = await _incubate_experience_prefix(pipeline, rows, action)
             else:
                 eligible_rows, plans, through = (), (), action.through
             if not eligible_rows:
                 async with commit_lock, self._services.database.transaction() as connection:
+                    await budget.lock_cursor(connection)
                     if processing is not None:
                         await processing.guard(connection)
+                    await budget.complete(connection)
                     await self._services.repositories.cursors.save(
                         connection,
                         self._services.scope_id,
@@ -2092,6 +2115,7 @@ class _RelationalExperienceIncubator:
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:
+                await budget.lock_cursor(connection)
                 if processing is not None:
                     await processing.guard(connection)
                 review = self._services.review(connection)
@@ -2113,6 +2137,7 @@ class _RelationalExperienceIncubator:
                     )
                     candidate_ids.append(candidate.candidate_id)
                     candidates.append(candidate)
+                await budget.complete(connection)
                 await self._services.repositories.cursors.save(
                     connection,
                     self._services.scope_id,
@@ -2157,7 +2182,7 @@ async def _incubate_experience_prefix(
     """Select one complete prefix before allocating any Candidate or recurrence state."""
 
     sources = tuple(row.value for row in rows)
-    count = incubation_case_limit(sources)
+    count = incubation_case_limit(sources, getattr(pipeline, "window_budget", None))
     while count:
         invocation = current_invocation.get()
         previous = invocation.calls[-1] if invocation and invocation.calls else None

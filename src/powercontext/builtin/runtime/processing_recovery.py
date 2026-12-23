@@ -26,7 +26,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import sha256
 from ipaddress import ip_address
@@ -46,14 +46,15 @@ from powercontext.builtin.inference.processing_calls import CallKind, CallResult
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_RECOVERY_STATES_TABLE as STATES
-from powercontext.builtin.runtime.config import MAX_MODEL_RECOVERY_SAMPLES, InferenceConfig
-from powercontext.builtin.runtime.processing_schedule import RETRY_BASE_SECONDS, RETRY_CAP_SECONDS
+from powercontext.builtin.processing_policy import ProcessingPolicy
+from powercontext.builtin.runtime.config import MAX_MODEL_RECOVERY_SAMPLES, InferenceConfig, RuntimeConfig
+from powercontext.builtin.runtime.processing_schedule import RETRY_BASE_SECONDS
 
 logger = logging.getLogger(__name__)
 Group = tuple[CallKind, str]
-FAILURE_THRESHOLD = 5
-MIN_SCOPES = 3
-_WINDOW = 60
+_POLICY_KEY = "policy:v1"
+_POLICY_RENEW_SECONDS = 30
+_POLICY_LEASE_SECONDS = 60
 _RAMP_SECONDS = 10
 _RAMP_LIMITS = (2, 4, 8)
 _EPOCH = datetime(1970, 1, 1)  # noqa: DTZ001
@@ -265,34 +266,37 @@ class _State(BaseModel):
             return self.used >= _RAMP_LIMITS[self.step] and self.until > now
         return self.until > now
 
-    def pause(self, now: float, retry_until: float, *, failed_trial: bool) -> None:
+    def pause(self, now: float, retry_until: float, policy: ProcessingPolicy, *, failed_trial: bool) -> None:
         self.phase = "open"
         self.samples.clear()
         self.probe = ""
-        self.delay = min(RETRY_CAP_SECONDS, 2 * self.delay) if failed_trial else RETRY_BASE_SECONDS
+        self.delay = (
+            min(policy.max_cooldown_seconds, 2 * self.delay) if failed_trial else policy.initial_cooldown_seconds
+        )
         self.until = max(now + self.delay, retry_until)
 
-    def collect(self, samples: list[_Sample], now: float) -> None:
+    def collect(self, samples: list[_Sample], now: float, policy: ProcessingPolicy) -> None:
         # Merge the entire report before judging the streak. A late Worker
         # can report both an earlier failure and the success which broke it.
-        self.samples = sorted((s for s in (*self.samples, *samples) if now - s.at <= _WINDOW), key=lambda s: s.at)[
-            -FAILURE_THRESHOLD:
-        ]
+        recent = (s for s in (*self.samples, *samples) if now - s.at <= policy.window_seconds)
+        self.samples = sorted(recent, key=lambda s: s.at)[-policy.failure_threshold :]
 
-    def record(self, group: Group, samples: list[_Sample], now: float, *, failed_trial: bool = False) -> None:
-        self.collect(samples, now)
+    def record(
+        self, group: Group, samples: list[_Sample], now: float, policy: ProcessingPolicy, *, failed_trial: bool = False
+    ) -> None:
+        self.collect(samples, now, policy)
         if not group[1] and any(s.result == "configuration" for s in samples):
             self.reason = "configuration"
         elif (
-            len(self.samples) == FAILURE_THRESHOLD
-            and len({s.scope for s in self.samples}) >= MIN_SCOPES
+            len(self.samples) == policy.failure_threshold
+            and len({s.scope for s in self.samples}) >= policy.min_scopes
             and len({s.result for s in self.samples}) == 1
             and self.samples[-1].result in ({"invalid_output"} if group[1] else {"unavailable", "rate_limit"})
         ):
             self.reason = self.samples[-1].result
         else:
             return
-        self.pause(now, max(s.retry_until for s in (*self.samples, *samples)), failed_trial=failed_trial)
+        self.pause(now, max(s.retry_until for s in (*self.samples, *samples)), policy, failed_trial=failed_trial)
 
 
 @dataclass(slots=True)
@@ -319,11 +323,13 @@ class _Entry:
         state.until = now + lease_seconds + 60
         self.generation += 1
 
-    def settle(self, group: Group, calls: list[Call], scope_hash: str, now: float, lost: bool) -> bool | None:
+    def settle(
+        self, group: Group, calls: list[Call], scope_hash: str, now: float, lost: bool, policy: ProcessingPolicy
+    ) -> bool | None:
         """Return a transition to log, if any. The caller owns the current generation."""
         state = self.state
         if state.phase == "closed":
-            state.record(group, _samples(calls, scope_hash), now)
+            state.record(group, _samples(calls, scope_hash), now, policy)
             if state.phase == "open":
                 state.inflight_generation = self.generation
                 self.generation += 1
@@ -352,16 +358,16 @@ class _Entry:
             retry_until = max((c.at + (c.retry_after or 0) for c in calls), default=0)
             if state.phase == "recovering":
                 state.inflight_generation = self.generation
-            state.pause(now, retry_until, failed_trial=True)
+            state.pause(now, retry_until, policy, failed_trial=True)
             self.generation += 1
             return True
         elif state.phase == "trial":
             # A trial can wait on another dependency after its last success.
             # Recheck calls that completed in the meantime before lifting the pause.
             last_success = max(c.at for c in calls)
-            newer = [s for s in state.samples if s.at > last_success and now - s.at <= _WINDOW]
+            newer = [s for s in state.samples if s.at > last_success and now - s.at <= policy.window_seconds]
             state.samples.clear()
-            state.record(group, newer, now, failed_trial=True)
+            state.record(group, newer, now, policy, failed_trial=True)
             if state.phase == "open":
                 self.generation += 1
                 return True
@@ -384,14 +390,18 @@ async def _read(connection: AsyncConnection, keys: list[str], *, lock: bool = Fa
     return {r["target_key"]: _Entry(r["generation"], _State.model_validate_json(r["state"])) for r in rows}
 
 
-async def _lock(connection: AsyncConnection, keys: list[str], now: datetime) -> dict[str, _Entry]:
+async def _ensure_rows(connection: AsyncConnection, keys: list[str], now: datetime, *, state: bytes = b"{}") -> None:
     """Create missing rows race-safely and take write locks in a stable order, including on SQLite."""
-    values = [{"target_key": k, "generation": 0, "state": b"{}", "updated_at": now} for k in sorted(keys)]
+    values = [{"target_key": k, "generation": 0, "state": state, "updated_at": now} for k in sorted(keys)]
     if connection.dialect.name == "sqlite":
         await connection.execute(sqlite_insert(STATES).values(values).on_conflict_do_nothing())
     else:
         stmt = mysql_insert(STATES).values(values)
         await connection.execute(stmt.on_duplicate_key_update(generation=STATES.c.generation))
+
+
+async def _lock(connection: AsyncConnection, keys: list[str], now: datetime) -> dict[str, _Entry]:
+    await _ensure_rows(connection, keys, now)
     return await _read(connection, keys, lock=True)
 
 
@@ -450,10 +460,65 @@ class _Permit:
 class ProcessingRecovery:
     """Database-coordinated admission. Only managed invocations bind this controller."""
 
-    def __init__(self, database: AsyncDatabase | None, inference: InferenceConfig | None = None) -> None:
+    def __init__(
+        self,
+        database: AsyncDatabase | None,
+        inference: InferenceConfig | None = None,
+        runtime: RuntimeConfig | None = None,
+    ) -> None:
         self._database = database
         self._targets = _targets(inference or InferenceConfig())
+        self._policy = ProcessingPolicy.from_runtime(runtime or RuntimeConfig())
+        self._policy_marker = json.dumps({"digest": _digest(asdict(self._policy))}).encode()
+        self._policy_lock = asyncio.Lock()
+        self._policy_matches = True
+        self._next_policy_check = 0.0
         self._next_cleanup = 0.0
+
+    async def _check_policy(self, database: AsyncDatabase) -> bool:
+        # All deployments use one policy. Never split a deployment's failure
+        # history by putting the local thresholds in its target fingerprint.
+        if time.monotonic() < self._next_policy_check:
+            return self._policy_matches
+        async with self._policy_lock:
+            started = time.monotonic()
+            if started < self._next_policy_check:
+                return self._policy_matches
+            async with database.transaction() as connection:
+                await _ensure_rows(
+                    connection, [_POLICY_KEY], await database_utc_now(connection), state=self._policy_marker
+                )
+                row = (
+                    await connection.execute(
+                        select(STATES.c.state, STATES.c.updated_at)
+                        .where(STATES.c.target_key == _POLICY_KEY)
+                        .with_for_update()
+                    )
+                ).one()
+                stamp = await database_utc_now(connection)
+                age = max(0.0, (stamp - row.updated_at).total_seconds())
+                matches = row.state == self._policy_marker or age >= _POLICY_LEASE_SECONDS
+                if matches and age >= _POLICY_RENEW_SECONDS:
+                    await connection.execute(
+                        update(STATES)
+                        .where(STATES.c.target_key == _POLICY_KEY)
+                        .values(state=self._policy_marker, updated_at=stamp)
+                    )
+                    age = 0.0
+            self._policy_matches = matches
+            if matches:
+                self._next_policy_check = started + _POLICY_RENEW_SECONDS - age
+            else:
+                # Avoid a write-lock storm on a misconfigured node. Its
+                # rejected checks must never renew the active policy.
+                self._next_policy_check = started + min(_POLICY_RENEW_SECONDS, _POLICY_LEASE_SECONDS - age)
+                log_safely(
+                    logger,
+                    logging.WARNING,
+                    "Artifact processing settings differ from the active cluster policy",
+                    extra={"event": "artifact_processing.recovery.failed", "outcome": "failure"},
+                )
+            return matches
 
     def _key(self, group: Group) -> str:
         target = self._targets[group[0]]
@@ -474,6 +539,8 @@ class ProcessingRecovery:
         """Check one bounded scheduler page in the existing read transaction."""
         if not groups:
             return set()
+        if not self._policy_matches and time.monotonic() < self._next_policy_check:
+            return set(groups)
         targets = {
             scope: (self._targets[group[0]], self._key(group), self._retry_key(scope, group[0]))
             for scope, group in groups.items()
@@ -515,7 +582,8 @@ class ProcessingRecovery:
             if permit.generations:
                 try:
                     async with asyncio.timeout(_GATE_TIMEOUT):
-                        await self._finish(database, scope, invocation, permit)
+                        if await self._check_policy(database):
+                            await self._finish(database, scope, invocation, permit)
                 except Exception:
                     # Business work may already be committed. An orphaned trial
                     # remains fenced until expiry; never replay a successful write.
@@ -529,6 +597,8 @@ class ProcessingRecovery:
     async def _admit(
         self, database: AsyncDatabase, scope: str, requested: Group, permit: _Permit, lease_seconds: float
     ) -> float:
+        if not await self._check_policy(database):
+            raise ProcessingPaused(requested)
         kind, contract = requested
         groups: list[Group] = [(kind, "")]
         if contract:
@@ -578,7 +648,7 @@ class ProcessingRecovery:
                 if entry.generation != permit.generations[group]:
                     # Ordinary calls admitted before the pause may supply evidence
                     # while the trial runs, but only its owner can settle it.
-                    state.collect(_samples(calls, scope_hash), now)
+                    state.collect(_samples(calls, scope_hash), now, self._policy)
                     await _save(connection, self._key(group), entry, stamp)
                     continue
                 if state.phase == "trial" and (state.probe != permit.token or state.until <= now):
@@ -590,7 +660,7 @@ class ProcessingRecovery:
                         retry = entries[retry_key]
                         retry.state = _State(phase="retry", until=max(until, retry.state.until))
                         await _save(connection, retry_key, retry, stamp)
-                paused = entry.settle(group, calls, scope_hash, now, invocation.awaiting_worker_report)
+                paused = entry.settle(group, calls, scope_hash, now, invocation.awaiting_worker_report, self._policy)
                 if paused is not None:
                     changes.append((group, state.reason, paused))
                 await _save(connection, self._key(group), entry, stamp)
@@ -603,7 +673,10 @@ class ProcessingRecovery:
             self._next_cleanup = time.monotonic() + 300
             async with database.transaction() as connection:
                 # Retire old contract versions without scanning active work.
-                expired = STATES.c.updated_at < stamp - timedelta(days=1)
+                horizon = max(86400.0, self._policy.window_seconds, self._policy.max_cooldown_seconds)
+                if horizon >= (stamp - _EPOCH).total_seconds():
+                    return
+                expired = STATES.c.updated_at < stamp - timedelta(seconds=horizon)
                 keys = list(
                     await connection.scalars(
                         select(STATES.c.target_key)

@@ -197,7 +197,7 @@ class ArtifactProcessingBinding:
     # Receives one fixed telemetry summary after every worker execution attempt.
     # It must not affect domain scheduling or completion semantics.
     worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None
-    work_failure: Callable[[AsyncConnection, str, str, str], Awaitable[None]] | None = None
+    work_failure: Callable[[AsyncConnection, str, str, str], Awaitable[datetime | None]] | None = None
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None
 
     def __post_init__(self) -> None:
@@ -2078,24 +2078,31 @@ class ArtifactProcessingSupervisor:
         code, failure_stage = _processing_failure(error, stage)
         work_failure = state.binding.work_failure if stage == "worker" else None
 
-        async def record(connection: AsyncConnection) -> None:
-            if work_failure is not None:
-                await work_failure(connection, assignment.scope_id, assignment.binding_name, _worker_error_code(error))
+        window_retry_at: datetime | None = None
 
-        await self._release(
-            state,
-            assignment,
-            lambda now: FailureReport(
+        async def record(connection: AsyncConnection) -> None:
+            nonlocal window_retry_at
+            if work_failure is not None:
+                window_retry_at = await work_failure(
+                    connection, assignment.scope_id, assignment.binding_name, _worker_error_code(error)
+                )
+
+        def report(now: datetime) -> FailureReport:
+            nonlocal delay
+            if window_retry_at is not None:
+                delay = max(delay, (window_retry_at - now).total_seconds())
+            return FailureReport(
                 failures=failures,
                 failed_at=now,
+                window_retry_at=window_retry_at,
                 request_generation=assignment.claimed_request_generation,
                 error_code=code,
                 stage=failure_stage,
                 worker_id=assignment.worker_id,
                 trace_id=running.trace_id,
-            ),
-            before=record,
-        )
+            )
+
+        await self._release(state, assignment, report, before=record)
         state.retry_counts["failure"] = state.retry_counts.get("failure", 0) + 1
         self._log_failure(state, assignment, error, stage, failures, delay)
 

@@ -59,6 +59,7 @@ from powercontext.builtin.inference.processing_calls import (
     retry_after_seconds,
     transient_failure,
 )
+from powercontext.builtin.inference.window_reservations import reserve_dispatch
 from powercontext.limits import MAX_SCOPE_ID_LENGTH
 
 if TYPE_CHECKING:
@@ -151,12 +152,13 @@ def _scope_headers(scope_id: str | None) -> dict[str, str]:
 
 @asynccontextmanager
 async def _prefix_response(
-    client: httpx.AsyncClient, body: dict[str, Any], scope_id: str | None
+    client: httpx.AsyncClient, body: dict[str, Any], scope_id: str | None, input_tokens: int
 ) -> AsyncIterator[dict[str, Any]]:
     """Protect the optional route independently from the normal generation deployment."""
     failure: tuple[CallResult, float | None] | None = None
     try:
         async with processing_model_call("gateway", lambda: "", lambda _: failure):
+            await reserve_dispatch(input_tokens + body.get("max_output_tokens", 0))
             response = await client.post(EXTRACT_PATH, json=body, headers=_scope_headers(scope_id))
             payload = _json_object(response)
             if response.status_code != httpx.codes.OK:
@@ -208,7 +210,8 @@ class GatewayPrefixedExtractor:
         body: dict[str, Any] = {"handle": handle, "instruction": instruction}
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
-        async with _prefix_response(self.client, body, value.scope_id) as payload:
+        input_tokens = cached + uncached + self.estimator.estimate(instruction)
+        async with _prefix_response(self.client, body, value.scope_id, input_tokens) as payload:
             usage = _usage(payload.get("usage"), payload.get("model"))
             try:
                 output = AtomicMemoryExtractionOutput.model_validate_json(_unfenced(payload["text"]))
@@ -377,7 +380,9 @@ class GatewayPrefixedConversation:
             body["continuation"] = [{"role": role, "text": text} for role, text in continuation]
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
-        async with _prefix_response(self.client, body, start.scope_id) as payload:
+        input_tokens = start.cached_tokens + start.uncached_tokens + self.estimator.estimate(instruction)
+        input_tokens += sum(self.estimator.estimate(message) for _, message in continuation)
+        async with _prefix_response(self.client, body, start.scope_id, input_tokens) as payload:
             text = payload.get("text")
             if not isinstance(text, str):
                 raise PrefixedExtractionUnavailable("gateway_error")

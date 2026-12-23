@@ -37,6 +37,7 @@ from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.memory.models import EmbeddingProfile
 from powercontext.builtin.inference.budget import EmbeddingBudget, plan_embedding_batches
 from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
     InferenceConfigurationError,
     InferenceError,
     InferenceTimeoutError,
@@ -58,6 +59,7 @@ from powercontext.builtin.inference.processing_calls import (
     retry_after_seconds,
     transient_failure,
 )
+from powercontext.builtin.inference.window_reservations import reserve_embedding_batch
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -169,6 +171,7 @@ class MiniMaxEmbeddingModel:
         input_tokens: int | None = 0
         for batch in batches:
             try:
+                await reserve_embedding_batch(self._budget, batch)
                 rows, tokens = await asyncio.wait_for(
                     self._embed_one(batch, embedding_type=embedding_type), timeout=self._timeout
                 )
@@ -180,6 +183,8 @@ class MiniMaxEmbeddingModel:
                 if mapped is not None and requests:
                     prior = InferenceUsage(requests=requests, input_tokens=input_tokens)
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
+                    if isinstance(mapped, InferenceBudgetExceededError):
+                        mapped.requests_sent += prior.requests
                 if mapped is not None and mapped is not error:
                     raise mapped from error
                 raise

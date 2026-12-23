@@ -110,8 +110,6 @@ from powercontext.builtin.persistence.processing_intents import ArtifactProcessi
 from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_budget import (
-    MAX_TOPIC_MEMORY_WORK_REQUESTS,
-    MAX_TOPIC_MEMORY_WORK_TOKENS,
     RECOVERABLE_TOPIC_MEMORY_REJECTIONS,
     TOPIC_MEMORY_HEAD_CONFLICT,
     TopicMemoryWorkBudget,
@@ -125,6 +123,7 @@ from powercontext.builtin.processing_diagnostics import (
     classify_processing_storage_failure,
     safe_classify_processing_error,
 )
+from powercontext.builtin.processing_policy import DEFAULT_WINDOW_LIMITS, WindowLimits
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkAssignment,
@@ -139,7 +138,8 @@ from powercontext.builtin.runtime.processing_recovery import (
     reject_generated_output,
 )
 from powercontext.builtin.runtime.worker_observability import worker_observability
-from powercontext.builtin.source_eligibility import is_generation_eligible
+from powercontext.builtin.source_eligibility import is_memory_evidence
+from powercontext.builtin.source_window import SourceWindowBudget
 from powercontext.builtin.sources import (
     CONTENT_SOURCE_NAME,
     EXTERNAL_SKILL_SNAPSHOT_SOURCE_NAME,
@@ -302,14 +302,11 @@ class TopicMemoryWindowSelector:
     ) -> None:
         self._database = database
         self._sources = sources
-        self._estimator = estimator
         # The derived share of the context window is an estimate of the Probe
         # allowance; a configured operation allowance may only narrow it.
         derived_limit = max(1, int(context_window_tokens * 0.80))
-        self._input_limit = (
-            derived_limit if input_tokens_limit is None else max(1, min(derived_limit, input_tokens_limit))
-        )
-        self._probe_fixed_prompt = (
+        input_limit = derived_limit if input_tokens_limit is None else max(1, min(derived_limit, input_tokens_limit))
+        fixed_prompt = (
             topic_memory_stage_fixed_prompt(
                 TOPIC_MEMORY_PROBE_INSTRUCTIONS,
                 TopicMemoryProbeInput,
@@ -318,6 +315,7 @@ class TopicMemoryWindowSelector:
             if probe_fixed_prompt is None
             else probe_fixed_prompt
         )
+        self._window_budget = SourceWindowBudget(estimator, input_limit, fixed_prompt)
 
     async def select(self, scope_id: str, source_after: int, source_ceiling: int, /) -> int:
         source_ceiling = min(source_ceiling, source_after + MAX_TOPIC_MEMORY_WINDOW_SOURCES)
@@ -337,7 +335,7 @@ class TopicMemoryWindowSelector:
         characters = 0
         for index, item in enumerate(stored, start=1):
             # Lineage-only entries still belong to the contiguous Journal window.
-            if not is_generation_eligible(item.value):
+            if not is_memory_evidence(item.value):
                 continue
             try:
                 projected = await _project_evidence(index, item, self._sources)
@@ -355,8 +353,7 @@ class TopicMemoryWindowSelector:
         return source_ceiling
 
     def _probe_fits(self, evidence: Sequence[TopicMemoryEvidence]) -> bool:
-        request = f"{self._probe_fixed_prompt}\n{TopicMemoryProbeInput(evidence=tuple(evidence)).model_dump_json()}"
-        return self._estimator.estimate(request) <= self._input_limit
+        return self._window_budget.fits(TopicMemoryProbeInput(evidence=tuple(evidence)))
 
 
 class TopicMemoryAtomicPublisher:
@@ -585,6 +582,7 @@ class TopicMemoryProcessor:
         topics: TopicMemoryRepository,
         stages: TopicMemoryStageSet,
         publisher: TopicMemoryAtomicPublisher,
+        limits: WindowLimits | None = None,
         embedding_model: EmbeddingModel | None = None,
         usage_reporter: UsageReporter | None = None,
         history_max_candidates: int = 20,
@@ -601,6 +599,7 @@ class TopicMemoryProcessor:
         self._work_budget: ContextVar[TopicMemoryWorkBudget | None] = ContextVar(
             "topic_memory_work_budget", default=None
         )
+        self._limits = limits or DEFAULT_WINDOW_LIMITS
         self._local_requests = 0
         self._local_tokens = 0
         self._stages = replace(
@@ -668,7 +667,7 @@ class TopicMemoryProcessor:
         # Only Probe is mandatory. A valid zero-probe result needs no other
         # stages or embeddings. Admit those only at their own reservation.
         invocation = current_invocation.get()
-        if invocation is not None and any(is_generation_eligible(item.value) for item in stored):
+        if invocation is not None and any(is_memory_evidence(item.value) for item in stored):
             await invocation.reserve("generation", self._stage_contracts.get("probe", ""))
         return stored
 
@@ -693,6 +692,7 @@ class TopicMemoryProcessor:
             source_through=assignment.source_through,
             cursor_generation=assignment.cursor_generation,
             claim_token=assignment.worker_id,
+            limits=self._limits,
         )
         token = self._work_budget.set(budget)
         vector_token = self._document_vectors.set({})
@@ -813,15 +813,15 @@ class TopicMemoryProcessor:
         # The public process entrypoint ALWAYS uses the durable reservation.
         requests_after = self._local_requests + requests
         tokens_after = self._local_tokens + tokens
-        if requests_after > MAX_TOPIC_MEMORY_WORK_REQUESTS or tokens_after > MAX_TOPIC_MEMORY_WORK_TOKENS:
-            token_ceiling = requests_after <= MAX_TOPIC_MEMORY_WORK_REQUESTS
+        if requests_after > self._limits.requests or tokens_after > self._limits.tokens:
+            token_ceiling = requests_after <= self._limits.requests
             raise attach_diagnostics(
                 TopicMemoryGenerationError("window_provider_budget_exceeded"),
                 ProcessingDiagnostics(
                     stage=ProcessingStage.GENERATION,
                     reason=ProcessingFailureReason.USAGE_LIMIT,
                     estimated_input_tokens=tokens_after if token_ceiling else None,
-                    effective_budget=MAX_TOPIC_MEMORY_WORK_TOKENS if token_ceiling else None,
+                    effective_budget=self._limits.tokens if token_ceiling else None,
                     failure_location="window_provider_budget_exceeded",
                 ),
             )
@@ -1651,7 +1651,7 @@ async def _project_window(
     result: list[TopicMemoryEvidence] = []
     characters = 0
     for index, item in enumerate(stored, start=1):
-        if is_generation_eligible(item.value):
+        if is_memory_evidence(item.value):
             projected = await _project_evidence(index, item, sources)
             characters += len(projected.content)
             if characters > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS:
@@ -2347,6 +2347,7 @@ async def _topic_memory_processor(
             topics=contexts.repositories.topic_memories,
             stages=stages,
             publisher=publisher,
+            limits=WindowLimits.from_runtime(config.runtime),
             embedding_model=embedding,
             # The runtime-owned recorder writes this window's usage, so the
             # worker's own deadline never covers a statistics transaction.

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from powercontext.builtin.sources import ContentSource
@@ -55,6 +56,28 @@ def is_generation_eligible(source: Source, /) -> bool:
     # ordinary Source-window processors. Explicit consumers (for example a
     # Handoff citation) still resolve them through require_source_eligible.
     return not source.is_working_note
+
+
+_LOG_PROGRESS = re.compile(r"(?:heartbeat|progress: (?:100|[1-9]?[0-9])%|[-=.]{3,})", re.ASCII | re.IGNORECASE)
+
+
+def is_memory_evidence(source: Source, /) -> bool:
+    """Omit only explicit, content-free telemetry from built-in memory windows.
+
+    A log can itself be evidence. Keep the whole record if any line or extra
+    metadata could carry meaning. The captured Source remains independently readable.
+    """
+    if not is_generation_eligible(source):
+        return False
+    if (
+        not isinstance(source, ContentSource)
+        or source.metadata != {"kind": "log"}
+        or source.wire_content_present
+        or source.wire_content is not None
+        or source.handoff_receipt
+    ):
+        return True
+    return any(not _LOG_PROGRESS.fullmatch(text) for line in source.content.splitlines() if (text := line.strip()))
 
 
 def require_source_eligible(

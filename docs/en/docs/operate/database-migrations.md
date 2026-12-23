@@ -423,7 +423,14 @@ through the Python API with `sources=<configured repository>` when it needs an i
 
 ## Topic Memory recovery bundle
 
-Select `--bundle topic-memory-recovery` for the versioned `powercontext.topic-memory-recovery.v1` conversion. It recognizes
+Full Servers upgrade with `--bundle server`. Draft `000` follows `v1_6_4` and adds the cluster recovery table
+`pc_artifact_processing_recovery_states`, its cleanup index, and nullable `pc_topic_memory_work_budgets.window_policy`.
+Existing windows keep their counters and manual recovery rules. New built-in memory windows use the shared configuration.
+
+The standalone recovery bundle also recognizes a complete v1 layout and adds the same nullable budget column.
+Finish any in-progress v1 maintenance with the original version first.
+
+Select `--bundle topic-memory-recovery` for the versioned `powercontext.topic-memory-recovery.v2` conversion. It recognizes
 the pre-recovery budget layout and the attempts-table layout from implementation #1966, preserves consumed allowance,
 and retains terminal blocks and accepted receipts. It verifies only its registered Topic objects in an existing Server
 database, including shared processing-lease fencing; other business tables remain untouched. Its output still reports `server_ready=false`.

@@ -36,6 +36,7 @@ from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConf
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryEvidence,
     AtomicMemoryExtractionInput,
+    AtomicMemoryExtractionOutput,
     AtomicMemoryGenerationPipeline,
     log_prefixed_extraction,
     project_atomic_memory_evidence,
@@ -120,13 +121,16 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
     classify_processing_storage_failure,
 )
+from powercontext.builtin.processing_policy import DEFAULT_WINDOW_LIMITS, WindowLimits
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, deferred_decision_audit
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
 from powercontext.builtin.runtime.models import MemoryFlushResult
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
 from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, reject_generated_output
 from powercontext.builtin.runtime.protocols import RuntimeTracing
-from powercontext.builtin.source_eligibility import is_generation_eligible
+from powercontext.builtin.runtime.window_processing import WindowDispatch
+from powercontext.builtin.source_eligibility import is_memory_evidence
+from powercontext.builtin.source_window import SourceWindowBudget, can_reduce_window
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
 from powercontext.errors import RevisionConflictError
 
@@ -188,6 +192,7 @@ class AtomicMemorySourceWindowProcessor:
         pipeline: object | None,
         prompts: PromptService | None = None,
         config: AtomicMemoryProcessingConfig | None = None,
+        window_limits: WindowLimits = DEFAULT_WINDOW_LIMITS,
         memory_write_gate: MemoryWriteGate | None = None,
         decision_observations: DecisionObservationRepository | None = None,
         decision_observation_retention_days: int | None = None,
@@ -200,6 +205,7 @@ class AtomicMemorySourceWindowProcessor:
         self.pipeline_factory: Callable[[], Awaitable[AtomicMemoryGenerationPipeline | None]] | None = None
         self.prompts = prompts
         self.config = config or AtomicMemoryProcessingConfig()
+        self.window_limits = window_limits
         self.memory_write_gate = memory_write_gate
         self.decision_observations = decision_observations
         self.decision_observation_retention_days = decision_observation_retention_days
@@ -266,9 +272,7 @@ class AtomicMemorySourceWindowProcessor:
             action = transition.actions[0]
             window = await self.sources.list_window(connection, scope_id, after=action.after, through=action.through)
             self._require_window(window, action.after, action.through)
-            eligible = tuple(item for item in window if is_generation_eligible(item.value))
-            if span is not None:
-                span.set_attributes({"powercontext.memory.flush.source_count": len(eligible)})
+            eligible = tuple(item for item in window if is_memory_evidence(item.value))
             await application.security.authorize_sources(
                 connection, scope_id, context, tuple(item.ref for item in eligible)
             )
@@ -278,6 +282,16 @@ class AtomicMemorySourceWindowProcessor:
             raise InferenceUnavailableError(
                 "atomic-memory-generation", "Source extraction and reconciliation are not configured"
             )
+        budget = WindowDispatch(
+            application.database,
+            scope_id=scope_id,
+            binding_name=SOURCE_WINDOW_TRIGGER_NAME,
+            source_after=action.after,
+            source_through=action.through,
+            cursor_generation=None if cursor is None else cursor.generation,
+            claim_token=None if processing is None else processing.assignment.worker_id,
+            limits=self.window_limits,
+        )
         pipeline = self.pipeline if eligible else None
         try:
             policy_batch = (
@@ -285,24 +299,53 @@ class AtomicMemorySourceWindowProcessor:
                 if context is None or context.access is None
                 else context.access.point_decision_batch(context.principal, context=context.audit)
             )
-            async with policy_batch:
-                workset, consulted_artifacts = await self._prepare(scope_id, eligible, pipeline, context)
-            prepared, decision, observation = await self._inspect_decisions(scope_id, workset, context)
+            async with budget.track():
+                async with policy_batch:
+                    extraction_input = await self._select_extraction(scope_id, eligible, pipeline)
+                    while True:
+                        count = len(extraction_input.evidence)
+                        if count < len(eligible):
+                            limit = eligible[count].journal_position - 1 - action.after
+                            transition = trigger.activate(
+                                SourceHighWatermark(sequence=high_watermark, limit=limit), state
+                            )
+                            action = transition.actions[0]
+                            window, eligible = window[:limit], eligible[:count]
+                        if span is not None:
+                            span.set_attributes({"powercontext.memory.flush.source_count": count})
+                        try:
+                            workset, consulted_artifacts = await self._prepare(
+                                scope_id, eligible, pipeline, context, extraction_input
+                            )
+                        except InferenceBudgetExceededError as error:
+                            # A prior prefix or conversation attempt might already have sent a request.
+                            if (
+                                count <= 1
+                                or error.decision.operation != "atomic_memory.extract"
+                                or not can_reduce_window(error)
+                                or self.config.processing_mode == "one_pass"
+                                or pipeline is None
+                                or pipeline.prefixed is not None
+                            ):
+                                raise
+                            extraction_input = AtomicMemoryExtractionInput(
+                                evidence=extraction_input.evidence[: count // 2], scope_id=scope_id
+                            )
+                        else:
+                            break
+                prepared, decision, observation = await self._inspect_decisions(scope_id, workset, context)
         except (InferenceTimeoutError, InvalidInferenceOutputError, InferenceBudgetExceededError) as error:
             reducible = (isinstance(error, InferenceTimeoutError) and error.operation == "generate") or (
                 isinstance(error, InvalidInferenceOutputError) and error.operation == "atomic-memory-input-budget"
             )
             if isinstance(error, InferenceBudgetExceededError):
-                reducible = (
-                    error.requests_sent == 0
-                    and error.decision.phase in {"selection", "initial_dispatch"}
-                    and error.decision.dimension in {"input_tokens", "context_tokens"}
-                )
+                reducible = can_reduce_window(error)
             if reducible and action.through - action.after > 1:
                 await self._reduce_window(scope_id, context, processing, cursor, state, action, high_watermark)
             raise
         try:
             finalized = await self._publish(
+                budget,
                 scope_id,
                 context,
                 processing,
@@ -407,6 +450,7 @@ class AtomicMemorySourceWindowProcessor:
 
     async def _publish(
         self,
+        budget,
         scope_id,
         context,
         processing,
@@ -450,7 +494,7 @@ class AtomicMemorySourceWindowProcessor:
                 self._require_window(current_window, action.after, action.through)
                 if current_window != window:
                     _conflict("Source window changed during preparation")
-                if tuple(item for item in current_window if is_generation_eligible(item.value)) != eligible:
+                if tuple(item for item in current_window if is_memory_evidence(item.value)) != eligible:
                     _conflict("Source generation eligibility changed during preparation")
                 local_policy = False
                 if context is not None and context.access is not None:
@@ -509,6 +553,7 @@ class AtomicMemorySourceWindowProcessor:
                     ),
                     subject_refs=tuple(_artifact_reference(result.primary.ref) for result in results),
                 )
+                await budget.complete(connection)
                 await self.cursors.save(
                     connection,
                     scope_id,
@@ -521,18 +566,36 @@ class AtomicMemorySourceWindowProcessor:
                     await processing.complete(connection, remaining_work=action.through < high_watermark)
         return finalized
 
-    async def _prepare(self, scope_id, eligible, pipeline, context):  # noqa: C901 - keep recovery in the authorized window
+    async def _select_extraction(self, scope_id, eligible, pipeline) -> AtomicMemoryExtractionInput:
+        evidence = tuple([
+            await project_atomic_memory_evidence(item, self.sources, evidence_id=f"source:{item.journal_position}")
+            for item in eligible
+        ])
+
+        def request(size: int) -> AtomicMemoryExtractionInput:
+            return AtomicMemoryExtractionInput(evidence=evidence[:size], scope_id=scope_id)
+
+        if len(evidence) < 2:
+            return request(len(evidence))
+        operation = pipeline.request_budgets.get("atomic_memory.extract")
+        budget = SourceWindowBudget(
+            pipeline.estimator,
+            self.config.input_tokens_limit if operation is None else operation.allowed_input_tokens,
+            pipeline.extraction_instructions,
+            prompt_key="atomic_memory.extract",
+            output_type=None if operation is None else AtomicMemoryExtractionOutput,
+            stage_limit=None if operation is None else self.config.input_tokens_limit,
+            renderer=pipeline.input_renderer,
+        )
+        return request(budget.fitting_prefix(len(evidence), request))
+
+    async def _prepare(self, scope_id, eligible, pipeline, context, extraction_input):  # noqa: C901
         workset = AtomicMemoryWindowWorkset()
         artifacts: dict[tuple[str, str, int], ArtifactRef] = {}
         compared_keys: set[str] = set()
         admissions: dict[tuple[str, str, int, int], bool] = {}
         if pipeline is None:
             return workset, ()
-        evidence = tuple([
-            await project_atomic_memory_evidence(item, self.sources, evidence_id=f"source:{item.journal_position}")
-            for item in eligible
-        ])
-        extraction_input = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
         self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
         extraction_prompt = current_prompt("atomic_memory.extract")
         prompt_refs = (
@@ -560,7 +623,7 @@ class AtomicMemorySourceWindowProcessor:
         admitted_prompts = {(ref.family, ref.artifact_id, ref.revision) for ref in prompt_refs}
         for ref in prompt_refs:
             artifacts[(ref.family, ref.artifact_id, ref.revision)] = ref
-        by_id = {item.evidence_id: item for item in evidence}
+        by_id = {item.evidence_id: item for item in extraction_input.evidence}
         # This order groups candidates by their supporting Sources; the model still
         # receives real Source context, never candidate order as a fact timestamp.
         candidates = sorted(

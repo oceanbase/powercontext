@@ -1,6 +1,7 @@
 {
   "statements": [
     "CREATE TABLE pc_artifact_processing_recovery_states (\n\ttarget_key VARCHAR(128) NOT NULL, \n\tgeneration BIGINT NOT NULL, \n\tstate BLOB NOT NULL, \n\tupdated_at DATETIME NOT NULL, \n\tPRIMARY KEY (target_key)\n)",
-    "CREATE INDEX ix_pc_processing_recovery_updated ON pc_artifact_processing_recovery_states (updated_at, target_key)"
+    "CREATE INDEX ix_pc_processing_recovery_updated ON pc_artifact_processing_recovery_states (updated_at, target_key)",
+    "ALTER TABLE pc_topic_memory_work_budgets ADD COLUMN window_policy BLOB"
   ]
 }
