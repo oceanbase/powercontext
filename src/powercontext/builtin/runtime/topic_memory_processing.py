@@ -244,6 +244,7 @@ class TopicMemoryStageSet:
     max_requests: int = 2
     transcript_reserve: int | None = None
     stage_input_tokens_limits: Mapping[str, int] = field(default_factory=dict)
+    stage_max_requests: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if (
@@ -251,8 +252,9 @@ class TopicMemoryStageSet:
             or self.max_requests < 1
             or (self.transcript_reserve is not None and self.transcript_reserve < 1)
             or any(limit < 1 for limit in self.stage_input_tokens_limits.values())
+            or any(not 1 <= limit <= self.max_requests for limit in self.stage_max_requests.values())
         ):
-            raise ValueError("Topic Memory input token limit must be positive")  # noqa: TRY003
+            raise ValueError("Invalid Topic Memory stage limits")  # noqa: TRY003
 
     def input_limit(self, stage: str) -> int:
         """Intersect the shared selection ceiling with the executing stage's allowance."""
@@ -767,7 +769,8 @@ class TopicMemoryProcessor:
             reserve = max(1, self._stages.input_tokens_limit // 4)
         limit = self._stages.input_limit(stage)
         capacity = limit + reserve
-        await self._reserve(requests=self._stages.max_requests, tokens=self._stages.max_requests * capacity)
+        requests = self._stages.stage_max_requests.get(stage, self._stages.max_requests)
+        await self._reserve(requests=requests, tokens=requests * capacity)
 
     def _estimate_stage_input(self, value: BaseModel, stage: str) -> int:
         fixed = self._stages.fixed_prompts.get(stage, stage)
@@ -2208,6 +2211,7 @@ async def _topic_memory_processor(
         fixed_prompts: dict[str, str] = {}
         stage_contracts: dict[str, str] = {}
         stage_input_tokens_limits: dict[str, int] = {}
+        stage_max_requests: dict[str, int] = {}
         prompt_refs: dict[str, ArtifactRef] = {}
 
         def stage(
@@ -2232,6 +2236,7 @@ async def _topic_memory_processor(
                 output_tokens_limit=stage_budget.output_tokens_limit,
                 allow_continuations=False,
             )
+            stage_max_requests[stage_name] = stage_limits.max_requests
             selection = current_prompt(prompt_key)
             stage_contracts[stage_name] = generation_contract(
                 prompt_key, stage_name, input_type, output_type, selection
@@ -2319,6 +2324,7 @@ async def _topic_memory_processor(
             max_requests=budget.max_requests,
             transcript_reserve=budget.transcript_reserve,
             stage_input_tokens_limits=stage_input_tokens_limits,
+            stage_max_requests=stage_max_requests,
         )
 
         from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor

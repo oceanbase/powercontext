@@ -23,6 +23,7 @@ from powercontext.errors import PowerContextError
 if TYPE_CHECKING:
     from powercontext.builtin.inference.budget import AdmissionDecision
     from powercontext.builtin.inference.models import InferenceUsage
+    from powercontext.builtin.inference.processing_calls import CallKind
 
 
 class InferenceError(PowerContextError):
@@ -91,7 +92,7 @@ def find_admission_error(error: BaseException) -> InferenceError | None:
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
-        if isinstance(current, (InferenceBudgetExceededError, InferenceConfigurationError)):
+        if isinstance(current, (InferenceBudgetExceededError, InferenceConfigurationError, ProcessingPaused)):
             return current
         seen.add(id(current))
         current = current.__cause__ or current.__context__
@@ -112,6 +113,17 @@ class InferenceUnavailableError(InferenceError, RuntimeError):
         if detail is not None:
             message = f"{message}: {detail}"
         super().__init__(message)
+
+
+class ProcessingPaused(InferenceUnavailableError):
+    """Shared dependency deferral. The original accepted request still owns the work."""
+
+    def __init__(self, group: tuple[CallKind, str], *, requested: tuple[CallKind, str] | None = None) -> None:
+        # A deployment pause can lift before the contract pause or vice versa.
+        # Remember which call must be admitted before retrying this work.
+        self.group = group
+        self.requested = requested or group
+        super().__init__("generate" if group[0] != "embedding" else "embed")
 
 
 class InferenceTimeoutError(InferenceError, TimeoutError):

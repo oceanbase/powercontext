@@ -338,6 +338,71 @@ async def test_closed_scope_retry_and_deployment_isolation(monkeypatch, tmp_path
 
 
 @pytest.mark.anyio
+async def test_anthropic_gateway_and_upstream_account_both_identify_the_deployment(monkeypatch):
+    async with SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile:
+
+        def controller(gateway="shared", **headers):
+            return ProcessingRecovery(
+                profile.database,
+                InferenceConfig.model_validate({
+                    "generation_model": "anthropic:test",
+                    "generation_base_url": "https://gateway.test",
+                    "generation_headers": {"Authorization": gateway, **headers},
+                }),
+            )
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "account-a")
+        async with controller().invocation("a"):
+            await _call("configuration")
+        group = ("generation", "probe")
+        assert await controller().waiting("b", group)
+        assert not await controller(gateway="other").waiting("b", group)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "account-b")
+        assert not await controller().waiting("b", group)
+        assert await controller(**{"X-Api-Key": "account-a"}).waiting("b", group)
+        assert not await controller(**{"x-api-key": "account-b"}).waiting("b", group)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("result", ["rate_limit", "configuration"])
+async def test_stage_pause_does_not_drop_inflight_deployment_backoff(recovery, monkeypatch, result):
+    from powercontext.builtin.runtime.processing_recovery import current_invocation
+
+    clock = RecoveryClock(monkeypatch)
+    async with recovery.invocation("slow"):
+        invocation = current_invocation.get()
+        assert invocation is not None
+        await invocation.before("generation", "probe")
+        await asyncio.create_task(_fail_across_scopes(recovery, "invalid_output"), context=Context())
+        invocation.observe("generation", "probe", result, 120)
+    assert await recovery.waiting("slow", ("generation", "profile"))
+    assert await recovery.waiting("peer", ("generation", "profile")) == (result == "configuration")
+    clock.advance(120)
+    assert not await recovery.waiting("slow", ("generation", "profile"))
+
+
+@pytest.mark.anyio
+async def test_deployment_pause_does_not_drop_inflight_stage_failure(recovery, monkeypatch):
+    clock = RecoveryClock(monkeypatch)
+    # A different stage pauses the deployment while the fifth invalid response is pending.
+    for scope in ("a", "b", "c", "d"):
+        async with recovery.invocation(scope):
+            await _call("invalid_output")
+
+    async def pause_deployment():
+        async with recovery.invocation("other"):
+            await _call("configuration", contract="profile")
+
+    async with recovery.invocation("slow"):
+        await _call("invalid_output")
+        await asyncio.create_task(pause_deployment(), context=Context())
+        clock.advance(10)
+    clock.advance(20)
+    assert not await recovery.waiting("peer", ("generation", "profile"))
+    assert await recovery.waiting("peer", ("generation", "probe"))
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["generation", "embedding"])
 async def test_provider_failures_interrupt_invalid_output_streaks(recovery, kind):
     for i in range(9):

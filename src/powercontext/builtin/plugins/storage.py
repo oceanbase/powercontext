@@ -130,6 +130,10 @@ class ServerModels:
     def __init__(self, embedding: Any, generation: Any, inference: Any) -> None:
         self._embedding = embedding
         self._generation = generation
+        if generation is not None:
+            from powercontext.builtin.inference.request_accounting import watch_provider_retries
+
+            watch_provider_retries(generation)
         self._inference = inference
 
     @property

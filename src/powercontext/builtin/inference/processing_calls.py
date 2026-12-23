@@ -16,24 +16,29 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from math import isfinite
+from time import monotonic
 from typing import TYPE_CHECKING, Literal, cast
 
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferencePrivacyError
+from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferencePrivacyError, ProcessingPaused
 
 if TYPE_CHECKING:
+    import httpx2
+
     from powercontext.builtin.artifacts.memory.models import EmbeddingProfile
     from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
 
 CallKind = Literal["generation", "embedding", "gateway"]
 CallResult = Literal["success", "unavailable", "rate_limit", "configuration", "invalid_output", "input_rejected"]
-CallObserver = Callable[[CallKind, str, CallResult, float | None], None]
+CallObserver = Callable[[CallKind, str, CallResult | None, float | None], None]
 Discard = Callable[[], None] | None
 CallGate = Callable[[CallKind, str], Awaitable[Discard] | Discard]
 
@@ -98,7 +103,31 @@ def transient_failure(status: int | None, retry_after: float | None) -> tuple[Ca
     return None
 
 
+@dataclass(slots=True)
+class _RetryWait:
+    until: float = 0
+
+
+# SDK requests may run in a child task. Share only the deadline with the
+# logical call so a timeout during SDK backoff cannot erase the Scope delay.
+_retry_wait: ContextVar[_RetryWait | None] = ContextVar("processing_retry_wait", default=None)
+
+
+async def record_retry_after(response: httpx2.Response) -> None:
+    """Capture a valid retry deadline before an SDK decides whether to retry."""
+    wait = _retry_wait.get()
+    if wait is None:
+        return
+    wait.until = 0
+    if header := response.headers.get("Retry-After"):
+        failure = transient_failure(response.status_code, retry_after_seconds(header))
+        if failure is not None and failure[1] is not None:
+            wait.until = monotonic() + failure[1]
+
+
 def _rejected_before_send(error: Exception) -> bool:
+    if isinstance(error, ProcessingPaused):
+        return True
     if isinstance(error, InferenceBudgetExceededError):
         return not error.requests_sent and error.decision.phase in {"selection", "initial_dispatch"}
     return (
@@ -123,8 +152,17 @@ async def processing_model_call(
     key = contract()
     gate = before(kind, key) if before is not None else None
     discard = cast("Discard", await gate) if isinstance(gate, Awaitable) else gate
+    wait = _RetryWait()
+    token = _retry_wait.set(wait)
     try:
         yield
+    except (TimeoutError, CancelledError):
+        # An outer generation deadline cancels this call before mapping the
+        # timeout. Preserve the Scope delay without counting a shared failure.
+        with suppress(Exception):
+            if (remaining := wait.until - monotonic()) > 0:
+                observer(kind, key, None, remaining)
+        raise
     except Exception as error:
         with suppress(Exception):
             # A local rejection can lead to a shorter window in the same trial.
@@ -137,3 +175,5 @@ async def processing_model_call(
     else:
         with suppress(Exception):
             observer(kind, key, "success", None)
+    finally:
+        _retry_wait.reset(token)

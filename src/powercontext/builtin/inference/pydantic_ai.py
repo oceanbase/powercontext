@@ -73,7 +73,7 @@ from powercontext.builtin.inference.processing_calls import (
     processing_model_call,
     transient_failure,
 )
-from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange
+from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange, watch_provider_retries
 from powercontext.builtin.inference.usage import approved_usage, collect_approved_usage
 from powercontext.builtin.inference.window_reservations import reserve_embedding_batch
 from powercontext.builtin.processing_diagnostics import (
@@ -421,6 +421,7 @@ class _ResponseDiagnosticsModel(WrapperModel):
     def __init__(self, wrapped: Model, *, allow_continuations: bool) -> None:
         super().__init__(wrapped)
         self._allow_continuations = allow_continuations
+        watch_provider_retries(wrapped)
         # Only this adapter distinguishes an explicit cache-read zero from the SDK's default zero.
         chat_adapter = sys.modules.get("powercontext.builtin.inference.openai_chat")
         self._tracks_missing_cache_reads = isinstance(
@@ -928,6 +929,7 @@ class PydanticAIEmbeddingModel:
         if not profile.profile_id.strip() or not profile.model.strip() or not profile.normalization.strip():
             raise PydanticAIConfigurationError("profile-identifiers")
         self._embedder = embedder
+        watch_provider_retries(embedder.model)
         self._provider_observations = ProviderObservationSource(
             provider_name(embedder.model.system), "embedding", current_provider_observer()
         )

@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -25,10 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
 from powercontext.builtin.inference.budget import hard_limit_decision
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+from powercontext.builtin.inference.errors import InferenceBudgetExceededError, ProcessingPaused
 from powercontext.builtin.inference.window_reservations import window_reservation
 from powercontext.builtin.persistence.topic_memory_budget import SourceWindowWorkBudget
 from powercontext.builtin.persistence.window_policy import WindowPolicy
+from powercontext.builtin.runtime.processing_recovery import Group, current_invocation
 
 
 class WindowDispatch(SourceWindowWorkBudget):
@@ -64,23 +65,34 @@ class WindowDispatch(SourceWindowWorkBudget):
         )
 
     @asynccontextmanager
-    async def track(self) -> AsyncIterator[None]:
+    async def track(self, *, deferred_stages: Callable[[], Mapping[Group, str]] = dict) -> AsyncIterator[None]:
         # An Atomic extraction can fan out. Only one dispatch creates the attempt.
         lock = asyncio.Lock()
+
+        async def check_previous(code: str) -> None:
+            invocation = current_invocation.get()
+            if invocation is not None:
+                for group, stage in deferred_stages().items():
+                    if stage == code:
+                        await invocation.admit(*group)
 
         async def charge(tokens: int) -> None:
             async with lock:
                 if self._started:
                     await self.reserve(requests=1, tokens=tokens)
                 else:
-                    await self._begin(None, first_tokens=tokens)
+                    await self.begin(check_previous=check_previous, first_tokens=tokens)
                     self._started = True
 
         token = window_reservation.set(charge)
         try:
             yield
         except Exception as error:
-            if self._started and self.claim_token is None:
+            # Workers report ordinary failures to the scheduler, but release a
+            # deferred claim without a failure report. Save that stage here.
+            if self._started and isinstance(error, ProcessingPaused):
+                await self.record_failure(deferred_stages().get(error.requested, "model_paused"))
+            elif self._started and self.claim_token is None:
                 await self.record_failure(type(error).__name__[:64])
             raise
         finally:

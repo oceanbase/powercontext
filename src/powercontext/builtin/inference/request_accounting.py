@@ -47,8 +47,13 @@ from powercontext.builtin.inference.budget import (
     admit_request,
     raise_if_rejected,
 )
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceConfigurationError
+from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
+    InferenceConfigurationError,
+    ProcessingPaused,
+)
 from powercontext.builtin.inference.model_payload import PrivacyProtocol, contains_opaque_content
+from powercontext.builtin.inference.processing_calls import record_retry_after
 from powercontext.builtin.inference.tokens import TokenEstimator, resolve_token_estimator
 from powercontext.builtin.inference.window_reservations import reserve_dispatch
 
@@ -297,7 +302,7 @@ async def admit_http_request(request: httpx2.Request) -> None:
 
     try:
         await _admit_http_request(request)
-    except (InferenceBudgetExceededError, InferenceConfigurationError) as error:
+    except (InferenceBudgetExceededError, InferenceConfigurationError, ProcessingPaused) as error:
         # Both SDKs propagate their own base errors without treating them as a
         # connection failure. The inference adapter restores the original cause.
         raise _admission_rejected_error("budget-admission-rejected") from error
@@ -376,6 +381,23 @@ async def admit_claude_cli_request(prompt: bytes, max_tokens: int | None) -> Non
     exchange.sent_requests += 1
 
 
+def _provider_http_client(model: object) -> httpx2.AsyncClient | None:
+    # Pydantic AI embedding models store their provider privately.
+    provider = getattr(model, "provider", None) or getattr(model, "_provider", None)
+    sdk = getattr(provider, "client", None)
+    client = getattr(sdk, "_client", None)
+    if not isinstance(client, httpx2.AsyncClient):
+        client = getattr(getattr(sdk, "_api_client", None), "_async_httpx_client", None)
+    return client if isinstance(client, httpx2.AsyncClient) else None
+
+
+def watch_provider_retries(model: object) -> None:
+    """Install one task-local hook even when several adapters share a client."""
+    client = _provider_http_client(model)
+    if client is not None and record_retry_after not in client.event_hooks["response"]:
+        client.event_hooks["response"].append(record_retry_after)
+
+
 class BudgetedModel(WrapperModel):
     """Bind request identity and check the final SDK body with a task-local hook.
 
@@ -392,13 +414,9 @@ class BudgetedModel(WrapperModel):
         while isinstance(inner, WrapperModel):
             inner = inner.wrapped
         self._cli_accounting = isinstance(inner, ClaudeCliModel)
-        provider = self.wrapped.provider
-        sdk = None if provider is None else provider.client
-        client = getattr(sdk, "_client", None)
-        if not isinstance(client, httpx2.AsyncClient):
-            client = getattr(getattr(sdk, "_api_client", None), "_async_httpx_client", None)
-        self._http_accounting = isinstance(client, httpx2.AsyncClient)
-        if isinstance(client, httpx2.AsyncClient):
+        client = _provider_http_client(self.wrapped)
+        self._http_accounting = client is not None
+        if client is not None:
             if admit_http_request not in client.event_hooks["request"]:
                 client.event_hooks["request"].append(admit_http_request)
         elif not self._cli_accounting and self.wrapped.system not in {"test", "function"}:
@@ -469,4 +487,5 @@ __all__ = [
     "estimate_http_request",
     "estimate_outbound_request",
     "render_outbound_request",
+    "watch_provider_retries",
 ]

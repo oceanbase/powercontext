@@ -41,7 +41,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext._logging import log_safely
-from powercontext.builtin.inference.errors import InferenceUnavailableError
+from powercontext.builtin.inference.errors import ProcessingPaused
 from powercontext.builtin.inference.processing_calls import CallKind, CallResult, bind_processing_calls
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.supervision import database_utc_now
@@ -100,24 +100,16 @@ def _targets(settings: InferenceConfig) -> dict[CallKind, str]:
             provider = "OPENAI"
         endpoint = str(url or (os.getenv(f"{provider}_BASE_URL") if provider else "") or "").rstrip("/")
         transport = {name.lower(): value.get_secret_value() for name, value in headers.items()}
-        account = (
-            os.getenv(f"{provider}_API_KEY")
-            if provider and not {"authorization", "x-api-key"} & transport.keys()
-            else None
-        )
+        account = None
+        if provider == "ANTHROPIC":
+            # The gateway's Authorization and the upstream API key travel
+            # together. Match _anthropic_client's explicit header precedence.
+            if api_key := transport.get("x-api-key") or os.getenv("ANTHROPIC_API_KEY"):
+                transport["x-api-key"] = api_key
+        elif provider and "authorization" not in transport and (provider == "OPENAI" or "x-api-key" not in transport):
+            account = os.getenv(f"{provider}_API_KEY")
         targets[kind] = f"{kind}:" + _digest(model, endpoint, _route_host(endpoint), transport, account, options)
     return targets
-
-
-class ProcessingPaused(InferenceUnavailableError):
-    """Shared dependency deferral. The original accepted request still owns the work."""
-
-    def __init__(self, group: Group, *, requested: Group | None = None) -> None:
-        # A deployment pause can lift before the contract pause or vice versa.
-        # Remember which call must be admitted before retrying this work.
-        self.group = group
-        self.requested = requested or group
-        super().__init__("generate" if group[0] != "embedding" else "embed")
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,12 +170,15 @@ class Invocation:
 
     def _discard_pending(self, kind: CallKind, contract: str) -> None:
         for call in reversed(self.calls):
-            if call.kind == kind and call.contract == contract and call.result is None:
+            if call.kind == kind and call.contract == contract and call.result is None and call.retry_after is None:
                 self.calls.remove(call)
                 break
 
-    def observe(self, kind: CallKind, contract: str, result: CallResult, retry_after: float | None) -> None:
+    def observe(self, kind: CallKind, contract: str, result: CallResult | None, retry_after: float | None) -> None:
         self._discard_pending(kind, contract)
+        # Local output validation has no provider-directed retry deadline.
+        if result == "invalid_output":
+            retry_after = None
         self.calls.append(Call(kind, contract, result, retry_after, self._now()))
 
     @contextmanager
@@ -444,15 +439,11 @@ class _Permit:
             if e.state.phase == "trial" and e.state.inflight_generation == self.generations[g]
         }
         reports: dict[Group, list[Call]] = {g: [] for g in groups if g in current}
+        # Fence each generation independently. A stage pause cannot cancel
+        # a valid deployment Retry-After, or vice versa.
         for call in calls:
-            deployment = (call.kind, "")
-            stage = (call.kind, call.contract)
-            if deployment in current and stage in current:
-                reports[deployment].append(call)
-                if call.contract:
-                    reports[stage].append(call)
-            else:
-                for group in inflight.intersection((deployment, stage)):
+            for group in {(call.kind, ""), (call.kind, call.contract)}:
+                if group in current or group in inflight:
                     reports.setdefault(group, []).append(call)
         return reports
 

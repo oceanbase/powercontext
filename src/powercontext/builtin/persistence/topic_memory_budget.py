@@ -281,11 +281,13 @@ class SourceWindowWorkBudget(ABC):
                 connection, self.scope_id, self.binding_name, self.claim_token
             )
 
-    async def begin(self, *, check_previous: Callable[[str], Awaitable[None]] | None = None) -> None:
+    async def begin(
+        self, *, check_previous: Callable[[str], Awaitable[None]] | None = None, first_tokens: int = 0
+    ) -> None:
         # Do not call the admission controller while holding a database write
         # lock. Revalidate both the claim and the deferred stage on re-entry.
         checked = "" if check_previous is not None else None
-        while pending := await self._begin(checked):
+        while pending := await self._begin(checked, first_tokens=first_tokens):
             if check_previous is not None:
                 await check_previous(pending)
             checked = pending

@@ -1331,6 +1331,13 @@ def test_related_fts_fallback_defers_a_paused_embedding_before_reconciliation(tm
             assert (await context.triggers.cursor()).sequence == 0
             assert not (await memory.list()).items
 
+            # A deferred document batch must not re-send the query on another flush.
+            sent = len(endpoint.query_requests)
+            with Invocation(frozenset({group})).bind(), pytest.raises(ProcessingPaused) as paused:
+                await context.triggers.flush(limit=2)
+            assert paused.value.requested == group
+            assert len(endpoint.query_requests) == sent and not endpoint.document_requests
+
             # An actual provider outage still permits lexical matching on retry.
             if input_type == "query":
                 endpoint.query_failure = "unavailable"

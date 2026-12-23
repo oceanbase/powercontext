@@ -37,7 +37,11 @@ from pydantic_ai.settings import ModelSettings
 
 from powercontext.builtin.inference import request_accounting
 from powercontext.builtin.inference.budget import BudgetProvenance, EffectiveRequestBudget
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceConfigurationError
+from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
+    InferenceConfigurationError,
+    ProcessingPaused,
+)
 from powercontext.builtin.inference.pydantic_ai import (
     InferenceLimits,
     PydanticAIStructuredGenerator,
@@ -45,6 +49,7 @@ from powercontext.builtin.inference.pydantic_ai import (
 )
 from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange
 from powercontext.builtin.inference.tokens import character_token_estimator
+from powercontext.builtin.inference.window_reservations import window_reservation
 
 
 class Input(BaseModel):
@@ -455,7 +460,7 @@ def test_extra_body_cannot_increase_the_reserved_output_limit() -> None:
 
 
 @pytest.mark.parametrize("protocol", ["chat", "responses", "anthropic"])
-@pytest.mark.parametrize("rejection", ["budget", "configuration"])
+@pytest.mark.parametrize("rejection", ["budget", "configuration", "paused"])
 def test_supported_sdk_protocols_reject_before_transport_without_retrying(protocol: str, rejection: str) -> None:
     async def scenario() -> None:
         sent = []
@@ -498,12 +503,22 @@ def test_supported_sdk_protocols_reject_before_transport_without_retrying(protoc
                 budget=_budget(5 if rejection == "budget" else 100_000),
                 operation="skill.generate",
                 model_settings=(
-                    None
-                    if rejection == "budget"
-                    else ModelSettings(extra_body={"previous_response_id": "unaccounted-history"})
+                    ModelSettings(extra_body={"previous_response_id": "unaccounted-history"})
+                    if rejection == "configuration"
+                    else None
                 ),
             )
-            error_type = InferenceBudgetExceededError if rejection == "budget" else InferenceConfigurationError
+
+            async def defer(tokens: int) -> None:
+                raise ProcessingPaused(("generation", "recheck"))
+
+            if rejection == "paused":
+                window_reservation.set(defer)
+            error_type = {
+                "budget": InferenceBudgetExceededError,
+                "configuration": InferenceConfigurationError,
+                "paused": ProcessingPaused,
+            }[rejection]
             with pytest.raises(error_type):
                 await generator.generate(Input(payload="some text"))
             assert sent == []

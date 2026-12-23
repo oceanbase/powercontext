@@ -36,18 +36,22 @@ from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.inference import (
     InferenceBudgetExceededError,
     InferenceError,
+    InferenceTimeoutError,
     InferenceUnavailableError,
     InvalidInferenceOutputError,
+    processing_calls,
 )
 from powercontext.builtin.inference.budget import EmbeddingBudget
 from powercontext.builtin.inference.minimax import MiniMaxEmbeddingModel
 from powercontext.builtin.inference.models import ConversationTurn
 from powercontext.builtin.inference.processing_calls import bind_processing_calls
 from powercontext.builtin.inference.pydantic_ai import (
+    InferenceLimits,
     PydanticAIConversationGenerator,
     PydanticAIEmbeddingModel,
     PydanticAIStructuredGenerator,
 )
+from powercontext.builtin.inference.usage import generation_deadline
 from powercontext.builtin.plugins.storage import ServerModels
 from powercontext.builtin.runtime import processing_recovery
 from powercontext.builtin.runtime.config import GenerationRequestBudgetConfig, InferenceConfig
@@ -264,6 +268,21 @@ def test_upstream_context_rejections_interrupt_an_outage_streak() -> None:
     asyncio.run(run())
 
 
+def _successful_chat_response() -> httpx2.Response:
+    return httpx2.Response(
+        200,
+        json={
+            "id": "recovered",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "test",
+            "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": '{"value":"ok"}'}, "finish_reason": "stop"}
+            ],
+        },
+    )
+
+
 @pytest.mark.parametrize(("status", "failures", "cooldown"), [(503, 5, 30), (429, 1, 120)])
 def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
     monkeypatch, status, failures, cooldown
@@ -280,18 +299,7 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
                     429, json={"error": {"code": "insufficient_quota"}}, headers={"Retry-After": "120"}
                 )
             return httpx2.Response(503, json={"error": {"message": "service unavailable"}})
-        return httpx2.Response(
-            200,
-            json={
-                "id": "recovered",
-                "object": "chat.completion",
-                "created": 0,
-                "model": "test",
-                "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": '{"value":"ok"}'}, "finish_reason": "stop"}
-                ],
-            },
-        )
+        return _successful_chat_response()
 
     async def run() -> None:
         async with (
@@ -333,6 +341,60 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
             async with controller.invocation("resumed"):
                 assert (await adapter.generate(value)).output.value == "ok"
             assert sent == failures + 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outer_deadline", [True, False])
+def test_sdk_retry_timeout_preserves_only_the_remaining_scope_delay(monkeypatch, outer_deadline) -> None:
+    clock = RecoveryClock(monkeypatch)
+    monkeypatch.setattr(processing_calls, "monotonic", clock.monotonic)
+    sent = 0
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal sent
+        sent += 1
+        if sent == 1:
+            # Simulate 30 seconds elapsing while the SDK sleeps after this response.
+            asyncio.get_running_loop().call_soon(clock.advance, 30)
+            return httpx2.Response(429, json={"error": {"code": "rate_limit"}}, headers={"Retry-After": "120"})
+        return _successful_chat_response()
+
+    async def run() -> None:
+        async with (
+            open_recovery() as controller,
+            httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client,
+        ):
+            sdk = AsyncOpenAI(api_key="test", http_client=client)
+            model = OpenAIChatModel("test", provider=OpenAIProvider(openai_client=sdk))
+
+            def adapter(operation: str) -> PydanticAIStructuredGenerator[_Value, _Value]:
+                return PydanticAIStructuredGenerator(
+                    model=model,
+                    instructions="Test",
+                    input_type=_Value,
+                    output_type=_Value,
+                    operation=operation,
+                    limits=InferenceLimits(timeout_seconds=30 if outer_deadline else 2),
+                )
+
+            experience, profile = adapter("experience.incubate"), adapter("profile.generate")
+            value = _Value(value="input")
+            async with controller.invocation("same"):
+                with pytest.raises(InferenceTimeoutError):
+                    async with generation_deadline("experience.incubate", 2 if outer_deadline else None):
+                        await experience.generate(value)
+            async with controller.invocation("other"):
+                assert (await profile.generate(value)).output.value == "ok"
+            clock.advance(89)
+            async with controller.invocation("same"):
+                with pytest.raises(processing_recovery.ProcessingPaused):
+                    await profile.generate(value)
+            assert sent == 2
+            clock.advance(1)
+            async with controller.invocation("same"):
+                assert (await profile.generate(value)).output.value == "ok"
+            assert sent == 3
 
     asyncio.run(run())
 

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import json
 import logging
 import sqlite3
 from dataclasses import replace
@@ -40,7 +41,12 @@ from powercontext.builtin.persistence.topic_memory_recovery_schema import recove
 from powercontext.builtin.processing_policy import WindowLimits
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
 from powercontext.builtin.runtime.composition import open_builtin_contexts
-from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
+from powercontext.builtin.runtime.config import (
+    BuiltinConfig,
+    GenerationOperationBudgetConfig,
+    InferenceConfig,
+    RuntimeConfig,
+)
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingBlockedError
 from powercontext.builtin.runtime.topic_memory_processing import (
     TopicMemoryAtomicPublisher,
@@ -56,7 +62,7 @@ from powercontext.builtin.sources import ContentCapture
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import NoteSource
 from tests.builtin.runtime.test_processing_scheduler import _Launcher, _wait
-from tests.builtin.runtime.test_topic_memory_processing import _repositories
+from tests.builtin.runtime.test_topic_memory_processing import _content, _repositories
 from tests.builtin.runtime.test_topic_memory_scope import BINDING, _assignment, _capture, _Probe, _processor, _state
 from tests.builtin.runtime.test_topic_memory_terminal_frontier import _budget, _seed
 from tests.processing_claims import claim_intent
@@ -92,6 +98,78 @@ def test_topic_worker_applies_runtime_token_limit_and_honors_explicit_retry_duri
             assert accepted.block.retried_at is not None
             assert (await service.status("scope-a")).state == "pending"
             assert await service.retry("scope-a", block.block_id) == accepted
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("planner_limit", [1, None], ids=["single-request", "inherit-deployment-limit"])
+def test_topic_worker_reserves_the_effective_request_limit_for_each_stage(tmp_path, monkeypatch, planner_limit):
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.runtime import composition
+
+    responses = iter([
+        {"probes": [{"query": "Zircon"}]},
+        {"ambiguous": True},
+        {"items": [{"probe_ids": ["probe-0001"]}]},
+        {"proposal": {"content": _content("Zircon").model_dump()}},
+    ])
+    calls = 0
+
+    async def respond(messages, info):
+        nonlocal calls
+        calls += 1
+        return ModelResponse(parts=[TextPart(json.dumps(next(responses)))])
+
+    async def open_model(*args, **kwargs):
+        model = FunctionModel(respond)
+        return model, model
+
+    monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
+
+    async def scenario():
+        context = 125_000
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'stage-limits.db'}"),
+            inference=InferenceConfig(
+                generation_model="openai-chat:stage-fixture",
+                generation_max_requests=2,
+                generation_model_context_window_tokens=context,
+                generation_operation_budgets={
+                    f"topic_memory.{stage}": GenerationOperationBudgetConfig(
+                        max_requests=planner_limit if stage == "planner" else 1
+                    )
+                    for stage in ("probe", "global", "planner", "evolve")
+                },
+            ),
+            runtime=RuntimeConfig(
+                artifact_processing_max_window_requests=4,
+                artifact_processing_max_window_reserved_tokens=4 * context,
+            ),
+        )
+        async with open_builtin_contexts(config) as contexts:
+            scope = await contexts.get("scope-a")
+            await scope.sources.capture(ContentCapture(source_id="first", content="Zircon deployment"))
+            async with contexts.database.transaction() as connection:
+                await ArtifactProcessingIntentRepository().request(connection, "scope-a", BINDING)
+            run = asyncio.to_thread(
+                run_topic_memory_worker, TopicMemoryWorkerSpec(config=config), await _assignment(contexts)
+            )
+            service = TopicMemoryRecoveryService(contexts.database)
+            if planner_limit == 1:
+                assert (await run).outcome.value == "succeeded"
+                status = await service.status("scope-a")
+                assert status.source_cursor == status.source_head == 1
+                assert calls == 4
+            else:
+                # Planner must also reserve its possible correction before calling the provider.
+                with pytest.raises(ArtifactProcessingBlockedError, match="window_provider_budget_exceeded"):
+                    await run
+                status = await service.status("scope-a")
+                assert status.source_cursor == 0 and status.block is not None
+                assert (status.block.requests, status.block.tokens) == (4, 4 * context)
+                assert calls == 3
 
     asyncio.run(scenario())
 

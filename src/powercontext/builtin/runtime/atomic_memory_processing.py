@@ -62,6 +62,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
     AtomicMemoryArtifactEvidence,
+    AtomicMemoryReconciliationInput,
     AtomicMemoryReconciliationOutput,
     AtomicMemoryRevisionIdentityError,
     AtomicMemoryWindowWorkset,
@@ -91,6 +92,7 @@ from powercontext.builtin.inference import (
 from powercontext.builtin.inference.budget import AdmissionDecision
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
+from powercontext.builtin.inference.processing_calls import embedding_contract, generation_contract
 from powercontext.builtin.inference.protocols import StructuredGenerator
 from powercontext.builtin.persistence.atomic_memory_index import (
     DEFAULT_ATOMIC_MEMORY_RELATED_PAGE_SIZE,
@@ -126,7 +128,7 @@ from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, 
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
 from powercontext.builtin.runtime.models import MemoryFlushResult
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
-from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, reject_generated_output
+from powercontext.builtin.runtime.processing_recovery import Group, ProcessingPaused, reject_generated_output
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.runtime.window_processing import WindowDispatch
 from powercontext.builtin.source_eligibility import is_memory_evidence
@@ -252,6 +254,29 @@ class AtomicMemorySourceWindowProcessor:
                 return result
         raise AssertionError("unreachable")
 
+    def _deferred_stages(self) -> dict[Group, str]:
+        # Persist a stage name only. A retry can run on a different deployment,
+        # use a revised prompt or switch from one-pass to per-candidate processing.
+        extract = current_prompt("atomic_memory.extract")
+        reconcile = current_prompt("atomic_memory.reconcile")
+        stages: dict[Group, str] = {}
+        for stage, inputs, outputs, prompt in (
+            ("extract", AtomicMemoryExtractionInput, AtomicMemoryExtractionOutput, extract),
+            ("reconcile", AtomicMemoryReconciliationInput, AtomicMemoryReconciliationOutput, reconcile),
+        ):
+            contract = generation_contract(f"atomic_memory.{stage}", None, inputs, outputs, prompt)
+            stages["generation", contract] = f"deferred_{stage}"
+        if self.config.processing_mode == "one_pass":
+            for operation, stage in (("extract", None), ("reconcile", None), ("reconcile", "recheck")):
+                contract = generation_contract(
+                    f"atomic_memory.{operation}", stage, ConversationTurn, ConversationReply, extract, reconcile
+                )
+                stages["generation", contract] = f"deferred_one_pass_{stage or operation}"
+        if (model := self.application.embedding_model) is not None:
+            for kind in ("query", "document"):
+                stages["embedding", embedding_contract(model.profile, kind)] = f"deferred_embedding_{kind}"
+        return stages
+
     async def _flush_once(self, scope_id, limit, processing, context, span) -> MemoryFlushResult:  # noqa: C901
         application = self.application
         trigger = SourceWindowTrigger()
@@ -299,7 +324,7 @@ class AtomicMemorySourceWindowProcessor:
                 if context is None or context.access is None
                 else context.access.point_decision_batch(context.principal, context=context.audit)
             )
-            async with budget.track():
+            async with budget.track(deferred_stages=self._deferred_stages):
                 async with policy_batch:
                     extraction_input = await self._select_extraction(scope_id, eligible, pipeline)
                     while True:

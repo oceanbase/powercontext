@@ -28,6 +28,7 @@ from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS
 from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, composition, open_builtin_runtime
 from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
+from powercontext.builtin.runtime.processing_recovery import Invocation, ProcessingPaused
 from powercontext.builtin.scope import ScopeDraft
 
 
@@ -120,6 +121,10 @@ def test_source_window_timeout_retains_charges_until_one_retry_is_due(
             assert sent == 1 and await _budget(runtime) == spent
 
             now += timedelta(seconds=1)
+            # Passing the deadline does not spend the trial while its deployment is paused.
+            with Invocation(frozenset({("generation", "")})).bind(), pytest.raises(ProcessingPaused):
+                await _flush(runtime, family, scope)
+            assert sent == 1 and await _budget(runtime) == spent
             result = await _flush(runtime, family, scope)
             assert sent == 2 and result.previous_cursor == 0 and result.current_cursor == sequence
             assert await _budget(runtime) is None
