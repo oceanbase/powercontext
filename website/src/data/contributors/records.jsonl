@@ -5127,3 +5127,13 @@
 {"id": "5f1f18b62f377e0003c3bcaf6a598971578ae6b3", "kind": "commit", "title": "docs: add OFF/MCS counts to the 24-task primary model request report (#3408)", "date": "2026-12-21T15:22:52Z"}
 {"id": "80b80de40fdbd55ab84c27a681064085eaefc740", "kind": "commit", "title": "Merge pull request #3411 from oceanbase/codex/blog-share-x", "date": "2026-12-22T11:41:24Z"}
 {"id": "ccba88aa746edb45dd9dbf75fc63f8dd8507221e", "kind": "commit", "title": "perf(core): reduce hybrid query round trips and overlap atomic and topic recall (#3357)", "date": "2026-12-22T11:55:36Z"}
+{"id": "3439", "kind": "pull", "title": "perf(runtime): scale multi-node processing queue, discovery, and worker reuse", "date": "2026-12-22T19:50:14Z"}
+{"id": "3440", "kind": "pull", "title": "perf(authz): isolate scope policy revisions and speed up publication grant rechecks", "date": "2026-12-22T19:50:19Z"}
+{"id": "3441", "kind": "pull", "title": "feat(integrations): let Claude Code and Antigravity turn prompt recall off", "date": "2026-12-22T20:21:40Z"}
+{"id": "3442", "kind": "pull", "title": "feat(workbuddy): let users turn prompt recall off", "date": "2026-12-22T20:21:44Z"}
+{"id": "3443", "kind": "pull", "title": "docs(readme): list Antigravity in the Ecosystem table", "date": "2026-12-22T22:18:27Z"}
+{"id": "3444", "kind": "pull", "title": "refactor(integrations): share Memory helpers across DSH, OpenCode and Pi", "date": "2026-12-22T23:30:11Z"}
+{"id": "3445", "kind": "pull", "title": "fix(persistence): isolate historical intent reads from runtime model changes", "date": "2026-12-23T00:03:28Z"}
+{"id": "3446", "kind": "issue", "title": "bug(workbuddy): setup saves the credential, but the Hook and MCP tools still get 401", "date": "2026-12-23T02:19:16Z"}
+{"id": "329a9b72a356a78449ec4e90e109add06fbe88e6", "kind": "commit", "title": "fix(artifacts): prevent avoidable memory and experience window failures (#3349)", "date": "2026-12-22T17:00:47Z"}
+{"id": "1be6ec95565860c7a090aec6b3e9eac27cc9421d", "kind": "commit", "title": "perf(gateway): make request and shutdown timeouts configurable (#3414)", "date": "2026-12-23T01:02:08Z"}
