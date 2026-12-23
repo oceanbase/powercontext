@@ -677,7 +677,7 @@ def test_topic_history_cursor_does_not_follow_a_link_to_another_topic(dashboard:
     assert "Revision history" in dashboard.get(other).text
 
 
-def test_dashboard_restores_a_legacy_instruction_only_skill_revision(dashboard: TestClient, tmp_path: Path) -> None:
+def test_dashboard_restores_a_legacy_instruction_only_skill_revision(dashboard: TestClient) -> None:
     scope = create_scope(dashboard, "Legacy skill rollback")["scope_id"]
     legacy = {
         "name": "compatibility-check",
@@ -690,7 +690,8 @@ def test_dashboard_restores_a_legacy_instruction_only_skill_revision(dashboard: 
     skill_id = created.json()["artifact_id"]
     _put_content(dashboard, scope, "skill", skill_id, {**legacy, "instructions": "Run a later set of tests."})
     # Revisions written before package-backed Skills stored the instruction core without a package.
-    with sqlite3.connect(tmp_path / "data.db") as connection:
+    database = Path(str(cast(Any, dashboard.app).state.application.primary_database.engine.url.database))
+    with sqlite3.connect(database) as connection:
         connection.execute(
             "UPDATE pc_artifacts SET content = ? WHERE scope_id = ? AND family = 'skill' AND artifact_id = ? "
             "AND revision = 1",
@@ -720,9 +721,7 @@ def test_dashboard_restores_a_legacy_instruction_only_skill_revision(dashboard: 
     assert 'action="/dashboard/rollback"' not in equivalent.text
 
 
-def test_legacy_skill_history_remains_readable_without_package_name_compatibility(
-    dashboard: TestClient, tmp_path: Path
-) -> None:
+def test_legacy_skill_history_remains_readable_without_package_name_compatibility(dashboard: TestClient) -> None:
     content = {
         "name": "compatibility-check",
         "description": "Check compatibility before release",
@@ -735,7 +734,8 @@ def test_legacy_skill_history_remains_readable_without_package_name_compatibilit
     skill_id = created.json()["artifact_id"]
     _put_content(dashboard, scope, "skill", skill_id, {**content, "instructions": "Run current tests."})
     # Legacy names allowed spaces and uppercase letters; standard packages do not.
-    with sqlite3.connect(tmp_path / "data.db") as connection:
+    database = Path(str(cast(Any, dashboard.app).state.application.primary_database.engine.url.database))
+    with sqlite3.connect(database) as connection:
         connection.execute(
             "UPDATE pc_artifacts SET content = ? WHERE scope_id = ? AND family = 'skill' AND artifact_id = ? "
             "AND revision = 1",
