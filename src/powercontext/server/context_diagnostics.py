@@ -121,7 +121,12 @@ def _sqlite_memory_identity(url) -> str | None:
     raw = url.database or ""
     if raw in {"", ":memory:"}:
         return None
-    return raw
+    value = unquote(raw[5:]) if raw.startswith("file:") else raw
+    if value in {"", ":memory:"}:
+        return ":memory:"
+    # file:/name and file:///name are two spellings of the same SQLite
+    # database; normalize the effective filename so they share one mutex.
+    return str(Path(value).resolve())
 
 
 def _process_sweep_lock(key: str) -> threading.Lock:
