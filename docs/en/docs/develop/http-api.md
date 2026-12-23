@@ -205,9 +205,7 @@ Receiver reconcile/download/receipt endpoints use the separately issued `TargetB
 user Principal. Public API routes apply the corresponding Access checks before scope lookup, package inspection,
 target lookup, or filesystem work.
 
-The built-in static token represents one local administrator and cannot model different A/B users. A real multi-user
-deployment must authenticate each caller to a different Principal and inject an Authorization Provider. HTTP and MCP
-use the same policy enforcement point; MCP tool visibility is not permission.
+The deployment token identifies one administrator. Each [organization member](../workflows/scopes-and-access.md#onboard-an-organization) signs in through `POST /v1/auth/login` and can issue personal access tokens at `/v1/my/tokens`. HTTP and MCP enforce the same grants and token restrictions. A visible MCP tool still requires authorization when invoked.
 
 ## Find an operation
 

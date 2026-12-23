@@ -13,6 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+{% from "components/account-fields.html" import logout_form %}
 
 {% from "macros.html" import icon with context %}
 <aside class="navbar navbar-vertical navbar-expand-lg" aria-label="{{ t.scope_label }}">
@@ -57,6 +58,12 @@ limitations under the License.
       {% endfor %}
     </ul>
     </div>
+    {% if csrf|default(None) %}
+    <div class="px-3 mt-3 d-grid gap-2" hx-boost="false">
+      {% if member_session %}<a href="/dashboard/account" class="btn">{{ t.account_security }}</a>{% endif %}
+      {{ logout_form(csrf, t.sign_out, 'btn-ghost-secondary w-100') }}
+    </div>
+    {% endif %}
     <div class="mt-auto p-3 w-100">{% with preferences_placement='top-start' %}{% include 'components/preferences.html' %}{% endwith %}</div>
     </div>
 

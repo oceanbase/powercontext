@@ -36,7 +36,7 @@ from powercontext.errors import ArtifactNotFoundError
 from powercontext.server import mapping
 from powercontext.server.context import access_audit_context, current_principal
 from powercontext.server.dashboard.errors import ReadError as ReadError
-from powercontext.server.dashboard.session import authentication_headers
+from powercontext.server.dashboard.interactive import dashboard_app
 
 SEARCH_LIMIT = 200
 
@@ -52,13 +52,10 @@ class DashboardAPI:
         self.app = request.app
         self.request = request
         self.builtin = _builtin_runtime(request)
-        headers = authentication_headers(request.scope)
-        headers = {key: value for key, value in headers.items() if key in {"authorization", "cookie"}}
-        headers["X-PowerContext-Dream-Contract"] = "2"
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=request.app, raise_app_exceptions=False),
+            transport=httpx.ASGITransport(app=dashboard_app(request), raise_app_exceptions=False),
             base_url=str(request.base_url),
-            headers=headers,
+            headers={"X-PowerContext-Dream-Contract": "2"},
         )
 
     async def atomic_memory_list(self, scope, *, state, limit, cursor):

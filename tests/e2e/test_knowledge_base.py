@@ -25,7 +25,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server, wait_for
+from tests.e2e.plugin_server import dashboard_sign_in, running_server, wait_for
 
 pytest.importorskip("opendal")
 
@@ -221,16 +221,15 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
                 "text": "重启前必须获得值班工程师批准。",
             }
             # The browser bridge forwards the same caller and exact revision precondition.
-            async with httpx.AsyncClient(
-                base_url=client.base_url, cookies={"powercontext_dashboard_token": ADMIN_AUTHORIZATION_VALUE}
-            ) as browser:
+            async with httpx.AsyncClient(base_url=client.base_url, timeout=20) as browser:
+                same_origin = await dashboard_sign_in(browser)
                 bridge = f"/dashboard/plugins/knowledge-base/artifacts/{scope}/{document}"
                 assert (await browser.get(bridge, headers={"Sec-Fetch-Site": "same-origin"})).status_code == 200
                 assert (await browser.get(bridge, headers={"Origin": "null"})).status_code == 403
                 denied = await browser.put(
                     bridge,
                     json={"content": {"operation": "remove_chunk", "chunk_id": chunk["chunk_id"]}},
-                    headers={"Sec-Fetch-Site": "same-origin", "If-Match": '"revision:1"'},
+                    headers={**same_origin, "If-Match": '"revision:1"'},
                 )
                 assert denied.status_code == 412, denied.text
             stale = await client.put(

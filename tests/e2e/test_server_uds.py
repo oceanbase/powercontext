@@ -30,6 +30,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from secrets import token_urlsafe
 from threading import Thread
 from typing import Any
 
@@ -376,17 +377,21 @@ def _https_proxy(directory: Path, socket_path: Path) -> Iterator[tuple[str, ssl.
     with httpx.Client(transport=httpx.HTTPTransport(uds=str(socket_path)), trust_env=False, timeout=5) as upstream:
 
         class Proxy(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                response = upstream.post(
+            def _forward(self) -> None:
+                request = httpx.Request(
+                    self.command,
                     f"http://localhost{self.path}",
                     content=self.rfile.read(int(self.headers.get("Content-Length", "0"))),
                     headers={**dict(self.headers), "X-Forwarded-Proto": "https", "X-Forwarded-For": "127.0.0.1"},
                 )
+                response = upstream.send(request)
                 self.send_response(response.status_code)
                 for name, value in response.headers.multi_items():
                     self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(response.content)
+
+            do_GET = do_POST = _forward
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - match the stdlib signature.
                 pass
@@ -400,6 +405,56 @@ def _https_proxy(directory: Path, socket_path: Path) -> Iterator[tuple[str, ssl.
             finally:
                 proxy.shutdown()
                 thread.join(timeout=5)
+
+
+def test_member_https_cookie_and_canonical_public_origin(tmp_path, short_tmp_path):
+    socket_path = short_tmp_path / "member.sock"
+    environment = _environment(tmp_path)
+    environment["POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME"] = "https"
+    environment["POWERCONTEXT_SERVER_PUBLIC_URL"] = "https://Accounts.example.test:443"
+    origin = "https://accounts.example.test"
+    headers = {"Host": "accounts.example.test", "Origin": origin}
+    with (
+        _running_server(tmp_path, socket_path, environment) as (_, operator),
+        _https_proxy(tmp_path, socket_path) as (url, tls),
+        httpx.Client(base_url=url, verify=tls, trust_env=False, headers=headers) as browser,
+    ):
+        email = "owner@example.test"
+        invitation = operator.post("/v1/org-bootstrap", json={"slug": "team", "name": "Team", "email": email})
+        assert invitation.status_code == 200
+        password = token_urlsafe(32)
+        joined = browser.post(
+            "/v1/org-registration", json={"invitation_code": invitation.json()["invitation_code"], "password": password}
+        )
+        assert joined.status_code == 200
+        assert all(
+            item in joined.headers["set-cookie"]
+            for item in ("__Host-pc_session=", "Secure", "HttpOnly", "SameSite=lax")
+        )
+        browser.cookies.clear()
+        credentials = {"email": email, "password": password}
+        for invalid in (
+            "null",
+            origin + ":444",
+            origin + "/",
+            "https://user@accounts.example.test",
+            "http://accounts.example.test",
+        ):
+            blocked = browser.post("/v1/auth/login", headers={"Origin": invalid}, json=credentials)
+            assert blocked.status_code == 403 and "set-cookie" not in blocked.headers
+        logged_in = browser.post("/v1/auth/login", json=credentials)
+        assert logged_in.status_code == 200
+        cookie = logged_in.headers["set-cookie"]
+        assert cookie.startswith("__Host-pc_session=") and "domain=" not in cookie.lower()
+        for attribute in ("Secure", "HttpOnly", "Path=/", "SameSite=lax", "Max-Age=604800"):
+            assert attribute in cookie
+        assert logged_in.headers["cache-control"] == "no-store"
+        session = browser.get("/v1/auth/session")
+        assert session.status_code == 200
+        csrf = {"X-CSRF-Token": session.json()["csrf_token"]}
+        assert browser.post("/v1/auth/logout", headers={**csrf, "Origin": origin + ":444"}).status_code == 403
+        assert browser.post("/v1/auth/logout", headers=csrf).status_code == 204
+        assert browser.get("/v1/auth/session").status_code == 401
 
 
 @pytest.mark.parametrize("external_scheme", [None, "https"])
@@ -420,8 +475,9 @@ def test_dashboard_login_through_https_uds_proxy(tmp_path, short_tmp_path, exter
                 response = direct.post(
                     "/dashboard/session", headers={"Origin": "http://localhost"}, data={"token": _TOKEN}
                 )
-                assert response.status_code == 303
-                assert "Secure" not in response.headers["set-cookie"]
+                # A Unix socket is not an explicit loopback HTTP listener.
+                assert response.status_code == 403
+                assert "set-cookie" not in response.headers
                 receiver = direct.post(
                     "/v1/skill/remote/target/enroll",
                     headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "127.0.0.1"},
@@ -432,7 +488,7 @@ def test_dashboard_login_through_https_uds_proxy(tmp_path, short_tmp_path, exter
             else:
                 assert response.status_code == 303
                 cookie = response.headers["set-cookie"]
-                assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=strict" in cookie
+                assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=lax" in cookie
                 for origin in (url.replace("https:", "http:"), "https://other.example"):
                     rejected = browser.post(
                         f"{url}/dashboard/session", headers={"Origin": origin}, data={"token": _TOKEN}

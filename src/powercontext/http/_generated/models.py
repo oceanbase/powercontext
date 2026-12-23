@@ -147,25 +147,176 @@ class OrganizationBootstrapResponse(BaseModel):
     invitation_code: StrictStr
 
 
+class TokenScopeIdentifier(RootModel[StrictStr]):
+    root: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+
+
+class AccountLoginRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    email: Annotated[StrictStr, Field(max_length=255, min_length=1)]
+    password: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+
+
+class AccountReauthentication(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    password: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+
+
+class AccountPasswordChange(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    current_password: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    new_password: Annotated[StrictStr, Field(max_length=256, min_length=15)]
+    revoke_tokens: StrictBool = False
+
+
+class AccountPasswordReset(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    new_password: Annotated[StrictStr, Field(max_length=256, min_length=15)]
+
+
+class PasswordResetIssueRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+
+
+class PasswordResetIssueResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    recovery_id: StrictStr
+    code: StrictStr
+    expires_at: AwareDatetime
+
+
+class AuthAccount(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: StrictStr
+    email: StrictStr
+    name: StrictStr
+
+
+class AuthSessionDetails(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: StrictStr
+    created_at: AwareDatetime
+    idle_expires_at: AwareDatetime
+    absolute_expires_at: AwareDatetime
+
+
+class AuthSession(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    account: AuthAccount
+    session: AuthSessionDetails
+    csrf_token: StrictStr | None = None
+
+
+class AccountSession(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    session_id: StrictStr
+    current: StrictBool
+    last_seen_at: AwareDatetime
+    created_at: AwareDatetime
+    idle_expires_at: AwareDatetime
+    absolute_expires_at: AwareDatetime
+
+
+class AccountSessions(RootModel[list[AccountSession]]):
+    root: list[AccountSession]
+
+
+class PermissionProfile(StrEnum):
+    READ = "read"
+    CONTRIBUTE = "contribute"
+    REVIEW = "review"
+    WORKSPACE = "workspace"
+
+
+class ResourceMode(StrEnum):
+    SELECTED = "selected"
+    ALL_AUTHORIZED = "all_authorized"
+
+
+class CreatePersonalToken(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[StrictStr, Field(max_length=255, min_length=1)]
+    description: Annotated[StrictStr | None, Field(max_length=1024)] = None
+    permission_profile: PermissionProfile
+    resource_mode: ResourceMode
+    scope_ids: Annotated[list[TokenScopeIdentifier] | None, Field(max_length=500)] = None
+    expires_in_days: Annotated[
+        StrictInt | None, Field(description="Zero requires explicit permission for non-expiring tokens.", ge=0, le=365)
+    ] = None
+    idempotency_key: Annotated[StrictStr | None, Field(max_length=255, min_length=1)] = None
+
+
+class PersonalToken(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    token_id: StrictStr
+    selector: StrictStr
+    name: StrictStr
+    description: Annotated[StrictStr | None, Field(max_length=1024)]
+    permission_profile: StrictStr
+    resource_mode: StrictStr
+    scope_ids: Annotated[list[TokenScopeIdentifier], Field(max_length=500)]
+    created_at: AwareDatetime
+    expires_at: Annotated[AwareDatetime | None, Field(...)]
+    last_used_at: Annotated[AwareDatetime | None, Field(...)]
+    revoked_at: Annotated[AwareDatetime | None, Field(...)]
+
+
+class PersonalTokens(RootModel[list[PersonalToken]]):
+    root: list[PersonalToken]
+
+
+class CreatedToken(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    token_id: StrictStr
+    selector: StrictStr
+    name: StrictStr
+    description: Annotated[StrictStr | None, Field(max_length=1024)]
+    permission_profile: StrictStr
+    resource_mode: StrictStr
+    scope_ids: Annotated[list[TokenScopeIdentifier], Field(max_length=500)]
+    created_at: AwareDatetime
+    expires_at: Annotated[AwareDatetime | None, Field(...)]
+    last_used_at: Annotated[AwareDatetime | None, Field(...)]
+    revoked_at: Annotated[AwareDatetime | None, Field(...)]
+    token: Annotated[
+        StrictStr | None, Field(description="Returned only on first creation. Retries return metadata only.")
+    ] = None
+
+
 class OrganizationRegistrationRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     invitation_code: Annotated[StrictStr, Field(max_length=256, min_length=1)]
-    token_digest: Annotated[
-        StrictStr, Field(description="SHA-256 digest of the client-generated Bearer token.", pattern="^[0-9a-f]{64}$")
-    ]
+    password: Annotated[StrictStr, Field(max_length=256, min_length=15)]
     name: Annotated[StrictStr | None, Field(max_length=255, min_length=1)] = None
-
-
-class RotateOrganizationAccountTokenRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    token_digest: Annotated[
-        StrictStr,
-        Field(description="SHA-256 digest of the fresh client-generated Bearer token.", pattern="^[0-9a-f]{64}$"),
-    ]
 
 
 class EditOrganizationRequest(BaseModel):

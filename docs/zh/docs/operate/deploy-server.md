@@ -379,12 +379,26 @@ docker run --rm \
   powercontext-server:local
 ```
 
-启用后，所有 API、MCP、`/metrics` 与 `/openapi.json` 请求均需携带 `Authorization: Bearer <token>`（`/health/live`、`/health/ready` 与 `/docs` 页面外壳保持公开，但交互页发起的 API 请求仍需鉴权）。
+部署 Token 用于运维和组织引导。成员用密码登录，为工具签发限定范围的 PAT。健康探测、登录、邀请码兑换和恢复码兑换保持公开。受保护的 API 与 MCP 调用需要认证。
 
 ### Dashboard 与多主体权限隔离
 
-- 设置 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 可在同一端口启用 `/dashboard/home`（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 时要求配置静态 Bearer Token，浏览器登录输入 Server Token 后写入限 `/dashboard` 的 `HttpOnly; SameSite=Strict` Cookie，有效期 8 小时，HTTPS 下加 `Secure`，反向代理须透传正确 `scheme` 与 `Host`；`disabled` 模式下免登录）。
-- 静态 Token 所有持有者共享同一管理员身份，不支持多成员 RBAC、SSO 或邀请管理；自定义注入了 `AuthenticationProvider` 或 `AccessControlService` 的部署必须关闭 Dashboard（同时启用会在启动时拒绝）。
+设置 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 可在同一端口启用 Dashboard。强制认证模式需要配置静态部署 Token 并[启用组织](../workflows/scopes-and-access.md#启用组织并接纳成员)。单独的部署登录入口共享同一管理员身份，重启或轮换 Token 后会话失效。关闭 Access 的本地部署可免登录。注入 Authentication Provider 或 AccessControlService 的部署必须关闭 Dashboard。
+
+启用强制认证并关闭 Dashboard 时，已验证外部用户身份的宿主可以打开 `/dashboard/organizations` 页面，让用户接受或拒绝待处理邀请。宿主需要在页面请求和对 `/v1/my/orgs`、`/v1/my/org-membership-requests` 及其接受、拒绝接口的请求中携带该用户原有的 `Authorization` 头。该页面不会要求设置本地密码，也不会签发本地会话。
+
+本地回环以外必须使用 HTTPS。受信任入口应保留外部主机名和协议。浏览器会话使用路径为 `/` 的 HttpOnly、SameSite=Lax Cookie，HTTPS 下启用 Secure。成员会话空闲 8 小时或累计 7 天后过期。使用 Cookie 认证的写请求必须携带严格同源的 Origin 和会话 CSRF Token。从 `GET /v1/auth/session` 获取 `csrf_token`，通过 `X-CSRF-Token` 提交。改密、创建 PAT 和批量撤销要求最近 10 分钟内完成认证。
+
+通过 JSON 对象 `POWERCONTEXT_SERVER_ACCOUNT_SECURITY` 配置认证参数。Argon2id 单次计算默认使用 64 MiB（`password_memory_mib`），迭代 3 次（`password_iterations`），每个 Server 进程预算为 256 MiB（`password_memory_budget_mib`）。各副本应保持一致。提高参数后，成员成功登录时会自动升级密码验证记录。PAT 默认有效期 90 天，受 `max_token_days` 限制（最多 365 天）。仅显式设置 `allow_non_expiring_tokens=true` 时可以将有效期设为零表示永不过期。
+
+部署管理员核实成员身份后，可在没有 SMTP 的环境签发私密的单次恢复链接。通过环境变量设置部署 Token，并指定浏览器使用的 HTTPS 地址。命令输出含密钥，请私下转交，避免记入日志。
+
+```bash
+powercontext server password-reset ACCOUNT_ID --server-url https://server.example.org
+```
+
+链接打开 `/dashboard/reset` 密码重置表单，30 分钟后过期。关闭 Dashboard 后仍可使用该表单。重新签发会使前一条链接失效。重置密码会撤销全部浏览器会话和 PAT。自主改密默认保留 PAT，成员可同时选择撤销。外部身份提供方自行管理密码恢复。
+
 - 共享静态 Token 无法防止 Agent 批准自己提交的 Candidate。如需分离提交与审批职责，请配置独立认证 Principal 并仅向审核者授予审核权限（参见[分离 Agent 提交与审核](../workflows/review-candidates.md#分离-agent-提交与审核)）。
 
 ### 迁移认证开启前写入的数据

@@ -17,9 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
-from hashlib import sha256
-from secrets import token_urlsafe
+from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Self, TypeVar, cast
 from urllib.parse import quote, urlsplit
@@ -226,11 +224,12 @@ from powercontext.http._generated.models import (
     GetTopicMemoryProcessingBlockRequest,
     OrganizationRegistrationRequest,
     OrganizationSession,
+    PasswordResetIssueRequest,
+    PasswordResetIssueResponse,
     QueryArtifactTagsRequest,
     ReplaceArtifactTagsRequest,
     RetryTopicMemoryProcessingRequest,
     RetryTopicMemoryProcessingResponse,
-    RotateOrganizationAccountTokenRequest,
     TopicMemoryProcessingBlock,
     TopicMemoryProcessingStatus,
     TopicMemoryProcessingStatusRequest,
@@ -300,6 +299,7 @@ from powercontext.http._generated.operations import (
     GET_TOPIC_MEMORY_PROCESSING_STATUS,
     HANDOFF_CURRENT_WORK,
     IMPORT_EXTERNAL_SKILL,
+    ISSUE_PASSWORD_RESET,
     LIST_ACCESS_AUDIT,
     LIST_ACCESS_BINDINGS,
     LIST_ACCESS_RESOURCES,
@@ -351,7 +351,6 @@ from powercontext.http._generated.operations import (
     REVISE_MEMORY_ENTRY,
     REVOKE_ACCESS_BINDING,
     REVOKE_REMOTE_SKILL_TARGET,
-    ROTATE_ORGANIZATION_ACCOUNT_TOKEN,
     SCAN_EXTERNAL_SKILLS,
     SEARCH_ARTIFACTS,
     SEARCH_MEMORY,
@@ -369,13 +368,6 @@ from powercontext.transport import is_loopback_host, is_plaintext_non_loopback
 REQUEST_ID_HEADER = "X-PowerContext-Request-ID"
 _RequestT = TypeVar("_RequestT")
 _ResponseT = TypeVar("_ResponseT")
-
-
-def _account_token(token: str | None) -> str:
-    credential = token_urlsafe(32) if token is None else token
-    if not 1 <= len(credential) <= 4096 or any(not 33 <= ord(char) <= 126 for char in credential):
-        raise ValueError("The account token must contain 1 to 4096 visible ASCII characters")  # noqa: TRY003
-    return credential
 
 
 class PowerContextClient:
@@ -407,7 +399,8 @@ class PowerContextClient:
         # than have safety inferred from the argument being set. ``allow_insecure_http`` is the
         # separate, explicit cleartext opt-in; it does not claim that the transport is secure.
         transport_trusted = http_client is not None and trust_transport_security
-        if not transport_trusted and not allow_insecure_http and is_plaintext_non_loopback(self._base_url):
+        self._plaintext_remote = not transport_trusted and is_plaintext_non_loopback(self._base_url)
+        if self._plaintext_remote and (not allow_insecure_http or (token and token.startswith("pc_pat_"))):
             raise ValueError("refusing to send requests over unencrypted non-loopback HTTP")  # noqa: TRY003
         self._headers = {"X-PowerContext-Dream-Contract": "2"}
         if token:
@@ -466,40 +459,23 @@ class PowerContextClient:
         return await self._request(GET_SERVER_INFO)
 
     async def register_organization_account(
-        self,
-        invitation_code: str,
-        *,
-        save_token: Callable[[str], None],
-        token: str | None = None,
-        name: str | None = None,
+        self, invitation_code: str, *, password: str, name: str | None = None
     ) -> OrganizationSession:
-        """Persist a new token before registration, then use it for subsequent requests.
-
-        Pass the persisted token on retry to recover the same registration.
-        """
-        credential = _account_token(token)
-        save_token(credential)
-        payload = {"invitation_code": invitation_code, "token_digest": sha256(credential.encode()).hexdigest()}
+        """Redeem a single-use invitation. Sign in with the password if the response is lost."""
+        payload = {"invitation_code": invitation_code, "password": password}
         if name is not None:
             payload["name"] = name
-        request = OrganizationRegistrationRequest.model_validate(payload)
-        session = await self._request(REGISTER_ORGANIZATION_ACCOUNT, request)
-        self._headers["Authorization"] = f"Bearer {credential}"
-        return session
+        try:
+            request = OrganizationRegistrationRequest.model_validate(payload)
+        except ValidationError:
+            raise ValueError("Invalid invitation, password, or account name.") from None  # noqa: TRY003
+        return await self._request(REGISTER_ORGANIZATION_ACCOUNT, request)
 
-    async def rotate_organization_account_token(
-        self, *, save_token: Callable[[str], None], token: str | None = None
-    ) -> None:
-        """Stage a fresh token, rotate with the current bearer, then use the replacement.
-
-        Keep the current token alongside the staged token until success is confirmed.
-        If the outcome is uncertain, check the account using the staged token.
-        """
-        credential = _account_token(token)
-        save_token(credential)
-        request = RotateOrganizationAccountTokenRequest(token_digest=sha256(credential.encode()).hexdigest())
-        await self._request(ROTATE_ORGANIZATION_ACCOUNT_TOKEN, request)
-        self._headers["Authorization"] = f"Bearer {credential}"
+    async def issue_password_reset(self, account_id: str) -> PasswordResetIssueResponse:
+        """Issue a single-use recovery code with deployment administrator authority."""
+        return await self._request(
+            ISSUE_PASSWORD_RESET, PasswordResetIssueRequest(), path_parameters={"account_id": account_id}
+        )
 
     async def list_scopes(
         self,
@@ -1443,6 +1419,8 @@ class PowerContextClient:
         extra_headers: Mapping[str, str] | None = None,
         response_headers: dict[str, str] | None = None,
     ) -> _ResponseT:
+        if self._plaintext_remote and operation in (REGISTER_ORGANIZATION_ACCOUNT, ISSUE_PASSWORD_RESET):
+            raise ValueError("Account credentials require HTTPS outside loopback.")  # noqa: TRY003
         path, json_payload, request_query = _prepare_request(
             operation,
             request,

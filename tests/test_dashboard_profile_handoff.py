@@ -921,6 +921,7 @@ def test_profile_evidence_authentication_recovers_exact_revision(dashboard):
     evidence_url = next(url for url in _links(profile.text, f"/dashboard/evidence/{source['source_id']}"))
     assert "revision=1" in evidence_url
     token = dashboard.headers.pop("Authorization").removeprefix("Bearer ")
+    dashboard.base_url = "http://127.0.0.1"
     login = dashboard.get(evidence_url)
     assert login.status_code == 401
     next_field = re.search(r'name="next" value="([^"]+)"', login.text)
@@ -932,7 +933,7 @@ def test_profile_evidence_authentication_recovers_exact_revision(dashboard):
     resumed = dashboard.post(
         "/dashboard/session",
         data={"token": token, "next": next_url},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "http://127.0.0.1"},
         follow_redirects=False,
     )
     assert resumed.status_code == 303
@@ -1004,6 +1005,7 @@ def test_handoff_directory_return_survives_refresh_and_login(dashboard, monkeypa
     assert return_to in _links(page.text, "/dashboard/handoff")
     url = _links(page.text, "/dashboard/handoff-download")[0]
     token = dashboard.headers.pop("Authorization").removeprefix("Bearer ")
+    dashboard.base_url = "http://127.0.0.1"
     login = dashboard.get(url)
     assert login.status_code == 401
     assert "content-disposition" not in login.headers
@@ -1013,7 +1015,7 @@ def test_handoff_directory_return_survives_refresh_and_login(dashboard, monkeypa
     assert urlsplit(next_url).path == "/dashboard/handoff-detail"
     assert parse_qs(urlsplit(next_url).query)["revision"] == ["1"]
     resumed = dashboard.post(
-        "/dashboard/session", data={"token": token, "next": next_url}, headers={"Origin": "http://testserver"}
+        "/dashboard/session", data={"token": token, "next": next_url}, headers={"Origin": "http://127.0.0.1"}
     )
     assert resumed.status_code == 200
     assert resumed.url.path == "/dashboard/handoff-detail"
@@ -1036,10 +1038,11 @@ def test_handoff_directory_return_survives_refresh_and_login(dashboard, monkeypa
 )
 def test_sign_in_rejects_unsafe_return_targets(dashboard, destination):
     token = dashboard.headers["Authorization"].removeprefix("Bearer ")
+    dashboard.base_url = "http://127.0.0.1"
     response = dashboard.post(
         "/dashboard/session",
         data={"token": token, "next": destination},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "http://127.0.0.1"},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -1057,6 +1060,7 @@ def test_sign_in_preserves_theme_and_language_in_reading_return(dashboard):
         "theme": "dark",
     })
     token = dashboard.headers.pop("Authorization").removeprefix("Bearer ")
+    dashboard.base_url = "http://127.0.0.1"
     login = dashboard.get(target)
     assert login.status_code == 401
     next_field = re.search(r'name="next" value="([^"]+)"', login.text)
@@ -1068,7 +1072,7 @@ def test_sign_in_preserves_theme_and_language_in_reading_return(dashboard):
     resumed = dashboard.post(
         "/dashboard/session",
         data={"token": token, "next": next_url},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "http://127.0.0.1"},
     )
     assert resumed.status_code == 200
     assert resumed.url.path == "/dashboard/handoff-detail"
@@ -1100,8 +1104,9 @@ def test_collection_download_links_use_each_records_revision(dashboard):
 
 
 def test_login_body_limit_and_invalid_directory_return(dashboard):
+    dashboard.base_url = "http://127.0.0.1"
     response = dashboard.post(
-        "/dashboard/session", content=b"token=" + b"x" * 32768, headers={"Origin": "http://testserver"}
+        "/dashboard/session", content=b"token=" + b"x" * 32768, headers={"Origin": "http://127.0.0.1"}
     )
     assert response.status_code == 413
     scope = create_scope(dashboard, "Return boundary")["scope_id"]

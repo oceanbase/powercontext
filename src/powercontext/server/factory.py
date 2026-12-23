@@ -93,6 +93,7 @@ from powercontext.http import (
 )
 from powercontext.paths import powercontext_data_dir
 from powercontext.server.access import HttpAccessLogMiddleware
+from powercontext.server.account_auth import AccountAuth
 from powercontext.server.app import (
     _authenticate_remote_skill_request,
     _bind_evidence_access,
@@ -102,12 +103,11 @@ from powercontext.server.app import (
 from powercontext.server.authentication import (
     AuthenticationProvider,
     MultiBearerAuthenticationProvider,
-    OrganizationBearerAuthenticationProvider,
     StaticBearerAuthenticationProvider,
 )
 from powercontext.server.context import current_principal, current_request_id
 from powercontext.server.cursor_secret import resolve_cursor_secret
-from powercontext.server.dashboard import mount_dashboard
+from powercontext.server.dashboard import mount_account_pages, mount_dashboard
 from powercontext.server.dream_access import DreamAccess
 from powercontext.server.http_limits import HttpAdmissionMiddleware, HttpRequestBodyLimitMiddleware
 from powercontext.server.identity import ServerIdentityRepository
@@ -117,7 +117,7 @@ from powercontext.server.mapping import MAX_CAPTURE_BATCH_SOURCES
 from powercontext.server.mcp import mount_mcp
 from powercontext.server.metrics import HttpMetricsMiddleware, ServerMetrics, http_operations
 from powercontext.server.middleware import AuthenticationMiddleware
-from powercontext.server.organization.accounts import OrganizationAccountDirectory, RelationalOrganizationAccounts
+from powercontext.server.organization.accounts import OrganizationAccountDirectory
 from powercontext.server.organization.application import OrganizationApplication, invitation_key_id
 from powercontext.server.organization.storage import OrganizationCatalog
 from powercontext.server.plugins import PluginManager
@@ -127,9 +127,10 @@ from powercontext.server.processing_security import (
     processing_lease_admission,
 )
 from powercontext.server.request_id import HttpRequestIdMiddleware
-from powercontext.server.settings import MissingAuthenticationProviderError, ServerSettings
+from powercontext.server.settings import AccountSecurityConfig, MissingAuthenticationProviderError, ServerSettings
 from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
 from powercontext.server.worker_tracing import WorkerTracing
+from powercontext.transport import is_loopback_host
 
 logger = logging.getLogger(__name__)
 
@@ -211,16 +212,6 @@ def create_server_app(  # noqa: C901
         )
     )
 
-    accounts: RelationalOrganizationAccounts | None = None
-
-    def organization_accounts() -> RelationalOrganizationAccounts | None:
-        return accounts
-
-    request_authentication = (
-        None
-        if configured_authentication is None
-        else OrganizationBearerAuthenticationProvider(organization_accounts, configured_authentication)
-    )
     config = BuiltinConfig(
         code=resolved.code,
         runtime=resolved.runtime,
@@ -246,7 +237,6 @@ def create_server_app(  # noqa: C901
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        nonlocal accounts
         _log_lifecycle("server.starting", "PowerContext Server is starting")
         if resolved.allow_insecure_http:
             _log_insecure_remote_http_warning()
@@ -370,14 +360,18 @@ def create_server_app(  # noqa: C901
                 app.state.owner_recovery = recovery
                 await resources.enter_async_context(recovery.monitor())
             server_id = await _initialize_server_identity(runtime, cursor_secret)
-            app.state.organization, app.state.organization_access_guard = await _organization_application(
+            (
+                app.state.organization,
+                app.state.organization_access_guard,
+                app.state.account_auth,
+            ) = await _organization_application(
                 runtime,
                 active_access_control,
                 authentication=configured_authentication,
                 cursor_secret=cursor_secret,
                 background_principal_id=resolved.access.background_principal_id,
+                security=resolved.account_security,
             )
-            accounts = None if app.state.organization is None else app.state.organization.identities
             records = runtime._records()
             if not isinstance(records, RelationalRecordService):
                 raise TypeError("Plugins require relational record storage")  # noqa: TRY003
@@ -449,7 +443,7 @@ def create_server_app(  # noqa: C901
             app.state.application = runtime
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control
-            app.state.authentication_provider = request_authentication
+            app.state.authentication_provider = configured_authentication
             capabilities = await _server_capabilities(runtime, access_mode=resolved.access.mode)
 
             def current_capabilities() -> Capabilities:
@@ -479,7 +473,7 @@ def create_server_app(  # noqa: C901
                 app.state.capability_provider = None
                 app.state.access_control = configured_access_control
                 app.state.owner_recovery = None
-                accounts = None
+                app.state.account_auth = None
                 app.state.organization = None
                 app.state.organization_access_guard = None
                 app.state.server_info = None
@@ -499,20 +493,17 @@ def create_server_app(  # noqa: C901
     configured_middleware = list(middleware)
     configured_middleware.insert(
         0,
-        Middleware(
-            HttpRequestBodyLimitMiddleware,
-            max_request_body_bytes=resolved.http.max_request_body_bytes,
-            plugin_api_max_body_bytes=resolved.plugin_api_max_body_bytes,
-            dashboard_enabled=resolved.dashboard.enabled,
-        ),
+        Middleware(HttpRequestBodyLimitMiddleware, dashboard_enabled=resolved.dashboard.enabled),
     )
     configured_middleware.insert(
         0,
         Middleware(
             AuthenticationMiddleware,
-            provider=request_authentication,
+            provider=configured_authentication,
             dashboard_enabled=resolved.dashboard.enabled,
             authenticate_remote_skill=_authenticate_remote_skill_request,
+            public_url=resolved.public_url,
+            loopback_http=is_loopback_host(resolved.http.host),
         ),
     )
 
@@ -524,7 +515,7 @@ def create_server_app(  # noqa: C901
         handoff_report_enabled=resolved.handoff_report.enabled,
         access_control=configured_access_control,
         access_mode=resolved.access.mode,
-        authentication_provider=request_authentication,
+        authentication_provider=configured_authentication,
         allow_insecure_remote_http=resolved.allow_insecure_http,
         tag_limits=resolved.runtime.tag_limits,
     )
@@ -534,7 +525,13 @@ def create_server_app(  # noqa: C901
     app.state.source_content_max_chars = resolved.source_content_max_chars
     # Admission must see the outward send; only non-buffering instrumentation
     # wraps it so early rejections retain the same correlation and observations.
-    app.add_middleware(HttpAdmissionMiddleware, max_concurrent_requests=resolved.http.max_concurrent_requests)
+    app.add_middleware(
+        HttpAdmissionMiddleware,
+        max_concurrent_requests=resolved.http.max_concurrent_requests,
+        max_request_body_bytes=resolved.http.max_request_body_bytes,
+        plugin_api_max_body_bytes=resolved.plugin_api_max_body_bytes,
+        dashboard_enabled=resolved.dashboard.enabled,
+    )
     app.add_middleware(HttpRequestIdMiddleware)
     if metrics is not None:
         app.add_api_route(
@@ -574,6 +571,8 @@ def create_server_app(  # noqa: C901
 
         app.state.dashboard_runtime_configuration = runtime_configuration(config)
         mount_dashboard(app)
+    elif resolved.access.mode == "enforced":
+        mount_account_pages(app, dashboard_enabled=False)
     return app
 
 
@@ -622,7 +621,8 @@ async def _organization_application(
     authentication: AuthenticationProvider | None,
     cursor_secret: bytes | None,
     background_principal_id: str | None,
-) -> tuple[OrganizationApplication | None, OrganizationCatalog | None]:
+    security: AccountSecurityConfig,
+) -> tuple[OrganizationApplication | None, OrganizationCatalog | None, AccountAuth | None]:
     if access is not None and access.scope_eligibility is not None:
         access.scope_eligibility.background_principal_id = background_principal_id
     catalog = await OrganizationCatalog.open(runtime.primary_database)
@@ -636,7 +636,7 @@ async def _organization_application(
     if deployment is not None and (not compatible or access is None or deployment != access.deployment_id):
         raise ValueError("Organization database and Server Access configuration disagree")  # noqa: TRY003
     if not compatible or authentication is None:
-        return None, None if compatible else catalog
+        return None, None if compatible else catalog, None
     if access is None or runtime.scopes is None or cursor_secret is None:
         raise ValueError("Organization management requires persistent colocated Scope and Access storage")  # noqa: TRY003
     if catalog is not None:
@@ -649,18 +649,11 @@ async def _organization_application(
         access,
         authentication if isinstance(authentication, OrganizationAccountDirectory) else None,
         invitation_secret=cursor_secret,
-        credential_in_use=(
-            authentication.uses_bearer_digest
-            if isinstance(authentication, (StaticBearerAuthenticationProvider, MultiBearerAuthenticationProvider))
-            else None
-        ),
         background_principal_id=background_principal_id,
     )
-    if isinstance(
-        authentication, StaticBearerAuthenticationProvider
-    ) and await application.identities.account_id_for_token(authentication.bearer_digest):
-        raise ValueError("The deployment Bearer token conflicts with an organization account")  # noqa: TRY003
-    return application, None
+    auth = AccountAuth(application, cursor_secret, security)
+    await auth.passwords.initialize()
+    return application, None, auth
 
 
 def _resolve_security_providers(

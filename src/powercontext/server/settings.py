@@ -17,13 +17,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import suppress
-from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
 from typing_extensions import override
 
@@ -157,22 +155,36 @@ class McpConfig(BaseModel):
 class BearerAuthConfig(BaseModel):
     """Compatibility settings for the pre-Access static bearer authentication."""
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     enabled: bool = False
     token: SecretStr | None = Field(default=None, repr=False)
     identities_file: Path | None = None
     administrators: tuple[str, ...] = ()
 
     @model_validator(mode="after")
-    def require_token_when_enabled(self) -> BearerAuthConfig:
+    def validate_bearer_token(self) -> BearerAuthConfig:
+        if self.token is not None and self.token.get_secret_value().startswith(("pc_pat_", "pc_sess_")):
+            raise ValueError("Reserved bearer credential prefix")  # noqa: TRY003
         if self.enabled and self.identities_file is None and (self.token is None or not self.token.get_secret_value()):
             raise MissingBearerTokenError("Bearer token is required when authentication is enabled")  # noqa: TRY003
         return self
 
 
 class DashboardConfig(BaseModel):
-    """Optional personal and demonstration UI sharing the Server access mode."""
+    """Optional browser UI sharing the Server access mode."""
 
     enabled: bool = False
+
+
+class AccountSecurityConfig(BaseModel):
+    """Per-process password hashing budget and personal credential policy."""
+
+    password_memory_mib: int = Field(default=64, ge=64)
+    password_memory_budget_mib: int = Field(default=256, ge=64)
+    password_iterations: int = Field(default=3, ge=3)
+    max_token_days: int = Field(default=365, ge=1, le=365)
+    allow_non_expiring_tokens: bool = False
 
 
 class AccessControlConfig(BaseModel):
@@ -242,6 +254,7 @@ class ServerSettings(BaseSettings):
     mcp: McpConfig = Field(default_factory=McpConfig)
     auth: BearerAuthConfig = Field(default_factory=BearerAuthConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
+    account_security: AccountSecurityConfig = Field(default_factory=AccountSecurityConfig)
     access: AccessControlConfig = Field(default_factory=AccessControlConfig)
     allow_unauthenticated_non_loopback: bool = False
     logging: ServerLoggingConfig = Field(default_factory=ServerLoggingConfig)
@@ -362,12 +375,7 @@ class ServerSettings(BaseSettings):
         if self.public_url is None or self.allow_insecure_http:
             return self
         parsed = urlsplit(self.public_url)
-        hostname = parsed.hostname
-        loopback = hostname is not None and hostname.lower() == "localhost"
-        if hostname is not None:
-            with suppress(ValueError):
-                loopback = loopback or ip_address(hostname).is_loopback
-        if parsed.scheme != "https" and not loopback:
+        if parsed.scheme != "https" and not is_loopback_host(parsed.hostname):
             raise ValueError("public URL must use HTTPS unless it points to loopback")  # noqa: TRY003
         return self
 

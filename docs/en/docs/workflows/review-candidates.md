@@ -60,7 +60,7 @@ For a workflow where an Agent submits new Experience or Skill Candidates and a p
 2. Have an administrator grant the Agent `scope.contributor` and the reviewer `scope.reviewer` on the exact Scope.
    Do not give the Agent review or role-management authority, including through groups or additional credentials.
 3. Keep the reviewer's credentials outside the Agent's tools and process environment. Use an authenticated Client or
-   integration for review. The Dashboard supports personal and demonstration deployments, not team RBAC.
+   integration for review. Use a separate reviewer account and a dedicated `review` PAT for a review tool.
 4. Submit a Candidate as the Agent, then read it as each identity. The Agent must receive a denial when attempting
    approval through HTTP or MCP; the reviewer can approve the exact pending version.
 5. If changes are needed, reject with a reason and submit a corrected new Candidate. Rejection is terminal. Revising

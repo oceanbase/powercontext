@@ -30,6 +30,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
+from powercontext.server.dashboard.interactive import same_origin
 from powercontext.server.dashboard.session import login_response
 
 ASSET_TYPES = {
@@ -175,8 +176,7 @@ def _same_origin(request: Request) -> bool:
     site = request.headers.get("sec-fetch-site")
     if site is not None:
         return site == "same-origin"
-    origin = request.headers.get("origin")
-    return origin is not None and origin == f"{request.url.scheme}://{request.url.netloc}"
+    return same_origin(request)
 
 
 async def plugin_forward(name: str, path: str, request: Request) -> Response:

@@ -250,13 +250,29 @@ def test_contract_declares_server_and_remote_target_bearer_boundaries() -> None:
         "scheme": "bearer",
         "description": "Per-target credential issued once during remote Receiver enrollment.",
     }
-    public_paths = {"/health/live", "/health/ready", "/v1/org-registration", "/v1/skill/remote/target/enroll"}
+    public_paths = {
+        "/health/live",
+        "/health/ready",
+        "/v1/org-registration",
+        "/v1/auth/login",
+        "/v1/auth/password/reset",
+        "/v1/skill/remote/target/enroll",
+    }
     target_paths = {
         "/v1/skill/remote/reconcile",
         "/v1/skill/remote/package/download",
         "/v1/skill/remote/receipt",
     }
     for path, path_item in contract["paths"].items():
+        if path.startswith(("/v1/auth/", "/v1/my/sessions", "/v1/my/tokens")) and path not in public_paths:
+            for method, endpoint in path_item.items():
+                assert endpoint["security"] == [{"SessionCookie": []}]
+                assert "x-pat-profiles" not in endpoint
+                if method != "get":
+                    assert any(
+                        p["name"] == "X-CSRF-Token" and p["in"] == "header" and p["required"]
+                        for p in endpoint["parameters"]
+                    )
         operation = next(iter(path_item.values()))
         if path in public_paths:
             assert operation["security"] == []

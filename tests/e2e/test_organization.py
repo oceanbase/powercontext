@@ -26,12 +26,12 @@ from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
 from time import monotonic
+from typing import Any
 from uuid import uuid4
 
 import aiosqlite
 import httpx
 import pytest
-from pydantic import SecretStr
 
 from powercontext.builtin.authz import AccessDeniedError
 from powercontext.builtin.authz.composition import open_builtin_access_control
@@ -54,7 +54,7 @@ from powercontext.client import PowerContextClient
 from powercontext.server.authentication import AuthenticationRejectedError, AuthenticationResult, ProviderReadiness
 from powercontext.server.factory import create_server_app
 from powercontext.server.organization.accounts import OrganizationAccount
-from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, ServerSettings
+from powercontext.server.settings import AccessControlConfig, ServerSettings
 from powercontext_integration_lifecycle.bootstrap_state import BootstrapState
 from powercontext_integration_lifecycle.diagnostics import DiagnosticThrottle
 from powercontext_integration_lifecycle.host_profile import HostProfile
@@ -64,8 +64,10 @@ from powercontext_integration_lifecycle.scope_binding import (
     session_binding_key,
     workspace_binding_key,
 )
-from tests.e2e.dream_server import dream_result, dream_server, submit_revision
-from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, create_scope, running_server, wait_for
+from tests.e2e.dream_server import dream_result, submit_revision
+from tests.e2e.dream_server import dream_server as _dream_server
+from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, create_scope, wait_for
+from tests.e2e.plugin_server import running_server as _running_server
 from tests.processing_claims import claim_intent
 
 
@@ -109,7 +111,9 @@ async def _replica(settings, accounts, *, experience_generator=None, skill_gener
     )
     async with (
         app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://test", event_hooks={"request": [_browser_request]}
+        ) as client,
     ):
         yield client
 
@@ -117,19 +121,69 @@ async def _replica(settings, accounts, *, experience_generator=None, skill_gener
 _BOOTSTRAP = {"name": "Example", "slug": "example", "email": "owner@example.test"}
 
 
-async def _register(client, code: str, token: str) -> httpx.Response:
-    return await client.post(
-        "/v1/org-registration", json={"invitation_code": code, "token_digest": sha256(token.encode()).hexdigest()}
+async def _browser_request(request: httpx.Request) -> None:
+    # The test client defaults to an operator Bearer. A browser sends only its
+    # session cookie and uses the destination replica's own origin.
+    if "cookie" in request.headers and "x-csrf-token" in request.headers:
+        request.headers.pop("authorization", None)
+        request.headers["Origin"] = str(request.url.copy_with(path="", query=None)).rstrip("/")
+
+
+@asynccontextmanager
+async def running_server(*args, **kwargs):
+    async with _running_server(*args, **kwargs) as client:
+        client.event_hooks["request"].append(_browser_request)
+        yield client
+
+
+@asynccontextmanager
+async def dream_server(*args, **kwargs):
+    async with _dream_server(*args, **kwargs) as (client, model):
+        client.event_hooks["request"].append(_browser_request)
+        yield client, model
+
+
+async def _register(client, code: str, password: str) -> httpx.Response:
+    result = await client.post("/v1/org-registration", json={"invitation_code": code, "password": password})
+    # Multiple independent users share a test transport, never a cookie jar.
+    client.cookies.clear()
+    return result
+
+
+async def _session_headers(client, response: httpx.Response) -> dict[str, str]:
+    client.cookies.clear()
+    assert response.status_code in (200, 204), response.text
+    ((name, secret),) = response.cookies.items()
+    assert secret.startswith("pc_sess_")
+    headers = {"Cookie": f"{name}={secret}", "X-CSRF-Token": ""}
+    info = await client.get("/v1/auth/session", headers=headers)
+    assert info.status_code == 200, info.text
+    headers["X-CSRF-Token"] = info.json()["csrf_token"]
+    return headers
+
+
+async def _personal_token(
+    client, account, profile="workspace", *, scopes: tuple[str, ...] | None = None
+) -> dict[str, str]:
+    response = await client.post(
+        "/v1/my/tokens",
+        headers=account,
+        json={
+            "name": profile,
+            "permission_profile": profile,
+            "resource_mode": "all_authorized" if scopes is None else "selected",
+            "scope_ids": scopes or (),
+        },
     )
+    assert response.status_code == 201, response.text
+    return _headers(response.json()["token"])
 
 
 async def _bootstrap_admin(client, operator: dict[str, str]) -> tuple[dict[str, str], str]:
     invitation = await client.post("/v1/org-bootstrap", headers=operator, json=_BOOTSTRAP)
     assert invitation.status_code == 200, invitation.text
-    token = token_urlsafe(32)
-    registration = await _register(client, invitation.json()["invitation_code"], token)
-    assert registration.status_code == 200, registration.text
-    return _headers(token), registration.json()["personal_scope_id"]
+    registration = await _register(client, invitation.json()["invitation_code"], token_urlsafe(32))
+    return await _session_headers(client, registration), registration.json()["personal_scope_id"]
 
 
 async def _grant_server_role(client, operator, account, role: str, deployment_id: str) -> None:
@@ -188,23 +242,17 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
         replay = await second.post("/v1/org-bootstrap", json=bootstrap)
         assert replay.json() == invitation.json()
         admin_code = invitation.json()["invitation_code"]
-        conflict = await _register(second, admin_code, ADMIN_AUTHORIZATION_VALUE)
-        assert conflict.status_code == 409, conflict.text
+        invalid = await _register(second, admin_code, "short")
+        assert invalid.status_code == 400, invalid.text
         other = await first.post("/v1/org-bootstrap", json={**bootstrap, "email": "other@example.test"})
         assert other.status_code == 200, other.text
 
-        saved_admin: list[str] = []
+        password = token_urlsafe(32)
         async with PowerContextClient(str(second.base_url)) as client:
-            non_ascii_credential = "\u00e9"
-            with pytest.raises(ValueError, match="visible ASCII"):
-                await client.register_organization_account(
-                    admin_code, token=non_ascii_credential, save_token=saved_admin.append
-                )
-            assert not saved_admin
-            admin_session = await client.register_organization_account(admin_code, save_token=saved_admin.append)
+            admin_session = await client.register_organization_account(admin_code, password=password)
             assert (await client.get_scope(admin_session.personal_scope_id)).scope_id == admin_session.personal_scope_id
-        (admin_token,) = saved_admin
-        admin = _headers(admin_token)
+        logged_in = await first.post("/v1/auth/login", json={"email": bootstrap["email"], "password": password})
+        admin = await _session_headers(first, logged_in)
         roster = await first.get("/v1/orgs/example/members", headers=admin)
         assert roster.status_code == 200, roster.text
         assert [member["member_kind"] for member in roster.json()] == ["admin"]
@@ -214,7 +262,9 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
         assert (account_identity["type"], account_identity["id"]) == ("user", roster.json()[0]["account_id"])
         assert (await first.get("/v1/orgs/example/members")).status_code == 403
         assert (await first.get(f"/v1/scopes/{admin_session.personal_scope_id}")).status_code == 403
-        assert (await first.post("/v1/org-bootstrap", headers=admin, json=bootstrap)).status_code == 403
+        assert (await first.post("/v1/org-bootstrap", headers=admin, json=bootstrap)).status_code == 401
+        admin_pat = await _personal_token(first, admin)
+        assert (await first.post("/v1/org-bootstrap", headers=admin_pat, json=bootstrap)).status_code == 403
         assert (await first.post("/v1/org-bootstrap", json=bootstrap)).status_code == 409
         assert (await _register(first, other.json()["invitation_code"], token_urlsafe(32))).status_code == 409
 
@@ -225,97 +275,90 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
         )
         assert invitation.status_code == 200, invitation.text
         code = invitation.json()["invitation_code"]
-        member_token = token_urlsafe(32)
-        body = {"invitation_code": code, "token_digest": sha256(member_token.encode()).hexdigest()}
-        original, replay = await asyncio.gather(
-            first.post("/v1/org-registration", json=body), second.post("/v1/org-registration", json=body)
+        member_password = token_urlsafe(32)
+        results = await asyncio.gather(
+            _register(first, code, member_password), _register(second, code, member_password)
         )
-        assert [original.status_code, replay.status_code] == [200, 200]
+        original, replay = sorted(results, key=lambda r: r.status_code)
+        assert (original.status_code, replay.status_code) == (200, 409)
+        assert not replay.cookies
         session = original.json()
-        assert replay.json() == session
         assert session["personal_scope_id"] != admin_session.personal_scope_id
-        body["token_digest"] = sha256(b"different token").hexdigest()
-        rejected = await second.post("/v1/org-registration", json=body)
-        assert rejected.status_code == 403, rejected.text
-        current = await second.get("/v1/my/org-session", headers=_headers(member_token))
+        assert (await _register(second, code, token_urlsafe(32))).status_code == 409
+        original_session = await _session_headers(first, original)
+
+        # A lost signup response is recovered by login, even on the other replica.
+        credentials = {"email": "mei@example.test", "password": member_password}
+        member = await _session_headers(second, await second.post("/v1/auth/login", json=credentials))
+        assert member["Cookie"] != original_session["Cookie"]
+        current = await second.get("/v1/my/org-session", headers=member)
         assert current.status_code == 200, current.text
         assert current.json() == session
 
         own_scope = session["personal_scope_id"]
-        options = await second.get(
-            "/dashboard/scope-options", params={"current": own_scope}, headers=_headers(member_token)
-        )
+        options = await second.get("/dashboard/scope-options", params={"current": own_scope}, headers=member)
         assert options.status_code == 200, options.text
         assert options.json()["current"]["scope_id"] == own_scope
         private_options = await second.get(
-            "/dashboard/scope-options",
-            params={"current": admin_session.personal_scope_id},
-            headers=_headers(member_token),
+            "/dashboard/scope-options", params={"current": admin_session.personal_scope_id}, headers=member
         )
         assert private_options.status_code == 200, private_options.text
         assert private_options.json()["current"] is None
         assert admin_session.personal_scope_id not in private_options.text
-        assert (
-            await second.get("/v1/my/org-session", headers=_headers(sha256(member_token.encode()).hexdigest()))
-        ).status_code == 401
+        for secret in (
+            member["Cookie"].split("=", 1)[1],
+            member_password,
+            sha256(member_password.encode()).hexdigest(),
+        ):
+            assert (await second.get("/v1/my/org-session", headers=_headers(secret))).status_code == 401
 
-        rotation_path = "/v1/my/account-token"
+        rotation_path = "/v1/auth/password"
         malformed = await first.put(
             rotation_path,
-            headers={**_headers(member_token), "Content-Type": "application/json"},
-            content=b'{"token_digest":',
+            headers={**member, "Content-Type": "application/json"},
+            content=b'{"current_password":',
         )
         assert malformed.status_code == 400, malformed.text
-        missing_digest = await first.put(rotation_path, headers=_headers(member_token), json={})
-        assert missing_digest.status_code == 400, missing_digest.text
-        candidate = {"token_digest": sha256(token_urlsafe(32).encode()).hexdigest()}
+        assert (await first.put(rotation_path, headers=member, json={})).status_code == 400
+        candidate = {"current_password": member_password, "new_password": token_urlsafe(32)}
         assert (await first.put(rotation_path, json=candidate)).status_code == 403
-        for existing_token in (ADMIN_AUTHORIZATION_VALUE, admin_token, member_token):
-            conflict = {"token_digest": sha256(existing_token.encode()).hexdigest()}
-            assert (await first.put(rotation_path, headers=_headers(member_token), json=conflict)).status_code == 409
+        # The deployment Bearer reaches routing even for paths that do not accept session cookies.
+        assert (await first.put("/v1/my/account-token", json={})).status_code == 404
 
-        principal = (await second.get("/v1/access/me", headers=_headers(member_token))).json()["principal"]
-        saved_token: list[str] = []
-        async with PowerContextClient(str(first.base_url), token=member_token) as client:
-            await client.rotate_organization_account_token(save_token=saved_token.append)
+        principal = (await second.get("/v1/access/me", headers=member)).json()["principal"]
+        pat = await _personal_token(first, member)
+        assert (await second.get("/v1/access/me", headers=pat)).json()["principal"] == principal
+        assert (await second.get("/v1/my/org-session", headers=pat)).status_code == 403
+        async with PowerContextClient(
+            str(first.base_url), token=pat["Authorization"].removeprefix("Bearer ")
+        ) as client:
             assert (await client.get_access_principal()).principal.id == principal["id"]
-        (rotated_token,) = saved_token
-        assert (await second.get("/v1/my/org-session", headers=_headers(member_token))).status_code == 401
-        assert (await _register(second, code, member_token)).status_code == 403
-        assert (await _register(second, code, rotated_token)).status_code == 403
 
         candidates = (token_urlsafe(32), token_urlsafe(32))
         results = await asyncio.gather(
             *(
                 replica.put(
                     rotation_path,
-                    headers=_headers(rotated_token),
-                    json={"token_digest": sha256(token.encode()).hexdigest()},
+                    headers=member,
+                    json={"current_password": member_password, "new_password": password, "revoke_tokens": True},
                 )
-                for replica, token in zip((first, second), candidates, strict=True)
+                for replica, password in zip((first, second), candidates, strict=True)
             )
         )
         (winner,) = (index for index, response in enumerate(results) if response.status_code == 204)
-        assert results[1 - winner].status_code in {401, 403}
-        member_token = candidates[winner]
+        assert results[1 - winner].status_code == 401, results[1 - winner].text
+        replacement = await _session_headers((first, second)[winner], results[winner])
         for replica in (first, second):
-            assert (await replica.get("/v1/my/org-session", headers=_headers(rotated_token))).status_code == 401
-            updated = await replica.get("/v1/my/org-session", headers=_headers(member_token))
+            for stale in (original_session, member, pat):
+                assert (await replica.get("/v1/access/me", headers=stale)).status_code == 401
+            updated = await replica.get("/v1/my/org-session", headers=replacement)
             assert updated.status_code == 200, updated.text
             assert updated.json() == session
-            scope = await replica.get(f"/v1/scopes/{session['personal_scope_id']}", headers=_headers(member_token))
+            scope = await replica.get(f"/v1/scopes/{own_scope}", headers=replacement)
             assert scope.status_code == 200, scope.text
-
-    conflicting_app = create_server_app(
-        settings=ServerSettings(
-            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database_path}"),
-            access=AccessControlConfig(mode="enforced"),
-            auth=BearerAuthConfig(token=SecretStr(member_token)),
-        )
-    )
-    with pytest.raises(ValueError, match="deployment Bearer token conflicts with an organization account"):
-        async with conflicting_app.router.lifespan_context(conflicting_app):
-            pass
+        assert (await first.post("/v1/auth/login", json=credentials)).status_code == 401
+        credentials["password"] = candidates[winner]
+        assert (await second.post("/v1/auth/login", json=credentials)).status_code == 200
 
 
 @pytest.mark.anyio
@@ -365,7 +408,7 @@ async def test_server_run_enables_organization_management_with_existing_bearer_a
         assert invitation.headers["cache-control"] == "no-store"
         code = invitation.json()["invitation_code"]
         assert isinstance(code, str) and code
-        assert (await _register(client, code, ADMIN_AUTHORIZATION_VALUE)).status_code == 409
+        assert (await _register(client, code, "short")).status_code == 400
 
         identities.append({
             "credential_id": "chen",
@@ -401,8 +444,7 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
     ):
         pass
     operator, mei = map(_headers, ("admin", "mei"))
-    admin_token = token_urlsafe(32)
-    admin = _headers(admin_token)
+    admin_password = token_urlsafe(32)
     async with AsyncExitStack() as stack:
         first = await stack.enter_async_context(_replica(settings, accounts))
         second = await stack.enter_async_context(_replica(settings, accounts))
@@ -421,13 +463,14 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
         assert first_code.json() == second_code.json()
         assert (await legacy.get("/v1/scopes")).status_code == 200
         code = first_code.json()["invitation_code"]
-        info, replay = await asyncio.gather(
-            _register(first, code, admin_token),
-            _register(second, code, admin_token),
+        results = await asyncio.gather(
+            _register(first, code, admin_password),
+            _register(second, code, admin_password),
         )
+        info, replay = sorted(results, key=lambda r: r.status_code)
         assert info.status_code == 200, info.text
-        assert replay.status_code == 200, replay.text
-        assert replay.json() == info.json()
+        assert replay.status_code == 409, replay.text
+        admin = await _session_headers(first, info)
         assert (await legacy.get("/v1/scopes")).status_code == 503
         custom_standalone = await first.post(
             "/v1/scopes",
@@ -578,16 +621,17 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
         code = invitation.json()["invitation_code"]
         retry = await second.post(invite, headers=admin, json=new_member)
         assert retry.json() == {"invitation_code": code}
-        chen_token = token_urlsafe(32)
-        signup = await _register(second, code, chen_token)
+        chen_password = token_urlsafe(32)
+        signup = await _register(second, code, chen_password)
         assert signup.status_code == 200, signup.text
-        assert (await _register(first, code, chen_token)).json() == signup.json()
-        assert (await _register(first, code, token_urlsafe(32))).status_code == 403
+        chen = await _session_headers(second, signup)
+        assert (await _register(first, code, chen_password)).status_code == 409
+        assert (await _register(first, code, token_urlsafe(32))).status_code == 409
 
     async with _replica(settings, accounts) as restarted:
         assert (await restarted.get(f"{base}/projects", headers=admin)).json() == [project]
         assert (
-            await restarted.get(f"/v1/scopes/{signup.json()['personal_scope_id']}", headers=_headers(chen_token))
+            await restarted.get(f"/v1/scopes/{signup.json()['personal_scope_id']}", headers=chen)
         ).status_code == 200
 
 
@@ -606,10 +650,8 @@ async def _join_organization(client, admin, email="member@example.test", kind="c
         "/v1/orgs/example/members/invite", headers=admin, json={"email": email, "org_member_kind": kind}
     )
     assert invitation.status_code == 200, invitation.text
-    token = token_urlsafe(32)
-    registration = await _register(client, invitation.json()["invitation_code"], token)
-    assert registration.status_code == 200, registration.text
-    headers = _headers(token)
+    registration = await _register(client, invitation.json()["invitation_code"], token_urlsafe(32))
+    headers = await _session_headers(client, registration)
     (member,) = (await client.get("/v1/my/orgs", headers=headers)).json()
     return headers, member
 
@@ -648,10 +690,14 @@ async def test_project_creator_can_contribute_without_exposing_content_to_other_
         scope = (await _create_entity(client, creator))["scope_id"]
         source = {"scope_id": scope, "source_id": "first", "content": "Project notes"}
         assert (await client.get(f"/v1/scopes/{scope}", headers=creator)).status_code == 200
-        created = await client.post("/v1/sources/content", headers=creator, json=source)
+        created = await client.post("/v1/sources/content", headers=await _personal_token(client, creator), json=source)
         assert created.status_code == 202, created.text
         assert (
-            await client.post("/v1/sources/content", headers=admin, json={**source, "source_id": "other"})
+            await client.post(
+                "/v1/sources/content",
+                headers=await _personal_token(client, admin),
+                json={**source, "source_id": "other"},
+            )
         ).status_code == 403
         for restricted in (scope, personal):
             assert (await client.get(f"/v1/scopes/{restricted}", headers=admin)).status_code == 403
@@ -790,7 +836,9 @@ async def test_managed_artifact_owner_needs_current_scope_access(tmp_path, kind)
         grant = await _grant(client, admin, scope, account, "scope.contributor")
         assert grant.status_code == 201
         created = await client.post(
-            "/v1/memory/remember", headers=author, json={"scope_id": scope, "kind": "preference", "text": "Use SQL."}
+            "/v1/memory/remember",
+            headers=await _personal_token(client, author),
+            json={"scope_id": scope, "kind": "preference", "text": "Use SQL."},
         )
         assert created.status_code == 200, created.text
         artifact_id = created.json()["records"][0]["artifact"]["artifact_id"]
@@ -875,7 +923,9 @@ async def test_standalone_artifact_ownership_survives_scope_grant_revocation(tmp
         grant = await _grant(client, operator, scope, member["account_id"], "scope.contributor")
         assert grant.status_code == 201, grant.text
         created = await client.post(
-            "/v1/memory/remember", headers=author, json={"scope_id": scope, "kind": "preference", "text": "Use SQL."}
+            "/v1/memory/remember",
+            headers=await _personal_token(client, author),
+            json={"scope_id": scope, "kind": "preference", "text": "Use SQL."},
         )
         assert created.status_code == 200, created.text
         artifact_id = created.json()["records"][0]["artifact"]["artifact_id"]
@@ -935,10 +985,13 @@ async def test_removed_creator_rejoins_without_old_access_and_admin_can_manage_b
         project = (await _create_entity(client, creator))["scope_id"]
         team = (await _create_entity(client, creator, "teams"))["scope_id"]
         members = "/v1/orgs/example/members"
+        previous_pat = await _personal_token(client, creator)
+        assert (await client.get(f"/v1/scopes/{project}", headers=previous_pat)).status_code == 200
         removed = await client.delete(f"{members}/{owner['id']}", headers=admin)
         assert removed.status_code == 204, removed.text
         (remaining,) = (await client.get(members, headers=admin)).json()
         assert remaining["id"] == successor["id"]
+        assert (await client.get(f"/v1/scopes/{project}", headers=previous_pat)).status_code == 401
         assert (await client.delete(f"{members}/{successor['id']}", headers=admin)).status_code == 403
         assert (
             await client.post(f"{members}/{successor['id']}/edit", headers=admin, json={"member_kind": "collaborator"})
@@ -963,6 +1016,10 @@ async def test_removed_creator_rejoins_without_old_access_and_admin_can_manage_b
             assert (await client.get(f"/v1/scopes/{scope}", headers=creator)).status_code == 403
         assert (await _grant(client, admin, project, owner["account_id"])).status_code == 201
         assert (await client.get(f"/v1/scopes/{project}", headers=creator)).status_code == 200
+        assert (await client.get(f"/v1/scopes/{project}", headers=previous_pat)).status_code == 401
+        assert (
+            await client.get(f"/v1/scopes/{project}", headers=await _personal_token(client, creator))
+        ).status_code == 200
 
 
 @pytest.mark.anyio
@@ -1460,8 +1517,319 @@ async def test_personal_service_grants_can_be_retired_after_rotation(tmp_path):
         items = (await _bindings(client, owner, scope)).json()["items"]
         assert [item["subject"]["id"] for item in items if item["subject"]["type"] == "service"] == ["current"]
         source = {"scope_id": scope, "source_id": "after-rotation", "content": "Remember a new preference."}
-        assert (await client.post("/v1/sources/content", headers=owner, json=source)).status_code == 202
+        assert (
+            await client.post("/v1/sources/content", headers=await _personal_token(client, owner), json=source)
+        ).status_code == 202
         await _assert_automatic_memory_denied(client, owner, scope)
+
+
+@pytest.mark.anyio
+async def test_selected_project_token_constrains_an_admin_with_both_project_grants(tmp_path: Path):
+    async with running_server(tmp_path, public_cli=True) as client:
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        admin, _ = await _bootstrap_admin(client, operator)
+        await _grant_server_role(client, operator, admin, "server.observer", "powercontext")
+        a = (await _create_entity(client, admin, name="Alpha"))["scope_id"]
+        b = (await _create_entity(client, admin, name="Beta"))["scope_id"]
+        selected = await _personal_token(client, admin, scopes=(a,))
+        both = await _personal_token(client, admin)
+        for scope in (a, b):
+            saved = await client.post(
+                "/v1/memory/remember",
+                headers=both,
+                json={"scope_id": scope, "kind": "preference", "text": "Use SQL."},
+            )
+            assert saved.status_code == 200, saved.text
+        assert (await client.get(f"/v1/scopes/{b}", headers=both)).status_code == 200
+        assert (await client.get(f"/v1/scopes/{b}", headers=selected)).status_code == 403
+        for route, payload in (
+            ("memory/remember", {"scope_id": b, "kind": "fact", "text": "Use Python."}),
+            ("memory/search", {"scope_id": b, "query": "SQL"}),
+            ("stats", {"selection": {"mode": "exact", "scope_ids": [a, b]}}),
+            ("access/bindings/list", {"management_resource": {"type": "scope", "scope_id": a}}),
+            ("orgs/example/projects", {"name": "Hidden"}),
+        ):
+            denied = await client.post("/v1/" + route, headers=selected, json=payload)
+            assert denied.status_code == 403, denied.text
+        search = await client.post("/v1/memory/search", headers=selected, json={"scope_id": a, "query": "SQL"})
+        assert search.status_code == 200 and "Use SQL." in search.text, search.text
+        peer = await _personal_token(client, admin, scopes=(b,))
+        pages = await asyncio.gather(
+            *(client.get("/v1/scopes", params={"limit": 1}, headers=t) for t in (selected, peer))
+        )
+        for visible, expected in zip(pages, (a, b), strict=True):
+            assert visible.status_code == 200, visible.text
+            assert [item["scope_id"] for item in visible.json()["items"]] == [expected]
+            assert visible.json()["next_cursor"] is None
+        discovery = await client.post(
+            "/v1/access/resources/list",
+            headers=selected,
+            json={"action": "artifact.read", "resource_type": "artifact", "family": "atomic-memory", "limit": 1},
+        )
+        assert discovery.status_code == 200, discovery.text
+        assert discovery.json()["total"] == 1 and discovery.json()["items"][0]["scope_id"] == a
+
+
+@pytest.mark.anyio
+async def test_personal_token_filters_scope_references_before_handoff_report_digest(tmp_path):
+    import rfc8785
+
+    async with running_server(tmp_path, public_cli=True) as client:
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        admin, _ = await _bootstrap_admin(client, operator)
+        account = (await client.get("/v1/access/me", headers=admin)).json()["principal"]["id"]
+        parent = await create_scope(client, "parent")
+        created = await client.post(
+            "/v1/scopes",
+            json={
+                "title": "Child",
+                "summary": "Project details",
+                "parent_scope_id": parent,
+                "context_references": [parent],
+                "idempotency_key": "child",
+            },
+        )
+        assert created.status_code == 201, created.text
+        child = created.json()["scope_id"]
+        assert (await _grant(client, operator, child, account)).status_code == 201
+        grant = await _grant(client, operator, parent, account)
+        assert grant.status_code == 201
+        selected = await _personal_token(client, admin, "read", scopes=(child,))
+        both = await _personal_token(client, admin, "read")
+
+        async def check(actor, expected_parent):
+            detail = await client.get(f"/v1/scopes/{child}", headers=actor)
+            assert detail.status_code == 200, detail.text
+            result = await client.post(
+                "/v1/handoff-reports/get",
+                headers=actor,
+                json={"selection": {"mode": "exact", "scope_ids": [child]}},
+            )
+            assert result.status_code == 200, result.text
+            report = result.json()["report"]
+            assert report["scope_ids"] == [child]
+            assert report["scopes"][0]["scope"] == detail.json()
+            assert detail.json()["parent_scope_id"] == expected_parent
+            assert detail.json()["context_references"] == ([parent] if expected_parent else [])
+            digest = report.pop("report_digest")
+            assert digest == result.headers["X-PowerContext-Report-Digest"]
+            generated = datetime.fromisoformat(report["generated_at"])
+            report["generated_at"] = generated.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            assert digest == "sha256:" + sha256(rfc8785.dumps(report)).hexdigest()
+
+        await check(both, parent)
+        assert (await client.get(f"/v1/scopes/{parent}", headers=selected)).status_code == 403
+        await check(selected, None)
+        assert (await _revoke(client, operator, grant.json())).status_code == 200
+        await check(both, None)
+
+
+@pytest.mark.anyio
+async def test_scoped_resource_pages_recheck_grants_and_bind_cursors_to_one_token(tmp_path):
+    async with running_server(tmp_path, public_cli=True) as client:
+        operator = _headers(ADMIN_AUTHORIZATION_VALUE)
+        admin, _ = await _bootstrap_admin(client, operator)
+        account = (await client.get("/v1/access/me", headers=admin)).json()["principal"]["id"]
+        grants = {}
+        for key in ("alpha", "beta", "gamma"):
+            scope = await create_scope(client, key)
+            grant = await _grant(client, operator, scope, account)
+            assert grant.status_code == 201
+            grants[scope] = grant.json()
+        selected = tuple(grants)[::2]
+        token = await _personal_token(client, admin, "read", scopes=selected)
+        peer = await _personal_token(client, admin, "read", scopes=selected)
+        path = "/v1/access/resources/list"
+        query = {"action": "scope.read", "resource_type": "scope", "limit": 1}
+        first = await client.post(path, headers=token, json=query)
+        assert first.status_code == 200, first.text
+        assert first.json()["total"] == 2 and first.json()["next_cursor"]
+        more = {**query, "cursor": first.json()["next_cursor"]}
+        assert (await client.post(path, headers=peer, json=more)).status_code == 422
+        second = await client.post(path, headers=token, json=more)
+        assert second.status_code == 200, second.text
+        assert second.json()["total"] == 2 and second.json()["next_cursor"] is None
+        (a,) = first.json()["items"]
+        (b,) = second.json()["items"]
+        assert {a["scope_id"], b["scope_id"]} == set(selected)
+        assert (await _revoke(client, operator, grants[b["scope_id"]])).status_code == 200
+        stale = await client.post(path, headers=token, json=more)
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "access_cursor_stale", stale.text
+        fresh = await client.post(path, headers=token, json=query)
+        assert fresh.json() == {"items": [a], "total": 1, "next_cursor": None}
+
+
+@asynccontextmanager
+async def _experience_server(tmp_path, *, reviewer=None, scope=None):
+    from fastapi import FastAPI
+
+    from tests.e2e.dream_server import structured_response
+    from tests.e2e.zcode_acceptance.runner import serve
+
+    app = FastAPI()
+
+    @app.post("/v1/responses")
+    def respond(body: dict[str, Any]):
+        return structured_response(
+            body["model"],
+            {
+                "proposal": {
+                    "situation": "A client contract changed.",
+                    "action": "Regenerate the client.",
+                    "outcome": "The contract tests passed.",
+                    "lesson": "Regenerate clients before validating contracts.",
+                }
+            },
+        )
+
+    runtime: dict[str, Any] = {"artifact_processing_families": []}
+    env = {}
+    if reviewer is not None:
+        env["POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID"] = reviewer
+        runtime["experience_auto_approve_scopes"] = [scope]
+    with serve(app) as endpoint:
+        env.update({
+            "POWERCONTEXT_SERVER_RUNTIME": json.dumps(runtime),
+            "POWERCONTEXT_SERVER_INFERENCE": json.dumps({
+                "generation_model": "openai:gpt-4o-mini",
+                "generation_base_url": f"{endpoint}/v1",
+                "generation_api_key": "test-key",
+            }),
+        })
+        async with running_server(tmp_path, extra_env=env, public_cli=True) as client:
+            yield client
+
+
+@pytest.mark.anyio
+async def test_personal_token_generation_uses_independent_service_review_authority(tmp_path):
+    service = "automatic-reviewer"
+    env = {"POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID": service}
+    async with running_server(tmp_path, extra_env=env, public_cli=True) as client:
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        scope = (await _create_entity(client, admin))["scope_id"]
+        token = await _personal_token(client, admin, "contribute", scopes=(scope,))
+
+    async with _experience_server(tmp_path, reviewer=service, scope=scope) as client:
+
+        async def generate(phase):
+            created = await client.post(
+                "/v1/sources/content",
+                headers=token,
+                json={"scope_id": scope, "source_id": phase, "content": "Client regeneration passed."},
+            )
+            assert created.status_code == 202, created.text
+            result = await client.post(
+                "/v1/experience/generate",
+                headers=token,
+                json={"scope_id": scope, "source_refs": [created.json()["source"]], "artifact_refs": []},
+            )
+            assert result.status_code == 200, result.text
+            return result.json()["candidate"]
+
+        binding = await client.post(
+            "/v1/access/bindings/create",
+            headers=admin,
+            json={
+                "subject": {"type": "service", "id": service},
+                "resource": {"type": "scope", "scope_id": scope},
+                "role": "scope.reviewer",
+                "idempotency_key": "review-automation",
+            },
+        )
+        assert binding.status_code == 201, binding.text
+        published = await generate("with-review-authority")
+        assert published["status"] == "approved", published
+        assert published["auto_approved_by"] == f"service:{service}"
+        assert published["result_artifact"]["revision"] == 1
+        assert (await _revoke(client, admin, binding.json())).status_code == 200
+        pending = await generate("after-review-revocation")
+        assert pending["status"] == "pending"
+        assert not pending.get("auto_approved_by")
+        manual = await client.post(
+            "/v1/candidates/approve",
+            headers=token,
+            json={
+                "scope_id": scope,
+                "candidate_id": pending["candidate_id"],
+                "expected_version": pending["version"],
+            },
+        )
+        assert manual.status_code == 403, manual.text
+
+
+@pytest.mark.anyio
+async def test_prepared_context_is_bound_to_one_personal_token_even_for_the_same_member(tmp_path: Path):
+    from tests.e2e.test_context_check_authorization import _prepare, _send
+
+    protection = {
+        "mode": "enforcing",
+        "forbidden_values": ["synthetic-forbidden-value"],
+        "targets": {
+            "model": {
+                "endpoint": "https://model.example/v1/chat/completions",
+                "model": "test",
+                "protocol": "openai-chat",
+                "context_window_tokens": 65536,
+                "max_output_tokens": 64,
+                "validated_utf8_token_bound": True,
+            }
+        },
+    }
+    env = {"POWERCONTEXT_SERVER_INFERENCE": json.dumps({"protection": protection})}
+    async with running_server(tmp_path, extra_env=env, public_cli=True) as client:
+        admin, scope = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        first, second = await _personal_token(client, admin), await _personal_token(client, admin)
+        saved = await client.post(
+            "/v1/memory/remember",
+            headers=first,
+            json={"scope_id": scope, "kind": "preference", "text": "Alpha uses isolated deployment."},
+        )
+        assert saved.status_code == 200, saved.text
+        prepared = await _prepare(client, scope, headers=first)
+        assert prepared.status_code == 200, prepared.text
+        envelope = prepared.json()
+        payload = _send(scope, envelope["context"]["content"], envelope["reuse"]["binding"])
+        for token, expected in ((second, "withhold"), (first, "allow")):
+            checked = await client.post("/v1/context/check", headers=token, json=payload)
+            assert checked.status_code == 200, checked.text
+            assert checked.json()["decision"] == expected
+
+
+@pytest.mark.anyio
+async def test_candidate_review_requires_both_token_profile_and_current_scope_grant(tmp_path: Path):
+    async with _experience_server(tmp_path) as client:
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        account, member = await _join_organization(client, admin)
+        scope = (await _create_entity(client, admin))["scope_id"]
+        grant = await _grant(client, admin, scope, member["account_id"], "scope.contributor")
+        assert grant.status_code == 201, grant.text
+
+        writer = await _personal_token(client, account, "contribute", scopes=(scope,))
+        reviewer = await _personal_token(client, account, "review", scopes=(scope,))
+        source = {"scope_id": scope, "source_id": "proof", "content": "A reviewable change."}
+        assert (await client.post("/v1/sources/content", headers=reviewer, json=source)).status_code == 403
+        capture = await client.post("/v1/sources/content", headers=writer, json=source)
+        assert capture.status_code == 202, capture.text
+        generated = await client.post(
+            "/v1/experience/generate",
+            headers=writer,
+            json={"scope_id": scope, "source_refs": [capture.json()["source"]], "artifact_refs": []},
+        )
+        assert generated.status_code == 200, generated.text
+        candidate = generated.json()["candidate"]
+        decision = {
+            "scope_id": scope,
+            "candidate_id": candidate["candidate_id"],
+            "expected_version": candidate["version"],
+        }
+        approve = "/v1/candidates/approve"
+        assert (await client.post(approve, headers=reviewer, json=decision)).status_code == 403
+        grant = await _grant(client, admin, scope, member["account_id"], "scope.reviewer")
+        assert grant.status_code == 201, grant.text
+        assert (await client.post(approve, headers=writer, json=decision)).status_code == 403
+        approved = await client.post(approve, headers=reviewer, json=decision)
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["result_artifact"]
 
 
 @pytest.mark.anyio
@@ -1669,16 +2037,17 @@ async def test_demoted_creator_keeps_explicit_project_access_and_handoff_delegat
         for role in ("scope.contributor", "scope.delegator"):
             grant = await _grant(client, mei, project_scope, sender["account_id"], role)
             assert grant.status_code == 201, grant.text
+        sender_pat = await _personal_token(client, lin)
         handoff_src = await client.post(
             "/v1/sources/content",
-            headers=lin,
+            headers=sender_pat,
             json={"scope_id": project_scope, "source_id": "handoff-src", "content": "Verified milestone evidence."},
         )
         assert handoff_src.status_code == 202, handoff_src.text
         citation = {"kind": "source", "source_ref": {"name": "content", "source_id": "handoff-src"}}
         committed_handoff = await client.post(
             "/v1/handoff/commit",
-            headers=lin,
+            headers=sender_pat,
             json={
                 "scope_id": project_scope,
                 "handoff": {
@@ -1785,7 +2154,7 @@ async def test_personal_dream_uses_owner_without_a_configured_service(tmp_path):
         admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
         owner, _ = await _join_organization(client, admin)
         scope = (await client.get("/v1/my/org-session", headers=owner)).json()["personal_scope_id"]
-        run_id, payload = await submit_revision(client, scope, owner)
+        run_id, payload = await submit_revision(client, scope, await _personal_token(client, owner))
         result = await dream_result(client, scope, owner, run_id)
         assert result["status"] == "succeeded", result
         assert (await client.post(f"/v1/scopes/{scope}/dream", headers=admin, json=payload)).status_code == 403
@@ -1806,7 +2175,7 @@ async def test_team_dream_and_automatic_memory_processing_use_distinct_permissio
         assert (await _revoke(client, admin, worker)).status_code == 200
         # Queue five requests so the fourth attempt triggers fairness with a blocked Source.
         model.resume.clear()
-        first, payload = await submit_revision(client, scope, author)
+        first, payload = await submit_revision(client, scope, await _personal_token(client, author))
         assert await asyncio.to_thread(model.started.wait, 60)
         runs = [first]
         for index in range(4):
@@ -1816,7 +2185,9 @@ async def test_team_dream_and_automatic_memory_processing_use_distinct_permissio
             runs.append(response.json()["run_id"])
         assert len(set(runs)) == 5
         source = {"scope_id": scope, "source_id": "automatic", "content": "Remember a new preference."}
-        assert (await client.post("/v1/sources/content", headers=author, json=source)).status_code == 202
+        assert (
+            await client.post("/v1/sources/content", headers=await _personal_token(client, author), json=source)
+        ).status_code == 202
         model.resume.set()
         for run_id in runs:
             result = await dream_result(client, scope, author, run_id)
@@ -1838,27 +2209,48 @@ async def _assert_automatic_memory_denied(client, actor, scope):
 
 
 @pytest.mark.anyio
-async def test_queued_dream_checks_each_requester_before_generation(tmp_path):
-    async with dream_server(tmp_path, worker="processor") as (client, model):
+@pytest.mark.parametrize("revoked", ["token", "grant"])
+async def test_queued_dream_checks_each_requester_before_generation(tmp_path, revoked):
+    async with dream_server(tmp_path, worker="processor", public_cli=True) as (client, provider):
         admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
         author, member = await _join_organization(client, admin)
         scope = (await _create_entity(client, admin))["scope_id"]
         grant = await _grant(client, admin, scope, member["account_id"], "scope.contributor")
         assert grant.status_code == 201
-        model.resume.clear()
-        first, payload = await submit_revision(client, scope, admin)
-        assert await asyncio.to_thread(model.started.wait, 60)
-        queued, _ = await submit_revision(client, scope, author, key="author")
-        followup = await client.post(
-            f"/v1/scopes/{scope}/dream", headers=admin, json={**payload, "idempotency_key": "followup"}
-        )
+        token = await _personal_token(client, author, "contribute", scopes=(scope,))
+        path = f"/v1/scopes/{scope}/dream"
+        # Delay the external Responses endpoint until another request is visibly queued.
+        provider.resume.clear()
+        first, payload = await submit_revision(client, scope, await _personal_token(client, admin))
+
+        async def read_first():
+            response = await client.get(f"{path}/{first}", headers=admin)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        await wait_for(read_first, lambda run: run["status"] == "running")
+        queued, original = await submit_revision(client, scope, token, key="author")
+        followup = await client.post(path, headers=admin, json={**payload, "idempotency_key": "followup"})
         assert followup.status_code == 202, followup.text
-        assert (await _revoke(client, admin, grant.json())).status_code == 200
-        model.resume.set()
+        waiting = await client.get(f"{path}/{queued}", headers=admin)
+        assert waiting.status_code == 200 and waiting.json()["status"] == "queued", waiting.text
+        if revoked == "grant":
+            assert (await _revoke(client, admin, grant.json())).status_code == 200
+        else:
+            (issued,) = (await client.get("/v1/my/tokens", headers=author)).json()
+            assert (await client.delete("/v1/my/tokens/" + issued["token_id"], headers=author)).status_code == 204
+            rejected = await client.post(path, headers=token, json={**original, "idempotency_key": "after-revocation"})
+            assert rejected.status_code == 401
+        provider.resume.set()
+
         assert (await dream_result(client, scope, admin, first))["status"] == "succeeded"
-        denied = await dream_result(client, scope, admin, queued)
-        assert denied["status"] == "failed" and denied["error"] == "access_revoked", denied
-        assert denied["usage"]["model_calls"] == 0 and denied["candidate"] is None
+        result = await dream_result(client, scope, admin, queued)
+        if revoked == "grant":
+            assert result["status"] == "failed" and result["error"] == "access_revoked", result
+            assert result["usage"]["model_calls"] == 0 and result["candidate"] is None
+        else:
+            assert result["status"] == "succeeded", result
+            assert result["scope_id"] == scope and result["target"] == original["target"]
         result = await dream_result(client, scope, admin, followup.json()["run_id"])
         assert result["status"] == "succeeded", result
 
@@ -1873,7 +2265,7 @@ async def test_project_dream_rechecks_original_requester_before_commit(tmp_path,
         grant = await _grant(client, admin, scope, member["account_id"], "scope.contributor")
         assert grant.status_code == 201
         model.resume.clear()
-        run_id, _ = await submit_revision(client, scope, author, correction=True)
+        run_id, _ = await submit_revision(client, scope, await _personal_token(client, author), correction=True)
         assert await asyncio.to_thread(model.started.wait, 60)
         if revoked == "membership":
             assert (await client.delete(f"/v1/orgs/example/members/{member['id']}", headers=admin)).status_code == 204
@@ -1999,7 +2391,8 @@ async def test_personal_owner_manages_host_bindings_without_sharing_private_cont
                 client, user, personal, (await client.get("/v1/access/me", headers=admin)).json()["principal"]["id"]
             )
         ).status_code == 403
-        assert (await client.get("/v1/server-info", headers=user)).status_code == 403
+        assert (await client.get("/v1/server-info", headers=user)).status_code == 401
+        assert (await client.get("/v1/server-info", headers=await _personal_token(client, user))).status_code == 403
         assert (await _resolve_host_scope(client, user, explicit="missing")).status_code == 403
         assert (await client.put("/v1/scopes/default", headers=user, json={"scope_id": personal})).status_code == 403
         authorized = (await _bindings(client, user, personal)).json()["items"]
@@ -2092,7 +2485,7 @@ async def test_automatic_pin_keeps_readable_workspace_usable_without_granting_wr
             )
 
         key = session_binding_key(host, "active")
-        assert await resolve(reader) == scope
+        assert await resolve(await _personal_token(client, reader)) == scope
         assert (await _resolve_host_scope(client, operator, key)).status_code == 404
         empty = await client.post(f"{_BINDING_URL}/clear", headers=reader, json={"key": key})
         assert empty.json() == {"cleared": False}

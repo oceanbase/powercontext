@@ -119,7 +119,7 @@
       "d11cbfbb2eaabb9ea8509810cd75f1922ac9d2010811bffc270a82a4dffb0580"
     ],
     "000": [
-      "4142bb2a01e3d3a4c8cb5bea736fc5e55bee1219598abdb0c2c7144f427a1969"
+      "1be2beb39e599b08468b986f43d327f493235787a4120fb26472a0b437a2e073"
     ]
   },
   "affected_objects": [
@@ -251,7 +251,19 @@
     "pc_organization_scope_owners",
     "pc_organizations",
     "pc_projects",
-    "pc_teams"
+    "pc_teams",
+    "ix_pc_auth_recovery_account",
+    "ix_pc_auth_sessions_absolute",
+    "ix_pc_auth_sessions_account",
+    "ix_pc_auth_sessions_idle",
+    "ix_pc_auth_tokens_account",
+    "pc_auth_passwords",
+    "pc_auth_rate_limits",
+    "pc_auth_recovery_codes",
+    "pc_auth_sessions",
+    "pc_auth_token_scopes",
+    "pc_auth_tokens",
+    "ix_pc_auth_rate_limits_updated"
   ],
   "readiness_scope": "server",
   "retained_objects": [
