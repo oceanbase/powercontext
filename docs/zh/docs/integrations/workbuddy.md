@@ -194,9 +194,9 @@ export POWERCONTEXT_WORKBUDDY_PROMPT_RECALL=false
 
 | 变量 | 用途 |
 | --- | --- |
-| `POWERCONTEXT_WORKBUDDY_SERVER_URL` | PowerContext Server URL（默认 `http://127.0.0.1:8000`） |
+| `POWERCONTEXT_WORKBUDDY_SERVER_URL` | PowerContext Server URL，覆盖 `setup` 保存的地址（默认 `http://127.0.0.1:8000`） |
 | `POWERCONTEXT_WORKBUDDY_ALLOW_INSECURE_HTTP` | 显式允许 Hook 使用非环回明文 HTTP（默认 `false`） |
-| `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` | 完整的 Authorization header，例如 `Bearer <token>` |
+| `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` | 完整的 Authorization header，例如 `Bearer <token>`，覆盖 `setup` 保存的凭据 |
 | `POWERCONTEXT_WORKBUDDY_SCOPE_ID` | 显式的服务端 Scope ID |
 | `POWERCONTEXT_WORKBUDDY_PROMPT_RECALL` | 是否为每个提示词准备并注入上下文（默认 `true`） |
 | `POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS` | 是否把用户提示词采集为 Source（默认 `true`） |
@@ -205,6 +205,7 @@ export POWERCONTEXT_WORKBUDDY_PROMPT_RECALL=false
 | `POWERCONTEXT_WORKBUDDY_HTTP_BUDGET_SECONDS` | 单个提示词共享的总耗时预算（默认 `6.0` 秒） |
 | `POWERCONTEXT_WORKBUDDY_FLUSH_MAX_CALLS` | 最大 flush 调用次数（默认 `4`） |
 
+- **URL 来源**：Hook 依次采用 `POWERCONTEXT_WORKBUDDY_SERVER_URL`、`setup` 保存的地址、`POWERCONTEXT_CLIENT_SERVER_URL` 和默认地址中第一个已设置的值。
 - **URL 推导**：Hook 会校验配置的 PowerContext MCP URL，并去掉末尾 `/mcp` 路径段得到 HTTP API 基地址（URL 不能含凭据、查询串或片段）。
 - **传输策略**：环回地址默认允许明文 HTTP；非环回 HTTP 需设置 `POWERCONTEXT_WORKBUDDY_ALLOW_INSECURE_HTTP=true`。宿主自身的 MCP 策略独立生效，HTTPS 证书校验始终开启，详情见[连接远程 Server](../operate/connect-remote-server.md)。
 
@@ -241,15 +242,27 @@ export POWERCONTEXT_SERVER_AUTH_TOKEN="$POWERCONTEXT_LOCAL_TOKEN"
 powercontext server run
 ```
 
-在设置好匹配的 Authorization 请求头变量的环境中启动 WorkBuddy：
+运行 `setup` 时提供匹配的 token，可用 `POWERCONTEXT_WORKBUDDY_AUTHORIZATION`（完整请求头）或 `POWERCONTEXT_CLIENT_API_TOKEN`（裸 token）：
 
 ```bash
 export POWERCONTEXT_WORKBUDDY_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
+powercontext setup workbuddy
 ```
 
-修改该变量后需重启 WorkBuddy。Prompt Hook 直接读取该环境变量；`.mcp.json` 中仅保留 `${POWERCONTEXT_WORKBUDDY_AUTHORIZATION:-}` 模板，由 WorkBuddy 运行时展开，token 不会落盘。请勿将 token 写入 `.mcp.json` 或 Server URL。
+然后重启 WorkBuddy。启动时无需再导出鉴权变量，因为 `setup` 会把凭据写入两处：
 
-若 Server 未开启鉴权且未设置该变量，插件按匿名模式运行；若 Server 已开启鉴权而请求头缺失或无效，Hook 自动降级并输出 `authentication_failed` 诊断，MCP 工具暂不可用，不阻塞会话。
+- **`~/.workbuddy/powercontext/credentials.json`**：供 Hook 与 scope resolver 使用。若当前 Server URL 与保存时不同、文件损坏或 POSIX 权限过宽，它们会忽略该文件，不发送 Authorization 请求头。
+- **`~/.workbuddy/mcp.json` 的 `powercontext` 条目**：供 MCP 工具使用。该条目无法引用已保存的凭据，因此 `setup` 会在其中写入明文的 Server URL 和 `Authorization` 请求头，并在 macOS 和 Linux 上将 `mcp.json` 设为仅所有者可读写。请勿分享或提交该文件。
+
+后续调整方式：
+
+- **轮换 token**：带新 token 重新运行 `setup`；不带 token 重跑则保留已保存的凭据。你自己写入该条目的请求头会一直保留，直到带 token 运行 `setup`。条目中没有已保存的凭据时，`powercontext doctor workbuddy` 会报错。
+- **临时覆盖**：在启动 WorkBuddy 的环境中设置 `POWERCONTEXT_WORKBUDDY_SERVER_URL` 或 `POWERCONTEXT_WORKBUDDY_AUTHORIZATION`，只覆盖 Hook 与 scope resolver 使用的保存值；MCP 工具仍使用 `mcp.json` 中的明文值。
+- **切换 Server**：带上新 Server 的 `--server-url` 和 token 重新运行 `setup`，Hook、scope resolver 与 MCP 工具会一起切换。
+
+手动安装没有已保存的凭据，需要在启动 WorkBuddy 的环境中设置 `POWERCONTEXT_WORKBUDDY_AUTHORIZATION`：Hook 直接读取该变量，`mcp.json` 中的模板由 WorkBuddy 展开。请勿将 token 写入 Server URL。
+
+若 Server 未开启鉴权且未配置凭据，插件按匿名模式运行；若 Server 已开启鉴权而请求头缺失或无效，Hook 自动降级并输出 `authentication_failed` 诊断，MCP 工具暂不可用，不阻塞会话。
 
 ## 故障行为
 

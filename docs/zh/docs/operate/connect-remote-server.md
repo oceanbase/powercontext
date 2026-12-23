@@ -28,12 +28,12 @@ powercontext setup claude-code --server-url http://192.0.2.10:8000 --allow-insec
 
 `setup codex dsh`（多 Agent 安装）与 `config agent codex dsh`（调整已有连接）同样支持这两个选项。
 
-拒绝或未提供允许选项时，命令在修改配置前退出。风险警告固定输出至 `stderr`，避免污染 `stdout` 的 JSON 输出。安装成功后，地址与允许状态会持久化保存，后续会话无需重复配置（鉴权 Token 仍需单独配置）。
+拒绝或未提供允许选项时，命令在修改配置前退出。风险警告固定输出至 `stderr`，避免污染 `stdout` 的 JSON 输出。安装成功后，地址与允许状态会持久化保存，后续会话无需重复配置（鉴权 Token 需另行提供，方式见对应接入指南）。
 
 ## 配置文件与覆盖优先级
 
 - **存储路径与格式**：客户端连接配置默认保存在 `~/.config/powercontext/clients.json`（可通过 `POWERCONTEXT_CLIENT_CONFIG_FILE` 覆盖），采用 `version: 1` 与 `hosts` 映射，仅记录 `server_url` 与 `allow_insecure_http`（不保存 Token）。明文 HTTP 允许状态与具体地址绑定，切换地址后需重新确认。
-- **覆盖优先级**：从高到低依次为显式命令行选项 > Agent 专属环境变量 > 通用环境变量 > 已保存配置（部分宿主还会读取自身配置文件，详见对应接入指南）。
+- **覆盖优先级**：运行 `setup` 时，从高到低依次为显式命令行选项 > Agent 专属环境变量 > 通用环境变量 > 已保存配置。运行时的地址来源因宿主而异，部分宿主还会读取自身配置文件，详见对应接入指南。
 - **布尔值解析**：显式设置 `false` 可覆盖继承的 `true`。环境变量支持 `true/false`、`1/0`、`yes/no`、`on/off`，无效值一律按拒绝处理。
 
 | 接入端 | 明文 HTTP 允许环境变量 |

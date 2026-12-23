@@ -27,6 +27,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+from powercontext.cli.authorization import (
+    AuthorizationResolution,
+    credential_path,
+    normalize_authorization,
+    read_stored_authorization,
+    setup_authorization_value,
+    stored_authorization,
+)
 from powercontext.cli.guidance import (
     ENTRY_NAME,
     HOST_GUIDANCE,
@@ -38,6 +46,7 @@ from powercontext.cli.guidance import (
 from powercontext.cli.installation import publish, write_json
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, SetupError
 from powercontext.cli.transport import configure_connection, remove_connection
+from powercontext.client.transport_policy import load_client_settings
 from powercontext.paths import powercontext_data_dir
 
 WORKBUDDY_HOME_ENV = "WORKBUDDY_HOME"
@@ -124,7 +133,7 @@ def _merge_workbuddy_settings(settings_file: Path, hooks_dir: Path) -> None:
         raise SetupError(f"Cannot update WorkBuddy settings at {settings_file}: {error}") from error  # noqa: TRY003
 
 
-def _merge_workbuddy_mcp(mcp_file: Path, *, server_url: str | None = None) -> None:
+def _merge_workbuddy_mcp(mcp_file: Path, *, server_url: str) -> None:
     """Register the PowerContext MCP server without dropping existing servers."""
 
     config = _load_json_object(
@@ -143,8 +152,17 @@ def _merge_workbuddy_mcp(mcp_file: Path, *, server_url: str | None = None) -> No
 
     existing = servers_dict.get(WORKBUDDY_PLUGIN_NAME)
     entry = _workbuddy_mcp_entry(existing)
-    if server_url is not None and entry.get("url") != server_url.rstrip("/") + "/mcp":
+    endpoint = server_url.rstrip("/") + "/mcp"
+    if entry["url"] != endpoint:
         entry["url"] = f"${{{WORKBUDDY_SERVER_URL_ENV}:-{server_url}}}/mcp"
+    headers = entry["headers"]
+    authorization = _mcp_authorization(_authorization_values(headers), server_url=server_url)
+    if authorization is not None:
+        entry["headers"] = {name: value for name, value in headers.items() if name.casefold() != "authorization"}
+        entry["headers"]["Authorization"] = authorization
+        if authorization != WORKBUDDY_MCP_AUTHORIZATION:
+            # A URL variable could move the template to another Server, and the credential with it.
+            entry["url"] = endpoint
     if isinstance(existing, dict):
         servers_dict[WORKBUDDY_PLUGIN_NAME] = {**cast(dict[str, Any], existing), **entry}
     else:
@@ -173,6 +191,34 @@ def _workbuddy_mcp_entry(existing: Any) -> dict[str, Any]:
         if isinstance(existing_headers, dict) and existing_headers:
             entry["headers"] = cast(dict[str, Any], existing_headers)
     return entry
+
+
+def _authorization_values(headers: Any) -> list[Any]:
+    """Return the values of every Authorization header, whatever the case of its name."""
+
+    if not isinstance(headers, dict):
+        return []
+    return [value for name, value in headers.items() if name.casefold() == "authorization"]
+
+
+def _mcp_authorization(current: list[Any], *, server_url: str) -> str | None:
+    """Choose the Authorization header for the MCP entry, or None to keep the current one.
+
+    The entry cannot refer to the saved credential, so setup copies the credential into it. A token given to this run
+    replaces any header. A credential saved earlier replaces only what setup wrote, not the user's own header.
+    """
+
+    given = setup_authorization_value("workbuddy")
+    if given is not None and given.strip():
+        return normalize_authorization(given)
+    path = credential_path("workbuddy")
+    copied = stored_authorization(path)
+    if any(value not in ("", WORKBUDDY_MCP_AUTHORIZATION, copied) for value in current):
+        return None
+    saved = read_stored_authorization(path, server_url=server_url).authorization
+    if saved is None and copied in current:
+        return WORKBUDDY_MCP_AUTHORIZATION  # The copy belongs to another Server.
+    return saved
 
 
 def require_replaceable_workbuddy_skill(target: Path) -> None:
@@ -323,7 +369,7 @@ def _settings_diagnostic(settings_file: Path) -> Diagnostic:
     return Diagnostic(status=DiagnosticStatus.OK, detail=str(settings_file))
 
 
-def _mcp_diagnostic(mcp_file: Path) -> Diagnostic:
+def _mcp_diagnostic(mcp_file: Path, *, authorization: str | None) -> Diagnostic:
     try:
         config = json.loads(mcp_file.read_text(encoding="utf-8")) if mcp_file.exists() else {}
     except (OSError, UnicodeError, json.JSONDecodeError):
@@ -336,7 +382,27 @@ def _mcp_diagnostic(mcp_file: Path) -> Diagnostic:
         )
     if servers[WORKBUDDY_PLUGIN_NAME].get("disabled") is True:
         return Diagnostic(DiagnosticStatus.FAILED, "PowerContext MCP is disabled; enable it in WorkBuddy")
+    headers = _authorization_values(servers[WORKBUDDY_PLUGIN_NAME].get("headers"))
+    if authorization is not None and headers != [authorization]:
+        replaceable = all(value in ("", WORKBUDDY_MCP_AUTHORIZATION, authorization) for value in headers)
+        return Diagnostic(
+            DiagnosticStatus.FAILED,
+            "the PowerContext entry in mcp.json does not contain the saved credential; "
+            f"run powercontext setup workbuddy again{'' if replaceable else ' with the token to replace its header'}",
+        )
     return Diagnostic(status=DiagnosticStatus.OK, detail=str(mcp_file))
+
+
+def _saved_credential() -> AuthorizationResolution:
+    """Resolve the credential saved for the Server that setup saved."""
+
+    try:
+        server_url = load_client_settings("workbuddy").get("server_url")
+    except ValueError:  # The transport check reports settings that cannot be read.
+        server_url = None
+    if server_url is None:
+        return AuthorizationResolution("not_configured", None)
+    return read_stored_authorization(credential_path("workbuddy"), server_url=server_url)
 
 
 def _skill_diagnostic(skill_file: Path) -> Diagnostic:
@@ -444,8 +510,6 @@ class WorkBuddyInstaller:
 
     def remove(self) -> dict[str, Any]:
         """Remove the hook entry and files, MCP server, and owned Skill; keep other hooks and servers."""
-        from powercontext.client.transport_policy import load_client_settings
-
         root = workbuddy_home()
         hooks, skill = root / WORKBUDDY_HOOKS_DIRNAME, root / WORKBUDDY_SKILLS_DIRNAME / WORKBUDDY_SKILL_NAME
         settings_file, mcp_file = root / "settings.json", root / "mcp.json"
@@ -489,9 +553,17 @@ class WorkBuddyInstaller:
         home = workbuddy_home()
         hooks_dir = home / WORKBUDDY_HOOKS_DIRNAME
         skill_file = home / WORKBUDDY_SKILLS_DIRNAME / WORKBUDDY_SKILL_NAME / "SKILL.md"
-        return {
+        saved = _saved_credential()
+        checks = {
             "hooks": _hooks_diagnostic(hooks_dir),
             "settings": _settings_diagnostic(home / "settings.json"),
-            "mcp": _mcp_diagnostic(home / "mcp.json"),
+            "mcp": _mcp_diagnostic(home / "mcp.json", authorization=saved.authorization),
             "skill": _skill_diagnostic(skill_file),
         }
+        if saved.status in {"invalid", "unsafe_permissions"}:
+            checks["authorization"] = Diagnostic(
+                DiagnosticStatus.FAILED,
+                f"the Hook ignores the saved credential ({saved.status}); "
+                "run powercontext setup workbuddy again with the token",
+            )
+        return checks

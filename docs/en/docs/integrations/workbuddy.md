@@ -237,9 +237,9 @@ changing them.
 
 | Variable | Purpose |
 | --- | --- |
-| `POWERCONTEXT_WORKBUDDY_SERVER_URL` | PowerContext server URL (default `http://127.0.0.1:8000`) |
+| `POWERCONTEXT_WORKBUDDY_SERVER_URL` | PowerContext server URL; overrides the one that setup saved (default `http://127.0.0.1:8000`) |
 | `POWERCONTEXT_WORKBUDDY_ALLOW_INSECURE_HTTP` | Explicitly permit non-loopback plaintext HTTP for hooks (default `false`) |
-| `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` | Complete authorization header, e.g. `Bearer <token>` |
+| `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` | Complete authorization header, e.g. `Bearer <token>`; overrides the credential that setup saved |
 | `POWERCONTEXT_WORKBUDDY_SCOPE_ID` | Explicit server-owned Scope ID |
 | `POWERCONTEXT_WORKBUDDY_PROMPT_RECALL` | Prepare and inject context for each prompt (default `true`) |
 | `POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS` | Capture user prompts as Sources (default `true`) |
@@ -247,6 +247,9 @@ changing them.
 | `POWERCONTEXT_WORKBUDDY_REQUEST_TIMEOUT_SECONDS` | Per-request HTTP timeout (default `3.0`) |
 | `POWERCONTEXT_WORKBUDDY_HTTP_BUDGET_SECONDS` | Shared wall-clock budget for one prompt (default `6.0`) |
 | `POWERCONTEXT_WORKBUDDY_FLUSH_MAX_CALLS` | Maximum flush calls (default `4`) |
+
+The hook takes its server URL from `POWERCONTEXT_WORKBUDDY_SERVER_URL`, then the
+URL that setup saved, then `POWERCONTEXT_CLIENT_SERVER_URL`, then the default.
 
 The hook validates its PowerContext MCP URL and derives the HTTP API base by
 removing the final `/mcp` path segment. MCP URLs cannot contain credentials,
@@ -287,20 +290,45 @@ export POWERCONTEXT_SERVER_AUTH_TOKEN="$POWERCONTEXT_LOCAL_TOKEN"
 powercontext server run
 ```
 
-Start WorkBuddy from an environment that contains the matching complete
-Authorization header:
+Supply the matching token while running setup, through the complete header in
+`POWERCONTEXT_WORKBUDDY_AUTHORIZATION` or the token in
+`POWERCONTEXT_CLIENT_API_TOKEN`:
 
 ```bash
 export POWERCONTEXT_WORKBUDDY_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
+powercontext setup workbuddy
 ```
 
-Restart WorkBuddy after changing the variable. The prompt Hook reads this value
-from the environment. `.mcp.json` stores only the
-`${POWERCONTEXT_WORKBUDDY_AUTHORIZATION:-}` template, which WorkBuddy expands
-from the same environment; the token itself remains outside the file. Do not put
-the token in `.mcp.json` or the Server URL.
+Then restart WorkBuddy. It needs no authorization export when it starts, because
+setup stores the credential in two places:
 
-When the variable is absent or empty and Server authentication is disabled, the
+- `~/.workbuddy/powercontext/credentials.json`, for the Hook and the scope
+  resolver. They ignore this file when their server URL differs from the one it
+  was saved for, when the file is malformed, or when its POSIX permissions allow
+  group or other access; they then send no Authorization header.
+- The `powercontext` entry in `~/.workbuddy/mcp.json`, for the MCP tools. This
+  entry cannot refer to the saved credential, so setup writes the server URL and
+  the `Authorization` header into it as plain values. On macOS and Linux, setup
+  also makes `mcp.json` readable only by its owner. Do not share or commit this
+  file.
+
+To rotate the token, run setup again with the new one. Rerunning setup without a
+token keeps the saved credential. A header that you wrote into the entry yourself
+stays until you run setup with a token. `powercontext doctor workbuddy` reports an
+entry that does not contain the saved credential.
+
+`POWERCONTEXT_WORKBUDDY_SERVER_URL` and `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` in
+the environment that starts WorkBuddy override the saved values, but only for the
+Hook and the scope resolver: the MCP tools keep using the plain values in
+`mcp.json`. To connect all of them to another Server, run setup with its
+`--server-url` and token.
+
+A manual installation has no saved credential. Start WorkBuddy from an environment
+that contains `POWERCONTEXT_WORKBUDDY_AUTHORIZATION`: the Hook reads the header
+from it, and WorkBuddy expands the template in `mcp.json` from it. Never put a
+token in the server URL.
+
+When no credential is configured and Server authentication is disabled, the
 plugin behaves exactly as it does by default. When Server authentication is
 enabled but the header is missing or incorrect, the Hook fails open and emits an
 `authentication_failed` diagnostic; MCP tools remain unavailable without

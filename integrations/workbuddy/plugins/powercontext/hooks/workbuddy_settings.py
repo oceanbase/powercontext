@@ -24,10 +24,13 @@ import ipaddress
 import json
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from powercontext_client_config import load_client_settings, resolve_allow_insecure_http
+from powercontext_client_config import load_client_settings, load_stored_authorization, resolve_allow_insecure_http
 
+# Setup installs this file in the hooks directory of the WorkBuddy home and saves the credential below that home.
+_WORKBUDDY_HOME = Path(__file__).resolve().parents[1]
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
@@ -69,12 +72,17 @@ class WorkBuddyPluginSettings:
     def from_environment(cls) -> WorkBuddyPluginSettings:
         """Load WorkBuddy user options and integration-specific environment values."""
 
-        saved = load_client_settings("workbuddy")
+        # The saved address comes before the shared variable: the MCP entry uses it, and the saved credential is for it.
+        server_url = (
+            _first_environment("POWERCONTEXT_WORKBUDDY_SERVER_URL")
+            or load_client_settings("workbuddy").get("server_url")
+            or _first_environment("POWERCONTEXT_CLIENT_SERVER_URL")
+            or "http://127.0.0.1:8000"
+        )
         return cls(
-            server_url=_first_environment("POWERCONTEXT_WORKBUDDY_SERVER_URL", "POWERCONTEXT_CLIENT_SERVER_URL")
-            or saved.get("server_url")
-            or "http://127.0.0.1:8000",
-            authorization=_first_environment("POWERCONTEXT_WORKBUDDY_AUTHORIZATION"),
+            server_url=server_url,
+            authorization=_optional_text(_first_environment("POWERCONTEXT_WORKBUDDY_AUTHORIZATION"))
+            or load_stored_authorization(_WORKBUDDY_HOME, server_url=server_url),
             scope_id=_first_environment("POWERCONTEXT_WORKBUDDY_SCOPE_ID"),
             context_assembly=_environment_object("POWERCONTEXT_WORKBUDDY_CONTEXT_ASSEMBLY"),
             prompt_recall=_environment_bool("POWERCONTEXT_WORKBUDDY_PROMPT_RECALL", default=True),

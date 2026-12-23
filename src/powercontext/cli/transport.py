@@ -194,6 +194,8 @@ def _explicit_setup_endpoint(host: str, server_url: str) -> str:
     keys = _setup_endpoint_environment_names(host)
     if host == "claude-code":
         keys += ("CLAUDE_PLUGIN_OPTION_SERVER_URL",)
+    if host == "workbuddy":  # At runtime the saved endpoint precedes the shared variable.
+        keys = tuple(key for key in keys if key != "POWERCONTEXT_CLIENT_SERVER_URL")
     for key in keys:
         if os.environ.get(key) and normalize_client_url(os.environ[key]).removesuffix("/mcp").rstrip("/") != endpoint:
             raise ValueError(  # noqa: TRY003
