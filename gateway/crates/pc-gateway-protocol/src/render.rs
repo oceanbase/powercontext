@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{CanonicalRequest, RenderedPayload};
+use crate::{CanonicalMessage, CanonicalRequest, RenderedPayload};
+use serde_json::Value;
 
 /// 渲染错误。
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +56,19 @@ pub trait WireRenderer: Send + Sync {
     }
 }
 
+// A single plain string stays a string. Keep typed parts as an array and
+// assign the owned value directly to avoid serializing the subtree twice.
+fn wire_message(message: &CanonicalMessage) -> Value {
+    let mut result = Value::Object(message.extra_fields.clone());
+    result["role"] = serde_json::json!(message.role);
+    result["content"] = match message.content.as_slice() {
+        _ if message.content_null => Value::Null,
+        [text @ Value::String(_)] => text.clone(),
+        parts => Value::Array(parts.to_vec()),
+    };
+    result
+}
+
 /// OpenAI 兼容 chat-completions 渲染器。
 ///
 /// 不依赖厂商 SDK，直接序列化线格式（对齐 RFC：高层包装无法证明
@@ -73,56 +87,29 @@ impl WireRenderer for OpenAiChatRenderer {
         request: &CanonicalRequest,
         cache_render_plan: Option<&serde_json::Value>,
     ) -> Result<RenderedPayload, RenderError> {
-        // OpenAI 线格式：纯文本 content 用字符串形式（部分兼容后端不接受
-        // 无 type 的部件数组）；多部件 content 按原样透传。
         let mut messages = Vec::with_capacity(request.messages.len());
         for m in &request.messages {
-            let content: serde_json::Value = if m.content_null {
-                serde_json::Value::Null
-            } else {
-                match m.content.as_slice() {
-                    [serde_json::Value::String(s)] => serde_json::Value::String(s.clone()),
-                    other => {
-                        serde_json::to_value(other).map_err(|e| RenderError::UnsupportedField {
-                            renderer: self.name(),
-                            field: e.to_string(),
-                        })?
-                    }
-                }
-            };
-            let mut message = serde_json::json!({
-                "role": m.role,
-                "content": content,
-            });
+            let mut message = wire_message(m);
             // 工具调用元数据原样透传：配对 id 与调用声明缺一不可。
             if let Some(tool_calls) = &m.tool_calls {
-                message["tool_calls"] = serde_json::json!(tool_calls);
+                message["tool_calls"] = Value::Array(tool_calls.clone());
             }
             if let Some(tool_call_id) = &m.tool_call_id {
                 message["tool_call_id"] = serde_json::json!(tool_call_id);
-            }
-            for (key, value) in &m.extra_fields {
-                message
-                    .as_object_mut()
-                    .expect("message is an object")
-                    .entry(key.clone())
-                    .or_insert_with(|| value.clone());
             }
             messages.push(message);
         }
 
         // 只写入确定性的结构字段；不写请求 ID/时间戳（缓存前缀保真）。
-        let mut body = serde_json::json!({
-            "model": request.model,
-            "messages": messages,
-            "stream": request.stream,
-        });
+        let mut body = serde_json::json!({"model": request.model});
+        body["messages"] = Value::Array(messages);
+        body["stream"] = request.stream.into();
         if let Some(max) = request.output_limits.max_output_tokens {
             let field = request.token_limit_field.as_deref().unwrap_or("max_tokens");
             body[field] = serde_json::json!(max);
         }
         if !request.tools.is_empty() {
-            body["tools"] = serde_json::json!(request.tools);
+            body["tools"] = Value::Array(request.tools.clone());
         }
         if let Some(rf) = &request.response_format {
             body["response_format"] = rf.clone();
@@ -282,33 +269,12 @@ impl WireRenderer for OpenAiResponsesRenderer {
                 input.push(msg.content[0].clone());
                 continue;
             }
-            // Responses 线格式的 message.content 只能是 string 或 typed parts 数组；
-            // 裸字符串数组（["hello"]）是非法形态。单字符串保持 string，
-            // 多元素（typed parts / Responses 专有 item 外的数组）原样透传。
-            let content: serde_json::Value = if msg.content_null {
-                serde_json::Value::Null
-            } else {
-                match msg.content.as_slice() {
-                    [serde_json::Value::String(s)] => serde_json::Value::String(s.clone()),
-                    other => {
-                        serde_json::to_value(other).map_err(|e| RenderError::UnsupportedField {
-                            renderer: self.name(),
-                            field: e.to_string(),
-                        })?
-                    }
-                }
-            };
-            let mut item = msg.extra_fields.clone();
-            item.insert("role".into(), serde_json::json!(msg.role));
-            item.insert("content".into(), content);
-            input.push(serde_json::Value::Object(item));
+            input.push(wire_message(msg));
         }
 
-        let mut body = serde_json::json!({
-            "model": request.model,
-            "input": input,
-            "stream": request.stream,
-        });
+        let mut body = serde_json::json!({"model": request.model});
+        body["input"] = Value::Array(input);
+        body["stream"] = request.stream.into();
         if let Some(max) = request.output_limits.max_output_tokens {
             body["max_output_tokens"] = serde_json::json!(max);
         }
@@ -316,7 +282,7 @@ impl WireRenderer for OpenAiResponsesRenderer {
             body["instructions"] = serde_json::json!(instructions);
         }
         if !request.tools.is_empty() {
-            body["tools"] = serde_json::json!(request.tools);
+            body["tools"] = Value::Array(request.tools.clone());
         }
         if let Some(rf) = &request.response_format {
             body["text"] = rf.clone();
