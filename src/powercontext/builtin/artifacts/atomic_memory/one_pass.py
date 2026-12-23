@@ -342,7 +342,7 @@ def apply_one_pass_operations(
             written.add(result.resolve(key))
     if fabricated:
         error = UngroundedTimeLiteralError(_OPERATION, ungrounded_detail)
-        error.operations = operations
+        error.operations = tuple(operations)
         error.fabricated_ordinals = tuple(fabricated)
         raise attach_diagnostics(
             error,

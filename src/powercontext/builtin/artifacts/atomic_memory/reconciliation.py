@@ -450,18 +450,7 @@ def _checked_decision(
     validate_reconciliation_output(request, output)
     related = {item.item_id: item for item in request.related}
     targets = tuple(related[identifier] for identifier in output.target_ids)
-    if output.action == "revise" and (
-        len({read.ref.artifact_id for item in (request.proposal, *targets) for read in item.original_refs}) != 1
-    ):
-        # Checked before content rules: its recovery keeps the proposal and never uses the rejected content.
-        raise attach_diagnostics(
-            AtomicMemoryRevisionIdentityError(),
-            ProcessingDiagnostics(
-                stage=ProcessingStage.BUSINESS_VALIDATION,
-                reason=ProcessingFailureReason.INVALID_OUTPUT,
-                failure_location="atomic-memory-reconcile",
-            ),
-        )
+    _validate_revision_identity(request, output, targets)
     if output.content is not None and any(
         not preserves_time_literals(
             output.content.text,
@@ -515,6 +504,26 @@ def _checked_decision(
                 ),
             )
     return output
+
+
+def _validate_revision_identity(
+    request: AtomicMemoryReconciliationInput,
+    output: AtomicMemoryReconciliationOutput,
+    targets: tuple[AtomicMemoryComparisonItem, ...],
+) -> None:
+    if (
+        output.action != "revise"
+        or len({read.ref.artifact_id for item in (request.proposal, *targets) for read in item.original_refs}) == 1
+    ):
+        return
+    raise attach_diagnostics(
+        AtomicMemoryRevisionIdentityError(),
+        ProcessingDiagnostics(
+            stage=ProcessingStage.BUSINESS_VALIDATION,
+            reason=ProcessingFailureReason.INVALID_OUTPUT,
+            failure_location="atomic-memory-reconcile",
+        ),
+    )
 
 
 def _published(item: AtomicMemoryComparisonItem) -> set[tuple[str, str, int]]:

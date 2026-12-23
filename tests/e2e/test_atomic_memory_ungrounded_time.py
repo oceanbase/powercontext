@@ -157,7 +157,9 @@ def test_fabrication_does_not_hide_an_unavailable_citation(tmp_path: Path) -> No
         async with open_builtin_contexts(_config(tmp_path), candidate_pipeline=pipeline) as contexts:
             await contexts.get(SCOPE)
             await contexts.records.capture_source(SCOPE, "content", "dateless", FABRICATED_SOURCE, {})
-            with pytest.raises(InvalidInferenceOutputError, match="each candidate must cite evidence_ids from the supplied Sources"):
+            with pytest.raises(
+                InvalidInferenceOutputError, match="each candidate must cite evidence_ids from the supplied Sources"
+            ):
                 await contexts.process_memory(SCOPE, 1)
 
     asyncio.run(scenario())
