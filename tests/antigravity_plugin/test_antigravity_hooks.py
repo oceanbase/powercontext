@@ -263,27 +263,41 @@ def test_settings_defaults_bootstrap_false_and_env_overrides_native_switches(
     assert overridden.prompt_settings().prompt_recall is True
 
 
-def test_pre_invocation_passes_recall_and_capture_switches_to_lifecycle(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
+@pytest.mark.parametrize(("recall", "capture"), [(True, False), (False, True), (False, False)])
+def test_pre_invocation_respects_independent_recall_and_capture_settings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, recall: bool, capture: bool
 ) -> None:
-    monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", tmp_path / "powercontext.json")
-    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
-    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", "http://127.0.0.1:1")
-    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", "false")
-    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", "false")
-    payload = {
-        "conversationId": "recall-switch",
-        "invocationNum": 0,
-        "lastUserInput": "Which service owns the retry budget?",
-        "workspacePaths": [str(tmp_path)],
-    }
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
-    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    try:
+        monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", tmp_path / "powercontext.json")
+        monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", str(recall))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", str(capture))
+        payload = {
+            "conversationId": "recall-switch",
+            "invocationNum": 0,
+            "lastUserInput": "Which service owns the retry budget?",
+            "workspacePaths": [str(tmp_path)],
+        }
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+        assert hook.main() == 0
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
-    assert hook.main() == 0
-    assert json.loads(capsys.readouterr().out) == {}
+    paths = [path for path, _ in requests]
+    output = capsys.readouterr().out
+    assert ("/v1/context/prepare" in paths) is recall
+    assert ("/v1/sources/content" in paths) is capture
+    assert ("Retained server trust policy" in output) is recall
+    assert ("record_task_outcome" in output) is (recall or capture)
+    if not recall and not capture:
+        assert not paths
+        assert json.loads(output) == {}
 
 
 def test_session_start_emits_inject_steps_single_line_json(
@@ -499,7 +513,9 @@ def test_bind_tools_rewrites_lazy_and_eager_and_ignores_other_servers(
     assert "401" in denied["reason"]
 
 
-def test_pre_tool_use_enables_transient_retry_with_capped_request_timeout(
+@pytest.mark.parametrize("scenario", ["timeout-then-success", "503-then-success", "unavailable-twice"])
+def test_pre_tool_use_bounds_retries_and_denies_on_exhaustion(
+    scenario: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
@@ -521,8 +537,11 @@ def test_pre_tool_use_enables_transient_retry_with_capped_request_timeout(
 
     def send(request: Any, *, timeout: float) -> Response:
         requests.append((request.full_url, request.data, timeout))
-        if len(requests) == 1:
+        if scenario == "unavailable-twice" or (scenario == "503-then-success" and len(requests) == 1):
             raise HTTPError(request.full_url, 503, "temporary", HTTPMessage(), io.BytesIO(b"{}"))
+        if len(requests) == 1:
+            wait(timeout)
+            raise TimeoutError
         return Response(b'{"scope_id":"scp_bound_123"}')
 
     monkeypatch.setattr(bind_tools, "monotonic", lambda: now)
@@ -542,8 +561,14 @@ def test_pre_tool_use_enables_transient_retry_with_capped_request_timeout(
         monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
         assert bind_tools.main(settings=settings) == 0
 
+        decision = json.loads(capsys.readouterr().out)
+        if scenario == "unavailable-twice":
+            assert decision["decision"] == "deny"
+            assert "overwrite" not in decision
+            assert len(requests) == 2
+            continue
         updated = {"mode": "hybrid", "query": "retry budget owner", "scope_id": "scp_bound_123"}
-        assert json.loads(capsys.readouterr().out) == {
+        assert decision == {
             "decision": "ask",
             "overwrite": {"Arguments": updated} if fixture == "PreToolUseLazySearch" else updated,
         }
@@ -551,7 +576,7 @@ def test_pre_tool_use_enables_transient_retry_with_capped_request_timeout(
         assert first[0].endswith("/v1/scope-bindings/resolve")
         assert first[:2] == second[:2]
         assert first[2] == 3.0
-        assert second[2] == pytest.approx(3.0)
+        assert second[2] == pytest.approx(2.7 if scenario == "timeout-then-success" else 3.0)
 
 
 def test_stdlib_recorded_desktop_and_cli_payloads(

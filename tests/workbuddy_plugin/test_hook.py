@@ -136,20 +136,21 @@ def test_recall_query_prefers_the_submitted_turn_over_the_joined_transcript(
     assert reduction[0]["truncated"] is False
 
 
+@pytest.mark.parametrize("joined", ["earlier turn " * 3_000, "记忆 " * 2_000], ids=["characters", "utf8-bytes"])
 def test_recall_query_falls_back_to_the_joined_prompt_within_the_request_bound(
+    joined: str,
     hook_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A host that stops marking the submitted turn still gets a bounded query."""
 
-    joined = "earlier turn " * 3_000
     queries: list[str] = []
     _stub_recall(hook_module, monkeypatch, queries)
 
     _, errors = _run_main(hook_module, monkeypatch, _payload(joined))
 
     (query,) = queries
-    assert len(query) <= 8192
+    assert 0 < len(query) <= 8192
     assert len(query.encode("utf-8")) <= 8192
     assert joined.strip().endswith(query)
     events = [json.loads(line) for line in errors.splitlines()]
