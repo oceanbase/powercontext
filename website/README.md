@@ -66,8 +66,8 @@ tests at an existing preview.
 
 ## Deployment
 
-The `Deploy website` workflow publishes the full site from `oceanbase/powercontext`'s
-`master` branch every Monday at 01:17 UTC (09:17 in Shanghai). You can also run it
-manually. Both this workflow and release deployments refresh the
-[contributor directory](src/data/contributors/README.md) before building
+The `Deploy website` workflow publishes the full site from `master` every Monday at
+01:17 UTC and can also run manually. Both this workflow and release deployments
+use `PC_REFRESH_CONTRIBUTORS=1 make docs-build` to refresh the reviewed contributor
+snapshot with GitHub activity in `.generated/` before publishing
 [powercontext.oceanbase.io](https://powercontext.oceanbase.io/).
