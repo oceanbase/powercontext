@@ -33,6 +33,7 @@ from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueu
 
 # Without locking reads, several nodes read the same head. Leave some rows for a node outpaced by another.
 _POP_OVERREAD = 2
+_SKIP_LOCKED_EXTRA_WINDOWS = (0, 8, 32)
 
 
 class _SkipLockedUnavailable(Exception):
@@ -126,16 +127,23 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
         table = ARTIFACT_PROCESSING_QUEUE_TABLE
         statement = _oldest_messages(binding_name).with_for_update(skip_locked=True)
         async with self._database.transaction() as connection:
-            # OceanBase 4.3.5 applies LIMIT before skipping locked rows. Widen a short read to get past
-            # a competing batch, even for a one-slot consumer. Bound both the work and the extra locks.
-            for extra in (0, 8, 32):
+            # OceanBase 4.3.5 applies LIMIT before skipping locked rows. Widen a short read only when
+            # committed rows exist beyond the current window, bounding both empty-poll queries and locks.
+            head = ()
+            for index, extra in enumerate(_SKIP_LOCKED_EXTRA_WINDOWS):
+                window = limit + extra
                 try:
-                    head = (await connection.execute(statement.limit(limit + extra))).all()
+                    head = (await connection.execute(statement.limit(window))).all()
                 except DBAPIError as error:
                     if error.connection_invalidated or mysql_error_code(error) not in {1064, 1235}:
                         raise
                     raise _SkipLockedUnavailable from error
-                if len(head) >= limit:
+                if len(head) >= limit or index == len(_SKIP_LOCKED_EXTRA_WINDOWS) - 1:
+                    break
+                more = await connection.scalar(
+                    select(1).select_from(table).where(table.c.binding_name == binding_name).offset(window).limit(1)
+                )
+                if more is None:
                     break
             if not head:
                 return ()

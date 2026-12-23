@@ -1183,6 +1183,9 @@ class ArtifactProcessingSupervisor:
             with suppress(asyncio.CancelledError):
                 await _complete_cleanup(self._task)
             self._task = None
+        # Its connections only; a shared queue keeps its messages for the other nodes.
+        with suppress(Exception):
+            await self._queue.close()
         unconfirmed = self._unconfirmed()
         if unconfirmed:
             raise _WorkerTerminationError(unconfirmed[0])
@@ -1330,20 +1333,26 @@ class ArtifactProcessingSupervisor:
     async def _stop_discovery(self) -> None:
         task, self._discovery_task = self._discovery_task, None
         if task is not None:
-            if not task.cancelling():
-                task.cancel()
+            # An inner discovery timeout temporarily holds a cancel request during cleanup;
+            # always add our outer cancellation so timeout.__aexit__ cannot clear it.
+            task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
     async def _run_discovery(self) -> None:
         """One producer per shared-queue leader. Only the consumer owns Worker slots and claims."""
 
+        current = asyncio.current_task()
         states = tuple(self._families.values())
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and self._discovery_task is current:
                 self._discovery_wake.clear()
                 for state in states:
+                    if self._stop.is_set() or self._discovery_task is not current:
+                        return
                     self._require_current_fence()
-                    await self._discover_if_due(state)
+                    await self._discover_if_due(state, owner=current)
+                if self._stop.is_set() or self._discovery_task is not current:
+                    return
                 states = states[1:] + states[:1]
                 delay = self._next_discovery_seconds(asyncio.get_running_loop().time())
                 with suppress(TimeoutError):
@@ -1357,14 +1366,16 @@ class ArtifactProcessingSupervisor:
         finally:
             # A failed producer cannot leave a silent leader renewing its lease indefinitely.
             # An intentional stop detaches the task before cancelling and joining it.
-            if self._discovery_task is asyncio.current_task():
+            if self._discovery_task is current:
                 self._lease_lost = True
                 self._wake.set()
 
-    async def _discover_if_due(self, state: _FamilyState) -> None:
+    async def _discover_if_due(self, state: _FamilyState, *, owner: asyncio.Task[None] | None = None) -> None:
         now = asyncio.get_running_loop().time()
         if state.discovery_pending or now >= state.next_discovery_at:
             await self._produce_with_health(state, now)
+        if owner is not None and (self._stop.is_set() or self._discovery_task is not owner):
+            return
         await self._observe_pending_requests(state)
 
     async def _cycle(self) -> None:

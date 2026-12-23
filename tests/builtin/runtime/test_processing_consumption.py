@@ -25,9 +25,13 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
+from typing import Any, cast
 
+import fakeredis
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import event
+from sqlalchemy.exc import DBAPIError
 
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
@@ -44,6 +48,7 @@ from powercontext.builtin.runtime.processing_contracts import (
 )
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue, QueuedScope
+from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
 from tests.builtin.runtime.test_processing_scheduler import (
     _elapse,
     _Handle,
@@ -156,9 +161,16 @@ def test_removing_a_binding_leaves_a_shared_queue_to_the_other_nodes(tmp_path, s
     asyncio.run(scenario())
 
 
-def test_nodes_sharing_the_database_queue_each_run_different_scopes(tmp_path):
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_nodes_sharing_a_queue_each_run_different_scopes(tmp_path, monkeypatch, kind):
+    # Each node has its own client of one fake Redis server.
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
     async def scenario():
-        async with _profile(tmp_path, "database-queue") as profile:
+        async with _profile(tmp_path, f"{kind}-queue") as profile:
             scopes = [f"scope-{index}" for index in range(6)]
             for scope in scopes:
                 await _request(profile.database, BINDING, scope)
@@ -170,7 +182,11 @@ def test_nodes_sharing_the_database_queue_each_run_different_scopes(tmp_path):
                     profile,
                     launcher,
                     lease_mode="oceanbase",
-                    queue=DatabaseArtifactProcessingQueue(profile.database),
+                    queue=(
+                        DatabaseArtifactProcessingQueue(profile.database)
+                        if kind == "database"
+                        else RedisArtifactProcessingQueue("redis://queue.test")
+                    ),
                     binding=ArtifactProcessingBinding(BINDING, "memory", launcher, max_workers=3),
                 )
 
@@ -189,6 +205,27 @@ def test_nodes_sharing_the_database_queue_each_run_different_scopes(tmp_path):
             for scope in scopes:
                 row = await _schedule(profile.database, BINDING, scope)
                 assert row.handled_generation == 1 and row.claim_token is None
+
+    asyncio.run(scenario())
+
+
+class _ClosableQueue(InMemoryArtifactProcessingQueue):
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def test_supervisor_closes_its_queue_when_it_stops(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "queue-close") as profile:
+            queue = _ClosableQueue()
+            async with _supervisor(profile, _Launcher(profile.database), queue=queue):
+                await asyncio.sleep(0.05)
+                assert not queue.closed
+            assert queue.closed
 
     asyncio.run(scenario())
 
@@ -1522,5 +1559,189 @@ def test_ready_counts_each_queued_scope_once_across_scans(tmp_path):
                 for gate in launcher.gates.values():
                     gate.set()
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == len(scopes))
+
+    asyncio.run(scenario())
+
+
+def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setattr(processing, "_DISCOVERY_TIMEOUT_SECONDS", 0.05)
+
+    async def scenario():
+        in_cleanup = asyncio.Event()
+        release_cleanup = asyncio.Event()
+        rescanned = asyncio.Event()
+
+        class SlowProvider:
+            async def reconcile(self, after_scope_id, limit, *, fence):
+                assert fence is not None and limit > 0 and after_scope_id is None
+                if in_cleanup.is_set():
+                    rescanned.set()
+                    return None
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    in_cleanup.set()
+                    await release_cleanup.wait()
+
+        async with _profile(tmp_path, "replace-during-timeout-cleanup") as profile:
+            original = _Launcher(profile.database)
+            replacement = _Launcher(profile.database)
+            queue = DatabaseArtifactProcessingQueue(profile.database)
+            binding = ArtifactProcessingBinding(BINDING, "memory", original, pending_provider=SlowProvider())
+            supervisor = _supervisor(
+                profile,
+                original,
+                binding=binding,
+                queue=queue,
+                lease_mode="oceanbase",
+                oceanbase_lease_seconds=1.2,
+            )
+            await _request(profile.database, BINDING, "pending")
+            try:
+                starter = asyncio.create_task(supervisor.start())
+                await asyncio.wait_for(in_cleanup.wait(), timeout=2.0)
+                replacing = asyncio.create_task(
+                    supervisor.replace_binding(BINDING, ArtifactProcessingBinding(BINDING, "memory", replacement))
+                )
+                await asyncio.sleep(0.02)
+                release_cleanup.set()
+                await asyncio.wait_for(starter, timeout=2.0)
+                await asyncio.wait_for(replacing, timeout=2.0)
+                await _wait(lambda: len(replacement.assignments) == 1)
+                assert not rescanned.is_set()
+                assert not original.assignments
+                assert await queue.size(BINDING) == 0
+            finally:
+                release_cleanup.set()
+                await asyncio.wait_for(supervisor.close(), timeout=4.0)
+
+    asyncio.run(scenario())
+
+
+class _FakeQueueResult:
+    def __init__(self, rows=(), rowcount=0):
+        self._rows = list(rows)
+        self.rowcount = rowcount
+
+    def all(self):
+        return list(self._rows)
+
+
+class _ScriptedQueueConnection:
+    def __init__(self, steps):
+        self.steps = list(steps)
+        self.calls: list[tuple[str, str]] = []
+        self.dialect = type("_Dialect", (), {"name": "mysql"})()
+
+    async def execute(self, statement):
+        sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        self.calls.append(("execute", sql))
+        action = self.steps.pop(0)
+        if isinstance(action, BaseException):
+            raise action
+        return action
+
+    async def scalar(self, statement):
+        sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        self.calls.append(("scalar", sql))
+        action = self.steps.pop(0)
+        if isinstance(action, BaseException):
+            raise action
+        return action
+
+
+class _ScriptedQueueDatabase:
+    def __init__(self, connections):
+        self._connections = list(connections)
+        self.engine = type("_Engine", (), {"dialect": type("_Dialect", (), {"name": "mysql"})()})()
+
+    def transaction(self):
+        conn = self._connections.pop(0)
+
+        class _Tx:
+            async def __aenter__(self):
+                return conn
+
+            async def __aexit__(self, *_):
+                return False
+
+        return _Tx()
+
+
+def test_skip_locked_pop_avoids_widening_on_short_queues():
+    now = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+
+    async def scenario():
+        empty_conn = _ScriptedQueueConnection([_FakeQueueResult(()), None])
+        partial_conn = _ScriptedQueueConnection([_FakeQueueResult([("a", 1, now)]), None, _FakeQueueResult(rowcount=1)])
+        full_conn = _ScriptedQueueConnection([
+            _FakeQueueResult([("a", 1, now), ("b", 2, now)]),
+            _FakeQueueResult(rowcount=2),
+        ])
+        widened_conn = _ScriptedQueueConnection([
+            _FakeQueueResult(()),
+            1,
+            _FakeQueueResult([("c", 3, now)]),
+            None,
+            _FakeQueueResult(rowcount=1),
+        ])
+        db = cast(Any, _ScriptedQueueDatabase([empty_conn, partial_conn, full_conn, widened_conn]))
+        queue = DatabaseArtifactProcessingQueue(db)
+
+        assert await queue.pop(BINDING, 2) == ()
+        assert [kind for kind, _ in empty_conn.calls] == ["execute", "scalar"]
+
+        assert await queue.pop(BINDING, 2) == (QueuedScope("a", 1, now),)
+        assert [kind for kind, _ in partial_conn.calls] == ["execute", "scalar", "execute"]
+
+        assert await queue.pop(BINDING, 2) == (QueuedScope("a", 1, now), QueuedScope("b", 2, now))
+        assert [kind for kind, _ in full_conn.calls] == ["execute", "execute"]
+
+        assert await queue.pop(BINDING, 2) == (QueuedScope("c", 3, now),)
+        assert [kind for kind, _ in widened_conn.calls] == ["execute", "scalar", "execute", "scalar", "execute"]
+
+    asyncio.run(scenario())
+
+
+def test_skip_locked_pop_falls_back_on_unsupported_mysql_and_propagates_other_errors(tmp_path):
+    now = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+
+    async def scenario():
+        async with _profile(tmp_path, "skip-locked-fallback") as profile:
+            fallback_queue = DatabaseArtifactProcessingQueue(profile.database)
+            fallback_queue._skip_locked = True
+            await fallback_queue.put(BINDING, [QueuedScope("s1", 1)], now)
+
+            unsupported = DBAPIError(
+                "SELECT ... SKIP LOCKED", {}, Exception(1235, "This version does not support SKIP LOCKED")
+            )
+            orig_execute = profile.database.transaction
+            calls = 0
+
+            class _InjectingDb:
+                engine = fallback_queue._database.engine
+
+                def transaction(self):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        conn = _ScriptedQueueConnection([unsupported])
+                        return _ScriptedQueueDatabase([conn]).transaction()
+                    return orig_execute()
+
+            fallback_queue._database = cast(Any, _InjectingDb())
+            popped = await fallback_queue.pop(BINDING, 1)
+            assert len(popped) == 1 and popped[0].scope_id == "s1"
+            assert not fallback_queue._skip_locked
+
+        lock_timeout = DBAPIError("SELECT", {}, Exception(1205, "Lock wait timeout exceeded"))
+        failing_db = cast(Any, _ScriptedQueueDatabase([_ScriptedQueueConnection([lock_timeout])]))
+        with pytest.raises(DBAPIError):
+            await DatabaseArtifactProcessingQueue(failing_db).pop(BINDING, 1)
+
+        invalidated = DBAPIError("SELECT", {}, Exception(1064, "syntax"), connection_invalidated=True)
+        inv_db = cast(Any, _ScriptedQueueDatabase([_ScriptedQueueConnection([invalidated])]))
+        with pytest.raises(DBAPIError):
+            await DatabaseArtifactProcessingQueue(inv_db).pop(BINDING, 1)
 
     asyncio.run(scenario())
