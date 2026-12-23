@@ -306,6 +306,18 @@ def test_a_first_up_defaults_to_seekdb(world: World) -> None:
     assert world.values("core")["POWERCONTEXT_SERVER_DATABASE_KIND"] == "seekdb"
 
 
+def test_a_first_up_keeps_existing_seekdb_data_in_use(world: World) -> None:
+    # Core's own default is SQLite, so data found only in seekdb/ must be named in its settings.
+    (world.root / "data" / "seekdb").mkdir(parents=True)
+    (world.root / "data" / "seekdb" / "data.bin").write_bytes(b"x")
+
+    code, result = _up(world)
+
+    assert code == 0, result
+    assert result["core"]["database"] == "seekdb"
+    assert world.values("core")["POWERCONTEXT_SERVER_DATABASE_KIND"] == "seekdb"
+
+
 def test_up_again_with_nothing_to_change_restarts_nothing(world: World) -> None:
     assert _up(world, "--without", "seekdb")[0] == 0
     world.calls.log.clear()

@@ -592,7 +592,11 @@ def _storage_updates(base: profiles.Profile, plan: CorePlan, *, fresh: bool) -> 
 
     updates: dict[str, str | None] = {}
     database, state = plan.database, plan.database_state
-    if database.kind is not None and state is not None and (state.kind is None or database.switching):
+    # seekdb data found on a first install must be named: Core's own default is SQLite.
+    found_seekdb = (
+        fresh and database.kind is components.Database.SEEKDB and components.DATABASE_KIND_ENV not in base.values
+    )
+    if database.kind is not None and state is not None and (state.kind is None or database.switching or found_seekdb):
         updates[components.DATABASE_KIND_ENV] = database.kind.value
     if database.kind is not None and database.switching:
         plan.removed = components.switch_removals(base.values, database.kind)
