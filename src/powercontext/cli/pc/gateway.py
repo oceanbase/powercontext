@@ -68,6 +68,7 @@ GENERATION_BASE_URL_ENV = "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL"
 GENERATION_HEADERS_ENV = "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS"
 GENERATION_ADAPTER = "openai-chat"
 GENERATION_PREFIX = "POWERCONTEXT_SERVER_INFERENCE_GENERATION_"
+INFERENCE_ENV = "POWERCONTEXT_SERVER_INFERENCE"
 UPSTREAM_CHAT_ENV = "PC_GATEWAY_UPSTREAM_URL_CHAT"
 UPSTREAM_RESPONSES_ENV = "PC_GATEWAY_UPSTREAM_URL_RESPONSES"
 UPSTREAM_KEY_ENV = "PC_GATEWAY_UPSTREAM_API_KEY"
@@ -627,6 +628,17 @@ def _plan_core(service: CoreService, base_url: str, key: str, model: str, notice
     # Read before the profile, so a change made by another pc in between is refused at commit.
     version = profiles.current_version("core")
     current = profiles.load_profile("core", source)
+    # The Server merges this JSON with the flat Generation settings, so its headers would survive a replacement.
+    if any(name.upper() == INFERENCE_ENV for name in current.values):
+        return CoreResult(
+            True,
+            CoreOutcome.REFUSED_CONFLICT,
+            model=adapter_model,
+            detail=(
+                f"the Core settings set {INFERENCE_ENV} as JSON, which pc cannot replace safely; move its "
+                f"Generation fields to {GENERATION_PREFIX}* settings and run this command again"
+            ),
+        )
     content = profiles.update_document(
         current.content,
         {

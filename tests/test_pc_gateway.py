@@ -720,6 +720,31 @@ def test_generation_options_left_from_another_provider_are_pointed_out(
     assert _values(_active(env, "core"))[f"{GENERATION}MODEL_SETTINGS"] == '{"temperature":0.2}'
 
 
+@pytest.mark.parametrize("name", ["POWERCONTEXT_SERVER_INFERENCE", "powercontext_server_inference"])
+def test_core_settings_with_inference_as_json_are_not_shared_into(
+    env: Path, manager: FakeServiceManager, configure: ConfigureCalls, name: str
+) -> None:
+    # The Server merges this JSON with the flat Generation settings, so its headers would reach the new API.
+    inference = json.dumps({"generation_model": "anthropic:claude", "generation_headers": {"x-api-key": "OLD-SECRET"}})
+    content = f"{EMBEDDING_LINES}{name}='{inference}'\n"
+    registered = _register(manager, env, env_content=content)
+
+    code, report = _json(
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "m1", "--restart", "--no-check", stdin=KEY
+    )
+
+    assert code == 1
+    assert report["ok"] is False
+    assert report["core"]["outcome"] == "refused_conflict"
+    assert report["core"]["env_file"] is None
+    assert f"{GENERATION}*" in report["core"]["detail"]
+    assert _revisions(env, "core") == []
+    assert configure.calls == []
+    assert registered is not None
+    assert registered.read_text() == content
+    assert "OLD-SECRET" not in json.dumps(report)
+
+
 def test_json_output_keeps_a_stable_shape(env: Path, manager: FakeServiceManager) -> None:
     code, report = _json("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
 
