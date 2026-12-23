@@ -16,12 +16,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from math import isfinite
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferencePrivacyError
 
@@ -29,10 +31,11 @@ if TYPE_CHECKING:
     from powercontext.builtin.artifacts.memory.models import EmbeddingProfile
     from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
 
-CallKind = Literal["generation", "embedding"]
+CallKind = Literal["generation", "embedding", "gateway"]
 CallResult = Literal["success", "unavailable", "rate_limit", "configuration", "invalid_output", "input_rejected"]
 CallObserver = Callable[[CallKind, str, CallResult, float | None], None]
-CallGate = Callable[[CallKind, str], Callable[[], None] | None]
+Discard = Callable[[], None] | None
+CallGate = Callable[[CallKind, str], Awaitable[Discard] | Discard]
 
 processing_calls: ContextVar[tuple[CallObserver, CallGate | None] | None] = ContextVar("processing_calls", default=None)
 
@@ -76,6 +79,16 @@ def bounded_retry_after(retry_after: float | None) -> float | None:
     return min(retry_after, 1800.0) if retry_after is not None and isfinite(retry_after) and retry_after > 0 else None
 
 
+def retry_after_seconds(header: str | None) -> float | None:
+    if header:
+        try:
+            return float(header)
+        except ValueError:
+            with suppress(ValueError, TypeError, OverflowError):
+                return (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds()
+    return None
+
+
 def transient_failure(status: int | None, retry_after: float | None) -> tuple[CallResult, float | None] | None:
     """Only count explicit throttling or service failures. Timeouts have an uncertain outcome."""
     if status == 429:
@@ -95,12 +108,12 @@ def _rejected_before_send(error: Exception) -> bool:
     )
 
 
-@contextmanager
-def processing_model_call(
+@asynccontextmanager
+async def processing_model_call(
     kind: CallKind,
     contract: Callable[[], str],
     classify: Callable[[Exception], tuple[CallResult, float | None] | None],
-) -> Iterator[None]:
+) -> AsyncIterator[None]:
     """Gate one logical exchange and report only its final, attributable outcome."""
     hooks = processing_calls.get()
     if hooks is None:
@@ -108,7 +121,8 @@ def processing_model_call(
         return
     observer, before = hooks
     key = contract()
-    discard = before(kind, key) if before is not None else None
+    gate = before(kind, key) if before is not None else None
+    discard = cast("Discard", await gate) if isinstance(gate, Awaitable) else gate
     try:
         yield
     except Exception as error:

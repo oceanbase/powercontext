@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -255,7 +255,16 @@ class TopicMemoryWorkBudget:
             connection, self.scope_id, self.binding_name, self.claim_token
         )
 
-    async def begin(self, *, check_previous: Callable[[str], None] | None = None) -> None:
+    async def begin(self, *, check_previous: Callable[[str], Awaitable[None]] | None = None) -> None:
+        # Do not call the admission controller while holding a database write
+        # lock. Revalidate both the claim and the deferred stage on re-entry.
+        checked = "" if check_previous is not None else None
+        while pending := await self._begin(checked):
+            if check_previous is not None:
+                await check_previous(pending)
+            checked = pending
+
+    async def _begin(self, checked: str | None) -> str | None:
         table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
         reason = ""
         async with self.database.transaction() as connection:
@@ -281,8 +290,9 @@ class TopicMemoryWorkBudget:
                 await connection.execute(update(table).where(*self._key()).values(failure_code=reason))
             else:
                 # Check admission against this locked frontier before spending another attempt.
-                if check_previous is not None and row["last_error_code"]:
-                    check_previous(row["last_error_code"])
+                previous = row["last_error_code"]
+                if checked is not None and previous and previous.startswith("deferred_") and previous != checked:
+                    return str(previous)
                 # Not exhausted, so any recorded code is recoverable: it described the
                 # previous attempt, and the new attempt must earn its own.
                 await connection.execute(
@@ -316,6 +326,8 @@ class TopicMemoryWorkBudget:
                 tokens=None if row is None else int(row["tokens"]),
                 token_ceiling=None if row is None else _ceiling_dimension(int(row["requests"]), int(row["tokens"])),
             )
+
+        return None
 
     async def _current(self, connection: AsyncConnection):
         table = TOPIC_MEMORY_WORK_BUDGETS_TABLE

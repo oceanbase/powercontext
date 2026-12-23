@@ -29,8 +29,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
 import httpx2
@@ -57,6 +55,7 @@ from powercontext.builtin.inference.processing_calls import (
     CallResult,
     embedding_contract,
     processing_model_call,
+    retry_after_seconds,
     transient_failure,
 )
 from powercontext.builtin.processing_diagnostics import (
@@ -149,14 +148,12 @@ class MiniMaxEmbeddingModel:
 
         batches = plan_embedding_batches(self._budget, texts, self._batch_size)
         input_type = "query" if embedding_type == _MINIMAX_QUERY_TYPE else "document"
-        with (
-            processing_model_call(
-                "embedding", lambda: embedding_contract(self.profile, input_type), _processing_failure
-            ),
-            self._provider_observations.operation(),
+        async with processing_model_call(
+            "embedding", lambda: embedding_contract(self.profile, input_type), _processing_failure
         ):
             try:
-                result = await self._embed_batches(batches, embedding_type=embedding_type)
+                with self._provider_observations.operation():
+                    result = await self._embed_batches(batches, embedding_type=embedding_type)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -270,22 +267,13 @@ __all__ = ["MiniMaxEmbeddingModel", "is_minimax_embedding"]
 
 
 def _processing_failure(error: Exception) -> tuple[CallResult, float | None] | None:
-    """Ignore ambiguous native business errors and post-send connection failures."""
+    """Ignore ambiguous native business errors and node-local transport failures."""
     if isinstance(error, InvalidInferenceOutputError):
         return "invalid_output", None
     cause = error.__cause__
-    if isinstance(cause, httpx2.ConnectError):
-        return "unavailable", None
     if not isinstance(cause, httpx2.HTTPStatusError):
         return None
-    delay = None
-    header = cause.response.headers.get("Retry-After")
-    if header:
-        try:
-            delay = float(header)
-        except ValueError:
-            with suppress(ValueError, TypeError, OverflowError):
-                delay = (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds()
+    delay = retry_after_seconds(cause.response.headers.get("Retry-After"))
     return transient_failure(cause.response.status_code, delay)
 
 

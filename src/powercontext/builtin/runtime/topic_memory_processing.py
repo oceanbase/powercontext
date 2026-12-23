@@ -654,24 +654,23 @@ class TopicMemoryProcessor:
                 stages["embedding", contract] = f"deferred_embedding_{kind}"
         return stages
 
-    def _check_deferred_stage(self, code: str) -> None:
+    async def _check_deferred_stage(self, code: str) -> None:
         invocation = current_invocation.get()
-        if not invocation or not invocation.paused:
+        if not invocation:
             return
         for group, deferred in self._deferred_stages().items():
             # Older deployment-wide deferrals did not distinguish query from document.
             if code == deferred or (code == "deferred_embedding" and group[0] == "embedding"):
-                invocation.check(*group)
+                await invocation.admit(*group)
 
-    async def _check_probe_admission(self, assignment: TopicMemoryWindowAssignment) -> None:
+    async def _admit_window(self, assignment: TopicMemoryWindowAssignment) -> tuple[StoredSource, ...]:
+        stored = await self._read_window(assignment)
         # Only Probe is mandatory. A valid zero-probe result needs no other
-        # stages or embeddings. Check optional dependencies at their own reservation.
+        # stages or embeddings. Admit those only at their own reservation.
         invocation = current_invocation.get()
-        probe = self._stage_contracts.get("probe", "")
-        if invocation and (("generation", "") in invocation.paused or ("generation", probe) in invocation.paused):
-            stored = await self._read_window(assignment)
-            if any(is_generation_eligible(item.value) for item in stored):
-                invocation.check("generation", probe)
+        if invocation is not None and any(is_generation_eligible(item.value) for item in stored):
+            await invocation.reserve("generation", self._stage_contracts.get("probe", ""))
+        return stored
 
     async def process(
         self,
@@ -685,7 +684,7 @@ class TopicMemoryProcessor:
             or not 0 <= assignment.source_after < assignment.source_through <= assignment.wave_target
         ):
             raise TopicMemoryGenerationError("invalid_window")
-        await self._check_probe_admission(assignment)
+        stored = await self._admit_window(assignment)
         budget = TopicMemoryWorkBudget(
             self._database,
             scope_id=assignment.scope_id,
@@ -706,7 +705,6 @@ class TopicMemoryProcessor:
                     if self._tracing is None
                     else self._tracing.stage("topic_memory.prepare", attributes={})
                 ):
-                    stored = await self._read_window(assignment)
                     evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
                     projected = await _project_window(stored, self._sources)
                     proposals, candidates = (
@@ -758,7 +756,7 @@ class TopicMemoryProcessor:
     async def _reserve_stage(self, value: BaseModel, stage: str) -> None:
         invocation = current_invocation.get()
         if invocation is not None:
-            invocation.check("generation", self._stage_contracts.get(stage, ""))
+            await invocation.reserve("generation", self._stage_contracts.get(stage, ""))
         self._used_stages.add(stage)
         if not self._stages.fits(value, stage):
             raise self._input_budget_error(value, stage, input_item_count=_topic_memory_item_count(value))
@@ -846,8 +844,8 @@ class TopicMemoryProcessor:
         with self._usage(purpose, embedding=True):
             if requests:
                 invocation = current_invocation.get()
-                if invocation and invocation.paused:
-                    invocation.check("embedding", embedding_contract(model.profile, "document"))
+                if invocation:
+                    await invocation.reserve("embedding", embedding_contract(model.profile, "document"))
                 await self._reserve(requests=requests, tokens=tokens)
             try:
                 result = await embed_unique(model, tuple(text for texts in groups for text in texts), cache=cache)
@@ -1148,8 +1146,8 @@ class TopicMemoryProcessor:
         if self._embedding_model is not None and semantic_queries:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_RECALL, embedding=True):
                 invocation = current_invocation.get()
-                if invocation and invocation.paused:
-                    invocation.check("embedding", embedding_contract(self._embedding_model.profile, "query"))
+                if invocation:
+                    await invocation.reserve("embedding", embedding_contract(self._embedding_model.profile, "query"))
                 # Charge every probe conservatively, including duplicates and unused provider slots.
                 await self._reserve(
                     requests=len(semantic_queries),

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import socket
@@ -27,7 +28,7 @@ import traceback as traceback_module
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import Context
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -58,6 +59,7 @@ from powercontext.builtin.inference.observability import (
     ProviderObservationReport,
     bind_provider_observer,
 )
+from powercontext.builtin.inference.processing_calls import CallKind
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
@@ -220,6 +222,11 @@ class ArtifactProcessingBinding:
 
 
 _RESULT_LENGTH = struct.Struct("!Q")
+# A control frame asks the parent for live admission before a dependency is
+# used. Keep terminal reports opaque until the existing off-loop decode.
+_ADMISSION_FRAME = 1 << 63
+_ADMISSION_REPLY = struct.Struct("!cd")
+_MAX_ADMISSION_BYTES = 1024
 _RESULT_READ_SIZE = 64 * 1024
 # Worker reports carry control metadata, not the durable artifact itself.
 _MAX_RESULT_BYTES = 64 * 1024 * 1024
@@ -289,6 +296,24 @@ class _WorkerResultSender:
             return _restore_worker_result_sender, (self._channel.share(popen.pid),)
         return type(self), (self._channel,)
 
+    async def admit(self, kind: CallKind, contract: str) -> float:
+        # One job owns this blocking child socket. A reply is read in full
+        # before any other call or the final report can use the channel.
+        payload = json.dumps((kind, contract)).encode()
+        if len(payload) > _MAX_ADMISSION_BYTES:
+            raise _InvalidWorkerResultSize
+        self._channel.sendall(_RESULT_LENGTH.pack(_ADMISSION_FRAME | len(payload)) + payload)
+        reply = bytearray()
+        while len(reply) < _ADMISSION_REPLY.size:
+            part = self._channel.recv(_ADMISSION_REPLY.size - len(reply))
+            if not part:
+                raise EOFError
+            reply.extend(part)
+        status, now = _ADMISSION_REPLY.unpack(reply)
+        if status != b"Y":
+            raise ProcessingPaused((kind, "" if status == b"D" else contract), requested=(kind, contract))
+        return now
+
     def report(self, result: object, invocation: Invocation | None) -> None:
         # Even an empty report distinguishes a no-model task from a lost child.
         if invocation is not None:
@@ -327,9 +352,23 @@ async def _read_worker_result(channel: socket.socket) -> bytearray:
             data.extend(chunk)
         return data
 
-    (size,) = _RESULT_LENGTH.unpack(await read_exactly(_RESULT_LENGTH.size))
-    _check_worker_result_size(size)
-    return await read_exactly(size)
+    while True:
+        (size,) = _RESULT_LENGTH.unpack(await read_exactly(_RESULT_LENGTH.size))
+        if not size & _ADMISSION_FRAME:
+            _check_worker_result_size(size)
+            return await read_exactly(size)
+        size ^= _ADMISSION_FRAME
+        invocation = current_invocation.get()
+        if invocation is None or not 0 < size <= _MAX_ADMISSION_BYTES:
+            raise _InvalidWorkerResultSize
+        kind, contract = json.loads(await read_exactly(size))
+        try:
+            now = await invocation.admit(kind, contract)
+        except ProcessingPaused as paused:
+            reply = _ADMISSION_REPLY.pack(b"C" if paused.group[1] else b"D", 0)
+        else:
+            reply = _ADMISSION_REPLY.pack(b"Y", now)
+        await loop.sock_sendall(channel, reply)
 
 
 def _decode_worker_result(payload: bytearray) -> object:
@@ -1010,7 +1049,7 @@ class ArtifactProcessingSupervisor:
         ):
             raise ValueError("dedicated Supervisor must own exactly its named Family")  # noqa: TRY003
         self._database = database
-        self._model_recovery = model_recovery or ProcessingRecovery()
+        self._model_recovery = model_recovery or ProcessingRecovery(database)
         self._families = {binding.binding_name: _FamilyState(binding) for binding in bindings}
         self._lease_mode = lease_mode
         self._supervisor_group = supervisor_group
@@ -1459,21 +1498,22 @@ class ArtifactProcessingSupervisor:
         if not requested_first:
             await self._put_requested(state)
 
-    def _locally_deferred(self, state: _FamilyState, row: StoredProcessingSchedule) -> bool:
+    @staticmethod
+    def _deferred_group(state: _FamilyState, row: StoredProcessingSchedule) -> Group | None:
         deferred = state.deferred.get(row.scope_id)
         if deferred is None:
-            return False
+            return None
         generation, group, seen = deferred
         if generation != row.requested_generation:
             # An explicit request can select different work, including Dream on a Source binding.
             del state.deferred[row.scope_id]
-            return False
+            return None
         if seen != state.scan_round:
             state.deferred[row.scope_id] = (generation, group, state.scan_round)
             state.deferred.move_to_end(row.scope_id)
         # An expired cooldown admits a trial. Keep the other queued deferrals
         # until claim time in case that trial is still running or fails.
-        return self._model_recovery.waiting(row.scope_id, group)
+        return group
 
     async def _prune_deferrals(self, state: _FamilyState) -> None:
         if self._fence is not None:
@@ -1527,11 +1567,14 @@ class ArtifactProcessingSupervisor:
                 limit=limit,
                 upper_sequence=upper,
             )
+            groups = {row.scope_id: group for row in rows if (group := self._deferred_group(state, row)) is not None}
+            # Another node can use a different deployment. Keep shared queues
+            # supplied and check the consuming node's dependency at claim time.
+            deferred = set() if self._queue.shared else await self._model_recovery.waiting_scopes(connection, groups)
         ready: list[QueuedScope] = []
         for row in rows:
             state.requested_after = row.pending_sequence
             self._observe_pending(state, row.scope_id, row.requested_generation)
-            deferred = self._locally_deferred(state, row)
             if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
                 state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
                 continue
@@ -1539,7 +1582,7 @@ class ArtifactProcessingSupervisor:
                 category = "blocked" if row.report.category == "blocked" else "retry_wait"
                 state.round_counts[category] = state.round_counts.get(category, 0) + 1
                 continue
-            if deferred and not self._queue.shared:
+            if row.scope_id in deferred:
                 continue
             ready.append(QueuedScope(row.scope_id, row.report_generation))
         if ready:
@@ -1762,7 +1805,8 @@ class ArtifactProcessingSupervisor:
                 # The message is valid only while the report it was put under is unchanged.
                 if row.report_generation != item.report_generation:
                     return None
-                if self._locally_deferred(state, row):
+                group = self._deferred_group(state, row)
+                if group is not None and await self._model_recovery.waiting(scope, group, connection):
                     return None
                 worker_id = str(uuid4())
                 await self._intents.claim(
@@ -2054,12 +2098,13 @@ class ArtifactProcessingSupervisor:
         )
         model_usage: ArtifactProcessingModelUsageDelta | None = None
         provider_observations: ProviderObservationReport | None = None
-        with (
-            log_context(_worker_log_fields(assignment)),
-            background as span,
-            _observe_worker_error(span),
-            self._model_recovery.invocation(assignment.scope_id),
-        ):
+        async with AsyncExitStack() as resources:
+            resources.enter_context(log_context(_worker_log_fields(assignment)))
+            span = resources.enter_context(background)
+            resources.enter_context(_observe_worker_error(span))
+            await resources.enter_async_context(
+                self._model_recovery.invocation(assignment.scope_id, lease_seconds=binding.worker_timeout_seconds)
+            )
             # Optional adapter capability; unconfigured/custom SDK tracing stays valid.
             with suppress(Exception):
                 trace_id = getattr(span, "trace_id", None)
@@ -2743,7 +2788,7 @@ def _run_spawned_worker(
     set_default_openblas_threads()
     invocation = None
     if isinstance(assignment, _WorkerJob):
-        invocation = Invocation(assignment.paused)
+        invocation = Invocation(assignment.paused, gate=sender.admit)
         assignment = assignment.assignment
 
     with log_context(_worker_log_fields(assignment)):

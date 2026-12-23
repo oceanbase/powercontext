@@ -20,7 +20,6 @@ import asyncio
 import json
 import logging
 from contextvars import Context
-from types import SimpleNamespace
 
 import pytest
 
@@ -34,7 +33,6 @@ from powercontext.builtin.runtime import (
     InferenceConfig,
     RuntimeConfig,
     open_builtin_runtime,
-    processing_recovery,
 )
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
@@ -45,50 +43,56 @@ from powercontext.builtin.runtime.artifact_processing import (
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingModelUsageDelta
 from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, ProcessingRecovery
 from powercontext.builtin.runtime.worker_observability import worker_model_usage_collector
+from tests.builtin.runtime.recovery_helpers import RecoveryClock, open_recovery
+from tests.builtin.runtime.recovery_helpers import model_call as _call
 from tests.builtin.runtime.test_artifact_processing import BINDING, _request, _wait_until
 from tests.builtin.runtime.test_processing_queue import _open_queue
 
 
-def _call(result="success", *, kind="generation", contract="probe", retry_after=None):
-    hooks = processing_calls.get()
-    assert hooks is not None
-    observe, check = hooks
-    assert check is not None
-    check(kind, contract)
-    observe(kind, contract, result, retry_after)
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
 
 
-def _fail_across_scopes(recovery, reason="unavailable"):
+@pytest.fixture
+async def recovery(anyio_backend):
+    async with open_recovery() as controller:
+        yield controller
+
+
+async def _fail_across_scopes(recovery, reason="unavailable"):
     for scope in ("a", "b", "a", "c", "b"):
-        with recovery.invocation(scope):
-            _call(reason)
+        async with recovery.invocation(scope):
+            await _call(reason)
 
 
-def test_cooldown_uses_one_real_task_and_never_reopens_from_stale_or_missing_evidence(monkeypatch, caplog):
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    recovery = ProcessingRecovery()
+@pytest.mark.anyio
+async def test_cooldown_uses_one_real_task_and_never_reopens_from_stale_or_missing_evidence(
+    recovery, monkeypatch, caplog
+):
+    clock = RecoveryClock(monkeypatch)
     caplog.set_level(logging.INFO)
-    _fail_across_scopes(recovery)
-    with recovery.invocation("d"):
+    await _fail_across_scopes(recovery)
+    async with recovery.invocation("d"):
         with pytest.raises(ProcessingPaused):
-            _call(contract="other")
-        _call(kind="embedding")
-    with ProcessingRecovery().invocation("a"):
-        _call()
-    now += 30
-    with recovery.invocation("empty"):
-        _call(kind="embedding")
-    with recovery.invocation("trial"):
-        _call("unavailable")
-    now += 59
-    with recovery.invocation("d"), pytest.raises(ProcessingPaused):
-        _call()
-    now += 1
-    with recovery.invocation("trial"):
-        _call()
-    with recovery.invocation("after"):
-        _call()
+            await _call(contract="other")
+        await _call(kind="embedding")
+    async with open_recovery() as independent, independent.invocation("a"):
+        await _call()
+    clock.advance(30)
+    async with recovery.invocation("empty"):
+        await _call(kind="embedding")
+    async with recovery.invocation("trial"):
+        await _call("unavailable")
+    clock.advance(59)
+    with pytest.raises(ProcessingPaused):
+        async with recovery.invocation("d"):
+            await _call()
+    clock.advance(1)
+    async with recovery.invocation("trial"):
+        await _call()
+    async with recovery.invocation("after"):
+        await _call()
     from powercontext.server.logging import JsonFormatter, _HumanContextFilter
 
     events = [getattr(record, "event", "") for record in caplog.records]
@@ -99,286 +103,288 @@ def test_cooldown_uses_one_real_task_and_never_reopens_from_stale_or_missing_evi
             assert entry["reason"] == "unavailable"
             _HumanContextFilter().filter(record)
             assert 'stage="generation"' in record.processing_context
-    assert events.count("artifact_processing.model.paused") == events.count("artifact_processing.model.resumed") == 1
+    assert events.count("artifact_processing.model.paused") == 2
+    assert events.count("artifact_processing.model.resumed") == 1
 
 
-def test_single_scope_can_opt_into_short_windows_and_capped_cooldowns(monkeypatch):
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    recovery = ProcessingRecovery(
-        RuntimeConfig(
-            model_recovery_window_seconds=2.5,
-            model_recovery_failure_threshold=2,
-            model_recovery_min_scopes=1,
-            model_recovery_initial_cooldown_seconds=1.5,
-            model_recovery_max_cooldown_seconds=4,
-        )
+@pytest.mark.anyio
+async def test_retry_after_and_exponential_backoff_survive_restart(tmp_path, monkeypatch):
+    clock = RecoveryClock(monkeypatch)
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'restart.db'}")
+    async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        controller = ProcessingRecovery(profile.database)
+        for i in range(5):
+            async with controller.invocation(str(i)):
+                await _call("rate_limit", retry_after=90 if i == 0 else None)
+    async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        peer = ProcessingRecovery(profile.database)
+        for delay in (90, 60, 120, 240, 480, 960, 1800, 1800):
+            clock.advance(delay - 1)
+            with pytest.raises(ProcessingPaused):
+                async with peer.invocation("other"):
+                    await _call()
+            clock.advance(1)
+            async with peer.invocation("other"):
+                await _call("rate_limit")
+
+
+@pytest.mark.anyio
+async def test_dedicated_supervisors_share_configured_model_recovery_with_the_runtime(tmp_path):
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'shared.db'}"),
+        inference=InferenceConfig(generation_model="test"),
+        runtime=RuntimeConfig(artifact_processing_supervisor_mode="dedicated"),
     )
+    async with open_builtin_runtime(config) as runtime:
+        controllers = runtime.artifact_processing_supervisor
+        assert controllers is not None
+        first, second, *_ = controllers.supervisors
+        for i, node in enumerate((first, second, second, first, second)):
+            async with node._model_recovery.invocation(str(i)):
+                await _call("invalid_output")
+        async with runtime._model_recovery.invocation("c"):
+            await _call(contract="other")
+            with pytest.raises(ProcessingPaused):
+                await _call()
 
-    def fail():
-        with recovery.invocation("only"):
-            _call("unavailable")
 
-    fail()
-    now += 3
-    fail()
-    # The first failure has expired. The next one completes the two-call streak.
-    assert not recovery.waiting("only", ("generation", ""))
-    fail()
-    for delay in (1.5, 3, 4, 4):
-        now += delay - 0.25
+@pytest.mark.anyio
+async def test_cluster_single_trial_and_bounded_ramp(tmp_path, monkeypatch):
+    clock = RecoveryClock(monkeypatch)
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'concurrent.db'}")
+    async with (
+        SQLiteProfile.open(config, tables=SHARED_TABLES) as first,
+        SQLiteProfile.open(config, tables=SHARED_TABLES) as second,
+    ):
+        peers = ProcessingRecovery(first.database), ProcessingRecovery(second.database)
+        for i in range(5):
+            async with peers[i % 2].invocation(str(i)):
+                await _call("unavailable")
+        clock.advance(30)
+        release = asyncio.Event()
+        admitted = asyncio.Queue()
+
+        async def race(i):
+            try:
+                async with peers[i % 2].invocation(str(i)):
+                    await _call(contract=str(i))
+                    admitted.put_nowait(True)
+                    await release.wait()
+            except ProcessingPaused:
+                admitted.put_nowait(False)
+
+        tasks = [asyncio.create_task(race(i)) for i in range(8)]
+        try:
+            async with asyncio.timeout(10):
+                assert sum([await admitted.get() for _ in tasks]) == 1
+        finally:
+            release.set()
+            await asyncio.gather(*tasks)
+        for limit in (2, 4, 8):
+            for i in range(limit):
+                async with peers[i % 2].invocation(f"ok-{i}"):
+                    await _call()
+                    await _call(contract="another-stage")
+            with pytest.raises(ProcessingPaused):
+                async with peers[1].invocation("overflow"):
+                    await _call()
+            clock.advance(10)
+        for i in range(12):
+            async with peers[i % 2].invocation(f"normal-{i}"):
+                await _call()
+
+
+@pytest.mark.anyio
+async def test_expired_trial_and_old_inflight_success_cannot_close_new_pause(recovery, monkeypatch):
+    clock = RecoveryClock(monkeypatch)
+
+    async def race():
+        await _fail_across_scopes(recovery)
+        clock.advance(30)
+        async with recovery.invocation("trial", lease_seconds=10):
+            await _call()
+            clock.advance(71)
+
+            async def replacement():
+                async with recovery.invocation("replacement"):
+                    await _call("unavailable")
+
+            await asyncio.create_task(replacement(), context=Context())
+
+    async with recovery.invocation("inflight"):
+        await _call()
+        await asyncio.create_task(race(), context=Context())
         with pytest.raises(ProcessingPaused):
-            fail()
-        now += 0.25
-        fail()
-    now += 4
-    with recovery.invocation("only"):
-        _call()
-    with recovery.invocation("other"):
-        _call()
+            await _call()
+    assert await recovery.waiting("a", ("generation", ""))
+    clock.advance(59)
+    assert await recovery.waiting("a", ("generation", ""))
+    clock.advance(1)
+    assert not await recovery.waiting("a", ("generation", ""))
 
 
-def test_retry_after_can_outlast_the_local_cooldown_cap(monkeypatch):
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    recovery = ProcessingRecovery(
-        RuntimeConfig(
-            model_recovery_failure_threshold=1,
-            model_recovery_min_scopes=1,
-            model_recovery_initial_cooldown_seconds=1,
-            model_recovery_max_cooldown_seconds=1,
-        )
-    )
-    with recovery.invocation("first"):
-        _call("rate_limit", retry_after=8)
-    now += 7
-    with recovery.invocation("other"), pytest.raises(ProcessingPaused):
-        _call()
-    now += 1
-    with recovery.invocation("other"):
-        _call("rate_limit", retry_after=4)
-    now += 3
-    with recovery.invocation("first"), pytest.raises(ProcessingPaused):
-        _call()
-    now += 1
-    with recovery.invocation("first"):
-        _call()
+@pytest.mark.anyio
+async def test_closed_scope_retry_and_deployment_isolation(monkeypatch, tmp_path):
+    clock = RecoveryClock(monkeypatch)
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'shared.db'}")
+    async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+
+        def controller(url="https://one.test", account="fake-account-a"):
+            return ProcessingRecovery(
+                profile.database,
+                InferenceConfig.model_validate({
+                    "generation_model": "openai:test",
+                    "generation_base_url": url,
+                    "generation_headers": {"Authorization": account},
+                }),
+            )
+
+        recovery = controller()
+        for _ in range(8):
+            async with recovery.invocation("one"):
+                await _call("unavailable")
+        assert not await recovery.waiting("another", ("generation", ""))
+        clock.advance(61)
+        for scope in ("a", "b", "c", "d"):
+            async with recovery.invocation(scope):
+                await _call("unavailable", contract="")
+        async with recovery.invocation("e"):
+            await _call("rate_limit", retry_after=50)
+        async with controller().invocation("other"):
+            await _call()
+        assert await controller().waiting("e", ("generation", ""))
+        clock.advance(50)
+        async with controller().invocation("e"):
+            await _call("configuration")
+        assert await controller().waiting("peer", ("generation", ""))
+        assert not await controller(account="fake-account-b").waiting("peer", ("generation", ""))
+        assert not await controller("https://two.test").waiting("peer", ("generation", ""))
 
 
-def test_dedicated_supervisors_share_configured_model_recovery_with_the_runtime(tmp_path):
-    async def scenario():
-        config = BuiltinConfig(
-            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'shared.db'}"),
-            inference=InferenceConfig(generation_model="test"),
-            runtime=RuntimeConfig(
-                artifact_processing_supervisor_mode="dedicated",
-                model_recovery_failure_threshold=2,
-                model_recovery_min_scopes=2,
-            ),
-        )
-        async with open_builtin_runtime(config) as runtime:
-            controllers = runtime.artifact_processing_supervisor
-            assert controllers is not None
-            first, second, *_ = controllers.supervisors
-            with first._model_recovery.invocation("a"):
-                _call("invalid_output")
-            with second._model_recovery.invocation("b"):
-                _call("invalid_output")
-            with runtime._model_recovery.invocation("c"):
-                _call(contract="other")
-                with pytest.raises(ProcessingPaused):
-                    _call()
-
-    asyncio.run(scenario())
-
-
-def test_recovery_is_exclusive_across_tasks_and_does_not_cancel_inflight_successes(monkeypatch):
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    recovery = ProcessingRecovery()
-
-    async def scenario():
-        start = asyncio.Event()
-        done = asyncio.Event()
-
-        async def slow_request():
-            with recovery.invocation("inflight"):
-                start.set()
-                await done.wait()
-                _call()
-
-        task = asyncio.create_task(slow_request())
-        await start.wait()
-        _fail_across_scopes(recovery)
-        done.set()
-        await task
-        with recovery.invocation("after"), pytest.raises(ProcessingPaused):
-            _call()
-        nonlocal now
-        now += 30
-        start.clear()
-        done.clear()
-        task = asyncio.create_task(slow_request())
-        await start.wait()
-        with recovery.invocation("other"), pytest.raises(ProcessingPaused):
-            _call()
-        done.set()
-        await task
-        with recovery.invocation("after"):
-            _call()
-
-    asyncio.run(scenario())
-
-
-def test_one_scope_old_samples_and_mixed_causes_do_not_pause_other_work(monkeypatch):
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    recovery = ProcessingRecovery()
-    for _ in range(8):
-        with recovery.invocation("one"):
-            _call("unavailable")
-    now += 61
-    for scope in ("a", "b", "c", "d"):
-        with recovery.invocation(scope):
-            _call("unavailable", contract="")
-    with recovery.invocation("e"):
-        _call("rate_limit", retry_after=50)
-    with recovery.invocation("other"):
-        _call()
-    with recovery.invocation("e"), pytest.raises(ProcessingPaused):
-        _call()
-    now += 50
-    with recovery.invocation("e"):
-        _call()
-
-
+@pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["generation", "embedding"])
-def test_provider_failures_interrupt_invalid_output_streaks(kind):
-    recovery = ProcessingRecovery()
+async def test_provider_failures_interrupt_invalid_output_streaks(recovery, kind):
     for i in range(9):
-        with recovery.invocation(str(i)):
-            _call("invalid_output" if i % 2 == 0 else "unavailable", kind=kind)
-    # Only the last invalid output counts towards a new run of five.
+        async with recovery.invocation(str(i)):
+            await _call("invalid_output" if i % 2 == 0 else "unavailable", kind=kind)
     for i in range(4):
-        with recovery.invocation(f"more-{i}"):
-            _call("invalid_output", kind=kind)
-    with recovery.invocation("next"), pytest.raises(ProcessingPaused):
-        _call(kind=kind)
+        async with recovery.invocation(f"more-{i}"):
+            await _call("invalid_output", kind=kind)
+    with pytest.raises(ProcessingPaused):
+        async with recovery.invocation("next"):
+            await _call(kind=kind)
 
 
-def test_repeated_invalid_output_only_pauses_the_matching_contract():
-    recovery = ProcessingRecovery()
-    _fail_across_scopes(recovery, "invalid_output")
-    with recovery.invocation("other"):
-        _call(contract="revised")
-        _call(kind="embedding")
+@pytest.mark.anyio
+async def test_repeated_invalid_output_only_pauses_the_matching_contract(recovery):
+    await _fail_across_scopes(recovery, "invalid_output")
+    async with recovery.invocation("other"):
+        await _call(contract="revised")
+        await _call(kind="embedding")
         with pytest.raises(ProcessingPaused):
-            _call()
-    with recovery.invocation("other"):
-        _call("configuration", kind="embedding")
-    with recovery.invocation("new"):
+            await _call()
+    async with recovery.invocation("other"):
+        await _call("configuration", kind="embedding")
+    async with recovery.invocation("new"):
         with pytest.raises(ProcessingPaused):
-            _call(kind="embedding", contract="query")
-        _call(contract="revised")
+            await _call(kind="embedding", contract="query")
+        await _call(contract="revised")
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("kind", "reason"), [("generation", "invalid_output"), ("generation", "unavailable"), ("embedding", "rate_limit")]
 )
 @pytest.mark.parametrize("failures_after_success", [0, 2, 4])
-def test_late_report_counts_the_whole_streak_in_call_order(monkeypatch, kind, reason, failures_after_success):
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    recovery = ProcessingRecovery()
+async def test_late_report_counts_the_whole_streak_in_call_order(
+    recovery, monkeypatch, kind, reason, failures_after_success
+):
+    clock = RecoveryClock(monkeypatch)
 
-    def fail(scope):
-        nonlocal now
-        now += 1
-        with recovery.invocation(scope):
-            _call(reason, kind=kind)
+    async def fail(scope):
+        clock.advance(1)
+        async with recovery.invocation(scope):
+            await _call(reason, kind=kind)
 
-    with recovery.invocation("slow"):
-        _call(reason, kind=kind)
-        # Four workers report independently before the slow worker returns both its calls.
+    async with recovery.invocation("slow"):
+        await _call(reason, kind=kind)
         workers = ("a", "b", "c", "d")
         split = len(workers) - failures_after_success
         for scope in workers[:split]:
-            Context().run(fail, scope)
-        now += 1
-        _call(kind=kind, contract="probe" if reason == "invalid_output" else "other")
+            await asyncio.create_task(fail(scope), context=Context())
+        clock.advance(1)
+        await _call(kind=kind, contract="probe" if reason == "invalid_output" else "other")
         for scope in workers[split:]:
-            Context().run(fail, scope)
-
-    # Only failures completed after the success count toward the next pause.
+            await asyncio.create_task(fail(scope), context=Context())
     for index in range(5 - failures_after_success):
-        fail(f"next-{index}")
-    with recovery.invocation("blocked"), pytest.raises(ProcessingPaused):
-        _call(kind=kind)
+        await fail(f"next-{index}")
+    with pytest.raises(ProcessingPaused):
+        async with recovery.invocation("blocked"):
+            await _call(kind=kind)
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize("reason", ["configuration", "unavailable", "invalid_output"])
-def test_late_failures_cannot_reopen_a_recovered_group(monkeypatch, reason):
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    recovery = ProcessingRecovery()
+async def test_late_failures_cannot_reopen_a_recovered_group(recovery, monkeypatch, reason):
+    clock = RecoveryClock(monkeypatch)
 
-    async def scenario():
-        nonlocal now
-        observed = asyncio.Event()
-        release = asyncio.Event()
-
-        async def delayed_report():
-            with recovery.invocation("slow"):
-                _call(reason)
-                observed.set()
-                await release.wait()
-
-        task = asyncio.create_task(delayed_report())
-        await observed.wait()
+    async def peers():
         if reason == "configuration":
-            with recovery.invocation("outage"):
-                _call(reason)
+            async with recovery.invocation("outage"):
+                await _call(reason)
         else:
-            _fail_across_scopes(recovery, reason)
-        with recovery.invocation("blocked"), pytest.raises(ProcessingPaused):
-            _call()
-        now += 31
-        with recovery.invocation("trial"):
-            _call()
-        now += 1
+            await _fail_across_scopes(recovery, reason)
+        with pytest.raises(ProcessingPaused):
+            async with recovery.invocation("blocked"):
+                await _call()
+        clock.advance(31)
+        async with recovery.invocation("trial"):
+            await _call()
+        for i in range(3):
+            async with recovery.invocation(f"ramp-{i}"):
+                await _call()
+            clock.advance(10)
+        async with recovery.invocation("normal"):
+            await _call()
         if reason != "configuration":
             for scope in ("a", "b", "c", "d"):
-                with recovery.invocation(scope):
-                    _call(reason)
-        release.set()
-        await task
+                async with recovery.invocation(scope):
+                    await _call(reason)
 
-        # Only a failure observed after recovery can complete the new streak.
-        with recovery.invocation("new"):
-            _call(reason)
-        with recovery.invocation("blocked"), pytest.raises(ProcessingPaused):
-            _call()
-
-    asyncio.run(scenario())
+    async with recovery.invocation("slow"):
+        await _call(reason, retry_after=300)
+        await asyncio.create_task(peers(), context=Context())
+        with pytest.raises(ProcessingPaused):
+            await _call()
+    assert not await recovery.waiting("slow", ("generation", "probe"))
+    async with recovery.invocation("new"):
+        await _call(reason)
+    with pytest.raises(ProcessingPaused):
+        async with recovery.invocation("blocked"):
+            await _call()
 
 
 def _worker(assignment: ArtifactProcessingWorkAssignment):
+    asyncio.run(_work(assignment))
+
+
+async def _work(assignment):
     if assignment.scope_id == "outage":
-        _call("configuration")
+        await _call("configuration")
         raise RuntimeError("upstream rejected the deployment")  # noqa: TRY003
     # A healthy first stage finished before the paused generation stage.
-    _call(kind="embedding")
+    await _call(kind="embedding")
     observer = current_provider_observer()
     collector = worker_model_usage_collector.get()
     assert observer is not None and collector is not None
     observer(ProviderObservation("http", "openai", "embedding", "success", status_code=200))
     collector.observer()(0, 10, 1, 2)
-    _call()
+    await _call()
     raise AssertionError("a paused call reached the provider")  # noqa: TRY003
 
 
 @pytest.mark.parametrize("kind", ["memory", "database", "redis"])
-def test_local_pause_releases_claim_preserving_request_and_report(tmp_path, kind):
+def test_cluster_pause_releases_claim_preserving_request_and_report(tmp_path, kind):
     async def scenario():
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'pending.db'}")
         async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile, _open_queue(kind, tmp_path) as queue:
@@ -431,28 +437,109 @@ def test_local_pause_releases_claim_preserving_request_and_report(tmp_path, kind
     asyncio.run(scenario())
 
 
-def test_only_a_matching_call_can_extend_an_expired_pause(monkeypatch):
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    recovery = ProcessingRecovery()
-    with recovery.invocation("bad-config"):
-        _call("configuration")
-    now += 30
-    with pytest.raises(ValueError, match="local failure"), recovery.invocation("unrelated"):
-        _call(kind="embedding")
-        raise ValueError("local failure")  # noqa: TRY003
-    with recovery.invocation("trial"):
-        _call("configuration")
-    now += 31
-    with recovery.invocation("after"), pytest.raises(ProcessingPaused):
-        _call()
-    now += 30
-    with recovery.invocation("trial"):
+@pytest.mark.anyio
+async def test_only_a_matching_call_can_extend_an_expired_pause(recovery, monkeypatch):
+    clock = RecoveryClock(monkeypatch)
+    async with recovery.invocation("bad-config"):
+        await _call("configuration")
+    clock.advance(30)
+    with pytest.raises(ValueError, match="local failure"):
+        async with recovery.invocation("unrelated"):
+            await _call(kind="embedding")
+            raise ValueError("local failure")  # noqa: TRY003
+    async with recovery.invocation("trial"):
+        await _call("configuration")
+    clock.advance(31)
+    assert await recovery.waiting("after", ("generation", ""))
+    clock.advance(30)
+    async with recovery.invocation("trial"):
         hooks = processing_calls.get()
         assert hooks is not None and hooks[1] is not None
-        hooks[1]("generation", "probe")  # Timeout without a definitive result.
-    with recovery.invocation("after"), pytest.raises(ProcessingPaused):
-        _call()
-    now += 120
-    with recovery.invocation("recovered"):
-        _call()
+        await hooks[1]("generation", "probe")
+    assert await recovery.waiting("after", ("generation", ""))
+    clock.advance(120)
+    async with recovery.invocation("recovered"):
+        await _call()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("result", ["invalid_output", "input_rejected"])
+async def test_ramp_does_not_share_a_stage_rejection_or_interrupt_long_tasks(recovery, monkeypatch, result):
+    clock = RecoveryClock(monkeypatch)
+    await _fail_across_scopes(recovery)
+    clock.advance(31)
+    async with recovery.invocation("trial"):
+        await _call()
+    async with recovery.invocation("unrelated"):
+        await _call(result, contract="experience")
+    async with recovery.invocation("long"):
+        await _call(contract="first")
+
+        async def work():
+            async with recovery.invocation("another"):
+                await _call()
+
+        with pytest.raises(ProcessingPaused):
+            await asyncio.create_task(work(), context=Context())
+        clock.advance(10)
+        await asyncio.create_task(work(), context=Context())
+        clock.advance(10)
+        await asyncio.create_task(work(), context=Context())
+        await _call(contract="second")
+    async with recovery.invocation("relapse"):
+        await _call("unavailable")
+    assert await recovery.waiting("peer", ("generation", ""))
+
+
+@pytest.mark.anyio
+async def test_prepaid_dispatch_uses_one_grant_only(recovery):
+    from powercontext.builtin.runtime.processing_recovery import current_invocation
+
+    async def open_circuit():
+        async with recovery.invocation("other"):
+            await _call("configuration")
+
+    async with recovery.invocation("topic"):
+        invocation = current_invocation.get()
+        assert invocation is not None
+        await invocation.reserve("generation", "probe")
+        await asyncio.create_task(open_circuit(), context=Context())
+        await _call()
+        with pytest.raises(ProcessingPaused):
+            await _call()
+    assert await recovery.waiting("another", ("generation", "probe"))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("last_success", ["generation", "embedding"])
+async def test_trial_rechecks_failures_newer_than_its_last_matching_success(recovery, monkeypatch, last_success):
+    from powercontext.builtin.runtime.processing_recovery import current_invocation
+
+    clock = RecoveryClock(monkeypatch)
+    dispatched = asyncio.Barrier(6)
+    finish = asyncio.Event()
+
+    async def slow_call(scope):
+        async with recovery.invocation(scope):
+            invocation = current_invocation.get()
+            assert invocation is not None
+            await invocation.before("generation", "probe")
+            await dispatched.wait()
+            await finish.wait()
+            invocation.observe("generation", "probe", "unavailable", None)
+
+    async with asyncio.TaskGroup() as tasks:
+        inflight = [tasks.create_task(slow_call(str(i)), context=Context()) for i in range(5)]
+        await dispatched.wait()
+        await _fail_across_scopes(recovery)
+        clock.advance(31)
+        async with recovery.invocation("trial"):
+            await _call()
+            clock.advance(1)
+            # Requests sent before the outage return 503 while the trial is still doing other work.
+            finish.set()
+            await asyncio.gather(*inflight)
+            clock.advance(1)
+            await _call(kind=last_success)
+
+    assert await recovery.waiting("next", ("generation", "")) is (last_success == "embedding")

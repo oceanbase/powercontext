@@ -20,8 +20,8 @@ import asyncio
 import logging
 import re
 import sys
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, replace
@@ -280,30 +280,30 @@ _response_evidence: ContextVar[_GenerationResponseEvidence | None] = ContextVar(
 )
 
 
-@contextmanager
-def _generation_call(
+@asynccontextmanager
+async def _generation_call(
     provider: ProviderObservationSource,
     operation: str,
     input_type: type,
     output_type: type,
     selections: tuple[ResolvedPrompt | None, ...],
     stage: str | None = None,
-) -> Iterator[_GenerationResponseEvidence]:
+) -> AsyncIterator[_GenerationResponseEvidence]:
     """Apply processing admission before starting provider observations or an Agent run."""
     evidence = _GenerationResponseEvidence()
     token = _response_evidence.set(evidence)
     try:
-        with (
+        async with (
             processing_model_call(
                 "generation",
                 lambda: generation_contract(operation, stage, input_type, output_type, *selections),
                 lambda error: processing_provider_failure(error, evidence),
             )
             if operation in _PROCESSING_OPERATIONS or operation.startswith("artifact_dreaming")
-            else nullcontext(),
-            provider.operation(),
+            else nullcontext()
         ):
-            yield evidence
+            with provider.operation():
+                yield evidence
     finally:
         _response_evidence.reset(token)
 
@@ -397,7 +397,8 @@ def processing_provider_failure(
     if not isinstance(provider, ModelAPIError) or provider.in_stream:
         return None
     if isinstance(provider, ModelConnectionError):
-        return ("unavailable", None) if provider.phase == "connect" else None
+        # Connection failures can be specific to a node even when several Scopes are affected.
+        return None
     status = provider.status_code if isinstance(provider, ModelHTTPError) else None
     if status in {408, 504}:
         return None
@@ -685,7 +686,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
             raise PydanticAIConfigurationError("serialize") from error
 
         selection = None if self._prompt_key is None else current_prompt(self._prompt_key)
-        with _generation_call(
+        async with _generation_call(
             self._provider_observations,
             self._exchange_operation,
             self._input_type,
@@ -870,7 +871,9 @@ async def _run_bounded(
     # All turns of one-pass Atomic Memory share the combined instructions.
     keys = ("atomic_memory.extract", "atomic_memory.reconcile")
     selections = tuple(current_prompt(key) for key in keys) if operation in keys else (current_prompt(operation),)
-    with _generation_call(provider, operation, ConversationTurn, ConversationReply, selections, stage) as evidence:
+    async with _generation_call(
+        provider, operation, ConversationTurn, ConversationReply, selections, stage
+    ) as evidence:
         try:
             with collect_approved_usage() as raw_usage:
                 result = await asyncio.wait_for(
@@ -958,14 +961,12 @@ class PydanticAIEmbeddingModel:
 
         # Reject invalid options and oversized inputs before claiming a recovery trial.
         batches = self._plan_batches(texts)
-        with (
-            processing_model_call(
-                "embedding", lambda: embedding_contract(self.profile, input_type), processing_provider_failure
-            ),
-            self._provider_observations.operation(),
+        async with processing_model_call(
+            "embedding", lambda: embedding_contract(self.profile, input_type), processing_provider_failure
         ):
             try:
-                result = await self._embed_batches(batches, input_type=input_type)
+                with self._provider_observations.operation():
+                    result = await self._embed_batches(batches, input_type=input_type)
             except asyncio.CancelledError:
                 raise
             except InvalidInferenceOutputError:

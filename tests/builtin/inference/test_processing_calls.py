@@ -52,6 +52,7 @@ from powercontext.builtin.plugins.storage import ServerModels
 from powercontext.builtin.runtime import processing_recovery
 from powercontext.builtin.runtime.config import GenerationRequestBudgetConfig, InferenceConfig
 from powercontext.plugins import ChatMessage
+from tests.builtin.runtime.recovery_helpers import RecoveryClock, open_recovery
 
 
 class _Value(BaseModel):
@@ -81,7 +82,7 @@ class _Value(BaseModel):
         (ModelHTTPError(422, "test", {"error": {"code": "context_window_exceeded"}}), ("input_rejected", None)),
         (ModelContextWindowExceededError("test", "Private input"), ("input_rejected", None)),
         (ModelHTTPError(503, "test", in_stream=True), None),
-        (ModelConnectionError("test", "no connection", phase="connect"), ("unavailable", None)),
+        (ModelConnectionError("test", "no connection", phase="connect"), None),
         (ModelConnectionError("test", "no response", phase="read"), None),
     ],
 )
@@ -134,7 +135,7 @@ def test_one_terminal_result_after_correction_and_distinct_stage_contracts() -> 
 def test_paused_conversation_does_not_send_or_emit_and_other_operations_are_untouched() -> None:
     events = []
 
-    def deny(kind: str, contract: str) -> None:
+    async def deny(kind: str, contract: str) -> None:
         events.append((kind, contract))
         raise InferenceUnavailableError("generate")
 
@@ -196,14 +197,21 @@ def test_managed_plugin_generation_preserves_raw_provider_failures() -> None:
 
 def test_native_embedding_honors_retry_after_and_excludes_unclassified_business_errors() -> None:
     replies = iter([
+        httpx2.ConnectError("local connection failure"),
         httpx2.Response(429, headers={"Retry-After": "49"}),
         httpx2.Response(200, json={"base_resp": {"status_code": 2013, "status_msg": "Private"}}),
         httpx2.Response(200, json={"vectors": [[0.6, 0.8]]}),
     ])
     calls = []
 
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
     async def run() -> None:
-        async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: next(replies))) as client:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
             model = MiniMaxEmbeddingModel(
                 base_url="https://provider.example/v1",
                 model="embo-01",
@@ -211,6 +219,8 @@ def test_native_embedding_honors_retry_after_and_excludes_unclassified_business_
                 http_client=client,
             )
             with bind_processing_calls(lambda *args: calls.append(args)):
+                with pytest.raises(InferenceUnavailableError):
+                    await model.embed(("offline",))
                 with pytest.raises(InferenceUnavailableError):
                     await model.embed(("first",))
                 with pytest.raises(InferenceUnavailableError):
@@ -236,7 +246,6 @@ def test_upstream_context_rejections_interrupt_an_outage_streak() -> None:
         return ModelResponse(parts=[TextPart('{"value":"ok"}')])
 
     async def run() -> None:
-        controller = processing_recovery.ProcessingRecovery()
         adapter = PydanticAIStructuredGenerator(
             model=FunctionModel(respond),
             instructions="Test",
@@ -244,11 +253,13 @@ def test_upstream_context_rejections_interrupt_an_outage_streak() -> None:
             output_type=_Value,
             operation="profile.generate",
         )
-        for scope in range(9):
-            with controller.invocation(str(scope)), pytest.raises(InferenceError):
-                await adapter.generate(_Value(value="input"))
-        with controller.invocation("next"):
-            assert (await adapter.generate(_Value(value="input"))).output.value == "ok"
+        async with open_recovery() as controller:
+            for scope in range(9):
+                async with controller.invocation(str(scope)):
+                    with pytest.raises(InferenceError):
+                        await adapter.generate(_Value(value="input"))
+            async with controller.invocation("next"):
+                assert (await adapter.generate(_Value(value="input"))).output.value == "ok"
 
     asyncio.run(run())
 
@@ -257,9 +268,7 @@ def test_upstream_context_rejections_interrupt_an_outage_streak() -> None:
 def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
     monkeypatch, status, failures, cooldown
 ) -> None:
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    controller = processing_recovery.ProcessingRecovery()
+    clock = RecoveryClock(monkeypatch)
     sent = 0
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
@@ -285,8 +294,10 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
         )
 
     async def run() -> None:
-        nonlocal now
-        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        async with (
+            open_recovery() as controller,
+            httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client,
+        ):
             sdk = AsyncOpenAI(api_key="test", http_client=client, max_retries=0)
             adapter = PydanticAIStructuredGenerator(
                 model=OpenAIChatModel("test", provider=OpenAIProvider(openai_client=sdk)),
@@ -300,23 +311,26 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
             )
             value = _Value(value="input")
             for scope in ("a", "b", "c", "a", "b")[:failures]:
-                with controller.invocation(scope), pytest.raises(InferenceUnavailableError):
+                async with controller.invocation(scope):
+                    with pytest.raises(InferenceUnavailableError):
+                        await adapter.generate(value)
+            clock.advance(cooldown - 1)
+            async with controller.invocation("next"):
+                with pytest.raises(processing_recovery.ProcessingPaused):
                     await adapter.generate(value)
-            now += cooldown - 1
-            with controller.invocation("next"), pytest.raises(processing_recovery.ProcessingPaused):
-                await adapter.generate(value)
             assert sent == failures
-            now += 1
+            clock.advance(1)
             oversized = _Value(value="oversized " * 5_000)
-            with controller.invocation("too-large"), pytest.raises(InferenceBudgetExceededError):
-                await adapter.generate(oversized)
-            with controller.invocation("trial"):
+            async with controller.invocation("too-large"):
+                with pytest.raises(InferenceBudgetExceededError):
+                    await adapter.generate(oversized)
+            async with controller.invocation("trial"):
                 # A shorter prefix can reach the provider on this same trial.
                 with pytest.raises(InferenceBudgetExceededError):
                     await adapter.generate(oversized)
                 assert sent == failures
                 assert (await adapter.generate(value)).output.value == "ok"
-            with controller.invocation("resumed"):
+            async with controller.invocation("resumed"):
                 assert (await adapter.generate(value)).output.value == "ok"
             assert sent == failures + 2
 
@@ -324,12 +338,11 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
 
 
 def test_rejected_correction_after_dispatch_still_extends_a_trial(monkeypatch) -> None:
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-    controller = processing_recovery.ProcessingRecovery()
+    clock = RecoveryClock(monkeypatch)
+    start = clock.now
 
     async def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-        if now == 100.0:
+        if clock.now == start:
             raise ModelHTTPError(401, "test", provider_error_code="invalid_api_key")
         return ModelResponse(parts=[TextPart("invalid " * 5_000)])
 
@@ -344,14 +357,22 @@ def test_rejected_correction_after_dispatch_still_extends_a_trial(monkeypatch) -
         ).generation_budget("experience.incubate"),
     )
     value = _Value(value="input")
-    with controller.invocation("outage"), pytest.raises(InferenceError):
-        asyncio.run(adapter.generate(value))
-    now += 30
-    with controller.invocation("trial"), pytest.raises(InferenceBudgetExceededError) as rejected:
-        asyncio.run(adapter.generate(value))
-    assert rejected.value.requests_sent == 1
-    with controller.invocation("next"), pytest.raises(processing_recovery.ProcessingPaused):
-        asyncio.run(adapter.generate(value))
+
+    async def run() -> None:
+        async with open_recovery() as controller:
+            async with controller.invocation("outage"):
+                with pytest.raises(InferenceError):
+                    await adapter.generate(value)
+            clock.advance(30)
+            async with controller.invocation("trial"):
+                with pytest.raises(InferenceBudgetExceededError) as rejected:
+                    await adapter.generate(value)
+            assert rejected.value.requests_sent == 1
+            async with controller.invocation("next"):
+                with pytest.raises(processing_recovery.ProcessingPaused):
+                    await adapter.generate(value)
+
+    asyncio.run(run())
 
 
 def test_per_request_plugin_option_does_not_pause_other_generators() -> None:

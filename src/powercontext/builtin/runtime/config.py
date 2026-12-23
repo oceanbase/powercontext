@@ -305,11 +305,6 @@ class RuntimeConfig(BaseModel):
     atomic_memory_preview_signing_key_id: str = Field(default="atomic-memory-v1", min_length=1, max_length=128)
     atomic_memory_preview_ttl_seconds: int = Field(default=300, ge=1, le=3600)
     generation_concurrency: int = Field(default=4, ge=1, le=64)
-    model_recovery_window_seconds: float = Field(default=60.0, gt=0, allow_inf_nan=False)
-    model_recovery_failure_threshold: int = Field(default=5, ge=1, le=MAX_MODEL_RECOVERY_SAMPLES)
-    model_recovery_min_scopes: int = Field(default=3, ge=1)
-    model_recovery_initial_cooldown_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
-    model_recovery_max_cooldown_seconds: float = Field(default=1800.0, gt=0, allow_inf_nan=False)
     dream_budget: DreamBudget = Field(default_factory=DreamBudget)
     topic_memory_schedule_seconds: float | None = Field(default=None, gt=0)
     topic_memory_source_window_limit: int = Field(default=10, ge=1)
@@ -347,30 +342,6 @@ class RuntimeConfig(BaseModel):
     recall_token_queue_capacity: int = Field(default=256, ge=1, le=16_384)
     recall_token_write_timeout_seconds: float = Field(default=1.0, gt=0, le=30)
     recall_token_flush_timeout_seconds: float = Field(default=0.5, gt=0, le=30)
-
-    @field_validator(
-        "model_recovery_window_seconds",
-        "model_recovery_failure_threshold",
-        "model_recovery_min_scopes",
-        "model_recovery_initial_cooldown_seconds",
-        "model_recovery_max_cooldown_seconds",
-        mode="before",
-    )
-    @classmethod
-    def reject_boolean_model_recovery_settings(cls, value: Any) -> Any:
-        if isinstance(value, bool):
-            raise ValueError("model recovery settings must be numeric")  # noqa: TRY003, TRY004
-        return value
-
-    @model_validator(mode="after")
-    def validate_model_recovery(self) -> RuntimeConfig:
-        if self.model_recovery_min_scopes > self.model_recovery_failure_threshold:
-            raise ValueError("model_recovery_min_scopes must not exceed model_recovery_failure_threshold")  # noqa: TRY003
-        if self.model_recovery_initial_cooldown_seconds > self.model_recovery_max_cooldown_seconds:
-            raise ValueError(  # noqa: TRY003
-                "model_recovery_initial_cooldown_seconds must not exceed model_recovery_max_cooldown_seconds"
-            )
-        return self
 
     @model_validator(mode="after")
     def validate_topic_memory_history_candidates(self) -> RuntimeConfig:

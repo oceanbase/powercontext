@@ -4848,7 +4848,7 @@ class BuiltinRuntime:
         self._review_evidence_authorizer: ScopedEvidenceAuthorizer | None = None
         self._review_evidence_batch_authorizer: ScopedEvidenceBatchAuthorizer | None = None
         self._review_authorization_context: AuthorizationContext = nullcontext
-        self._model_recovery = model_recovery or ProcessingRecovery()
+        self._model_recovery = model_recovery or ProcessingRecovery(primary_database)
         self._extra_read_slots = asyncio.Semaphore(_EXTRA_READ_LIMIT)
         self._generation_slots = asyncio.Semaphore(generation_concurrency)
         self._generation_owners: set[asyncio.Task[Any]] = set()
@@ -5171,9 +5171,12 @@ class BuiltinRuntime:
         embedding_purpose: ModelUsagePurpose | None = None,
     ) -> AsyncIterator[None]:
         scope = validate_scope_id(scope_id)
-        async with self._scope_operation(scope), self._generation_slot(generation_purpose is not None):
+        async with (
+            self._scope_operation(scope),
+            self._generation_slot(generation_purpose is not None),
+            self._model_recovery.invocation(scope) if generation_purpose is not None else nullcontext(),
+        ):
             with (
-                self._model_recovery.invocation(scope) if generation_purpose is not None else nullcontext(),
                 bind_usage_reporter(
                     self.statistics.for_scope(scope).record_model_usage,
                     generation_purpose=generation_purpose,

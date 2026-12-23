@@ -420,31 +420,27 @@ def test_acknowledgement_lock_conflict_has_matching_spans_and_metric(tmp_path):
 
 
 def test_deferred_work_outlives_queue_and_observation_turnover(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from powercontext.builtin.runtime import RuntimeConfig, processing_recovery
-    from tests.builtin.runtime.test_processing_recovery import _call
+    from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock, model_call
 
     monkeypatch.setattr(processing, "_PENDING_OBSERVATION_LIMIT", 2)
+    clock = RecoveryClock(monkeypatch)
 
     async def scenario():
-        now = 100.0
-        monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
-        recovery = processing_recovery.ProcessingRecovery(
-            RuntimeConfig(model_recovery_failure_threshold=1, model_recovery_min_scopes=1)
-        )
-        with recovery.invocation("outage"):
-            _call("invalid_output", kind="embedding", contract="query")
         generated = Counter()
 
         async def process(work):
             if work.scope_id == "healthy" or work.claimed_request_generation > 1:
                 return
-            _call()
+            await model_call()
             generated[work.scope_id] += 1
-            _call(kind="embedding", contract="query")
+            await model_call(kind="embedding", contract="query")
 
         async with _profile(tmp_path, "paused-backlog") as profile:
+            recovery = ProcessingRecovery(profile.database)
+            for scope in ("first", "second", "third", "fourth", "fifth"):
+                async with recovery.invocation(scope):
+                    await model_call("invalid_output", kind="embedding", contract="query")
             for scope in ("a", "b", "c", "d"):
                 await _request(profile.database, "binding", scope)
             launcher = _Launcher(profile.database, on_work=process)
@@ -466,16 +462,16 @@ def test_deferred_work_outlives_queue_and_observation_turnover(tmp_path, monkeyp
                 supervisor.wake("binding")
                 await _wait(lambda: supervisor.family_status["extension"]["completed"] == 2)
                 # The query pause expires while a later deployment pause still blocks it.
-                now += 10
-                with recovery.invocation("outage"):
-                    _call("configuration", kind="embedding", contract="document")
-                now += 21
+                clock.advance(10)
+                async with recovery.invocation("outage"):
+                    await model_call("configuration", kind="embedding", contract="document")
+                clock.advance(21)
                 await observed.more_request_scans(8)
                 assert generated == Counter({"a": 1, "b": 1, "c": 1, "d": 1})
                 for scope in ("b", "c", "d"):
                     row = await _schedule(profile.database, "binding", scope)
                     assert row.handled_generation == 0 and row.claim_token is None and row.report is None
-                now += 10
+                clock.advance(10)
                 await _wait(lambda: supervisor.family_status["extension"]["completed"] == 5)
                 assert generated == Counter({"a": 1, "b": 2, "c": 2, "d": 2})
 

@@ -1,6 +1,6 @@
 ---
 title: "RFC 3424: Failure classification, blocking, and recovery for memory consumption"
-description: "Reuse existing consumer cursors, scheduler backoff, and recovery operations to pause failing model calls locally while preserving each memory family's commit and review rules."
+description: "Coordinate recovery across Servers sharing a database, isolate failures by dependency, and preserve each memory family's commit and review rules."
 ---
 
 - Proposal Name: `memory_consumption_recovery`
@@ -9,7 +9,7 @@ description: "Reuse existing consumer cursors, scheduler backoff, and recovery o
 
 # Summary
 
-This RFC proposes that Core classify failures across memory consumers. Consumers recover from occasional errors within their existing budgets. By default, the local process pauses affected calls when multiple Scopes repeatedly encounter the same model failure. For problems confined to specific inputs, consumers first commit a contiguous prefix they can safely process. The first phase adds no database tables, columns, indexes, HTTP endpoints, or response fields. Each consumer keeps a single cursor, and each operation retains its existing authorization boundaries.
+Core classifies failures across memory consumers. Occasional errors use existing retry budgets. When a dependency fails repeatedly across Scopes, Servers sharing a database use a dedicated table to pause affected calls and coordinate recovery. If a specific input is too large, consumers can first commit a contiguous prefix they can safely process. Each consumer keeps one cursor and its existing authorization boundaries.
 
 # Motivation
 
@@ -24,7 +24,10 @@ In the [reference implementation](https://github.com/oceanbase/powercontext/tree
 | A model occasionally returns invalid JSON | Stages that support correction can try once within budget, then follow the existing failure policy | A successful commit within budget allows processing to continue. Existing stop conditions still apply |
 | A window is too large as a whole | Operations that support smaller windows select a shorter prefix of complete units from the same starting point | Processing resumes at the new position after the prefix commits |
 | A single required input still exceeds a hard limit | The consumer keeps its cursor in place and stops sending the same oversized request to the model | The existing recovery path rechecks the conditions after the limit or input changes |
-| The same model deployment repeatedly returns 503 across Scopes | The local process pauses affected new work and preserves accepted requests. Work using healthy dependencies, finalization without a model, and reviews continue | After a cooldown, the process tries an authorized real task and restores the configured concurrency limit on success |
+| The same deployment repeatedly returns 503 across Scopes | All participating Servers defer new calls to that deployment and keep accepted work pending. Healthy dependencies, reviews, and finalization without a model continue | After cooldown, one eligible task tries the dependency. Success starts a gradual return to normal concurrency |
+| The optional Gateway prefix extraction route is unavailable | Atomic Memory can fall back to ordinary extraction, subject to its own admission checks | The next eligible use of the Gateway route after cooldown can test recovery |
+
+Suppose three Servers share one database and use the same generation deployment. Within 60 seconds, the last five calls all return 503. Two were for Scope A on the first Server, two for Scope B on the second, and one for Scope C on the third. Together they trigger a pause. After 30 seconds, assuming no longer delay applies, any of the Servers can claim the single trial. The other Servers wait for its result before using that deployment.
 
 Suppose a Scope has 32 records and Experience has processed the first 24. If the task outcome at position 28 is demonstrably too large, select records 25 through 27 as a separate window and commit it in full after validation. If record 28 still fails on its own, the Experience cursor stays at 27 and records 29 through 32 wait. Other consumers can proceed. After repair, Experience resumes at record 28 with the original data intact and no gaps to backfill.
 
@@ -36,25 +39,43 @@ Reuse existing processing stages, failure reasons, and domain error codes. First
 
 | Evidence | Action and scope of blocking |
 | --- | --- |
-| Transient connection error, 5xx, or rate-limit 429 | Back off the affected call and honor `Retry-After`. With the default thresholds, a single failure does not pause all Scopes |
+| Explicit service failure such as 503, or rate-limit 429 | Back off and honor a valid `Retry-After` for the affected Scope and deployment. Count repeated failures of the same kind across Scopes |
+| Explicit Gateway failure during prefix extraction | Count 429 or 503 without a Gateway decision, 503 with `gateway_shutdown`, or 502 with `not_sent` against the Gateway route. Exclude prefix misses, policy refusals, and indeterminate sends |
 | Confirmed invalid credentials, exhausted quota, missing deployment, or incompatible fixed parameters | Pause the affected configuration immediately and verify recovery after correcting credentials, configuration, or quota. An HTTP status code alone cannot establish the cause |
 | Truncated output, invalid structure, or evidence or grouping errors during generation | Correct the result within the operation's limits. Assess repeated violations against the same stage and contract. A validation failure alone does not establish that the input is too long |
 | Confirmed input or context limit violation | Reduce the window only at permitted boundaries between complete units. If the smallest input still fails, end the current run. Later dispatches only recheck prerequisites. Never truncate required evidence or report failure as an empty success |
-| Timeout, interrupted stream, cancellation, or change of executor | Retain the cost of calls already sent. Reconcile unknown outcomes first and prevent the previous executor from committing again. Explicit cancellation never triggers an automatic resend |
+| Local connection failure, timeout, interrupted stream, cancellation, or change of executor | Exclude these events from shared failure counts. Retain the cost of calls already sent. Reconcile unknown outcomes first and prevent the previous executor from committing again. Explicit cancellation never triggers an automatic resend |
 | Local throttling, version conflict, storage error, or mismatched permissions or publication evidence | Queue locally, reread the version, or stop writing. Confirm that no commit occurred before recomputing. Check authorization separately at read, outbound transmission, and publication. Exclude these events from model failure counts |
 | Normal pending review, deliberate decision to skip a write, or telemetry failure | Preserve the original decision. Diagnostic failures never trigger replay of committed results. Evaluate incorrect factual updates and omissions separately |
 | Unknown cause | Keep the current position and safe diagnostics. Apply existing budgets and backoff. Do not infer a bad input or trigger a shared pause |
 
-## 2. Process-local protection against model failures
+## 2. Cluster-wide admission and recovery
 
-The long-lived parent process of each Core runtime instance aggregates controlled outcomes from its Workers. Reuse the execution reporting channel and add only internal call details where needed. Synchronous operations participate only when they share that instance and can identify the dependency. Processes and nodes decide independently. Restarting clears short-term statistics. Processing requests, backoff, and domain budgets stored in the database remain in effect.
+All participating Core instances use the same database, whether they run on one host or several. The policy applies automatically to managed Artifact processing. Each dependency recovers independently. Database and queue errors retain their existing handling. There is no Server-wide circuit breaker or recovery configuration. See [Server configuration](../docs/operate/configuration.md#cluster-recovery-for-artifact-processing).
 
-- **Counting.** Bound memory use and group calls by verified deployment, model version, configuration and quota domain, and call type. Track generation and embedding separately. Further group structural errors by operation, stage, prompt version, and schema version. Count one final outcome per logical call actually made. Successful internal correction counts as success. Exclude calls never made, explicit cancellations, duplicate reports, and local errors. If identity or outcome is unreliable, use only local backoff and alerts.
-- **Pausing.** By default, pause a group when its last 5 calls (`model_recovery_failure_threshold`) within 60 seconds (`model_recovery_window_seconds`) failed for the same reason across at least 3 distinct Scopes (`model_recovery_min_scopes`). Multiple consumers in one Scope count as one Scope. Structural violations pause only the affected contract. Single-Scope deployments can opt in with `model_recovery_min_scopes=1`. Confirmed configuration errors require no minimum sample.
-- **Dispatch.** Check the actual work at local claim and start time. Producers for a shared queue must keep supplying healthy nodes during a local pause. Release claimed but unstarted work using its `claim_token`, without acknowledging completion, recording a false failure, or consuming an attempt. Limit repeated local claims. Started tasks retain their existing budgets and commit checks. Pausing does not invalidate in-flight results.
-- **Recovery.** Wait for `model_recovery_initial_cooldown_seconds` (default 30 seconds), then admit one normal task with remaining allowance. Allow one local trial per group at a time. Restore the configured concurrency limit only if the trial reaches the affected dependency and succeeds. If a matching call fails or returns no definitive result, double the local cooldown up to `model_recovery_max_cooldown_seconds` (default 1,800 seconds). The provider adapter caps a valid `Retry-After` at 1,800 seconds. Honor the resulting delay if it exceeds the local cooldown, even above the configured maximum. A task that never calls that dependency releases the trial slot without changing the cooldown. Wait for eligible work without sending extra paid probes.
+### Which calls share a pause?
 
-Set these five optional fields directly on `RuntimeConfig`. The failure threshold ranges from 1 to 128, the maximum number of observations in one Worker report. The minimum Scope count ranges from 1 to that threshold. Both counts must be integers. Durations must be positive, finite numbers of seconds, and the initial cooldown cannot exceed the maximum. Scheduler backoff and consumer budgets remain unchanged. See [Server configuration](../docs/operate/configuration.md#local-recovery-from-model-failures) for the environment variables.
+- **Deployment.** Fingerprint the call type (generation, embedding, or Gateway), endpoint, model, settings, headers, and provider account where available. Include the hostname for a loopback endpoint, since the same address can point to different local services on different hosts.
+- **Contract.** For invalid output, narrow the group to the operation, stage, selected prompt, and input and output types. Embedding contracts distinguish the input type and embedding profile. An invalid result for one contract does not pause another contract on the same deployment.
+- **Scope.** Persist a valid `Retry-After` per Scope and deployment, capped at 1,800 seconds, even if a single failure does not trigger a shared pause.
+
+### How does Core decide?
+
+1. Before each managed logical call, check the deployment, contract, and Scope delay against database time. Spawned Workers request admission from the parent process over the execution channel. Managed synchronous operations check directly. Acquire any required trial or recovery slots together in a short transaction. Release database locks before the external call.
+2. If the dependency is paused or no decision is available, defer the call. Preserve accepted requests and release claims on unstarted work using the `claim_token`. Check deferred work again before charging another attempt. Already incurred costs, publication checks, and the authority to commit still apply.
+3. Report one final outcome per logical call, counting a successful internal correction as success. A Worker report retains up to 128 recent outcomes. Combine reports in completion order using database time and elapsed time. Exclude local errors and calls never made from failure counts.
+4. Pause a group when its last 5 confirmed calls within 60 seconds fail for the same reason across at least 3 distinct Scopes. Multiple consumers of one Scope count as one Scope. Track service failures and rate limits by deployment, and invalid output by contract. Confirmed configuration errors pause the affected deployment immediately.
+
+### How does traffic resume?
+
+| Phase | Admission and transition |
+| --- | --- |
+| Paused | Wait 30 seconds initially. Honor a longer applicable `Retry-After`. When there is no eligible work, wait without sending a paid probe |
+| Trial | Admit one authorized task per group across the cluster with budget remaining. Reserve its slot for the task timeout plus 60 seconds. If no matching call occurred and the report confirms this, release the slot. An expired lease permits a replacement trial |
+| Gradual recovery | A successful trial admits up to 2 tasks across the cluster for 10 seconds, then 4 and 8 in subsequent 10-second windows. Advance only after observing a success in the current stage. Restore normal limits after the last successful stage |
+| Failed recovery | Pause again if the trial fails or is inconclusive, the same group fails during gradual recovery, or a Worker report is lost. Double the cooldown up to 1,800 seconds |
+
+One trial task may make several HTTP attempts. Existing request budgets still apply. During gradual recovery, a rejection unrelated to the recovering group neither advances recovery nor triggers a fresh pause. Before resuming, Core rechecks results reported during the trial by calls already in flight. Only results newer than the trial's last success for that group can keep the group paused. A generation number and trial token prevent a late report from clearing a newer pause. New calls must pass admission even when they belong to work already in progress.
 
 ## 3. Progress rules by consumer
 
@@ -71,32 +92,37 @@ Manual Atomic Memory and Profile flushes and Experience incubation retain their 
 
 ## 4. Storage and interface impact
 
-| Existing resource | Usage boundaries |
+| Resource | Usage boundaries |
 | --- | --- |
+| `pc_artifact_processing_recovery_states` | Store bounded observations, cooldowns, trial ownership, gradual recovery limits, and per-Scope delays independently of work requests |
 | `pc_artifact_processing_intents` | Reuse `last_report`, `report_generation`, execution tokens, and request counts. Preserve existing failure and block formats. Acknowledging success can clear the report, so it cannot serve as a permanent ledger or store gaps |
 | `pc_source_cursors`, `pc_memory_source_windows` | Retain the contiguous consumption position and existing Atomic Memory window reductions, respectively. Commit only a complete, successful prefix and add no scan position |
 | `pc_topic_memory_work_budgets`, `pc_topic_memory_work_blocks`, `pc_dream_runs` | Preserve existing budgets, blocks, acceptance receipts, and Run outcomes in their respective resources. Topic Memory's persistent budget remains specific to that consumer |
-| `GET /v1/scopes/{scope_id}/processing-status` | Use `family` for supported progress and diagnostics. Only processes running background processing return executor state. Diagnose a local pause through existing logs without recording a domain block |
+| `GET /v1/scopes/{scope_id}/processing-status` | Use `family` for supported progress and diagnostics. Only processes running background processing return executor state. Diagnose shared pauses through logs. Pauses do not create domain blocks |
 | `POST /v1/topic-memory/processing/status`, `blocks/get`, `retry` | All three share the same path prefix. Reads require `scope.read`. Retry requires `scope.admin` and the current `block_id`. A stale ID with no accepted retry returns a conflict. Resubmitting an accepted ID returns the original receipt |
 
 Each Topic Memory allowance at one cursor position covers up to 3 regular window attempts (including the first), 512 request reservations and 64,000,000 reserved token units. Existing recomputation rules for version conflicts apply. Service recovery, new Sources, shrinking a window, restarting and ordinary flushes do not reset the allowance. After exhaustion an administrator must address the cause and explicitly retry. Acceptance grants a new allowance without guaranteeing success. Other consumers retain their own limits.
 
-The first phase leaves database layouts, OpenAPI, and CLI commands unchanged. Existing SDK callers can keep their current configuration. Rolling back requires no data migration. Persisted progress remains readable under the existing contract. Logs record only controlled reasons, affected scope, and pause and recovery events. They exclude source text, prompts, model responses, credentials, and arbitrary exception text.
+The primary key `target_key` identifies the deployment, contract, or Scope delay by fingerprint. `generation` separates successive states, `state` holds JSON encoded as bytes, and `updated_at` uses database UTC. The `(updated_at, target_key)` index bounds cleanup. When processing reports, each controller checks at most once every 300 seconds and deletes at most 100 rows idle for over 24 hours. Recovery records exclude source text, prompts, model output, and raw credentials.
+
+The unpublished Server migration `000` follows `v1_6_4` and adds the recovery table and its index. Stop all writers, back up the database, then [plan, apply, and verify the migration](../docs/operate/database-migrations.md) before starting all Servers on the same version. Older Servers cannot participate in admission. Existing SDK callers keep their configuration. OpenAPI and CLI commands remain unchanged.
+
+The Server changing the shared state logs `artifact_processing.model.paused` on a pause or renewed pause and `artifact_processing.model.resumed` when the trial succeeds. A coordination failure emits `artifact_processing.recovery.failed`. Failure to record recovery information after a business commit must never replay that commit. See [operational logs](../docs/operate/observability.md).
 
 ## 5. Acceptance criteria
 
 1. Inject occasional failures into each of the four built-in consumers and verify a single commit after recovery. Cover window reduction, oversized minimum inputs, review, `HOLD`, plugin exceptions after commit, and loss of execution authority.
-2. Reproduce repeated 503 responses, structural failures confined to one template, and configuration errors across multiple Scopes. Verify local pauses, continued work on other nodes, backoff after failed trials, budget persistence across restarts, and no extra model requests.
-3. Verify startup against existing databases, reads by older clients, Topic Memory budget exhaustion, and replay of retry receipts. Cover in-process, database, and Redis queues and check for false acknowledgments or duplicate publication.
-4. Use `deepseek-v4-flash-0731` to compare actual requests, cost, latency, progress rates, and factual accuracy by operation. Report real model results and fault injection separately.
+2. Reproduce repeated 503 responses, stage-specific invalid output, configuration errors, and Gateway fallback across multiple Servers. Check isolation, per-Scope delays, one cluster trial, failed trials, lease expiry, stale reports, and successful progression through all three recovery windows.
+3. Exercise upgrades from released databases on SQLite, seekdb, and OceanBase. Verify older clients can read status, restarts preserve delays and Topic Memory budgets, and retry receipts replay correctly. Cover in-process, database, and Redis queues, spawned Workers, and synchronous operations. Check for false acknowledgments, extra probes, and duplicate publication.
+4. Measure database overhead under concurrent admission and reporting. Compare actual requests, cost, latency, progress rates, and factual accuracy by operation using `deepseek-v4-flash-0731`. Report real model results and fault injection separately.
 
 # Drawbacks
 
-Low traffic or failures spread across nodes may never trigger a local pause. Several nodes may each run a trial, and a restart requires fresh samples. A persistently failing input still blocks later inputs for the same consumer. Operations without persistent budgets may fail repeatedly across scheduling cycles, so operators need to monitor cursors that stall for extended periods.
+Admission adds database reads, and concurrent reports for a busy deployment contend for the same rows. A database outage can defer otherwise healthy calls. Endpoint aliases or different credentials can split a shared upstream quota into separate groups. Fewer than three active Scopes cannot meet the repeated-failure threshold. In-flight calls can finish after a pause. A persistently failing input still blocks later inputs for the same consumer.
 
 # Rationale and alternatives
 
-Increasing retry counts alone raises the cost of failures. Storing multiple failed ranges in the latest failure report loses recovery evidence when the report is overwritten or cleared. Advancing the cursor past failures hides omissions. A single cursor, existing backoff, and local protection allow independent deployment and preserve consumption order.
+Separate Server counters would miss failures spread across nodes and allow competing trials. Processing intents belong to a Scope and binding, and their latest reports can be cleared on success. A dedicated table lets multiple consumers coordinate around one dependency across restarts without changing cursor order, retry receipts, or the lifetime of a work request.
 
 # Prior art
 
@@ -106,9 +132,9 @@ Operations retain the evidence and publication constraints of [Atomic Memory](18
 
 # Unresolved questions
 
-- Which Workers and plugins can reliably report the actual dependency and final outcome?
+- How often do endpoint aliases or account settings split a shared quota in practice?
 - How should false pauses, missed pauses, and recovery times inform threshold calibration under low traffic and high concurrency?
 
 # Future possibilities
 
-If cluster-wide pauses, cumulative spending limits across restarts, or continued consumption past failed inputs with safe repair become necessary, review persistent state, authorization, and compatibility for each capability separately. The first phase reserves no fields or administrative interfaces for these capabilities.
+Explicit mappings for shared quota domains, additional plugin dependencies, cumulative spending limits, and safe repair after skipping failed inputs each need a separate review of persistence, authorization, and compatibility. This proposal reserves no fields or administrative interfaces for them.

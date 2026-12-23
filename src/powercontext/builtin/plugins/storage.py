@@ -184,7 +184,7 @@ class ServerModels:
         settings: dict[str, Any] = dict(self._inference.generation_model_settings)
         if max_tokens is not None:
             settings["max_tokens"] = max_tokens
-        with processing_model_call(
+        async with processing_model_call(
             "generation",
             lambda: generation_contract("plugin.generate", None, ChatMessage, str, None),
             lambda error: processing_provider_failure(error, static_parameters=max_tokens is None),

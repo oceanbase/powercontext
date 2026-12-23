@@ -27,6 +27,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, suppress
 from contextvars import ContextVar
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock
@@ -1259,6 +1260,15 @@ def test_cancel_during_idle_reaping_stops_checkout() -> None:
     asyncio.run(scenario())
 
 
+def _spawn_lost_trial(worker: WorkerEntrypoint, assignment: ArtifactProcessingWorkAssignment):
+    from powercontext.builtin.runtime.processing_recovery import current_invocation
+
+    invocation = current_invocation.get()
+    assert invocation is not None
+    asyncio.run(invocation.admit("generation", "probe"))
+    return worker(assignment)
+
+
 @pytest.mark.parametrize(
     "worker,expected_error",
     [
@@ -1270,30 +1280,49 @@ def test_cancel_during_idle_reaping_stops_checkout() -> None:
 def test_spawned_trial_backs_off_only_when_the_report_is_lost(tmp_path, monkeypatch, worker, expected_error):
     from types import SimpleNamespace
 
-    from powercontext.builtin.runtime import processing_recovery
-    from powercontext.builtin.runtime.processing_recovery import current_invocation
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock, model_call
 
-    now = 100.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    clock = RecoveryClock(monkeypatch)
+    started = tmp_path / "trial-started"
+
+    class TrialLauncher(_CapturingSpawnLauncher):
+        async def start(self, assignment):
+            handle = await super().start(assignment)
+            if worker is not _ignore_sigterm:
+                return handle
+
+            async def wait():
+                # Time out after the real child has acquired the trial. Import time varies by platform.
+                pending = asyncio.create_task(handle.wait())
+
+                async def admitted():
+                    return started.exists() or pending.done()
+
+                try:
+                    await _wait_until(admitted, timeout_seconds=SPAWN_STARTUP_TIMEOUT_SECONDS)
+                    async with asyncio.timeout(0):
+                        return await pending
+                finally:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+
+            return SimpleNamespace(wait=wait, terminate=handle.terminate)
 
     async def scenario() -> None:
-        nonlocal now
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'trial.db'}")
         async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
-            launcher = _CapturingSpawnLauncher(worker)
-            binding = ArtifactProcessingBinding(
-                BINDING, "topic-memory", launcher, worker_timeout_seconds=2 if worker is _ignore_sigterm else 60
-            )
+            # A child that never touched the paused dependency cannot own its trial.
+            entrypoint = worker if worker is _spawn_success else partial(_spawn_lost_trial, worker)
+            launcher = TrialLauncher(entrypoint)
+            binding = ArtifactProcessingBinding(BINDING, "topic-memory", launcher, worker_timeout_seconds=60)
             supervisor = ArtifactProcessingSupervisor(
                 database=profile.database, bindings=(binding,), lease_mode="single-process"
             )
             recovery = supervisor._model_recovery
-            with recovery.invocation("outage"):
-                invocation = current_invocation.get()
-                assert invocation is not None
-                invocation.observe("generation", "probe", "configuration", None)
-            now += 30
-            await _request(profile.database, str(tmp_path / "trial-started"))
+            async with recovery.invocation("outage"):
+                await model_call("configuration")
+            clock.advance(30)
+            await _request(profile.database, str(started))
             async with supervisor:
 
                 async def worker_failed() -> bool:
@@ -1303,14 +1332,16 @@ def test_spawned_trial_backs_off_only_when_the_report_is_lost(tmp_path, monkeypa
                 assert launcher.process_pid is not None
                 assert supervisor.family_status["topic-memory"]["last_error"] == expected_error
                 _assert_child_reaped(launcher.process_pid)
+                if worker is _ignore_sigterm:
+                    assert started.exists()
                 if worker is _spawn_success:
                     # It returned without calling the model. The missing database
                     # acknowledgement is a separate local error.
-                    assert not recovery.waiting("next", ("generation", ""))
+                    assert not await recovery.waiting("next", ("generation", ""))
                     return
-                now += 59
-                assert recovery.waiting("next", ("generation", ""))
-                now += 1
-                assert not recovery.waiting("next", ("generation", ""))
+                clock.advance(59)
+                assert await recovery.waiting("next", ("generation", ""))
+                clock.advance(1)
+                assert not await recovery.waiting("next", ("generation", ""))
 
     asyncio.run(scenario())

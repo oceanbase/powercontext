@@ -12,44 +12,111 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Runtime-local admission for the configured generation and embedding deployments.
-
-Each Runtime owns one fixed configuration per capability. Only processing invocations
-bind this controller. Neither optional telemetry nor a worker's exit code is evidence
-that a provider was called.
-"""
+"""Cluster admission for dependencies shared by managed Artifact processing."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import os
+import socket
 import time
-from collections import OrderedDict, deque
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from hashlib import sha256
+from ipaddress import ip_address
+from typing import Literal
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext._logging import log_safely
 from powercontext.builtin.inference.errors import InferenceUnavailableError
 from powercontext.builtin.inference.processing_calls import CallKind, CallResult, bind_processing_calls
-from powercontext.builtin.runtime.config import MAX_MODEL_RECOVERY_SAMPLES, RuntimeConfig
+from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.supervision import database_utc_now
+from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_RECOVERY_STATES_TABLE as STATES
+from powercontext.builtin.runtime.config import MAX_MODEL_RECOVERY_SAMPLES, InferenceConfig
+from powercontext.builtin.runtime.processing_schedule import RETRY_BASE_SECONDS, RETRY_CAP_SECONDS
 
 logger = logging.getLogger(__name__)
-# Empty contract identifies a deployment. Invalid output is isolated to a particular contract.
 Group = tuple[CallKind, str]
-_MAX_GROUPS = 256
-_MAX_SCOPES = 4096
+FAILURE_THRESHOLD = 5
+MIN_SCOPES = 3
+_WINDOW = 60
+_RAMP_SECONDS = 10
+_RAMP_LIMITS = (2, 4, 8)
+_EPOCH = datetime(1970, 1, 1)  # noqa: DTZ001
+_GATE_TIMEOUT = 5.0
+
+
+def _digest(*values: object) -> str:
+    return sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _route_host(endpoint: str) -> str:
+    # Two hosts can point at different Gateway processes on the same loopback URL.
+    hostname = urlsplit(endpoint).hostname or ""
+    try:
+        local = ip_address(hostname).is_loopback
+    except ValueError:
+        local = hostname.lower().rstrip(".") == "localhost"
+    return socket.gethostname() if local else ""
+
+
+def _targets(settings: InferenceConfig) -> dict[CallKind, str]:
+    """Fingerprint the configured route and account. Never persist their wire values."""
+    targets: dict[CallKind, str] = {}
+    for kind, model, url, headers, options in (
+        (
+            "generation",
+            settings.generation_model,
+            settings.generation_base_url,
+            settings.generation_headers,
+            settings.generation_model_settings,
+        ),
+        (
+            "embedding",
+            settings.embedding_model,
+            settings.embedding_base_url,
+            settings.embedding_headers,
+            settings.embedding_model_settings,
+        ),
+        ("gateway", None, settings.prefix_extraction_gateway_url, settings.prefix_extraction_gateway_headers, {}),
+    ):
+        provider = (model or "").partition(":")[0].upper().replace("-", "_")
+        if provider.startswith("OPENAI"):
+            provider = "OPENAI"
+        endpoint = str(url or (os.getenv(f"{provider}_BASE_URL") if provider else "") or "").rstrip("/")
+        transport = {name.lower(): value.get_secret_value() for name, value in headers.items()}
+        account = (
+            os.getenv(f"{provider}_API_KEY")
+            if provider and not {"authorization", "x-api-key"} & transport.keys()
+            else None
+        )
+        targets[kind] = f"{kind}:" + _digest(model, endpoint, _route_host(endpoint), transport, account, options)
+    return targets
 
 
 class ProcessingPaused(InferenceUnavailableError):
-    """Local deferral. The original accepted request still owns the work."""
+    """Shared dependency deferral. The original accepted request still owns the work."""
 
     def __init__(self, group: Group, *, requested: Group | None = None) -> None:
         # A deployment pause can lift before the contract pause or vice versa.
         # Remember which call must be admitted before retrying this work.
         self.group = group
         self.requested = requested or group
-        super().__init__("generate" if group[0] == "generation" else "embed")
+        super().__init__("generate" if group[0] != "embedding" else "embed")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,22 +130,49 @@ class Call:
 
 @dataclass(slots=True)
 class Invocation:
-    """One task's immutable admission snapshot and bounded, content-free outcomes."""
+    """One task's admission channel and bounded, content-free outcomes."""
 
     paused: frozenset[Group]
     calls: deque[Call] = field(default_factory=lambda: deque(maxlen=MAX_MODEL_RECOVERY_SAMPLES))
     awaiting_worker_report: bool = False
 
-    def check(self, kind: CallKind, contract: str) -> None:
+    gate: Callable[[CallKind, str], Awaitable[float]] | None = None
+    _anchor: tuple[float, float] | None = None
+    _reserved: Group | None = None
+    _admission_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def _now(self) -> float:
+        if self._anchor is None:
+            return time.monotonic()
+        database_time, local = self._anchor
+        return database_time + (time.monotonic() - local)
+
+    async def admit(self, kind: CallKind, contract: str) -> float:
         for key in ((kind, ""), (kind, contract)):
             if key in self.paused:
                 raise ProcessingPaused(key, requested=(kind, contract))
 
-    def before(self, kind: CallKind, contract: str) -> Callable[[], None]:
-        self.check(kind, contract)
+        if self.gate is not None:
+            async with self._admission_lock:
+                now = await self.gate(kind, contract)
+                self._anchor = now, time.monotonic()
+                return now
+        return self._now()
+
+    async def reserve(self, kind: CallKind, contract: str) -> None:
+        # For a budgeted dispatch the admission point is just before charging.
+        # Carry only that one grant to its adapter, never to the following call.
+        if self._reserved != (kind, contract):
+            await self.admit(kind, contract)
+            self._reserved = kind, contract
+
+    async def before(self, kind: CallKind, contract: str) -> Callable[[], None]:
+        reserved, self._reserved = self._reserved, None
+        if reserved != (kind, contract):
+            await self.admit(kind, contract)
         # A cancelled or inconclusive call cannot restore a trial. Keep the marker
         # until we have an attributable outcome, also across the spawn boundary.
-        self.calls.append(Call(kind, contract, None, None, time.monotonic()))
+        self.calls.append(Call(kind, contract, None, None, self._now()))
         return lambda: self._discard_pending(kind, contract)
 
     def _discard_pending(self, kind: CallKind, contract: str) -> None:
@@ -89,7 +183,7 @@ class Invocation:
 
     def observe(self, kind: CallKind, contract: str, result: CallResult, retry_after: float | None) -> None:
         self._discard_pending(kind, contract)
-        self.calls.append(Call(kind, contract, result, retry_after, time.monotonic()))
+        self.calls.append(Call(kind, contract, result, retry_after, self._now()))
 
     @contextmanager
     def bind(self) -> Iterator[None]:
@@ -121,19 +215,11 @@ def reject_generated_output(call: Call | None = None) -> None:
                 break
 
 
-@dataclass(slots=True)
-class _Pause:
-    reason: CallResult
-    until: float
-    delay: float
-    probing: bool = False
-
-
 def _transition(group: Group, reason: CallResult, *, paused: bool) -> None:
     log_safely(
         logger,
         logging.WARNING if paused else logging.INFO,
-        "Local model processing paused" if paused else "Local model processing resumed",
+        "Shared processing dependency paused" if paused else "Shared processing dependency resumed",
         extra={
             "event": "artifact_processing.model.paused" if paused else "artifact_processing.model.resumed",
             "stage": group[0],
@@ -143,137 +229,388 @@ def _transition(group: Group, reason: CallResult, *, paused: bool) -> None:
     )
 
 
-class ProcessingRecovery:
-    """Shared by the Supervisors and synchronous paths of one Runtime on its event loop."""
+class _Sample(BaseModel):
+    at: float
+    result: CallResult
+    scope: str
+    retry_until: float = 0
 
-    def __init__(self, runtime: RuntimeConfig | None = None) -> None:
-        # Snapshot the policy so later config mutations cannot change a live sample's size.
-        runtime = runtime or RuntimeConfig()
-        self._window_seconds = runtime.model_recovery_window_seconds
-        self._failure_threshold = runtime.model_recovery_failure_threshold
-        self._min_scopes = runtime.model_recovery_min_scopes
-        self._initial_cooldown = runtime.model_recovery_initial_cooldown_seconds
-        self._max_cooldown = runtime.model_recovery_max_cooldown_seconds
-        self._recent: OrderedDict[Group, list[tuple[Call, str]]] = OrderedDict()
-        self._paused: dict[Group, _Pause] = {}
-        self._recovered_at: OrderedDict[Group, float] = OrderedDict()
-        self._retry_after: OrderedDict[tuple[str, CallKind], float] = OrderedDict()
 
-    def waiting(self, scope: str, group: Group) -> bool:
-        now = time.monotonic()
-        if self._retry_after.get((scope, group[0]), 0) > now:
-            return True
-        for key in ((group[0], ""), group):
-            pause = self._paused.get(key)
-            if pause is not None and (pause.probing or pause.until > now):
+def _samples(calls: list[Call], scope_hash: str) -> list[_Sample]:
+    return [
+        _Sample(at=c.at, result=c.result, scope=scope_hash, retry_until=c.at + (c.retry_after or 0))
+        for c in calls
+        if c.result is not None
+    ]
+
+
+class _State(BaseModel):
+    """One bounded history, exclusive trial and recovery window per dependency or stage."""
+
+    phase: Literal["closed", "open", "trial", "recovering", "retry"] = "closed"
+    samples: list[_Sample] = Field(default_factory=list)
+    reason: CallResult = "unavailable"
+    until: float = 0
+    delay: float = RETRY_BASE_SECONDS
+    probe: str = ""
+    inflight_generation: int = -1
+    step: int = 0
+    used: int = 0
+    successes: int = 0
+
+    def blocked(self, now: float) -> bool:
+        if self.phase == "closed":
+            return False
+        if self.phase == "recovering":
+            return self.used >= _RAMP_LIMITS[self.step] and self.until > now
+        return self.until > now
+
+    def pause(self, now: float, retry_until: float, *, failed_trial: bool) -> None:
+        self.phase = "open"
+        self.samples.clear()
+        self.probe = ""
+        self.delay = min(RETRY_CAP_SECONDS, 2 * self.delay) if failed_trial else RETRY_BASE_SECONDS
+        self.until = max(now + self.delay, retry_until)
+
+    def collect(self, samples: list[_Sample], now: float) -> None:
+        # Merge the entire report before judging the streak. A late Worker
+        # can report both an earlier failure and the success which broke it.
+        self.samples = sorted((s for s in (*self.samples, *samples) if now - s.at <= _WINDOW), key=lambda s: s.at)[
+            -FAILURE_THRESHOLD:
+        ]
+
+    def record(self, group: Group, samples: list[_Sample], now: float, *, failed_trial: bool = False) -> None:
+        self.collect(samples, now)
+        if not group[1] and any(s.result == "configuration" for s in samples):
+            self.reason = "configuration"
+        elif (
+            len(self.samples) == FAILURE_THRESHOLD
+            and len({s.scope for s in self.samples}) >= MIN_SCOPES
+            and len({s.result for s in self.samples}) == 1
+            and self.samples[-1].result in ({"invalid_output"} if group[1] else {"unavailable", "rate_limit"})
+        ):
+            self.reason = self.samples[-1].result
+        else:
+            return
+        self.pause(now, max(s.retry_until for s in (*self.samples, *samples)), failed_trial=failed_trial)
+
+
+@dataclass(slots=True)
+class _Entry:
+    generation: int
+    state: _State
+
+    def grant(self, token: str, lease_seconds: float, now: float) -> None:
+        state = self.state
+        if state.phase == "recovering":
+            if state.until <= now:
+                if state.successes:
+                    # Increasing capacity does not revoke tasks using earlier slots.
+                    state.step += 1
+                state.used = state.successes = 0
+                state.until = now + _RAMP_SECONDS
+            if state.step == len(_RAMP_LIMITS):
+                self.state = _State()
+            else:
+                state.used += 1
+            return
+        state.phase = "trial"
+        state.probe = token
+        state.until = now + lease_seconds + 60
+        self.generation += 1
+
+    def settle(self, group: Group, calls: list[Call], scope_hash: str, now: float, lost: bool) -> bool | None:
+        """Return a transition to log, if any. The caller owns the current generation."""
+        state = self.state
+        if state.phase == "closed":
+            state.record(group, _samples(calls, scope_hash), now)
+            if state.phase == "open":
+                state.inflight_generation = self.generation
+                self.generation += 1
                 return True
-        return False
+        elif not calls and not lost:
+            if state.phase == "trial":
+                state.phase = "open"
+                state.until = now
+                state.probe = ""
+                self.generation += 1
+            else:
+                state.used = max(0, state.used - 1)
+        elif (
+            state.phase == "recovering"
+            and not lost
+            and any(c.result != "success" for c in calls)
+            and not any(
+                c.result in ({"invalid_output"} if group[1] else {"configuration", "unavailable", "rate_limit"})
+                for c in calls
+            )
+        ):
+            # An unrelated rejection neither demonstrates recovery nor brings
+            # down a healthy deployment because one contract returned bad data.
+            return None
+        elif lost or any(c.result != "success" for c in calls):
+            retry_until = max((c.at + (c.retry_after or 0) for c in calls), default=0)
+            if state.phase == "recovering":
+                state.inflight_generation = self.generation
+            state.pause(now, retry_until, failed_trial=True)
+            self.generation += 1
+            return True
+        elif state.phase == "trial":
+            # A trial can wait on another dependency after its last success.
+            # Recheck calls that completed in the meantime before lifting the pause.
+            last_success = max(c.at for c in calls)
+            newer = [s for s in state.samples if s.at > last_success and now - s.at <= _WINDOW]
+            state.samples.clear()
+            state.record(group, newer, now, failed_trial=True)
+            if state.phase == "open":
+                self.generation += 1
+                return True
+            state.phase = "recovering"
+            state.probe = ""
+            state.step = state.used = state.successes = 0
+            state.until = now + _RAMP_SECONDS
+            self.generation += 1
+            return False
+        else:
+            state.successes += 1
+        return None
 
-    @contextmanager
-    def invocation(self, scope: str) -> Iterator[None]:
-        if current_invocation.get() is not None:
-            # A managed worker or nested operation already owns this invocation.
+
+async def _read(connection: AsyncConnection, keys: list[str], *, lock: bool = False) -> dict[str, _Entry]:
+    query = select(STATES).where(STATES.c.target_key.in_(keys)).order_by(STATES.c.target_key)
+    if lock:
+        query = query.with_for_update()
+    rows = (await connection.execute(query)).mappings()
+    return {r["target_key"]: _Entry(r["generation"], _State.model_validate_json(r["state"])) for r in rows}
+
+
+async def _lock(connection: AsyncConnection, keys: list[str], now: datetime) -> dict[str, _Entry]:
+    """Create missing rows race-safely and take write locks in a stable order, including on SQLite."""
+    values = [{"target_key": k, "generation": 0, "state": b"{}", "updated_at": now} for k in sorted(keys)]
+    if connection.dialect.name == "sqlite":
+        await connection.execute(sqlite_insert(STATES).values(values).on_conflict_do_nothing())
+    else:
+        stmt = mysql_insert(STATES).values(values)
+        await connection.execute(stmt.on_duplicate_key_update(generation=STATES.c.generation))
+    return await _read(connection, keys, lock=True)
+
+
+async def _save(connection: AsyncConnection, key: str, entry: _Entry, now: datetime) -> None:
+    await connection.execute(
+        update(STATES)
+        .where(STATES.c.target_key == key)
+        .values(
+            generation=entry.generation,
+            state=entry.state.model_dump_json(exclude_defaults=True).encode(),
+            updated_at=now,
+        )
+    )
+
+
+@dataclass(slots=True)
+class _Permit:
+    token: str = field(default_factory=lambda: str(uuid4()))
+    generations: dict[Group, int] = field(default_factory=dict)
+
+    def needs_grant(self, group: Group, requested: Group, entry: _Entry, now: float) -> bool:
+        state = entry.state
+        if group in self.generations:
+            # Never combine one task's earlier calls with a newer trial.
+            if self.generations[group] != entry.generation or (
+                state.phase == "trial" and (state.probe != self.token or state.until <= now)
+            ):
+                raise ProcessingPaused(group, requested=requested)
+            return False
+        if state.blocked(now):
+            raise ProcessingPaused(group, requested=requested)
+        return state.phase != "closed"
+
+    def reports(self, groups: dict[Group, _Entry], calls: deque[Call]) -> dict[Group, list[Call]]:
+        current = {g for g, e in groups.items() if self.generations[g] == e.generation}
+        # A superseded trial must never influence its replacement.
+        inflight = {
+            g
+            for g, e in groups.items()
+            if e.state.phase == "trial" and e.state.inflight_generation == self.generations[g]
+        }
+        reports: dict[Group, list[Call]] = {g: [] for g in groups if g in current}
+        for call in calls:
+            deployment = (call.kind, "")
+            stage = (call.kind, call.contract)
+            if deployment in current and stage in current:
+                reports[deployment].append(call)
+                if call.contract:
+                    reports[stage].append(call)
+            else:
+                for group in inflight.intersection((deployment, stage)):
+                    reports.setdefault(group, []).append(call)
+        return reports
+
+
+class ProcessingRecovery:
+    """Database-coordinated admission. Only managed invocations bind this controller."""
+
+    def __init__(self, database: AsyncDatabase | None, inference: InferenceConfig | None = None) -> None:
+        self._database = database
+        self._targets = _targets(inference or InferenceConfig())
+        self._next_cleanup = 0.0
+
+    def _key(self, group: Group) -> str:
+        target = self._targets[group[0]]
+        return "stage:" + _digest(target, group[1]) if group[1] else target
+
+    def _retry_key(self, scope: str, kind: CallKind) -> str:
+        return "retry:" + _digest(scope, self._targets[kind])
+
+    async def waiting(self, scope: str, group: Group, connection: AsyncConnection | None = None) -> bool:
+        if self._database is None:
+            return False
+        if connection is None:
+            async with self._database.transaction() as conn:
+                return await self.waiting(scope, group, conn)
+        return scope in await self.waiting_scopes(connection, {scope: group})
+
+    async def waiting_scopes(self, connection: AsyncConnection, groups: dict[str, Group]) -> set[str]:
+        """Check one bounded scheduler page in the existing read transaction."""
+        if not groups:
+            return set()
+        targets = {
+            scope: (self._targets[group[0]], self._key(group), self._retry_key(scope, group[0]))
+            for scope, group in groups.items()
+        }
+        entries = await _read(connection, sorted({key for keys in targets.values() for key in keys}))
+        now = (await database_utc_now(connection) - _EPOCH).total_seconds()
+        blocked = {k for k, entry in entries.items() if entry.state.blocked(now)}
+        return {scope for scope, keys in targets.items() if not blocked.isdisjoint(keys)}
+
+    @asynccontextmanager
+    async def invocation(self, scope: str, *, lease_seconds: float = 600) -> AsyncIterator[None]:
+        database = self._database
+        if database is None or current_invocation.get() is not None:
             yield
             return
-        now = time.monotonic()
-        blocked = set(self._paused)
-        for kind in ("generation", "embedding"):
-            if self._retry_after.get((scope, kind), 0) > now:
-                blocked.add((kind, ""))
-        trials: dict[Group, _Pause] = {}
-        for key, pause in self._paused.items():
-            if not pause.probing and pause.until <= now and self._retry_after.get((scope, key[0]), 0) <= now:
-                pause.probing = True
-                trials[key] = pause
-                blocked.discard(key)
-        invocation = Invocation(frozenset(blocked))
+        permit = _Permit()
+
+        async def admit(kind: CallKind, contract: str) -> float:
+            try:
+                async with asyncio.timeout(_GATE_TIMEOUT):
+                    return await self._admit(database, scope, (kind, contract), permit, lease_seconds)
+            except ProcessingPaused:
+                raise
+            except Exception as error:
+                # Missing coordination cannot be interpreted as permission to probe.
+                log_safely(
+                    logger,
+                    logging.WARNING,
+                    "Could not check processing recovery",
+                    extra={"event": "artifact_processing.recovery.failed", "outcome": "failure"},
+                )
+                raise ProcessingPaused((kind, contract)) from error
+
+        invocation = Invocation(frozenset(), gate=admit)
         try:
             with invocation.bind():
                 yield
         finally:
-            self._finish(scope, invocation, trials)
+            if permit.generations:
+                try:
+                    async with asyncio.timeout(_GATE_TIMEOUT):
+                        await self._finish(database, scope, invocation, permit)
+                except Exception:
+                    # Business work may already be committed. An orphaned trial
+                    # remains fenced until expiry; never replay a successful write.
+                    log_safely(
+                        logger,
+                        logging.WARNING,
+                        "Could not settle processing recovery",
+                        extra={"event": "artifact_processing.recovery.failed", "outcome": "failure"},
+                    )
 
-    def _finish(self, scope: str, invocation: Invocation, trials: dict[Group, _Pause]) -> None:
-        now = time.monotonic()
-        reports: dict[Group, list[Call]] = {}
-        for call in invocation.calls:
-            if call.result is None:
-                continue
-            if call.retry_after:
-                self._retry_after[scope, call.kind] = max(
-                    self._retry_after.get((scope, call.kind), 0), call.at + call.retry_after
+    async def _admit(
+        self, database: AsyncDatabase, scope: str, requested: Group, permit: _Permit, lease_seconds: float
+    ) -> float:
+        kind, contract = requested
+        groups: list[Group] = [(kind, "")]
+        if contract:
+            groups.append(requested)
+        keys = [self._key(g) for g in groups]
+        retry_key = self._retry_key(scope, kind)
+        async with database.transaction() as connection:
+            entries = await _read(connection, [*keys, retry_key])
+            stamp = await database_utc_now(connection)
+            now = (stamp - _EPOCH).total_seconds()
+            if retry_key in entries and entries[retry_key].state.blocked(now):
+                raise ProcessingPaused(groups[0], requested=requested)
+            current = {g: entries.get(k, _Entry(0, _State())) for g, k in zip(groups, keys, strict=True)}
+            if not any(permit.needs_grant(g, requested, e, now) for g, e in current.items()):
+                permit.generations.update({g: e.generation for g, e in current.items()})
+                return now
+
+        # Only a limited group needs a write transaction. Admitting two
+        # dependent groups is atomic: a denied stage must not take the deployment trial.
+        async with database.transaction() as connection:
+            entries = await _lock(connection, keys, stamp)
+            stamp = await database_utc_now(connection)
+            now = (stamp - _EPOCH).total_seconds()
+            granted: dict[Group, int] = {}
+            for group, key in zip(groups, keys, strict=True):
+                entry = entries[key]
+                if permit.needs_grant(group, requested, entry, now):
+                    entry.grant(permit.token, lease_seconds, now)
+                    await _save(connection, key, entry, stamp)
+                granted[group] = entry.generation
+        permit.generations.update(granted)
+        return now
+
+    async def _finish(self, database: AsyncDatabase, scope: str, invocation: Invocation, permit: _Permit) -> None:
+        changes = []
+        keys = [self._key(group) for group in permit.generations]
+        keys.extend({self._retry_key(scope, c.kind) for c in invocation.calls if c.retry_after})
+        async with database.transaction() as connection:
+            entries = await _lock(connection, keys, await database_utc_now(connection))
+            stamp = await database_utc_now(connection)
+            now = (stamp - _EPOCH).total_seconds()
+            scope_hash = _digest(scope)
+            groups = {group: entries[self._key(group)] for group in permit.generations}
+            for group, calls in permit.reports(groups, invocation.calls).items():
+                entry = groups[group]
+                state = entry.state
+                if entry.generation != permit.generations[group]:
+                    # Ordinary calls admitted before the pause may supply evidence
+                    # while the trial runs, but only its owner can settle it.
+                    state.collect(_samples(calls, scope_hash), now)
+                    await _save(connection, self._key(group), entry, stamp)
+                    continue
+                if state.phase == "trial" and (state.probe != permit.token or state.until <= now):
+                    continue
+                if not group[1]:
+                    until = max((c.at + c.retry_after for c in calls if c.retry_after), default=0)
+                    if until > now:
+                        retry_key = self._retry_key(scope, group[0])
+                        retry = entries[retry_key]
+                        retry.state = _State(phase="retry", until=max(until, retry.state.until))
+                        await _save(connection, retry_key, retry, stamp)
+                paused = entry.settle(group, calls, scope_hash, now, invocation.awaiting_worker_report)
+                if paused is not None:
+                    changes.append((group, state.reason, paused))
+                await _save(connection, self._key(group), entry, stamp)
+        for group, reason, paused in changes:
+            _transition(group, reason, paused=paused)
+        await self._cleanup(database, stamp)
+
+    async def _cleanup(self, database: AsyncDatabase, stamp: datetime) -> None:
+        if time.monotonic() >= self._next_cleanup:
+            self._next_cleanup = time.monotonic() + 300
+            async with database.transaction() as connection:
+                # Retire old contract versions without scanning active work.
+                expired = STATES.c.updated_at < stamp - timedelta(days=1)
+                keys = list(
+                    await connection.scalars(
+                        select(STATES.c.target_key)
+                        .where(expired)
+                        .order_by(STATES.c.updated_at, STATES.c.target_key)
+                        .limit(100)
+                    )
                 )
-                self._retry_after.move_to_end((scope, call.kind))
-                if len(self._retry_after) > _MAX_SCOPES:
-                    self._retry_after.popitem(last=False)
-            reports.setdefault((call.kind, ""), []).append(call)
-            if call.contract:
-                # A provider failure also interrupts a run of invalid responses for this contract.
-                reports.setdefault((call.kind, call.contract), []).append(call)
-        for group, calls in reports.items():
-            self._record(scope, group, calls, now)
-        self._settle_trials(invocation, trials, now)
-
-    def _settle_trials(self, invocation: Invocation, trials: dict[Group, _Pause], now: float) -> None:
-        for group, pause in trials.items():
-            if self._paused.get(group) is not pause:
-                continue
-            pause.probing = False
-            results = [c for c in invocation.calls if c.kind == group[0] and (not group[1] or c.contract == group[1])]
-            # A lost child cannot attest that it skipped the dependency. Back off
-            # the trial without manufacturing a provider failure for the sample.
-            if not results and not invocation.awaiting_worker_report:
-                continue
-            if not invocation.awaiting_worker_report and all(c.result == "success" for c in results):
-                del self._paused[group]
-                # Workers report batches. Use the successful call's time, not the
-                # report's arrival, so genuinely newer failures still count.
-                self._recovered_at[group] = max(c.at for c in results)
-                self._recovered_at.move_to_end(group)
-                if len(self._recovered_at) > _MAX_GROUPS:
-                    # Keep both deployment boundaries: configuration errors never age out.
-                    del self._recovered_at[next(key for key in self._recovered_at if key[1])]
-                _transition(group, pause.reason, paused=False)
-            else:
-                pause.delay = min(self._max_cooldown, 2 * pause.delay)
-                pause.until = now + max(pause.delay, max((c.retry_after or 0 for c in results), default=0))
-
-    def _record(self, scope: str, group: Group, calls: list[Call], now: float) -> None:
-        if group in self._paused:
-            return
-        recovered_at = self._recovered_at.get(group, 0)
-        incoming = []
-        for call in calls:
-            if call.at < recovered_at:
-                continue
-            if call.result == "configuration" and not group[1]:
-                self._pause(group, call, now)
-                return
-            if now - call.at <= self._window_seconds:
-                incoming.append((call, scope))
-        if not incoming:
-            return
-        # A late worker can report both a failure and the success that broke its streak.
-        # Decide once, after merging the whole report in completion order.
-        merged = [*self._recent.get(group, ()), *incoming]
-        merged.sort(key=lambda sample: sample[0].at)
-        samples = self._recent[group] = merged[-self._failure_threshold :]
-        self._recent.move_to_end(group)
-        if len(self._recent) > _MAX_GROUPS:
-            self._recent.popitem(last=False)
-        latest = samples[-1][0]
-        if (
-            len(samples) == self._failure_threshold
-            and latest.result in ({"invalid_output"} if group[1] else {"unavailable", "rate_limit"})
-            and all(now - sample.at <= self._window_seconds and sample.result == latest.result for sample, _ in samples)
-            and len({owner for _, owner in samples}) >= self._min_scopes
-        ):
-            self._pause(group, latest, now)
-
-    def _pause(self, group: Group, call: Call, now: float) -> None:
-        if call.result is None or (group[1] and len(self._paused) >= _MAX_GROUPS):
-            return
-        delay = max(self._initial_cooldown, call.retry_after or 0)
-        self._recent.pop(group, None)
-        self._paused[group] = _Pause(call.result, now + delay, delay)
-        _transition(group, call.result, paused=True)
+                if keys:
+                    await connection.execute(delete(STATES).where(expired, STATES.c.target_key.in_(keys)))

@@ -654,6 +654,16 @@ ARTIFACT_PROCESSING_QUEUE_TABLE = Table(
     Index("ix_pc_processing_queue_put", "binding_name", "put_at"),
 )
 
+ARTIFACT_PROCESSING_RECOVERY_STATES_TABLE = Table(
+    "pc_artifact_processing_recovery_states",
+    SHARED_METADATA,
+    Column("target_key", identity_string(128), primary_key=True),
+    Column("generation", BigInteger, nullable=False),
+    Column("state", _canonical_payload_type(), nullable=False),
+    Column("updated_at", DateTime(timezone=False).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
+    Index("ix_pc_processing_recovery_updated", "updated_at", "target_key"),
+)
+
 TOPIC_MEMORY_PROCESSING_TARGETS_TABLE = Table(
     "pc_topic_memory_processing_targets",
     SHARED_METADATA,
@@ -1185,6 +1195,7 @@ SHARED_TABLES = (
     ARTIFACT_PROCESSING_SEQUENCES_TABLE,
     ARTIFACT_PROCESSING_INTENTS_TABLE,
     ARTIFACT_PROCESSING_QUEUE_TABLE,
+    ARTIFACT_PROCESSING_RECOVERY_STATES_TABLE,
     TOPIC_MEMORY_PROCESSING_TARGETS_TABLE,
     ARTIFACT_PROCESSING_SCHEMA_TABLE,
     ARTIFACT_PROCESSING_MIGRATION_RECEIPTS_TABLE,

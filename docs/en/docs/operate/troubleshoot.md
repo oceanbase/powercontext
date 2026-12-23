@@ -271,7 +271,8 @@ so the previous database remains available for recovery:
    exported `pc_scopes` data.
    If the source predates the three Skill lifecycle tables (`pc_skill_packages`, `pc_agent_skill_targets`, and
    `pc_skill_publications`), the Profile tables, `pc_topic_memory_work_budgets`, `pc_topic_memory_work_blocks`,
-   `pc_recall_effort_daily`, `pc_receipt_migration_review`, `pc_context_bootstrap_receipts`,
+   `pc_artifact_processing_recovery_states`, `pc_recall_effort_daily`, `pc_receipt_migration_review`,
+   `pc_context_bootstrap_receipts`,
    `pc_decision_observations`, or `pc_artifact_source_locators`, remove the absent tables from their respective layers.
    When a work-budget table exists, restore it together with Cursors so failure allowances survive the migration.
    Restore work-attempt records as well to preserve block identities, diagnostics and accepted retry receipts.
@@ -280,7 +281,7 @@ so the previous database remains available for recovery:
 
    ```bash
    obloader <connection-options> -D <new-database> --csv \
-     --table 'pc_scopes,pc_source_journal_heads,pc_sources,pc_context_prepare_diagnostics,pc_artifacts,pc_portable_restore_receipts,pc_source_cursors,pc_memory_source_windows,pc_artifact_processing_leases,pc_artifact_processing_binding_states,pc_artifact_processing_pending,pc_artifact_processing_auto_wave_targets,pc_artifact_processing_sequences,pc_artifact_processing_intents,pc_artifact_processing_queue,pc_topic_memory_processing_targets,pc_artifact_processing_schema,pc_artifact_processing_migration_receipts,pc_topic_memory_work_budgets,pc_topic_memory_work_blocks,pc_topic_memory_retrieval_shape,pc_connector_checkpoints,pc_source_definition_manifests,pc_source_runners,pc_source_collect_targets,pc_external_skill_registrations,pc_skill_packages,pc_agent_skill_targets,pc_skill_publications,pc_model_usage_daily,pc_recall_token_daily,pc_recall_effort_daily,pc_receipt_migration_review,pc_decision_observations,pc_lexical_projection_versions' \
+     --table 'pc_scopes,pc_source_journal_heads,pc_sources,pc_context_prepare_diagnostics,pc_artifacts,pc_portable_restore_receipts,pc_source_cursors,pc_memory_source_windows,pc_artifact_processing_leases,pc_artifact_processing_binding_states,pc_artifact_processing_pending,pc_artifact_processing_auto_wave_targets,pc_artifact_processing_sequences,pc_artifact_processing_intents,pc_artifact_processing_queue,pc_artifact_processing_recovery_states,pc_topic_memory_processing_targets,pc_artifact_processing_schema,pc_artifact_processing_migration_receipts,pc_topic_memory_work_budgets,pc_topic_memory_work_blocks,pc_topic_memory_retrieval_shape,pc_connector_checkpoints,pc_source_definition_manifests,pc_source_runners,pc_source_collect_targets,pc_external_skill_registrations,pc_skill_packages,pc_agent_skill_targets,pc_skill_publications,pc_model_usage_daily,pc_recall_token_daily,pc_recall_effort_daily,pc_receipt_migration_review,pc_decision_observations,pc_lexical_projection_versions' \
      -f <export-directory>
    ```
 
@@ -344,6 +345,19 @@ powercontext capabilities
 ```
 
 `Memory extraction: disabled` means the Server has no generation model.
+
+## Artifact processing is deferred
+
+1. Search the [logs](observability.md) of all Servers sharing the database for `artifact_processing.model.paused`.
+   Check `stage` and `reason`. For `configuration`, verify the endpoint, credentials, and quota. For `invalid_output`,
+   check the affected stage's prompt and expected output.
+2. For `artifact_processing.recovery.failed`, verify database connectivity and the [migration](database-migrations.md)
+   on the shared database. A missing admission decision defers the managed call.
+3. After the [cooldown](configuration.md#cluster-recovery-for-artifact-processing), one eligible task tries the
+   dependency. Server readiness probes and restarts do not clear a pause. A successful trial emits
+   `artifact_processing.model.resumed` and starts gradual recovery.
+4. Check the affected Scope's cursor and review state. If the Topic Memory window has exhausted its allowance, an
+   administrator must address the cause and explicitly retry the current block.
 
 ## Host-visible integration diagnostics
 

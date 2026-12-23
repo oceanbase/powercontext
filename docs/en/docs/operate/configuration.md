@@ -236,11 +236,6 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_DREAM_MAX_PENDING_PER_SCOPE` | `32` | Combined queued and running DreamRun limit per Scope |
 | `POWERCONTEXT_SERVER_RUNTIME_DREAM_BUDGET` | `{}` | JSON budget; may tighten evidence limits, at most 2 model calls and 120 seconds from first execution |
 | `POWERCONTEXT_SERVER_RUNTIME_GENERATION_CONCURRENCY` | `4` | Foreground Runtime generation concurrency; background Workers use per-Family quotas |
-| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_WINDOW_SECONDS` | `60.0` | Length of the rolling observation window in seconds (`model_recovery_window_seconds`) |
-| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_FAILURE_THRESHOLD` | `5` | Consecutive calls that must fail for the same reason within the window (`model_recovery_failure_threshold`) |
-| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MIN_SCOPES` | `3` | Minimum number of distinct Scopes represented by those failures (`model_recovery_min_scopes`) |
-| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_INITIAL_COOLDOWN_SECONDS` | `30.0` | Seconds before the first local recovery trial (`model_recovery_initial_cooldown_seconds`) |
-| `POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MAX_COOLDOWN_SECONDS` | `1800.0` | Upper limit in seconds for local cooldown after repeated unsuccessful trials (`model_recovery_max_cooldown_seconds`) |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_WORKERS` | `4` | Independent Profile Worker quota; alias `PROFILE_MAX_CONCURRENCY` |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Memory Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Total Experience Scope timeout |
@@ -631,22 +626,30 @@ Experience incubation has its own Supervisor binding and persisted Source cursor
 finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
 `"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
 
-### Local recovery from model failures
+### Cluster recovery for Artifact processing
 
-Each Runtime tracks generation and embedding calls separately. By default it pauses a group when its last 5 calls
-within 60 seconds failed for the same reason across at least 3 Scopes. Repeated invalid output affects only the
-matching contract. Confirmed configuration errors pause the affected deployment immediately.
+Core automatically coordinates recovery through the shared database, including in a single Server deployment.
+No recovery settings or additional queue service are required. Before upgrading, stop all writers, follow the
+[database migration guide](database-migrations.md), then start every Server on the same version.
 
-In Python, set the five `model_recovery_*` fields directly on `RuntimeConfig`. Durations must be positive and finite,
-and may include fractional seconds. The initial cooldown cannot exceed the maximum. The failure threshold must be
-an integer from 1 to 128, and the minimum Scope count must be an integer from 1 to that threshold. For a single Scope, set
-`POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MIN_SCOPES=1` to allow repeated failures in that Scope to trigger a pause.
-The consecutive failure threshold still applies.
+Generation, embedding, and the optional Gateway prefix extraction route recover independently. Servers sharing the
+same dependency configuration contribute to one failure history. Using different endpoint aliases, model settings,
+or credentials can split that history. For loopback addresses, the hostname also distinguishes deployments.
+A pause affects only managed processing calls to the matching dependency.
+When prefix extraction is paused, Atomic Memory can still use ordinary extraction.
 
-After cooldown, each process admits one eligible task per paused group at a time. A successful call to the affected
-dependency restores normal processing. A failed or inconclusive trial doubles the local cooldown up to the configured maximum.
-The provider adapter caps a valid `Retry-After` at 1,800 seconds. If that delay is longer, it takes precedence
-even above the local maximum. Processes do not share pause state. These settings leave scheduler backoff and consumer attempt limits unchanged.
+| Condition | Effect |
+| --- | --- |
+| The last 5 confirmed calls within 60 seconds fail for the same reason across at least 3 Scopes | Pause the affected dependency for repeated service failures or rate limits. Repeated invalid output pauses only the matching stage and contract |
+| A confirmed configuration error | Pause the affected configuration immediately |
+| A valid `Retry-After` | Persist the delay for that Scope and dependency, up to 1,800 seconds. A longer applicable delay takes precedence over the group cooldown |
+| The initial 30-second cooldown expires | Admit one eligible task across the cluster to try that dependency. Wait for real work without sending a separate probe |
+| The trial succeeds | Admit up to 2, 4, then 8 tasks across the cluster in successive 10-second windows. Advance only after observing success, then restore normal Worker limits |
+| The trial fails or is inconclusive, the same group fails again during gradual recovery, or a Worker report is lost | Pause again and double the cooldown, up to 1,800 seconds |
+
+A restart preserves shared recovery state. Existing task backoff, review rules, and attempt budgets still apply.
+For fewer than three active Scopes the multi-Scope threshold cannot be met. Confirmed configuration errors and
+per-Scope delays still apply. See [Troubleshooting](troubleshoot.md#artifact-processing-is-deferred).
 
 ### Processing in several processes
 

@@ -29,6 +29,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    AtomicMemoryEvidence,
     AtomicMemoryExtractionInput,
     AtomicMemoryExtractionOutput,
     AtomicMemoryGenerationPipeline,
@@ -48,12 +49,15 @@ from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEn
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
 from powercontext.builtin.inference.models import ConversationTurn
+from powercontext.builtin.inference.processing_calls import bind_processing_calls
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 from powercontext.server.tracing import ServerTracing
+from powercontext.sources import SourceRef
+from tests.builtin.runtime.recovery_helpers import RecoveryClock, open_recovery
 from tests.e2e.test_atomic_memory_one_pass import BUDGET_100, BUDGET_200, OWNER, SCOPE, _Conversation, _facts, _write
 
 # A turn whose tool output makes resending the transcript cost more than reading the cached prefix.
@@ -341,6 +345,90 @@ class _ScriptedGateway(_Gateway):
 
 def _text(reply: object) -> tuple[int, object]:
     return 200, {"text": json.dumps(reply), "usage": {"input_tokens": 9000, "output_tokens": 40}}
+
+
+def test_prefix_route_outage_falls_back_across_modes_and_probes_with_the_next_window(monkeypatch) -> None:
+    clock = RecoveryClock(monkeypatch)
+    gateway = _ScriptedGateway(
+        *([(503, {"error": "input_capacity_unconfirmed"})] * 5), _text({"candidates": [CANDIDATE]})
+    )
+    estimator = character_token_estimator()
+    extractor = _Extractor()
+    item = AtomicMemoryEvidence(
+        evidence_id="source:1",
+        source_ref=SourceRef(source_type="content", source_id="turn-1"),
+        journal_position=1,
+        content=TRANSCRIPT,
+        source_metadata=_turn("turn-1"),
+    )
+    value = AtomicMemoryExtractionInput(evidence=(item,))
+    start = PrefixStart("a" * 32, cached_tokens=10_000, uncached_tokens=50, normal_input_tokens=100_000)
+    turn = ConversationTurn(instructions="rules", message="records", check=str, history=(start,))
+
+    async def run() -> None:
+        async with (
+            open_recovery() as recovery,
+            httpx.AsyncClient(
+                base_url="http://gateway.local",
+                headers={"Authorization": "Bearer gateway-key"},
+                transport=httpx.MockTransport(gateway),
+            ) as client,
+        ):
+            pipeline = AtomicMemoryGenerationPipeline(
+                extractor=extractor,
+                reconciler=_CreatingReconciler(),
+                estimator=estimator,
+                prefixed=GatewayPrefixedExtractor(client=client, instructions="Extract memories.", estimator=estimator),
+            )
+            conversation = GatewayPrefixedConversation(client=client, estimator=estimator)
+            for i in range(5):
+                async with recovery.invocation(f"scope-{i}"):
+                    assert await pipeline.extract(value) == ()
+            async with recovery.invocation("other"):
+                with pytest.raises(PrefixedExtractionUnavailable):
+                    await conversation.generate(turn)
+                assert await pipeline.extract(value) == ()
+            assert len(gateway.requests) == 5
+            assert extractor.calls == 6
+            clock.advance(30)
+            async with recovery.invocation("next"):
+                assert (await pipeline.extract(value))[0].text == CANDIDATE["text"]
+            assert len(gateway.requests) == 6
+            assert extractor.calls == 6
+
+    asyncio.run(run())
+
+
+def test_prefix_refusals_and_local_failures_do_not_report_a_shared_outage() -> None:
+    replies = iter([
+        httpx.Response(404, json={"error": "prefix_unavailable"}),
+        httpx.Response(503, json={"decision": "gate_paused"}),
+        httpx.Response(503, json={"decision": "request_cancelled"}),
+        httpx.Response(503, json={"decision": {"unknown": True}}),
+        httpx.Response(502, json={"decision": "send_indeterminate"}),
+        httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}}),
+        httpx.Response(503, headers={"Retry-After": "42"}, json={"decision": "gateway_shutdown"}),
+    ])
+    calls = []
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        response = next(replies, None)
+        if response is None:
+            raise httpx.ConnectTimeout("timeout")
+        return response
+
+    async def run() -> None:
+        async with httpx.AsyncClient(base_url="http://gateway.local", transport=httpx.MockTransport(respond)) as client:
+            conversation = GatewayPrefixedConversation(client=client, estimator=character_token_estimator())
+            start = PrefixStart("a" * 32, cached_tokens=10_000, uncached_tokens=50, normal_input_tokens=100_000)
+            turn = ConversationTurn(instructions="rules", message="records", check=str, history=(start,))
+            with bind_processing_calls(lambda *call: calls.append(call)):
+                for _ in range(8):
+                    with pytest.raises(PrefixedExtractionUnavailable):
+                        await conversation.generate(turn)
+        assert calls == [("gateway", "", "unavailable", 42)]
+
+    asyncio.run(run())
 
 
 def _flush_one_pass(tmp_path, gateway: _Gateway, source: dict[str, object], *fallback_replies) -> _Conversation:

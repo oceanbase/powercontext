@@ -889,7 +889,7 @@ async def open_builtin_runtime(  # noqa: C901
                     authorize_candidate=dream_candidate_authorizer,
                 ),
                 generation_concurrency=config.runtime.generation_concurrency,
-                model_recovery=ProcessingRecovery(config.runtime),
+                model_recovery=ProcessingRecovery(contexts.database, config.inference),
                 experience_recall=contexts.search_experience_outcome,
                 artifact_search=artifact_search,
                 skill_recall=contexts.search_skills,
@@ -1232,7 +1232,7 @@ async def _open_artifact_processing_supervisor(
     )
     async with AsyncExitStack() as resources:
         supervisors = []
-        model_recovery = model_recovery or ProcessingRecovery(config.runtime)
+        model_recovery = model_recovery or ProcessingRecovery(contexts.database, config.inference)
         for name, group in groups:
             supervisor = ArtifactProcessingSupervisor(
                 database=contexts.database,

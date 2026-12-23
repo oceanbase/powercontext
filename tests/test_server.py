@@ -65,7 +65,6 @@ from powercontext.http import (
     ReadinessStatus,
 )
 from powercontext.server.app import create_app
-from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import (
     AccessControlConfig,
@@ -136,32 +135,6 @@ def test_configured_assembly_total_limit_rejects_nonpositive_values(monkeypatch,
     monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_CONTEXT_ASSEMBLY_MAX_ENTRIES", limit)
     with pytest.raises(ValidationError, match="context_assembly_max_entries"):
         ServerSettings()
-
-
-def test_server_loads_model_recovery_settings_and_validates_effective_overrides(tmp_path, monkeypatch) -> None:
-    env_file = tmp_path / "server.env"
-    env_file.write_text(
-        "POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_WINDOW_SECONDS=90.5\n"
-        "POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_FAILURE_THRESHOLD=11\n"
-        "POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MIN_SCOPES=7\n"
-        "POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_INITIAL_COOLDOWN_SECONDS=45.25\n"
-        "POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_MAX_COOLDOWN_SECONDS=400.75\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_MODEL_RECOVERY_FAILURE_THRESHOLD", "6")
-
-    with server_settings_context(env_file=env_file) as settings:
-        assert settings.runtime.model_recovery_window_seconds == 90.5
-        assert settings.runtime.model_recovery_failure_threshold == 11
-        assert settings.runtime.model_recovery_min_scopes == 7
-        assert settings.runtime.model_recovery_initial_cooldown_seconds == 45.25
-        assert settings.runtime.model_recovery_max_cooldown_seconds == 400.75
-
-    with (
-        pytest.raises(ServerConfigurationError, match="model_recovery_min_scopes"),
-        server_settings_context(env_file=env_file, process_environment_overrides=True),
-    ):
-        pass
 
 
 def test_settings_load_server_environment(monkeypatch) -> None:

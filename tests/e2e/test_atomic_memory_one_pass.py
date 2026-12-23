@@ -556,15 +556,13 @@ def test_two_operations_revising_one_shown_memory_are_rejected(tmp_path: Path) -
 
 
 def test_conflicting_decisions_leave_the_memory_unchanged_and_pause_only_recheck(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 
     from powercontext.builtin.runtime import CaptureSource, processing_recovery
     from powercontext.builtin.scope import ScopeDraft
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock
 
-    now = 0.0
-    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    clock = RecoveryClock(monkeypatch)
     calls = []
 
     def respond(messages, info) -> ModelResponse:
@@ -588,7 +586,6 @@ def test_conflicting_decisions_leave_the_memory_unchanged_and_pause_only_recheck
         return ModelResponse(parts=[TextPart(json.dumps(reply))])
 
     async def scenario() -> None:
-        nonlocal now
         async with _managed_one_pass_runtime(tmp_path, monkeypatch, respond) as runtime:
 
             async def prepare(name, *, seed=True):
@@ -622,7 +619,7 @@ def test_conflicting_decisions_leave_the_memory_unchanged_and_pause_only_recheck
             assert (await sixth.cursor()).sequence == 1
 
             # A window without rechecks cannot clear the pause when the cooldown expires.
-            now += 31
+            clock.advance(31)
             plain = await prepare("plain", seed=False)
             assert (await plain.flush(limit=1)).current_cursor == 1
             with pytest.raises(InvalidInferenceOutputError):

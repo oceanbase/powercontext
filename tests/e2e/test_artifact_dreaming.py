@@ -1260,11 +1260,9 @@ def test_wizard_skill_selection_accepts_dream_derivation(
         asyncio.run(scenario(settings))
 
 
-async def seed(runtime: BuiltinRuntime):
+async def seed(runtime: BuiltinRuntime, *, key: str = "dream"):
     assert runtime.scopes is not None
-    scope = await runtime.scopes.create(
-        ScopeDraft(title="Dream test", summary="Bounded evidence", idempotency_key="dream")
-    )
+    scope = await runtime.scopes.create(ScopeDraft(title="Dream test", summary="Bounded evidence", idempotency_key=key))
     captured = await runtime.sources.for_scope(scope.scope_id).capture(
         CaptureSource(
             source_id="write-test",
@@ -1556,7 +1554,7 @@ def test_invalid_dream_plan_fails_without_a_candidate_and_pauses_generation(data
 
     class ManagedGenerator(Generator):
         async def generate(self, value):
-            with processing_model_call("generation", lambda: value.operation, lambda _: None):
+            async with processing_model_call("generation", lambda: value.operation, lambda _: None):
                 result = await super().generate(value)
                 if invalid == "intent":
                     # A refinement is well-formed, but this run has no target to refine.
@@ -1564,25 +1562,25 @@ def test_invalid_dream_plan_fails_without_a_candidate_and_pauses_generation(data
                 return result
 
     async def scenario() -> None:
-        settings = RuntimeConfig(model_recovery_failure_threshold=1, model_recovery_min_scopes=1)
         generator = ManagedGenerator(unknown_id=invalid == "evidence")
         async with open_builtin_runtime(
-            BuiltinConfig(database=database, runtime=settings),
+            config(database),
             candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()),
             dream_generator=generator,
         ) as runtime:
-            scope, _, citation = await seed(runtime)
-            accepted = await runtime.dream.for_scope(scope).create(
-                CreateDreamRunRequest(
-                    operation="refine_experience",
-                    artifacts=(citation,),
-                    idempotency_key="invalid",
+            for index in range(5):
+                scope, _, citation = await seed(runtime, key=f"dream-{index}")
+                accepted = await runtime.dream.for_scope(scope).create(
+                    CreateDreamRunRequest(
+                        operation="refine_experience",
+                        artifacts=(citation,),
+                        idempotency_key="invalid",
+                    )
                 )
-            )
-            await process_pending(runtime)
-            run = await runtime.dream.for_scope(scope).get(GetDreamRunRequest(run_id=accepted.run_id))
-            assert (run.status, run.error) == ("failed", "invalid_generation_output")
-            assert (await runtime.review.for_scope(scope).list(ListCandidatesRequest())).candidates == ()
+                await process_pending(runtime)
+                run = await runtime.dream.for_scope(scope).get(GetDreamRunRequest(run_id=accepted.run_id))
+                assert (run.status, run.error) == ("failed", "invalid_generation_output")
+                assert (await runtime.review.for_scope(scope).list(ListCandidatesRequest())).candidates == ()
             service = runtime.dream.for_scope(scope)
             next_run = await service.create(
                 CreateDreamRunRequest(operation="refine_experience", artifacts=(citation,), idempotency_key="next")
@@ -1591,7 +1589,7 @@ def test_invalid_dream_plan_fails_without_a_candidate_and_pauses_generation(data
                 await process_pending(runtime)
             pending = await service.get(GetDreamRunRequest(run_id=next_run.run_id))
             assert (pending.status, pending.usage.model_calls) == ("queued", 0)
-            assert len(generator.inputs) == 1
+            assert len(generator.inputs) == 5
 
     asyncio.run(scenario())
 

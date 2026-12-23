@@ -134,7 +134,16 @@ Worker control results can also be `cursor_conflict`,
 return does not by itself prove business completion. Forced process termination can prevent a child terminal event;
 the supervisor records interruption or failure instead.
 
-The local Runtime emits `artifact_processing.model.paused` at `WARNING` and `artifact_processing.model.resumed` at `INFO`. The `stage` field distinguishes `generation` from `embedding`. The `reason` field identifies `configuration`, `unavailable`, `rate_limit` or `invalid_output`. A Worker attempt with `outcome=deferred` leaves the request pending without recording another failure. Other nodes keep their own model state. A resume event confirms a successful model trial. Check the cursor or review state separately for business completion.
+The Server that changes a shared dependency's state logs `artifact_processing.model.paused` at `WARNING` when
+processing pauses or pauses again. It logs `artifact_processing.model.resumed` at `INFO` when a successful trial
+starts gradual recovery. The `stage` field identifies `generation`, `embedding`, or `gateway`. The `reason` field
+identifies `configuration`, `unavailable`, `rate_limit`, or `invalid_output`. Other Servers can observe the pause
+without emitting another transition event.
+
+A Worker attempt with `outcome=deferred` leaves the request pending without recording another failure.
+`artifact_processing.recovery.failed` at `WARNING` with `outcome=failure` signals a failure to coordinate recovery
+through the database. Check database health and migration status. To confirm business completion, inspect the
+cursor or review state separately. See [cluster recovery](configuration.md#cluster-recovery-for-artifact-processing).
 
 The supervisor emits `artifact_processing.queued` when it puts a Scope into the processing queue,
 `artifact_processing.dispatched` when it has claimed the Scope and starts an attempt, and

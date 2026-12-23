@@ -3368,12 +3368,15 @@ def test_topic_window_rechecks_the_deferred_embedding_when_pause_scope_changes(f
     asyncio.run(scenario())
 
 
-def test_paused_embedding_preserves_topic_windows_across_queue_turnover_and_flush(tmp_path) -> None:
+def test_paused_embedding_preserves_topic_windows_across_queue_turnover_and_flush(tmp_path, monkeypatch) -> None:
     from dataclasses import replace
     from unittest.mock import AsyncMock
 
-    from powercontext.builtin.runtime.processing_recovery import current_invocation
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, ProcessingRecovery
     from powercontext.builtin.runtime.topic_memory_scope import topic_memory_processing_block
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock, model_call
+
+    clock = RecoveryClock(monkeypatch)
 
     async def scenario() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'deferred.db'}")
@@ -3419,10 +3422,8 @@ def test_paused_embedding_preserves_topic_windows_across_queue_turnover_and_flus
                 pop_interval_seconds=0.01,
                 processing_observer=lambda _, outcome, _duration: outcomes.put_nowait(outcome),
             )
-            with supervisor._model_recovery.invocation("outage"):
-                invocation = current_invocation.get()
-                assert invocation is not None
-                invocation.observe("embedding", "query", "configuration", None)
+            async with supervisor._model_recovery.invocation("outage"):
+                await model_call("configuration", kind="embedding", contract="query")
             async with supervisor, asyncio.timeout(_PROCESSING_SETUP_TIMEOUT_SECONDS):
                 assert await outcomes.get() == "deferred"
                 assert await outcomes.get() == "deferred"
@@ -3450,7 +3451,14 @@ def test_paused_embedding_preserves_topic_windows_across_queue_turnover_and_flus
                     assert await pending.load(connection, scope, binding) is not None
                     assert await SourceCursorRepository().load(connection, scope, binding) is None
 
-            # A healthy executor can take over the same windows immediately.
+            # A fresh executor on the same database must also wait for the deployment to recover.
+            peer = ProcessingRecovery(profile.database)
+            async with peer.invocation("new-executor"):
+                with pytest.raises(ProcessingPaused):
+                    await model_call(kind="embedding", contract="query")
+            clock.advance(30)
+            async with peer.invocation("trial"):
+                await model_call(kind="embedding", contract="query")
             probes.output = TopicMemoryProbeOutput(probes=())
             completed: asyncio.Queue[str] = asyncio.Queue()
             async with (
@@ -4103,7 +4111,7 @@ def test_rejected_generation_pauses_only_its_contract(stage: str, error: str) ->
             self.output = output
 
         async def generate(self, value, /):
-            with processing_model_call("generation", lambda: self.name, lambda _: None):
+            async with processing_model_call("generation", lambda: self.name, lambda _: None):
                 result = GenerationResult(output=self.output)
             # A Global adapter can reject the typed result before Planner runs.
             if self.name == stage == "global" and error == "invalid_plan":
@@ -4154,7 +4162,7 @@ def test_rejected_generation_pauses_only_its_contract(stage: str, error: str) ->
                 stages=stages,
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
-            recovery = ProcessingRecovery()
+            recovery = ProcessingRecovery(profile.database)
             for scope in ("a", "b", "c", "d", "e"):
                 async with profile.database.transaction() as connection:
                     await sources.add(
@@ -4163,12 +4171,14 @@ def test_rejected_generation_pauses_only_its_contract(stage: str, error: str) ->
                         NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body="durable"),
                     )
                     await hold_claim(connection, scope, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
-                with recovery.invocation(scope), pytest.raises(TopicMemoryGenerationError, match=error):
-                    await processor.process(
-                        replace(_assignment(), scope_id=scope), commit_hook=reject_commit if stage == "commit" else None
-                    )
+                async with recovery.invocation(scope):
+                    with pytest.raises(TopicMemoryGenerationError, match=error):
+                        await processor.process(
+                            replace(_assignment(), scope_id=scope),
+                            commit_hook=reject_commit if stage == "commit" else None,
+                        )
             for contract in ("probe", "global", "planner", "temporary", "reduce"):
-                assert recovery.waiting("other", ("generation", contract)) is (contract == stage)
+                assert await recovery.waiting("other", ("generation", contract)) is (contract == stage)
         finally:
             await manager.__aexit__(None, None, None)
 

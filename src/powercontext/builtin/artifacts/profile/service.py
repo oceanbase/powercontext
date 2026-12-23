@@ -234,19 +234,19 @@ class RelationalProfileService:
         processing: ScopeInvocation | None = None,
         authorize_commit: Callable[[AsyncConnection, Profile | None], Awaitable[None]] | None = None,
     ) -> ProfileFlushResult:
-        with self.model_recovery.invocation(scope_id) if self.model_recovery is not None else nullcontext():
-            async with (
-                self.operation_context(),
-                self._prompt_service.bind(scope_id, "profile.generate") if self._prompt_service else nullcontext(),
-            ):
-                return await self._flush(
-                    scope_id,
-                    high_watermark=high_watermark,
-                    authorize_snapshot=authorize_snapshot,
-                    on_commit=on_commit,
-                    processing=processing,
-                    authorize_commit=authorize_commit,
-                )
+        async with (
+            self.model_recovery.invocation(scope_id) if self.model_recovery is not None else nullcontext(),
+            self.operation_context(),
+            self._prompt_service.bind(scope_id, "profile.generate") if self._prompt_service else nullcontext(),
+        ):
+            return await self._flush(
+                scope_id,
+                high_watermark=high_watermark,
+                authorize_snapshot=authorize_snapshot,
+                on_commit=on_commit,
+                processing=processing,
+                authorize_commit=authorize_commit,
+            )
 
     async def _flush(  # noqa: C901
         self,
