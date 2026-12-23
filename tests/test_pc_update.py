@@ -41,6 +41,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from powercontext import paths as core_paths
 from powercontext.cli.pc import components, gateway_release, gateway_service, status, update_journal
 from powercontext.cli.pc import up as up_module
 from powercontext.cli.pc import update as update_module
@@ -67,6 +68,9 @@ WORLD = Path(os.environ["FAKE_WORLD"])
 world = json.loads(WORLD.read_text())
 args = sys.argv[1:]
 world["log"].append(f"{VERSION}:" + " ".join(args))
+# Shell variables that would change which Core configuration this command reads.
+ambient = sorted(name for name in os.environ if name == "POWERCONTEXT_HOME" or name.startswith("POWERCONTEXT_SERVER_"))
+world.setdefault("ambient", []).append(ambient)
 WORLD.write_text(json.dumps(world))
 
 
@@ -84,7 +88,15 @@ def env_file():
     return Path(value) if value else None
 
 
-location = Path(world["db_path"])
+def settings():
+    if env_file() is None:
+        return {}
+    return dict(line.split("=", 1) for line in env_file().read_text().splitlines() if "=" in line)
+
+
+# Like the Server: the settings file names the data directory first, then this process's POWERCONTEXT_HOME.
+home = settings().get("POWERCONTEXT_HOME") or os.environ.get("POWERCONTEXT_HOME")
+location = Path(home) / Path(world["db_path"]).name if home else Path(world["db_path"])
 state_dir = location.with_name(location.name + ".pc-migration-state")
 
 
@@ -141,10 +153,7 @@ def recovery_point():
 
 
 def secret_in_settings():
-    if env_file() is None:
-        return ""
-    values = dict(line.split("=", 1) for line in env_file().read_text().splitlines() if "=" in line)
-    return values.get("OPENAI_API_KEY", "")
+    return settings().get("OPENAI_API_KEY", "")
 
 
 def db_migrate(command):
@@ -326,6 +335,10 @@ def service(command):
     if command == "stop":
         world["core_running"] = False
     elif command == "install":
+        if env_file() is None and ambient:
+            # The real `service install` refuses to copy shell settings into a registration without a settings file.
+            print(f"personal services do not copy shell environment variables: {', '.join(ambient)}", file=sys.stderr)
+            sys.exit(2)
         world["core_registered_version"] = VERSION
         world.setdefault("observability_homes", []).append(os.environ.get("POWERCONTEXT_OBSERVABILITY_HOME"))
     elif VERSION in world.get("start_fail", []) or state() != "ready":
@@ -621,7 +634,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_server: tuple
     (state_dir / "history.json").write_text('{"applied": ["r1"]}')
 
     core_env = current.config / "core.env"
-    write_protected_file(core_env, f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nOPENAI_API_KEY={CORE_SECRET}\n".encode())
+    write_protected_file(
+        core_env,
+        f"POWERCONTEXT_HOME={current.data}\nPOWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nOPENAI_API_KEY={CORE_SECRET}\n".encode(),
+    )
     current.core = FakeCore(current)
     current.core.definition = ServiceDefinition(
         ownership=OWNERSHIP_MARKER,
@@ -658,6 +674,17 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_server: tuple
     monkeypatch.setattr(components, "extras_installed", lambda _extras: False)
     monkeypatch.delenv("POWERCONTEXT_OBSERVABILITY_HOME", raising=False)
     return current
+
+
+def _core_settings(world: World, content: str, *, name_data: bool = True) -> None:
+    """Replace Core's registered settings file; like the ones pc up writes, it names Core's data directory."""
+
+    core_env = world.config / "core.env"
+    write_protected_file(
+        core_env, (f"POWERCONTEXT_HOME={world.data}\n" if name_data else "").encode() + content.encode()
+    )
+    assert world.core is not None and world.core.definition is not None
+    world.core.definition = dataclasses.replace(world.core.definition, env_file=read_protected_file(core_env).identity)
 
 
 def _register_gateway(world: World, release: str) -> None:
@@ -1094,10 +1121,7 @@ def test_seekdb_is_copied_cold_and_handed_to_db_migrate_as_a_manual_backup(world
     (world.data / "seekdb.pc-migration-state").mkdir()
     (world.data / "seekdb.pc-migration-state" / "history.json").write_text('{"applied": ["r1"]}')
     (seekdb / "sst" / "000001.sst").write_bytes(b"x" * 4096)
-    core_env = world.config / "core.env"
-    write_protected_file(core_env, f"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\nOPENAI_API_KEY={CORE_SECRET}\n".encode())
-    assert world.core is not None and world.core.definition is not None
-    world.core.definition = dataclasses.replace(world.core.definition, env_file=read_protected_file(core_env).identity)
+    _core_settings(world, f"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\nOPENAI_API_KEY={CORE_SECRET}\n")
     world.set(db_kind="seekdb", db_path=str(seekdb), heads={OLD: 1, NEW: 2})
     publish(world, NEW, migration_from=[OLD])
 
@@ -1115,14 +1139,11 @@ def test_seekdb_is_copied_cold_and_handed_to_db_migrate_as_a_manual_backup(world
 
 
 def test_oceanbase_only_gets_the_dba_steps(world: World) -> None:
-    core_env = world.config / "core.env"
-    write_protected_file(
-        core_env,
-        b"POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase\n"
-        b"POWERCONTEXT_SERVER_DATABASE_URL=mysql+pymysql://pc:ob-secret-pw-1357@ob.example:2881/pc\n",
+    _core_settings(
+        world,
+        "POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase\n"
+        "POWERCONTEXT_SERVER_DATABASE_URL=mysql+pymysql://pc:ob-secret-pw-1357@ob.example:2881/pc\n",
     )
-    assert world.core is not None and world.core.definition is not None
-    world.core.definition = dataclasses.replace(world.core.definition, env_file=read_protected_file(core_env).identity)
     publish(world, NEW, migration_from=[OLD])
 
     code, result = _pc("--yes", "--accept-db-migrate")
@@ -1525,10 +1546,7 @@ def test_a_seekdb_core_and_an_installed_plugin_name_their_extras(world: World) -
     seekdb = world.data / "seekdb"
     seekdb.mkdir()
     (seekdb / "revision").write_text("1")
-    core_env = world.config / "core.env"
-    write_protected_file(core_env, b"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\n")
-    assert world.core is not None and world.core.definition is not None
-    world.core.definition = dataclasses.replace(world.core.definition, env_file=read_protected_file(core_env).identity)
+    _core_settings(world, "POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\n")
     plugin = world.data / "plugins" / "knowledge-base" / "plugin.py"
     plugin.parent.mkdir(parents=True)
     plugin.write_text("")
@@ -1545,6 +1563,8 @@ def without_settings_file(world: World, tmp_path: Path, monkeypatch: pytest.Monk
 
     assert world.core is not None and world.core.definition is not None
     world.core.definition = dataclasses.replace(world.core.definition, env_file=None)
+    # Registered without a settings file, Core keeps its data in the platform's default directory.
+    monkeypatch.setattr(core_paths, "user_data_path", lambda *_args, **_kwargs: world.data)
     elsewhere = tmp_path / "project"
     elsewhere.mkdir()
     (elsewhere / ".env").write_text("POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\n")
@@ -1641,10 +1661,7 @@ def test_an_unfinished_update_is_reported_even_when_the_new_release_is_already_i
 
 
 def test_json_output_stays_valid_when_a_key_is_a_json_literal(world: World) -> None:
-    core_env = world.config / "core.env"
-    write_protected_file(core_env, b"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nOPENAI_API_KEY=true\n")
-    assert world.core is not None and world.core.definition is not None
-    world.core.definition = dataclasses.replace(world.core.definition, env_file=read_protected_file(core_env).identity)
+    _core_settings(world, "POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nOPENAI_API_KEY=true\n")
 
     code, result = _pc("--check")
 
@@ -1715,3 +1732,119 @@ def test_a_core_without_observability_is_registered_without_it(world: World) -> 
     assert code == 0, result
     assert not any("--observability" in entry for entry in world.log())
     assert world.read()["observability_homes"] == [None]
+
+
+# Core's commands see only Core's registered configuration
+
+
+def test_core_commands_use_the_registered_data_directory_whatever_the_shell_names(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Settings that do not name a directory: Core's service keeps its data in the platform's default one.
+    _core_settings(world, "POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\n", name_data=False)
+    monkeypatch.setattr(core_paths, "user_data_path", lambda *_args, **_kwargs: world.data)
+    shell_home = tmp_path / "shell-home"
+    shell_home.mkdir()
+    shutil.copy2(world.data / "install.json", shell_home / "install.json")
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(shell_home))
+    _sqlite_migration(world)
+
+    code, result = _pc("--yes", "--accept-db-migrate")
+
+    assert code == 0, result
+    # The final check found the migration the registered database needs, and it ran there.
+    assert world.revision() == 2
+    assert not (shell_home / "powercontext.db").exists()
+    assert all(names == [] for names in world.read()["ambient"])
+
+
+def test_a_core_registered_with_data_its_settings_do_not_name_is_refused_before_anything_stops(
+    world: World, tmp_path: Path
+) -> None:
+    # Registering Core again during the update would move it to the directory its settings name.
+    named = tmp_path / "named-data"
+    named.mkdir()
+    _core_settings(world, f"POWERCONTEXT_HOME={named}\nPOWERCONTEXT_SERVER_DATABASE_KIND=sqlite\n", name_data=False)
+    publish(world, NEW, migration_from=[])
+
+    code, check = _pc("--check")
+
+    assert code == 2, check
+    assert check["action"] == "blocked"
+
+    code, result = _pc("--yes")
+
+    assert code == 2, result
+    assert str(world.data) in result["message"]
+    assert str(named) in result["message"]
+    assert "powercontext service install" in result["message"]
+    assert world.service_calls() == []
+    assert world.installed() == OLD
+    assert world.read()["core_running"] is True
+
+
+def test_a_registered_data_directory_reached_through_a_symlink_is_the_one_the_settings_name(
+    world: World, tmp_path: Path
+) -> None:
+    link = tmp_path / "data-link"
+    link.symlink_to(world.data, target_is_directory=True)
+    assert world.core is not None and world.core.definition is not None
+    world.core.definition = dataclasses.replace(world.core.definition, data_dir=str(link))
+    publish(world, NEW, migration_from=[])
+
+    code, check = _pc("--check")
+
+    assert code == 0, check
+    assert check["blockers"] == []
+
+
+def test_shell_server_settings_do_not_reach_a_core_registered_without_a_settings_file(
+    without_settings_file: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Client examples export this variable; `service install` without a settings file would refuse it.
+    world = without_settings_file
+    monkeypatch.setenv("POWERCONTEXT_SERVER_URL", CORE_URL)
+    publish(world, NEW, migration_from=[])
+
+    code, result = _pc("--yes")
+
+    assert code == 0, result
+    code, rolled = _pc("--rollback", result["update_id"], "--yes")
+
+    assert code == 0, rolled
+    assert world.installed() == OLD
+    log = world.log()
+    assert f"{NEW}:service install" in log
+    assert f"{OLD}:service install" in log
+    assert all(names == [] for names in world.read()["ambient"])
+
+
+def test_an_update_interrupted_while_going_back_is_finished_only_by_rollback(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publish(world, NEW, migration_from=[])
+    world.set(start_fail=[NEW])
+    start_services = update_module._start_services
+
+    def interrupted(context: Any) -> bool:
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(update_module, "_start_services", interrupted)
+    CliRunner().invoke(app, ["update", "--yes", "--json"])
+    monkeypatch.setattr(update_module, "_start_services", start_services)
+    # The old programs are back, but nothing has started them yet.
+    assert world.installed() == OLD
+    [record] = update_journal.unfinished_records()
+
+    code, refused = _pc("--resume", "--yes")
+
+    assert code == 2, refused
+    assert f"pc update --rollback {record.update_id}" in refused["message"]
+    assert world.installed() == OLD
+
+    code, rolled = _pc("--rollback", record.update_id, "--yes")
+
+    assert code == 0, rolled
+    assert rolled["action"] == "rolled_back"
+    assert world.installed() == OLD
+    assert world.read()["core_running"] is True

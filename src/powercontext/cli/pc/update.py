@@ -82,7 +82,8 @@ from powercontext.cli.pc import update_snapshot as snapshots
 from powercontext.cli.pc.redaction import redact_values
 from powercontext.cli.pc.status import CoreOwner, GatewayState
 from powercontext.cli.pc.update_journal import Installation, InstallMethod, Status, UpdateRecord
-from powercontext.env_file import EnvironmentFileError, parse_environment
+from powercontext.env_file import EnvironmentFileError, environment_context, parse_environment
+from powercontext.paths import POWERCONTEXT_HOME_ENV, powercontext_data_dir
 from powercontext.service.environment import ProtectedEnvironmentFileError, read_protected_file
 
 if TYPE_CHECKING:
@@ -105,6 +106,7 @@ OBSERVABILITY_EXTRAS = ("tracing-otlp",)
 GATEWAY_DRAIN_SECONDS = gateway_service.STOP_TIMEOUT_SECONDS
 _RELEASE = re.compile(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")
 _COMPILED = re.compile(r"^powercontext==(?P<version>\S+)$", re.MULTILINE)
+_SERVER_SETTING_PREFIX = "POWERCONTEXT_SERVER_"
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL|HEADERS|COOKIE", re.IGNORECASE)
 # Modules this process may still need after uv replaced the package on disk; imported before the swap.
 _PRELOAD = (
@@ -235,6 +237,20 @@ def _read_values(path: Path | None) -> dict[str, str]:
         return {}
 
 
+def _ambient_core_setting(name: str) -> bool:
+    """A shell variable that would change which data and settings a Core command uses."""
+
+    folded = name.casefold()
+    return folded == POWERCONTEXT_HOME_ENV.casefold() or folded.startswith(_SERVER_SETTING_PREFIX.casefold())
+
+
+def _core_environment(extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment of Core's commands: like Core's service, they see only its registered configuration."""
+
+    environment = {name: value for name, value in os.environ.items() if not _ambient_core_setting(name)}
+    return {**environment, **(extra or {})}
+
+
 # External programs
 
 
@@ -335,7 +351,10 @@ class Tools:
     def isolated(
         self, release: str, *arguments: str, timeout: float | None = UV_TIMEOUT, cwd: Path | None = None
     ) -> _Result:
-        """Run ``powercontext`` of ``release`` from a throwaway uv environment; nothing installed is touched."""
+        """Run ``powercontext`` of ``release`` from a throwaway uv environment; nothing installed is touched.
+
+        Like :meth:`powercontext`, the command sees only Core's registered configuration.
+        """
 
         return self.run(
             [
@@ -354,6 +373,7 @@ class Tools:
             ],
             timeout=timeout,
             cwd=cwd,
+            env=_core_environment(),
         )
 
     def install(self, release: str, *, offline: bool = False) -> _Result:
@@ -386,10 +406,13 @@ class Tools:
         *arguments: str,
         timeout: float | None = COMMAND_TIMEOUT,
         cwd: Path | None = None,
-        env: Mapping[str, str] | None = None,
+        extra_env: Mapping[str, str] | None = None,
     ) -> _Result:
+        """Run the installed ``powercontext`` with Core's registered configuration only, plus ``extra_env``."""
+
         name = "powercontext.exe" if _platform() == "win32" else "powercontext"
-        return self.run([str(self.tool_bin() / name), *arguments], timeout=timeout, cwd=cwd, env=env)
+        command = [str(self.tool_bin() / name), *arguments]
+        return self.run(command, timeout=timeout, cwd=cwd, env=_core_environment(extra_env))
 
     def installed_version(self) -> str | None:
         result = self.powercontext("--version", timeout=60)
@@ -618,7 +641,45 @@ def _survey(options: Options, tools: Tools, redact: Redactor) -> Survey:
     survey = Survey(installation, platform, current, core, manager, registration, database, core_env)
     _choose_target(survey, options, tools)
     _judge(survey)
+    if survey.update_needed and definition is not None and survey.core_registered:
+        problem = _data_dir_problem(Path(definition.data_dir), core_env)
+        if problem is not None:
+            survey.blockers.append(problem)
     return survey
+
+
+def _data_dir_problem(registered: Path, core_env: Path | None) -> str | None:
+    """Name a registered data directory that Core's settings do not name, before any service stops.
+
+    The update registers Core again with ``service install``, which takes the directory from the settings, as Core's
+    commands do, so the two must agree. Settings that cannot be read are left to those commands to report.
+    """
+
+    try:
+        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+    except ImportError:
+        return None
+    try:
+        values = parse_environment(read_protected_file(core_env).content.decode("utf-8")) if core_env else {}
+        ambient = {name for name in os.environ if _ambient_core_setting(name)}
+        with environment_context({}, clear=ambient), server_settings_context(environment=values):
+            named = powercontext_data_dir()
+    except (OSError, UnicodeError, EnvironmentFileError, ProtectedEnvironmentFileError, ServerConfigurationError):
+        return None
+    if named.resolve() == registered.expanduser().resolve():
+        return None
+    if core_env is None:
+        return (
+            f"Core's service keeps its data in {registered}, but without a settings file Core uses {named}, which "
+            f"re-registering it would switch to; register Core with a settings file that holds "
+            f"{POWERCONTEXT_HOME_ENV}={registered} (`powercontext service install --env-file FILE`), then run pc "
+            "update again"
+        )
+    return (
+        f"Core's service keeps its data in {registered}, but its settings file {core_env} names {named}, which "
+        f"re-registering it would switch to; put {POWERCONTEXT_HOME_ENV}={registered} in that file (or move the data "
+        f"there), run `powercontext service install --env-file {shlex.quote(str(core_env))}`, then run pc update again"
+    )
 
 
 def _effective_extras(
@@ -710,6 +771,7 @@ def _rollback_ids() -> list[str]:
         Status.MIGRATION_FAILED.value,
         Status.START_FAILED.value,
         Status.ROLLBACK_FAILED.value,
+        Status.ROLLING_BACK.value,
     }
     return [record.update_id for record in journal.list_records() if record.status in usable]
 
@@ -933,16 +995,29 @@ def _refuse_unfinished() -> None:
     if not unfinished:
         return
     last = unfinished[-1]
-    if last.status == Status.ROLLBACK_FAILED.value:
-        raise UpdateError(
-            f"going back from update {last.update_id} failed earlier; run `pc update --rollback {last.update_id}` "
-            "again",
-            update_id=last.update_id,
-        )
+    refusal = _going_back_refusal(last)
+    if refusal is not None:
+        raise refusal
     raise UpdateError(
         f"update {last.update_id} did not finish ({last.status}); continue it with `pc update --resume` or undo "
         f"it with `pc update --rollback {last.update_id}`",
         update_id=last.update_id,
+    )
+
+
+def _going_back_refusal(record: UpdateRecord) -> UpdateError | None:
+    """Going back from ``record`` failed or was interrupted: only ``--rollback`` may continue it."""
+
+    if record.status == Status.ROLLBACK_FAILED.value:
+        problem = "failed earlier"
+    elif record.status == Status.ROLLING_BACK.value:
+        problem = f"was interrupted before {record.from_version} ran again"
+    else:
+        return None
+    return UpdateError(
+        f"going back from update {record.update_id} {problem}; run `pc update --rollback {record.update_id}`"
+        + (" again" if record.status == Status.ROLLBACK_FAILED.value else " to finish it"),
+        update_id=record.update_id,
     )
 
 
@@ -1580,6 +1655,8 @@ def _undo(context: _Context, reason: str) -> Report:
 
     record = context.record
     _preload()
+    # Recorded before the old programs go back: an interruption from here on must lead to --rollback, not --resume.
+    record.advance(record.phase, status=Status.ROLLING_BACK, error=reason)
     problems = _restore_programs(context)
     started = not problems and _start_services(context)
     status_value = Status.ROLLED_BACK if not problems else Status.ROLLBACK_FAILED
@@ -1635,12 +1712,12 @@ def _register_core(context: _Context) -> list[str]:
     if not record.core_registered:
         return []
     arguments = ["service", "install", *_env_file_args(record)]
-    environment = None
+    extra_env = None
     if record.core_observability_home is not None:
         # `service install --observability` takes the profile's directory from this variable.
         arguments.append("--observability")
-        environment = {**os.environ, OBSERVABILITY_HOME_ENV: record.core_observability_home}
-    result = context.tools.powercontext(*arguments, env=environment)
+        extra_env = {OBSERVABILITY_HOME_ENV: record.core_observability_home}
+    result = context.tools.powercontext(*arguments, extra_env=extra_env)
     if result.code != 0:
         return [f"Core's service could not be re-registered ({context.redact(result.reason())})"]
     return []
@@ -1715,12 +1792,9 @@ def run_resume(options: Options, redact: Redactor) -> Report:
             return Report("nothing_to_resume", message="no update is waiting to be finished")
         record = unfinished[-1]
         context = _context_of(record, options, redact)
-        if record.status == Status.ROLLBACK_FAILED.value:
-            raise UpdateError(
-                f"going back from update {record.update_id} failed earlier; run `pc update --rollback "
-                f"{record.update_id}` again",
-                update_id=record.update_id,
-            )
+        refusal = _going_back_refusal(record)
+        if refusal is not None:
+            raise refusal
         _confirm_resume(record, options)
         record.status = Status.IN_PROGRESS.value
         if not record.reached("snapshot"):

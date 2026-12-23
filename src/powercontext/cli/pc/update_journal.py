@@ -82,10 +82,18 @@ class Status(StrEnum):
     MIGRATION_FAILED = "migration_failed"
     START_FAILED = "start_failed"
     ROLLBACK_FAILED = "rollback_failed"
+    # Going back from a failed update started; the old release may not run yet.
+    ROLLING_BACK = "rolling_back"
 
 
 # Statuses that leave the machine in a state the user still has to finish or undo.
-UNFINISHED = frozenset({Status.IN_PROGRESS, Status.MIGRATION_FAILED, Status.START_FAILED, Status.ROLLBACK_FAILED})
+UNFINISHED = frozenset({
+    Status.IN_PROGRESS,
+    Status.MIGRATION_FAILED,
+    Status.START_FAILED,
+    Status.ROLLBACK_FAILED,
+    Status.ROLLING_BACK,
+})
 # Steps in the order an update takes them; an interrupted update continues after the last one recorded.
 PHASES = ("prepared", "stopped", "checked", "snapshot", "swapped", "database", "core_started", "completed")
 
