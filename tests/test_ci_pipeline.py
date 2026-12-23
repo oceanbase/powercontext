@@ -100,10 +100,8 @@ def test_macos_build_retries_only_busy_disk_images(tmp_path, monkeypatch, failur
         "    sys.exit(17)\n"
     )
     driver.chmod(0o755)
-    sleep = bin_dir / "sleep"
-    sleep.write_text("#!/bin/sh\nexit 0\n")
-    sleep.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("POWERCONTEXT_MACOS_RETRY_DELAY_SECONDS", "0")
     monkeypatch.setenv("TEST_BUILD_FAILURES", json.dumps(failures))
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "github-output"))
     command = next(
