@@ -70,20 +70,8 @@ def source_time_literals(content: JsonValue) -> tuple[str, ...]:
     Arbitrary nested metadata and multi-statement objects do not establish which fact a timestamp qualifies.
     """
 
-    value = content
-    for _ in range(2):
-        if isinstance(value, dict) and "content" in value and set(value) <= _CARRIER_FIELDS:
-            value = value["content"]
-        if isinstance(value, str):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                return ()
-        else:
-            break
-    if not isinstance(value, dict) or not set(value) <= _STATEMENT_FIELDS:
-        return ()
-    if not isinstance(value.get("statement"), str) or not value["statement"].strip():
+    value = _source_statement(content)
+    if value is None:
         return ()
     keys = ("effective_at", "event_at") if "effective_at" in value or "event_at" in value else ("recorded_at",)
     return tuple(
@@ -93,6 +81,42 @@ def source_time_literals(content: JsonValue) -> tuple[str, ...]:
             if isinstance(literal := value.get(key), str) and _time_key(literal.strip()) is not None
         )
     )
+
+
+def _source_statement(content: JsonValue) -> dict[str, JsonValue] | None:
+    value = content
+    for _ in range(2):
+        if isinstance(value, dict) and "content" in value and set(value) <= _CARRIER_FIELDS:
+            value = value["content"]
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return None
+        else:
+            break
+    if not isinstance(value, dict) or not set(value) <= _STATEMENT_FIELDS:
+        return None
+    if not isinstance(value.get("statement"), str) or not value["statement"].strip():
+        return None
+    return value
+
+
+def source_effective_at(content: JsonValue, text: str, literal: str) -> str | None:
+    """Bind a structured effective date only to a verbatim, individually qualified statement."""
+    value = _source_statement(content)
+    if value is None or not isinstance(effective := value.get("effective_at"), str):
+        return None
+    effective = effective.strip()
+    key = _time_key(effective)
+    if key is None or key != _time_key(literal) or text.count(literal) != 1:
+        return None
+    # A reconciled revision can cite one new Source while retaining other facts.
+    # Do not promote a matching date or a substring to a claim about that entire text.
+    statement = str(value["statement"]).strip()
+    if text.strip() in (statement, f"Effective {literal}, {statement}", f"自{literal}起，{statement}"):  # noqa: RUF001
+        return effective
+    return None
 
 
 def preserves_time_literals(text: str, literals: tuple[str, ...]) -> bool:

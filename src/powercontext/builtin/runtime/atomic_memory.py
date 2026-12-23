@@ -22,6 +22,7 @@ import logging
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import lru_cache
 from hashlib import sha256
 from time import perf_counter
@@ -61,6 +62,7 @@ from powercontext.builtin.artifacts.atomic_memory.models import (
 from powercontext.builtin.artifacts.atomic_memory.restoration import AtomicMemoryPreviewSigner
 from powercontext.builtin.artifacts.atomic_memory.search import AtomicArtifactSearchRequest, plan_atomic_search
 from powercontext.builtin.artifacts.atomic_memory.service import AtomicMemoryService
+from powercontext.builtin.artifacts.atomic_memory.temporal import source_effective_at, text_time_literals
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_model_json, normalize_query
 from powercontext.builtin.artifacts.memory.models import MemoryQueryEmbedding
 from powercontext.builtin.artifacts.memory.reranking import MemoryReranker
@@ -100,6 +102,7 @@ from powercontext.builtin.persistence.atomic_memory_index_schema import ATOMIC_M
 from powercontext.builtin.persistence.cursor_codec import SignedCursorCodec
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
+from powercontext.builtin.persistence.revision_meta import revision_meta
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE, MYSQL_IDENTITY_COLLATION
 from powercontext.builtin.persistence.tags import tag_predicate
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
@@ -110,10 +113,13 @@ from powercontext.builtin.runtime.receipt_capture import current_receipt_evidenc
 from powercontext.builtin.source_eligibility import (
     ArtifactLineageTarget,
     SourceNotEligibleError,
+    is_generation_eligible,
     require_source_eligible,
 )
+from powercontext.builtin.sources.content import CONTENT_SOURCE_NAME, ContentSource
 from powercontext.builtin.tags import TagFilter
 from powercontext.limits import MAX_QUERY_TAG_LABELS, MAX_TARGET_TAGS
+from powercontext.sources import SourceLineRangeLocator
 
 logger = logging.getLogger(__name__)
 
@@ -303,6 +309,8 @@ class AtomicMemorySearchHit:
     matched_by: tuple[str, ...]
     score_upper_bound: float | None = None
     lineage: ArtifactLineage | None = None
+    revision_created_at: datetime | None = None
+    source_effective_at: str | None = None
 
     @property
     def text(self) -> str:
@@ -884,6 +892,7 @@ class ScopedAtomicMemory:
         allow_embedding: bool = True,
         artifact_request: AtomicArtifactSearchRequest | None = None,
         _on_query_embedding: Callable[[MemoryQueryEmbedding], None] | None = None,
+        _for_prepare: bool = False,
     ) -> AtomicMemorySearchPage:
         application = self.application
         plan = None
@@ -957,6 +966,7 @@ class ScopedAtomicMemory:
                 if artifact_request is None:
                     raise
                 raise ArtifactSearchContractError("atomic-memory", "Selected exact revision is unavailable") from exc
+            effective_dates = await self._effective_dates(connection, validated, context) if _for_prepare else {}
             artifacts = validated if artifact_request is not None else ()
             recoverable = recovery_admission is not None and await application.index.probe_recoverable(
                 connection, self.scope_id, request, recovery_admission
@@ -1000,6 +1010,20 @@ class ScopedAtomicMemory:
             artifacts=artifacts,
             embedding_fallback=embedding_fallback,
         )
+        if _for_prepare:
+            # Keep presentation metadata out of the reranker and bind it to the exact surviving hits.
+            created = {_artifact_key(artifact.as_ref()): revision_meta(artifact).created_at for artifact in validated}
+            page = replace(
+                page,
+                hits=tuple(
+                    replace(
+                        item,
+                        revision_created_at=created[_artifact_key(item.hit.artifact_ref)],
+                        source_effective_at=effective_dates.get(_artifact_key(item.hit.artifact_ref)),
+                    )
+                    for item in page.hits
+                ),
+            )
         if artifact_request is not None:
             matches = []
             for item in page.hits:
@@ -1014,6 +1038,46 @@ class ScopedAtomicMemory:
                 )
             page = replace(page, matches=tuple(matches))
         return replace(page, recoverable=recoverable, embedding_wait_seconds=embedding_wait_seconds)
+
+    async def _effective_dates(
+        self,
+        connection: AsyncConnection,
+        artifacts: tuple[AtomicMemory, ...],
+        context: ArtifactSearchExecutionContext | None,
+    ) -> dict[tuple[str, str, int], str]:
+        """Read direct statement evidence in one authorized batch in this Scope's search snapshot."""
+        repository = self.application.artifacts.source_repository
+        if repository is None:
+            return {}
+        candidates = []
+        for artifact in artifacts:
+            lineage = artifact.lineage
+            if len(lineage.sources) != 1 or lineage.publication_source is not None:
+                continue
+            ref = lineage.sources[0]
+            if ref.source_type != CONTENT_SOURCE_NAME or isinstance(ref.locator, SourceLineRangeLocator):
+                continue
+            literals = text_time_literals(artifact.content.text)
+            if len(literals) == 1:
+                candidates.append((artifact, ref, literals[0]))
+        if not candidates:
+            return {}
+
+        refs = tuple(ref for _, ref, _ in candidates)
+        await self.application.security.authorize_sources(connection, self.scope_id, context, refs)
+        sources = {
+            item.ref.source_id: item.value
+            for item in await repository.get_many(connection, self.scope_id, refs)
+            if isinstance(item.value, ContentSource) and is_generation_eligible(item.value)
+        }
+        dates = {}
+        for artifact, ref, retained in candidates:
+            source = sources.get(ref.source_id)
+            if source is not None:
+                effective = source_effective_at(source.content, artifact.content.text, retained)
+                if effective is not None:
+                    dates[_artifact_key(artifact.as_ref())] = effective
+        return dates
 
     async def _validate_search_hits(self, connection, hits, *, verify_vectors) -> tuple[AtomicMemory, ...]:
         """Verify only returned candidates against one bounded authority snapshot.

@@ -27,7 +27,13 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from powercontext.builtin.inference import InvalidInferenceOutputError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_runtime
+from powercontext.builtin.runtime import (
+    BuiltinConfig,
+    PrepareContextRequest,
+    PreparedContext,
+    RuntimeConfig,
+    open_builtin_runtime,
+)
 from powercontext.builtin.runtime.config import InferenceConfig
 from powercontext.builtin.scope import ScopeDraft
 
@@ -195,6 +201,11 @@ def test_flush_accepts_effective_times_adjacent_to_chinese_words(monkeypatch, tm
             (published,) = (await memory.list()).items
             assert published.artifact.content.text == text
             assert published.ref.revision == 1
+            prepared = await runtime.context.for_scope(scope.scope_id).prepare(
+                PrepareContextRequest.model_validate({"query": "生产数据库端口", "assembly": {}})
+            )
+            assert isinstance(prepared, PreparedContext) and prepared.content
+            assert f"Source effective at: {literal}\n" in prepared.content
 
     asyncio.run(scenario())
 
@@ -254,6 +265,24 @@ def test_temporal_reconciliation_keeps_dates_across_restart_then_accepts_newer_c
                 (published,) = (await memory.list()).items
                 assert published.artifact.content.text == expected
                 originals.append(published)
+                prepared = await runtime.context.for_scope(scope.scope_id).prepare(
+                    PrepareContextRequest(query="BorealisLedger production PostgreSQL port", include_receipt=True)
+                )
+                assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+                (item,) = json.loads(prepared.content.splitlines()[-2])["items"]
+                assert item["content"] == expected
+                assert item["citation"]["artifact_ref"] == published.ref.model_dump(mode="json")
+                exact = await sources.get_artifact_revision(
+                    "atomic-memory", published.ref.artifact_id, published.ref.revision
+                )
+                assert exact.created_at and item["revision_created_at"] == exact.created_at.isoformat().replace(
+                    "+00:00", "Z"
+                )
+                assert len(exact.sources) == 1
+                if month == "05":
+                    assert item["source_effective_at"] == "2026-05-01T00:00:00Z"
+                else:
+                    assert exact.artifacts and "source_effective_at" not in item
             assert originals[1].ref.artifact_id == originals[0].ref.artifact_id
             assert originals[1].ref.revision == 2
 

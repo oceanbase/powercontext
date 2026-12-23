@@ -64,6 +64,28 @@ response still delivers the original context without `receipt` and records a con
 Omitting `include_receipt`, setting it to `false`, or sending `null` keeps the four-field response
 that official host validators expect; automatic host recall never requests the receipt.
 
+## Read the times beside a citation
+
+The SDK and HTTP API include known times in `content` automatically. Default JSON items carry optional
+fields alongside `citation`. Markdown assembly shows the same information below the Artifact line.
+
+| Family | JSON field | Markdown label | Meaning |
+| --- | --- | --- | --- |
+| Atomic Memory, Experience, Profile | `revision_created_at` | Revision created at | When the cited revision was stored, in UTC |
+| Topic Memory | `published_at` | Published at | When the cited revision was published, in UTC |
+| Atomic Memory | `source_effective_at` | Source effective at | When the Source says this statement takes effect, preserving its ISO precision and offset if supplied |
+
+For example, a rule recorded in June can take effect on May 1. The separate effective date requires
+a single direct content Source with an explicit `effective_at` and a matching statement and time in
+the memory. A date in prose alone, an event or recording time, or a combined history is insufficient.
+An absent field means unknown. Retrieval, indexing and the current head never supply missing times.
+Plugin and code evidence keep their existing format.
+
+The response envelope, citations and receipt structure stay the same. Clients that parse the inner JSON
+should allow these optional fields. Times count toward the UTF-8 budget alongside the citation and body.
+Only the body can be shortened. If the item cannot fit, it is skipped. The same budget can therefore
+deliver less text or fewer items, and the final byte counts and content digest can change.
+
 ## Interpret citations during concurrent writes
 
 Atomic Memory and Topic Memory read independent snapshots within a single `prepare` call. If writes commit
@@ -78,7 +100,8 @@ together. This rule cannot recover a revision that no round retrieved. Explicit 
 revision still return the requested version.
 
 Each citation identifies the revision used for that item's text. Revision numbers from different Artifacts
-do not establish chronology. If the evidence conflicts, use the citations to inspect the original text.
+do not establish chronology. A later recording can still be wrong. If the evidence conflicts, use the
+citations to inspect the original text.
 If an action depends on the current policy, read its latest published revision before acting.
 
 ## Migrate from `explain` and `reason`

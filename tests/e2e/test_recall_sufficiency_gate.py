@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import math
 import sqlite3
 import time
@@ -39,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
 from powercontext.builtin.artifacts.experience import ExperienceSearchOutcome
@@ -60,6 +62,7 @@ from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFA
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import (
     BuiltinConfig,
+    GetTopicMemoryRequest,
     PrepareContextRequest,
     PreparedContext,
     RuntimeConfig,
@@ -2128,6 +2131,12 @@ def test_cancelled_preparation_preserves_memory_and_finishes_accounting_once(
     asyncio.run(scenario())
 
 
+async def _topic_publication(runtime, scope, artifact_id, revision):
+    ref = ArtifactRef(family="topic-memory", artifact_id=artifact_id, revision=revision)
+    exact = await runtime.topic_memory.for_scope(scope).get(GetTopicMemoryRequest(artifact=ref))
+    return exact.published_at.isoformat().replace("+00:00", "Z")
+
+
 def test_expansion_keeps_only_the_highest_retrieved_topic_revision(tmp_path, monkeypatch):
     def policy(summary):
         return ArtifactWrite(
@@ -2168,6 +2177,9 @@ def test_expansion_keeps_only_the_highest_retrieved_topic_revision(tmp_path, mon
                 for item in prepared.receipt.selected
                 if item.kind == "topic-memory" and (address := item.artifact_address)
             ] == [(scope, topic.artifact_id, 2)]
+            items = json.loads(prepared.content.splitlines()[-2])["items"]
+            (item,) = [item for item in items if item["kind"] == "topic-memory"]
+            assert item["published_at"] == await _topic_publication(runtime, scope, topic.artifact_id, 2)
             original = await records.get_artifact_revision("topic-memory", topic.artifact_id, 1)
             assert original.content["summary"] == "Ask the operator"
 
@@ -2219,6 +2231,9 @@ def test_expansion_keeps_only_the_highest_retrieved_experience_revision_in_a_ref
                 for item in prepared.receipt.selected
                 if item.kind == "experience" and (address := item.artifact_address)
             ] == [(shared, experience.artifact_id, 2)]
+            exact = await records.get_artifact_revision("experience", experience.artifact_id, 2)
+            assert exact.created_at
+            assert f"Revision created at: {exact.created_at.isoformat().replace('+00:00', 'Z')}" in prepared.content
 
     asyncio.run(scenario())
 
@@ -2279,6 +2294,8 @@ def test_parallel_prepare_keeps_topic_citation_when_a_write_precedes_the_atomic_
                     )
                     committed.set()
 
+            atomic = await records.get_artifact_revision("atomic-memory", fact.artifact_id, 1)
+            assert atomic.created_at
             for prepared, revision, expected, absent in (
                 (pending.result(), 1, "Ask the operator", "Roll back automatically"),
                 (await context.prepare(request), 2, "Roll back automatically", "Ask the operator"),
@@ -2286,6 +2303,11 @@ def test_parallel_prepare_keeps_topic_citation_when_a_write_precedes_the_atomic_
                 assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
                 assert "new policy is active" in prepared.content
                 assert f'family="atomic-memory", id="{fact.artifact_id}", revision=1' in prepared.content
+                assert (
+                    f"Revision created at: {atomic.created_at.isoformat().replace('+00:00', 'Z')}" in prepared.content
+                )
+                published = await _topic_publication(runtime, scope, topic.artifact_id, revision)
+                assert f"Published at: {published}" in prepared.content
                 assert expected in prepared.content and absent not in prepared.content
                 assert f'family="topic-memory", id="{topic.artifact_id}", revision={revision}' in prepared.content
                 assert [
