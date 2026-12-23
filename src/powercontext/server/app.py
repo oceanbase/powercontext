@@ -975,10 +975,15 @@ from powercontext.server.atomic_memory import add_atomic_memory_routes
 from powercontext.server.atomic_memory import record_response as atomic_record_response
 from powercontext.server.authentication import AuthenticationProvider
 from powercontext.server.context import (
+    access_audit_context as _access_audit_context,
+)
+from powercontext.server.context import (
     current_authentication,
     current_principal,
     current_request_id,
-    is_internal_bridge,
+)
+from powercontext.server.context import (
+    require_principal as _require_principal,
 )
 from powercontext.server.dream_access import DreamAccess
 from powercontext.server.dream_compatibility import (
@@ -2618,9 +2623,8 @@ async def _migration_scope_ids(
     managed = await access.scope_eligibility.managed_scope_ids(scope_ids)
     if not managed:
         return scope_ids
-    checks = tuple((AccessAction.SCOPE_ADMIN, ResourceRef.scope(scope_id)) for scope_id in managed)
-    decisions = await access.check_batch(_require_principal(), checks, context=context)
-    denied = {scope_id for scope_id, decision in zip(managed, decisions, strict=True) if not decision.allowed}
+    decisions = await access.check_scope_batch(_require_principal(), AccessAction.SCOPE_ADMIN, managed, context=context)
+    denied = {scope_id for scope_id, decision in decisions if not decision.allowed}
     if denied and requested is not None:
         raise AccessDeniedError
     return [scope_id for scope_id in scope_ids if scope_id not in denied]
@@ -2760,9 +2764,10 @@ async def _visible_organization_scopes(
     managed = await access.scope_eligibility.managed_scope_ids(tuple(scope.scope_id for scope in scopes))
     if not managed:
         return scopes
-    checks = tuple((AccessAction.SCOPE_READ, ResourceRef.scope(scope_id)) for scope_id in managed)
-    decisions = await access.check_batch(principal, checks, context=_access_audit_context(operation))
-    hidden = {scope_id for scope_id, decision in zip(managed, decisions, strict=True) if not decision.allowed}
+    decisions = await access.check_scope_batch(
+        principal, AccessAction.SCOPE_READ, managed, context=_access_audit_context(operation)
+    )
+    hidden = {scope_id for scope_id, decision in decisions if not decision.allowed}
     return tuple(scope for scope in scopes if scope.scope_id not in hidden)
 
 
@@ -6531,24 +6536,6 @@ def _require_access_control(request: Request) -> AccessControlService:
     if access is None:
         raise _RuntimeNotReadyError
     return access
-
-
-def _require_principal() -> PrincipalRef:
-    principal = current_principal()
-    if principal is None:
-        raise AccessIdentityRequiredError
-    return principal
-
-
-def _access_audit_context(operation: str) -> AccessAuditContext:
-    authentication = current_authentication()
-    return AccessAuditContext(
-        transport="mcp" if is_internal_bridge() else "http",
-        operation=operation,
-        request_id=current_request_id(),
-        actor=None if authentication is None else authentication.actor,
-        subject_groups=() if authentication is None else authentication.subject_groups,
-    )
 
 
 def _access_principal(value: TransportAccessPrincipal) -> PrincipalRef:

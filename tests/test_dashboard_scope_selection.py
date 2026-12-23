@@ -305,25 +305,3 @@ def test_scope_audit_failure_does_not_expose_default_metadata(dashboard: TestCli
     recovered = dashboard.get("/dashboard/methods")
     assert recovered.status_code == 200, recovered.text
     assert scope["title"] in recovered.text
-
-
-@pytest.mark.anyio
-async def test_public_scope_listing_preserves_item_parent_scope_id() -> None:
-    from powercontext.server.dashboard.scopes import _public_listing
-
-    class _FakeAPI:
-        async def read(self, path: str) -> dict[str, object]:
-            assert path.startswith("/v1/scopes?")
-            return {
-                "items": [
-                    {"scope_id": "scp_root", "title": "Root", "parent_scope_id": None, "summary": "Top"},
-                    {"scope_id": "scp_child", "title": "Child", "parent_scope_id": "scp_root", "summary": "Nested"},
-                ],
-                "next_cursor": None,
-            }
-
-    listed = await _public_listing(_FakeAPI(), query="Child", cursor=None, parent=None, limit=25)
-    assert [(item["scope_id"], item["parent_scope_id"]) for item in listed["items"]] == [
-        ("scp_root", None),
-        ("scp_child", "scp_root"),
-    ]

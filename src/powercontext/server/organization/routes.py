@@ -21,12 +21,11 @@ from typing import Annotated
 
 from fastapi import Depends, Request, Response
 
-from powercontext.builtin.authz.errors import AccessIdentityRequiredError, AccessUnavailableError
-from powercontext.builtin.authz.models import PrincipalRef
+from powercontext.builtin.authz.errors import AccessUnavailableError
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.http._generated import models, operations
 from powercontext.server.authentication import bearer_token_digest
-from powercontext.server.context import current_principal
+from powercontext.server.context import access_audit_context, require_principal
 from powercontext.server.organization.application import OrganizationApplication, OrganizationError
 
 
@@ -38,21 +37,8 @@ def _application(request: Request) -> OrganizationApplication:
 
 
 def _organization(request: Request) -> OrganizationApplication:
-    _principal()
+    require_principal()
     return _application(request)
-
-
-def _principal() -> PrincipalRef:
-    principal = current_principal()
-    if principal is None:
-        raise AccessIdentityRequiredError
-    return principal
-
-
-def _audit(operation: str):
-    from powercontext.server.app import _access_audit_context
-
-    return _access_audit_context(operation)
 
 
 Organization = Annotated[OrganizationApplication, Depends(_organization)]
@@ -79,11 +65,11 @@ async def bootstrap_organization(
     _require_https(request, reason="organization-bootstrap-https")
     response.headers["Cache-Control"] = "no-store"
     return await organization.bootstrap(
-        _principal(),
+        require_principal(),
         email=payload.email,
         name=payload.name,
         slug=payload.slug,
-        context=_audit(operations.BOOTSTRAP_ORGANIZATION.operation_id),
+        context=access_audit_context(operations.BOOTSTRAP_ORGANIZATION.operation_id),
     )
 
 
@@ -99,32 +85,32 @@ async def register_account(
         payload.invitation_code,
         payload.token_digest,
         name=payload.name,
-        context=_audit(operations.REGISTER_ORGANIZATION_ACCOUNT.operation_id),
+        context=access_audit_context(operations.REGISTER_ORGANIZATION_ACCOUNT.operation_id),
     )
 
 
 async def get_organization(slug: str, organization: Organization):
-    return await organization.info(slug, _principal())
+    return await organization.info(slug, require_principal())
 
 
 async def edit_organization(slug: str, payload: models.EditOrganizationRequest, organization: Organization):
-    await organization.edit(slug, _principal(), name=payload.name, new_slug=payload.slug)
+    await organization.edit(slug, require_principal(), name=payload.name, new_slug=payload.slug)
     return _no_content()
 
 
 async def list_members(slug: str, organization: Organization, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return await organization.roster(slug, _principal())
+    return await organization.roster(slug, require_principal())
 
 
 async def list_member_kinds(slug: str, organization: Organization):
-    return await organization.kinds(slug, _principal())
+    return await organization.kinds(slug, require_principal())
 
 
 async def invite_member(
     slug: str, payload: models.InviteOrganizationMemberRequest, organization: Organization, response: Response
 ):
-    code = await organization.invite(slug, _principal(), payload.email, payload.org_member_kind.value)
+    code = await organization.invite(slug, require_principal(), payload.email, payload.org_member_kind.value)
     response.headers["Cache-Control"] = "no-store"
     return {"invitation_code": code}
 
@@ -135,60 +121,73 @@ async def edit_member(
     payload: models.EditOrganizationMemberRequest,
     organization: Organization,
 ):
-    await organization.edit_member(slug, _principal(), member_id, payload.member_kind.value)
+    await organization.edit_member(slug, require_principal(), member_id, payload.member_kind.value)
     return _no_content()
 
 
 async def remove_member(slug: str, member_id: str, organization: Organization):
     await organization.remove_member(
-        slug, _principal(), member_id, context=_audit(operations.REMOVE_ORGANIZATION_MEMBER.operation_id)
+        slug,
+        require_principal(),
+        member_id,
+        context=access_audit_context(operations.REMOVE_ORGANIZATION_MEMBER.operation_id),
     )
     return _no_content()
 
 
 async def list_my_organizations(organization: Organization):
-    return await organization.mine(_principal())
+    return await organization.mine(require_principal())
 
 
 async def list_my_requests(organization: Organization):
-    return await organization.mine(_principal(), pending=True)
+    return await organization.mine(require_principal(), pending=True)
 
 
 async def get_my_session(organization: Organization):
-    return await organization.session(_principal())
+    return await organization.session(require_principal())
 
 
 async def rotate_my_account_token(
     payload: models.RotateOrganizationAccountTokenRequest, organization: Organization, request: Request
 ) -> Response:
     _require_https(request, reason="organization-account-token-https")
-    await organization.rotate_token(_principal(), bearer_token_digest(request.headers), payload.token_digest)
+    await organization.rotate_token(require_principal(), bearer_token_digest(request.headers), payload.token_digest)
     return _no_content()
 
 
 async def accept_request(slug: str, organization: Organization):
     await organization.respond(
-        slug, _principal(), accept=True, context=_audit(operations.ACCEPT_ORGANIZATION_REQUEST.operation_id)
+        slug,
+        require_principal(),
+        accept=True,
+        context=access_audit_context(operations.ACCEPT_ORGANIZATION_REQUEST.operation_id),
     )
     return _no_content()
 
 
 async def reject_request(slug: str, organization: Organization):
     await organization.respond(
-        slug, _principal(), accept=False, context=_audit(operations.REJECT_ORGANIZATION_REQUEST.operation_id)
+        slug,
+        require_principal(),
+        accept=False,
+        context=access_audit_context(operations.REJECT_ORGANIZATION_REQUEST.operation_id),
     )
     return _no_content()
 
 
 async def create_team(slug: str, payload: models.CreateOrganizationEntityRequest, organization: Organization):
     return await organization.create_entity(
-        slug, _principal(), "team", payload.name, context=_audit(operations.CREATE_ORGANIZATION_TEAM.operation_id)
+        slug,
+        require_principal(),
+        "team",
+        payload.name,
+        context=access_audit_context(operations.CREATE_ORGANIZATION_TEAM.operation_id),
     )
 
 
 async def list_teams(slug: str, organization: Organization):
     return await organization.entities(
-        slug, _principal(), "team", context=_audit(operations.LIST_ORGANIZATION_TEAMS.operation_id)
+        slug, require_principal(), "team", context=access_audit_context(operations.LIST_ORGANIZATION_TEAMS.operation_id)
     )
 
 
@@ -196,20 +195,31 @@ async def assign_team(
     slug: str, member_id: str, payload: models.AssignOrganizationTeamRequest, organization: Organization
 ):
     await organization.assign_team(
-        slug, _principal(), member_id, payload.team_id, context=_audit(operations.ASSIGN_ORGANIZATION_TEAM.operation_id)
+        slug,
+        require_principal(),
+        member_id,
+        payload.team_id,
+        context=access_audit_context(operations.ASSIGN_ORGANIZATION_TEAM.operation_id),
     )
     return _no_content()
 
 
 async def create_project(slug: str, payload: models.CreateOrganizationEntityRequest, organization: Organization):
     return await organization.create_entity(
-        slug, _principal(), "project", payload.name, context=_audit(operations.CREATE_ORGANIZATION_PROJECT.operation_id)
+        slug,
+        require_principal(),
+        "project",
+        payload.name,
+        context=access_audit_context(operations.CREATE_ORGANIZATION_PROJECT.operation_id),
     )
 
 
 async def list_projects(slug: str, organization: Organization):
     return await organization.entities(
-        slug, _principal(), "project", context=_audit(operations.LIST_ORGANIZATION_PROJECTS.operation_id)
+        slug,
+        require_principal(),
+        "project",
+        context=access_audit_context(operations.LIST_ORGANIZATION_PROJECTS.operation_id),
     )
 
 

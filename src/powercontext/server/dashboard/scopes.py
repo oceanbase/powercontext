@@ -24,7 +24,7 @@ from powercontext.builtin.authz.service import access_control_for_mode
 from powercontext.builtin.persistence.scope_ownership import read_scope_owners
 from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND, ProjectDiscovery, ScopeDiscovery, ScopeGroup
 from powercontext.builtin.scope.repository import expandable_scopes, root_candidates
-from powercontext.server.context import current_principal
+from powercontext.server.context import access_audit_context, current_principal
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
 
@@ -76,13 +76,12 @@ def _read_candidates(access, actor, audit, group, connection):
 
 async def _readable_scope_ids(snapshot, actor, ids, audit):
     action = AccessAction.SCOPE_READ
-    checks = tuple((action, ResourceRef.scope(scope_id)) for scope_id in ids)
-    decisions = await snapshot.check_batch(actor, checks, context=audit)
-    allowed = {scope_id for scope_id, decision in zip(ids, decisions, strict=True) if decision.allowed}
+    decisions = await snapshot.check_scope_batch(actor, action, ids, context=audit)
+    allowed = {scope_id for scope_id, decision in decisions if decision.allowed}
     if actor is None or not snapshot.uses_static_preset(actor):
         return allowed
     # Preview first-read initialization without writing in the discovery snapshot.
-    for scope_id, decision in zip(ids, decisions, strict=True):
+    for scope_id, decision in decisions:
         if decision.reason_code in {"no-matching-binding", "no-matching-policy"} and (
             await snapshot.static_scope_bootstrap_would_grant(actor, action, ResourceRef.scope(scope_id))
         ):
@@ -209,11 +208,9 @@ async def browse_scopes(
             return {"items": [], "next_cursor": None}
         return await _public_listing(api, query, cursor, parent, limit)
 
-    from powercontext.server.app import _access_audit_context
-
     actor = current_principal()
     access = access_control_for_mode(api.app.state.access_control, mode=api.app.state.access_mode)
-    audit = _access_audit_context("dashboard_scope_browser")
+    audit = access_audit_context("dashboard_scope_browser")
 
     candidate_ids = partial(_read_candidates, access, actor, audit, group)
 

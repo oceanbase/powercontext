@@ -18,7 +18,7 @@ from powercontext.builtin.authz import AccessAction, AccessDeniedError, Resource
 from powercontext.builtin.authz.service import _require_allowed, access_control_for_mode
 from powercontext.builtin.scope.errors import ScopeBindingTargetMissingError
 from powercontext.builtin.sources import validate_scope_id
-from powercontext.server.context import current_principal
+from powercontext.server.context import access_audit_context, current_principal
 from powercontext.server.dashboard.content import (
     RECORDS,
     load_content,
@@ -39,14 +39,14 @@ from powercontext.server.dashboard.presenters import (
 
 @asynccontextmanager
 async def _snapshot(runtime, request, ctx, *, default_scope=False):  # noqa: C901
-    from powercontext.server.app import _access_audit_context, _atomic_execution_context
+    from powercontext.server.app import _atomic_execution_context
 
     access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
     page_error = None
     try:
         scope = validate_scope_id(ctx["scope"])
         resource = ResourceRef.scope(scope)
-        audit = _access_audit_context(f"dashboard_{ctx['page']}")
+        audit = access_audit_context(f"dashboard_{ctx['page']}")
         execution = _atomic_execution_context(request, audit.operation)
         checks = [(AccessAction.SCOPE_READ, resource)]
         selected_artifact = (
@@ -245,15 +245,13 @@ async def _resolve_default(api, request, ctx):
         async with asyncio.timeout(20):
             ctx["scope"] = await api.builtin.scopes.default_scope_id()
             if ctx["scope"] is None:
-                from powercontext.server.app import _access_audit_context
-
                 access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
                 if access is not None:
                     await access.require(
                         current_principal(),
                         AccessAction.SERVER_OBSERVE,
                         ResourceRef.server(access.deployment_id),
-                        context=_access_audit_context(f"dashboard_{ctx['page']}"),
+                        context=access_audit_context(f"dashboard_{ctx['page']}"),
                     )
                 return False
     except Exception as error:
@@ -263,7 +261,7 @@ async def _resolve_default(api, request, ctx):
 
 async def _search_notes(api, request, ctx, *, default_scope):
     from powercontext.server import mapping
-    from powercontext.server.app import _access_audit_context, _atomic_execution_context
+    from powercontext.server.app import _atomic_execution_context
 
     validate_note_selection(request, ctx)
     if ctx["search_mode"] not in {"fts", "vector", "hybrid", "auto"}:
@@ -276,7 +274,7 @@ async def _search_notes(api, request, ctx, *, default_scope):
                 current_principal(),
                 AccessAction.SERVER_OBSERVE,
                 ResourceRef.server(access.deployment_id),
-                context=_access_audit_context("dashboard_notes"),
+                context=access_audit_context("dashboard_notes"),
             )
     except Exception as error:
         raise ReadError.from_exception(error) from error

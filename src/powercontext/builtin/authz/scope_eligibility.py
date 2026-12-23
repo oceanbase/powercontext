@@ -50,6 +50,7 @@ from powercontext.builtin.persistence.scope_ownership import (
     TEAMS,
     lock_scope_ownership,
     managed_scope_query,
+    select_managed_scope_ids,
 )
 
 _SCOPE_ROLES = tuple(role for role, kind in ROLE_RESOURCE_TYPES.items() if kind is AccessResourceType.SCOPE)
@@ -87,15 +88,8 @@ class RelationalScopeEligibility:
     async def managed_scope_ids(self, scope_ids: Sequence[str]) -> Sequence[str]:
         if not scope_ids:
             return ()
-        unique_ids = tuple(dict.fromkeys(scope_ids))
         async with self.database.connection(self._connection) as connection:
-            if len(unique_ids) <= MANAGED_SCOPE_BATCH_SIZE:
-                return (await connection.scalars(managed_scope_query(unique_ids))).all()
-            managed: list[str] = []
-            for offset in range(0, len(unique_ids), MANAGED_SCOPE_BATCH_SIZE):
-                batch = unique_ids[offset : offset + MANAGED_SCOPE_BATCH_SIZE]
-                managed.extend((await connection.scalars(managed_scope_query(batch))).all())
-            return managed
+            return await select_managed_scope_ids(connection, scope_ids)
 
     @asynccontextmanager
     async def mutation(self) -> AsyncIterator[AsyncConnection]:
