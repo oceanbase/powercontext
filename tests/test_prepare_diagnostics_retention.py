@@ -301,6 +301,8 @@ def test_sweep_failure_logs_do_not_include_paths(monkeypatch, caplog, tmp_path: 
 def test_sqlite_lock_path_resolves_uri_and_memory_urls(tmp_path: Path) -> None:
     file_path = (tmp_path / "pc.db").resolve()
     assert _sqlite_lock_path(make_url(f"sqlite+aiosqlite:///file:{file_path.as_posix()}?uri=true")) == file_path
+    localhost_url = make_url(f"sqlite+aiosqlite:///file://localhost{file_path.as_posix()}?uri=true")
+    assert _sqlite_lock_path(localhost_url) == file_path
     assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///file::memory:?cache=shared&uri=true")) is None
     assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///file:memdb1?mode=memory&cache=shared&uri=true")) is None
     assert _sqlite_lock_path(make_url("sqlite+aiosqlite:///file:memdb2?vfs=memdb&uri=true")) is None
@@ -313,7 +315,9 @@ def test_sqlite_lock_path_resolves_uri_and_memory_urls(tmp_path: Path) -> None:
     assert _sqlite_memory_identity(make_url("sqlite+aiosqlite:///:memory:")) is None
     slash_name = make_url("sqlite+aiosqlite:///file:/name?mode=memory&cache=shared&uri=true")
     triple_slash_name = make_url("sqlite+aiosqlite:///file:///name?mode=memory&cache=shared&uri=true")
+    localhost_name = make_url("sqlite+aiosqlite:///file://localhost/name?mode=memory&cache=shared&uri=true")
     assert _sqlite_memory_identity(slash_name) == _sqlite_memory_identity(triple_slash_name)
+    assert _sqlite_memory_identity(slash_name) == _sqlite_memory_identity(localhost_name)
 
 
 def test_sweep_counters_pass_the_logging_allowlist() -> None:

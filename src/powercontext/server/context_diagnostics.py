@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -104,13 +104,22 @@ def _sqlite_is_memory_uri(url) -> bool:
     return unquote(raw[5:]) in {"", ":memory:"}
 
 
+def _sqlite_filename(raw: str) -> str:
+    if raw.startswith("file:"):
+        parsed = urlsplit(raw)
+        value = unquote(parsed.path)
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            value = f"//{parsed.netloc}{value}"
+        return value
+    return unquote(raw)
+
+
 def _sqlite_lock_path(url) -> Path | None:
     """Return the effective SQLite filename, or None for in-memory databases."""
 
     if _sqlite_is_memory_uri(url):
         return None
-    raw = url.database or ""
-    return Path(unquote(raw[5:]) if raw.startswith("file:") else raw).resolve()
+    return Path(_sqlite_filename(url.database or "")).resolve()
 
 
 def _sqlite_memory_identity(url) -> str | None:
@@ -121,11 +130,12 @@ def _sqlite_memory_identity(url) -> str | None:
     raw = url.database or ""
     if raw in {"", ":memory:"}:
         return None
-    value = unquote(raw[5:]) if raw.startswith("file:") else raw
+    value = _sqlite_filename(raw)
     if value in {"", ":memory:"}:
         return ":memory:"
-    # file:/name and file:///name are two spellings of the same SQLite
-    # database; normalize the effective filename so they share one mutex.
+    # file:/name, file:///name and file://localhost/name are spellings of
+    # the same SQLite database; normalize the effective filename so they
+    # share one mutex.
     return str(Path(value).resolve())
 
 
