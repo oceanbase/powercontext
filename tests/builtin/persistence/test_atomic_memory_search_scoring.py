@@ -246,9 +246,9 @@ def test_atomic_backend_sql_returns_raw_separately_without_changing_legacy_order
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("floor", [None, 0.0, 0.6, 1.0])
+@pytest.mark.parametrize("floor", [None, 0.0, 0.3, 0.6, 1.0])
 @pytest.mark.parametrize("mode", ["vector", "hybrid"])
-def test_oceanbase_explicit_similarity_limits_the_qualified_vectors(floor: float | None, mode, monkeypatch) -> None:
+def test_oceanbase_vector_similarity_threshold_keeps_ann(floor: float | None, mode, monkeypatch) -> None:
     profile = EmbeddingProfile(profile_id="search-scores", model="fixture", dimension=3)
     index = OceanBaseAtomicMemoryIndex(profile)
     monkeypatch.setattr(index, "_supports_native_fts", AsyncMock(return_value=False))
@@ -263,7 +263,6 @@ def test_oceanbase_explicit_similarity_limits_the_qualified_vectors(floor: float
         query_vector=(1.0, 0.0, 0.0),
         embedding_profile=profile,
         admission=admission,
-        require_exact_vector_limit=floor is not None,
     )
     asyncio.run(index.search(connection, "project", request))
 
@@ -272,10 +271,8 @@ def test_oceanbase_explicit_similarity_limits_the_qualified_vectors(floor: float
     sql, parameters = str(args[0]), args[1]
     assert parameters["result_limit"] == 7
     assert ("UNION ALL" in sql) == (mode == "hybrid")
-    if floor is None:
-        assert "APPROXIMATE LIMIT :result_limit" in sql
-        assert parameters["min_semantic_similarity"] == DEFAULT_ADMISSION_FLOOR.min_semantic_similarity
-    else:
-        assert "APPROXIMATE" not in sql
-        assert sql.index(">= :min_semantic_similarity") < sql.rindex("LIMIT :result_limit")
-        assert parameters["min_semantic_similarity"] == floor
+    assert "APPROXIMATE LIMIT :result_limit" in sql
+    assert ">= :min_semantic_similarity" in sql
+    assert parameters["min_semantic_similarity"] == (
+        DEFAULT_ADMISSION_FLOOR.min_semantic_similarity if floor is None else floor
+    )

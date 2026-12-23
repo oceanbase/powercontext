@@ -211,7 +211,6 @@ class AtomicMemorySearchRequest:
     query_vector: tuple[float, ...] | None = None
     embedding_profile: EmbeddingProfile | None = None
     admission: AdmissionFloor | None = None
-    require_exact_vector_limit: bool = False
 
 
 @dataclass(frozen=True)

@@ -107,7 +107,7 @@ Atomic Memory 将每条事实、偏好或决策保存为独立 Artifact：正文
 - **模式与前提**：`mode` 支持 `text`、`vector`、`hybrid`（默认 `text`）；向量与混合模式要求已配置匹配的 Embedding profile。
 - **结果范围**：仅返回 `active` 记忆。`hits[].memory` 包含正文、精确 Artifact 引用和状态版本，并附带 `score` 与 `matched_by`；引用结果时请保留 `memory.artifact`。
 - **分数含义**：`score` 是 RRF 排名分（单路最大 1/61，混合最大 2/61），不是相似度。每条命中还带有 `matched_by` 中各路的 `scores`：`scores.vector.similarity` 是余弦相似度，`scores.vector.distance` 是单位向量之间的欧氏距离，`scores.text.relevance` 是归一化到 0 到 1 的文本相关性。响应中的 `fusion` 固定为 `rrf`；`reranked` 为 `true` 表示启用了精排且最终顺序由重排模型决定，此时 `score` 仍是精排前的值。
-- **相似度下限**：传入 0 到 1 之间的 `min_similarity`，向量路只返回不低于该相似度的记忆；文本路命中的记忆不受影响。
+- **相似度下限**：传入 0 到 1 之间的 `min_similarity`，向量路只返回不低于该相似度的记忆。OceanBase 和 seekdb 对 ANN 找到的候选应用阈值，文本路不受影响。
 - **后端向量实现**：seekdb 与 OceanBase 使用原生近似最近邻（ANN）检索，Scope、`kind` 和 `tag` 过滤在截断条数前执行；SQLite 使用按 Scope 分区的 sqlite-vec 精确 KNN。
 - **向量完整性核查**：服务启动时核查向量部署完整性；普通 Top-K 查询校验选中结果，抽取阶段的完整阈值枚举与精确恢复探测则要求范围内向量完整，且在所有后端保持精确。
 

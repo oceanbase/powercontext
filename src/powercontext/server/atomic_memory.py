@@ -185,7 +185,6 @@ def add_atomic_memory_routes(  # noqa: C901
             tag_filter=_tag_filter(request),
             context=execution_context(http_request, "search_atomic_memory"),
             admission=_search_admission(request),
-            require_exact_vector_limit=request.min_similarity is not None,
         )
         return _search_response(result)
 

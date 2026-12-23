@@ -149,10 +149,7 @@ def test_fts_coverage_keeps_distinct_terms_and_filters_before_limits(migration_b
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("require_exact_vector_limit", [False, True])
-def test_hybrid_search_preserves_both_filtered_rankings_in_one_mysql_read(
-    migration_backend: MigrationBackend, require_exact_vector_limit: bool
-):
+def test_hybrid_search_preserves_both_filtered_rankings_in_one_mysql_read(migration_backend: MigrationBackend):
     async def scenario():
         model = DirectedEmbedding()
         index = migration_index(migration_backend.config, model.profile)
@@ -183,7 +180,6 @@ def test_hybrid_search_preserves_both_filtered_rankings_in_one_mysql_read(
                 query_vector=DIRECTIONS["billing"],
                 embedding_profile=model.profile,
                 admission=AdmissionFloor(min_semantic_similarity=0.7),
-                require_exact_vector_limit=require_exact_vector_limit,
             )
             statement_count = 0
 

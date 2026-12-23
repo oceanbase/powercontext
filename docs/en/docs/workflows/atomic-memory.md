@@ -105,8 +105,9 @@ Enumeration remains exact on every backend.
 `scores` for the channels in its `matched_by`. `scores.vector.similarity` is the cosine similarity and
 `scores.vector.distance` is the Euclidean distance between the unit vectors. `scores.text.relevance` is the lexical
 score normalized to 0 to 1. The response has `fusion: "rrf"` and `reranked`, which is `true` when a reranker decided
-the order of `hits`; `score` is then still the value before the rerank. To return only vector matches above a cosine
-similarity, pass `min_similarity` from 0 to 1. It never removes a memory that the text channel matched.
+the order of `hits`; `score` is then still the value before the rerank. Pass `min_similarity` from 0 to 1
+to require that cosine similarity for vector matches. OceanBase and seekdb apply the threshold to the
+candidates returned by ANN. The text channel is unaffected.
 
 For complete Artifact results and advanced retrieval controls, use
 `POST /v1/scopes/S/artifacts/atomic-memory/search`. This unified route requires `scope.read`, defaults to text,

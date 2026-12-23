@@ -2918,7 +2918,7 @@ export interface components {
             tag_match?: components["schemas"]["TagMatch"];
             /** @default 20 */
             limit: number;
-            /** @description Minimum cosine similarity for vector matches in this request. Omit it to use the default (0.3). For an explicit value, the vector lookup applies the floor before limiting its candidates. Text matching is unchanged. The response is still subject to the final result limit and any configured reranker. */
+            /** @description Minimum cosine similarity for vector matches in this request. Omit it to use the default (0.3). Vector matches must meet the floor. With approximate vector search, coverage depends on the candidates found by the index. The floor does not affect text matching, and the final limit and any configured reranker still apply. */
             min_similarity?: number | null;
         };
         AtomicMemorySearchHit: {

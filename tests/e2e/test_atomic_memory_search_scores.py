@@ -85,6 +85,29 @@ def _texts(response: httpx.Response) -> list[str]:
     return [hit["memory"]["text"] for hit in response.json()["hits"]]
 
 
+def test_http_memory_search_omits_unset_channel_scores(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def scenario():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client,
+        ):
+            scope_id = await _scope_id(client)
+            await _remember(client, scope_id, ("alpha near",))
+            response = await client.post(
+                "/v1/memory/search", json={"scope_id": scope_id, "query": "alpha", "mode": "fts"}
+            )
+            assert _texts(response) == ["alpha near"]
+            body = response.json()
+            assert set(body) == {"mode", "hits"}
+            (hit,) = body["hits"]
+            assert set(hit) == {"memory", "score", "matched_by"}
+            assert hit["memory"]["merged_into_id"] is None
+
+    asyncio.run(scenario())
+
+
 def test_http_atomic_search_returns_each_channel_score(tmp_path: Path) -> None:
     app = _app(tmp_path)
 
