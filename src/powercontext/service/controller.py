@@ -140,6 +140,7 @@ class ServiceController:
         probe: Callable[[str], ProbeResult] = probe_server,
         readiness_probe: Callable[[str], ProbeResult] | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
         target: ServiceTarget | None = None,
     ) -> None:
         self._adapter = native_service_adapter() if adapter is None else adapter
@@ -150,6 +151,7 @@ class ServiceController:
             readiness_probe = probe_readiness
         self._readiness_probe = readiness_probe
         self._sleep = sleep
+        self._monotonic = monotonic
         self._target = target
         self._mutation_lock = threading.RLock()
         self._mutation_depth = 0
@@ -257,10 +259,10 @@ class ServiceController:
                         f"the personal service was registered but the native manager could not start it: {error}",
                         exit_code=error.exit_code if isinstance(error, ServiceError) else 1,
                     ) from error
-                started = time.monotonic()
+                started = self._monotonic()
                 final_probe = self._wait_until_live(definition.endpoint)
                 if final_probe.state is not ProbeState.LIVE:
-                    elapsed = time.monotonic() - started
+                    elapsed = self._monotonic() - started
                     raise self._post_commit_error(  # noqa: TRY003
                         f"the personal service was registered but did not become live within {elapsed:.0f}s:"
                         f" {final_probe.detail}; "
@@ -819,13 +821,13 @@ class ServiceController:
     def _require_stopped(self, definition: ServiceDefinition | None) -> None:
         if definition is None:
             raise ServiceError("the installed service has no definition")  # noqa: TRY003
-        deadline = time.monotonic() + 30.0
+        deadline = self._monotonic() + 30.0
         while True:
             state = self._adapter.manager_state()
             probe = self._probe(definition.endpoint)
             if state in {ManagerState.INACTIVE, ManagerState.FAILED} and probe.state is ProbeState.UNREACHABLE:
                 return
-            if time.monotonic() >= deadline:
+            if self._monotonic() >= deadline:
                 raise ServiceError(  # noqa: TRY003
                     f"cannot prove the personal service stopped; maintenance must not continue: "
                     f"manager={state.value}, probe={probe.state.value}, detail={probe.detail}"
@@ -850,13 +852,13 @@ class ServiceController:
             result = self._wait_until_live(definition.endpoint)
             if result.state is not ProbeState.LIVE:
                 raise ServiceError("the registered service did not become live")  # noqa: TRY003, TRY301
-            deadline = time.monotonic() + _START_TIMEOUT_SECONDS
+            deadline = self._monotonic() + _START_TIMEOUT_SECONDS
             while True:
                 readiness = self._readiness_probe(definition.endpoint)
                 if readiness.state is ProbeState.LIVE:
                     self._require_running_definition(definition)
                     return
-                if readiness.state is ProbeState.CONFLICT or time.monotonic() >= deadline:
+                if readiness.state is ProbeState.CONFLICT or self._monotonic() >= deadline:
                     raise ServiceError(f"the service failed readiness: {readiness.detail}")  # noqa: TRY003, TRY301
                 self._sleep(0.1)
         except BaseException as error:
@@ -1167,13 +1169,13 @@ class ServiceController:
         # still running is still making progress, while a job that stopped will never
         # answer. The wall-clock budget only bounds the wait until that authority is
         # consulted, so a slow first start on a slow machine no longer fails by itself.
-        started = time.monotonic()
+        started = self._monotonic()
         grace_deadline = started + _START_TIMEOUT_SECONDS + _START_GRACE_SECONDS
         check_manager_at = started + _START_TIMEOUT_SECONDS
         delay = 0.1
         result = self._probe(endpoint)
         while result.state is ProbeState.UNREACHABLE:
-            now = time.monotonic()
+            now = self._monotonic()
             if now >= grace_deadline:
                 break
             if now >= check_manager_at:

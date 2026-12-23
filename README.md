@@ -134,12 +134,12 @@ Install PowerContext on this machine by following https://powercontext.oceanbase
 <details>
 <summary><b>Install it yourself</b></summary>
 
-You need Python 3.11+, Git, and [uv](https://docs.astral.sh/uv/getting-started/installation/), plus the CLI of any Agent you want to connect. This setup pins **PowerContext 1.6.3** for macOS and Linux; Windows support is experimental. The [installation script](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script) can also provision Python and uv.
+You need Python 3.11+, Git, and [uv](https://docs.astral.sh/uv/getting-started/installation/), plus the CLI of any Agent you want to connect. This setup pins **PowerContext 1.6.4** for macOS and Linux; Windows support is experimental. The [installation script](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script) can also provision Python and uv.
 
 Choose **Basic memory** in the wizard to try explicit saves and recall without a separate Server model API. Automatic extraction requires **Full memory** with Generation and Embedding credentials. SQLite is a simple first storage choice.
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.3"
+uv tool install --force "powercontext[cli,server]==1.6.4"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language en --output .env
 powercontext config validate --env-file .env
@@ -164,7 +164,7 @@ Follow **`.env.next-steps.md`** to create and bind your Scope, using the real `s
 For Codex, install the matching integration:
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.3
+powercontext setup codex --env-file .env --ref powercontext-v1.6.4
 powercontext doctor codex
 ```
 
@@ -210,9 +210,12 @@ Already subscribed to Codex, Claude Code, GitHub Copilot, Grok, Gemini, Qwen Cod
   </tr>
   <tr>
     <td align="center" width="20%"><a href="https://github.com/oceanbase/powercontext/tree/master/integrations/workbuddy#readme"><img src="docs/assets/workbuddy.svg" height="48" alt="WorkBuddy" /><br />WorkBuddy</a></td>
+    <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/antigravity/"><img src="docs/assets/antigravity.png" height="48" alt="Antigravity" /><br />Antigravity</a></td>
     <td align="center" width="20%"><a href="https://github.com/oceanbase/powercontext/tree/master/integrations/bub#readme"><img src="docs/assets/bub.png" height="48" alt="Bub" /><br />Bub</a></td>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/pydantic-ai/"><img src="docs/assets/pydantic.png" height="48" alt="Pydantic AI" /><br />Pydantic AI</a></td>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/langchain/"><img src="docs/assets/langchain.png" height="48" alt="LangChain" /><br />LangChain</a></td>
+  </tr>
+  <tr>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/langgraph/"><img src="docs/assets/langgraph.png" height="48" alt="LangGraph" /><br />LangGraph</a></td>
   </tr>
 </table>
@@ -237,6 +240,7 @@ maintainer's approval.
 
 ## News
 
+- **2026-12-23 · [v1.6.4](https://powercontext.oceanbase.io/en/changelog/v1.6.4/)** — OceanBase deployments can distribute background work across processes. Gateway supports multiple API and subscription channels. Bind a workspace to a Scope to share project memories across supported agents. Desktop lets you edit or forget individual Atomic Memories. Hybrid search on OceanBase and seekDB makes fewer database round trips. Knowledge bases can import HTML. Existing managed databases require an offline migration.
 - **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/en/changelog/v1.6.3/)** — Under identical load test conditions, Memory processing throughput increased by **640%** in PowerContext v1.6.3 compared with v1.6.2. P95 latency dropped by **at least 96%** for both writes and recall. You can customize prompts for memory extraction and Profile generation per Scope and check request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive.
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — Introduce PC-Mate, an independently deployed maintainer agent that connects GitHub and Feishu discussions to repository work and opens pull requests when explicitly enabled. Improve Gateway recall, Desktop usability, and memory processing reliability; default Server Docker images and Agent installation guidance to embedded seekDB.
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Improve Atomic Memory processing, improve Gateway conversation and integration reliability, and make processing status clearer.

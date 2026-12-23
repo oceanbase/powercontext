@@ -133,12 +133,12 @@ https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/agent-install/con
 <details>
 <summary><b>自分でインストールする</b></summary>
 
-Python 3.11+、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) と、接続する Agent の CLI が必要です。以下は macOS と Linux 向けに**PowerContext 1.6.3** をインストールする手順です。Windows のサポートは実験段階です。[インストールスクリプト](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script)を使えば、Python と uv も用意できます。
+Python 3.11+、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) と、接続する Agent の CLI が必要です。以下は macOS と Linux 向けに**PowerContext 1.6.4** をインストールする手順です。Windows のサポートは実験段階です。[インストールスクリプト](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script)を使えば、Python と uv も用意できます。
 
 ウィザードは英語で表示されます。Server 用の追加のモデル API なしで明示的な保存と想起を試すには、**Basic memory** を選んでください。自動抽出には、Generation と Embedding の認証情報を設定した **Full memory** が必要です。最初のストレージには SQLite が手軽です。
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.3"
+uv tool install --force "powercontext[cli,server]==1.6.4"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language en --output .env
 powercontext config validate --env-file .env
@@ -163,7 +163,7 @@ powercontext capabilities
 Codex には対応するバージョンの連携をインストールします。
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.3
+powercontext setup codex --env-file .env --ref powercontext-v1.6.4
 powercontext doctor codex
 ```
 
@@ -209,9 +209,12 @@ Codex、Claude Code、GitHub Copilot、Grok、Gemini、Qwen Code、Kimi Code を
   </tr>
   <tr>
     <td align="center" width="20%"><a href="https://github.com/oceanbase/powercontext/tree/master/integrations/workbuddy#readme"><img src="docs/assets/workbuddy.svg" height="48" alt="WorkBuddy" /><br />WorkBuddy</a></td>
+    <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/antigravity/"><img src="docs/assets/antigravity.png" height="48" alt="Antigravity" /><br />Antigravity</a></td>
     <td align="center" width="20%"><a href="https://github.com/oceanbase/powercontext/tree/master/integrations/bub#readme"><img src="docs/assets/bub.png" height="48" alt="Bub" /><br />Bub</a></td>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/pydantic-ai/"><img src="docs/assets/pydantic.png" height="48" alt="Pydantic AI" /><br />Pydantic AI</a></td>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/langchain/"><img src="docs/assets/langchain.png" height="48" alt="LangChain" /><br />LangChain</a></td>
+  </tr>
+  <tr>
     <td align="center" width="20%"><a href="https://powercontext.oceanbase.io/en/docs/integrations/langgraph/"><img src="docs/assets/langgraph.png" height="48" alt="LangGraph" /><br />LangGraph</a></td>
   </tr>
 </table>
@@ -235,6 +238,7 @@ supervisor がメッセージの受信と重複排除、会話が静まるまで
 
 ## 最新情報
 
+- **2026-12-23 · [v1.6.4](https://powercontext.oceanbase.io/en/changelog/v1.6.4/)** — OceanBase 環境では、複数のプロセスでバックグラウンド処理を分担できます。Gateway は複数の API とサブスクリプションに対応します。ワークスペースを Scope に紐づけると、対応するエージェント間でプロジェクトの記憶を共有できます。Desktop では個々の原子記憶を編集・忘却できます。OceanBase と seekDB のハイブリッド検索でデータベースとの通信回数を削減しました。ナレッジベースは HTML の取り込みに対応します。既存の管理対象データベースにはオフライン移行が必要です。
 - **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/en/changelog/v1.6.3/)** — 同じ条件で負荷試験を行ったところ、PowerContext v1.6.3 では v1.6.2 と比べて Memory の処理スループットが **640%** 向上し、書き込みと想起の P95 レイテンシはいずれも **96% 以上** 短縮されました。Scope ごとに記憶の抽出とプロファイル生成用のプロンプトを設定でき、モデルの呼び出し前にリクエストの予算を確認できます。Gateway は条件を満たす Chat Completions の応答を受信しながら配信します。
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — 独立してデプロイするメンテナー Agent「PC-Mate」を導入。GitHub と Feishu の議論をリポジトリの作業につなげ、明示的に有効化すると PR を作成します。Gateway の検索、Desktop の使いやすさ、記憶処理の信頼性を改善し、Server Docker イメージと Agent のインストール手順では組み込み seekDB をデフォルトにしました。
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Atomic Memory の処理を改善し、Gateway と連携の信頼性、処理状況の可視化を改善。
