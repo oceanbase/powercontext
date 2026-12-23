@@ -136,13 +136,8 @@ test("requires the new address credential and keeps it in the session for a save
 });
 
 test.each([
-  ["zh", "暂无可用的服务与 Agent", "安装服务", "连接服务"],
-  [
-    "en",
-    "No available Services & Agents",
-    "Install service",
-    "Connect service",
-  ],
+  ["zh", "尚未添加服务", "安装服务", "连接服务"],
+  ["en", "No service added", "Install service", "Connect service"],
 ] as const)(
   "shows new-user onboarding when no service exists in %s",
   (language, title, deploy, connect) => {
@@ -160,8 +155,8 @@ test.each([
     expect(
       screen.getByText(
         language === "zh"
-          ? /请先安装或连接 PowerContext 服务/
-          : /Install or connect a PowerContext service first/,
+          ? /安装或连接 PowerContext 服务后/
+          : /Install or connect a PowerContext service to save/,
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: deploy })).toBeTruthy();
@@ -184,9 +179,7 @@ test("shows onboarding in the disconnected development preview", () => {
     />,
   );
 
-  expect(
-    screen.getByRole("heading", { name: "暂无可用的服务与 Agent" }),
-  ).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "尚未添加服务" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "安装服务" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "连接服务" })).toBeTruthy();
   expect(screen.queryByText("团队远程服务")).toBeNull();
@@ -205,6 +198,9 @@ test("opens the local setup from native onboarding", async () => {
       onOpenExistingServer={vi.fn()}
     />,
   );
+
+  expect(screen.getByRole("heading", { name: "尚未添加服务" })).toBeTruthy();
+  expect(screen.queryByText("运行中")).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "安装服务" }));
   expect(openSetup).toHaveBeenCalledOnce();
@@ -515,7 +511,13 @@ test("keeps all service content visible without collapse controls", async () => 
   expect(screen.getAllByText("http://127.0.0.1:8000")).toHaveLength(1);
   expect(screen.queryByText("本机 Agent")).toBeNull();
   expect(screen.queryByText("绑定空间")).toBeNull();
-  expect(screen.getByText("Codex")).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "Codex" })).getByRole(
+      "heading",
+      { name: "Codex" },
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "管理连接：Codex" })).toBeTruthy();
   expect(screen.getByText("Cursor")).toBeTruthy();
   expect(screen.queryByText("默认空间")).toBeNull();
   expect(screen.getAllByText("OCP产品研发")).toHaveLength(2);

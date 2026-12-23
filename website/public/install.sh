@@ -133,11 +133,12 @@ parse_args() {
 }
 
 download() {
-    local timeout=${3:-30} retries=${4:-3}
+    local timeout=${3:-30} retries=${4:-3} connect_timeout=${POWERCONTEXT_INSTALL_CONNECT_TIMEOUT:-15}
+    [[ "$connect_timeout" =~ ^[1-9][0-9]*$ ]] || fail "POWERCONTEXT_INSTALL_CONNECT_TIMEOUT must be a positive integer."
     if command -v curl >/dev/null 2>&1; then
         # Retry transient fetch failures on the selected source before executing the download.
         curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --connect-timeout 15 --max-time "$timeout" --retry "$retries" --retry-connrefused --retry-max-time 120 "$1" -o "$2"
+            --connect-timeout "$connect_timeout" --max-time "$timeout" --retry "$retries" --retry-connrefused --retry-max-time 120 "$1" -o "$2"
     else
         timeout=${3:-15}
         # wget cannot restrict redirect protocols; reject redirects rather than allow a downgrade.

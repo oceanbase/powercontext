@@ -1,7 +1,7 @@
 {
   "format": "powercontext.mysql-state-layouts.v1",
   "revisions": {
-    "000": {
+    "v1_6_4": {
       "statements": [
         "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_token VARCHAR(36) NULL",
         "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_expires_at DATETIME(6) NULL",
