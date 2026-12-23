@@ -25,6 +25,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -6580,6 +6581,12 @@ def _transport_binding_key(value: DomainScopeBindingKey) -> ScopeBindingKey:
     )
 
 
+_ACTIVE_DEFERRED_AUDIT_ACCESS: ContextVar[AccessControlService | None] = ContextVar(
+    "powercontext_active_deferred_audit_access",
+    default=None,
+)
+
+
 class _AuditedReadRoute(APIRoute):
     """Flush authorization and endpoint decisions together, before sending any response."""
 
@@ -6592,7 +6599,11 @@ class _AuditedReadRoute(APIRoute):
             if access is None:
                 return await handle(request)
             async with access.defer_decision_audit(preserve_ingress=True):
-                return await handle(request)
+                token = _ACTIVE_DEFERRED_AUDIT_ACCESS.set(access)
+                try:
+                    return await handle(request)
+                finally:
+                    _ACTIVE_DEFERRED_AUDIT_ACCESS.reset(token)
 
         return audited
 
@@ -7266,9 +7277,9 @@ def _observe_application_operation(
                     _current_scope(app, operation, args, kwargs),
                 ):
                     result = await endpoint(*args, **kwargs)
-                access = access_control_for_mode(app.state.access_control, mode=app.state.access_mode)
-                if access is not None:
-                    await access.flush_deferred_decision_audit()
+                deferred_access = _ACTIVE_DEFERRED_AUDIT_ACCESS.get()
+                if deferred_access is not None:
+                    await deferred_access.flush_deferred_decision_audit()
             except asyncio.CancelledError:
                 observe_artifact_read(
                     app.state.metrics, operation.operation_id, kwargs, started_at=started_at, outcome="cancelled"
