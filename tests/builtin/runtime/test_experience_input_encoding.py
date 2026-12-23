@@ -564,7 +564,21 @@ def test_configured_incubation_encoding_preserves_task_outcome_refs_and_cursor(c
     asyncio.run(scenario())
 
 
-def test_incubation_deadline_preserves_usage_of_completed_response(controlled_model, tmp_path) -> None:
+def test_incubation_deadline_preserves_usage_of_completed_response(controlled_model, tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from powercontext.builtin.inference import usage as inference_usage
+
+    deadline: asyncio.Timeout | None = None
+
+    def generation_timeout(seconds):
+        nonlocal deadline
+        deadline = asyncio.timeout(seconds)
+        return deadline
+
+    monkeypatch.setattr(
+        inference_usage, "asyncio", SimpleNamespace(timeout=generation_timeout, CancelledError=asyncio.CancelledError)
+    )
     confirmed = InferenceUsage(requests=1, input_tokens=23, output_tokens=17, target_model="test")
     attempts = 0
 
@@ -577,6 +591,9 @@ def test_incubation_deadline_preserves_usage_of_completed_response(controlled_mo
             return ModelResponse(
                 parts=[TextPart("invalid JSON")], usage=RequestUsage(input_tokens=23, output_tokens=17)
             )
+        # Expire the real window deadline during correction, after the first response is billable.
+        assert deadline is not None
+        deadline.reschedule(asyncio.get_running_loop().time())
         await asyncio.Event().wait()
 
     controlled_model(respond)
@@ -584,7 +601,7 @@ def test_incubation_deadline_preserves_usage_of_completed_response(controlled_mo
     async def scenario() -> None:
         config = BuiltinConfig(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'timeout.db'}"),
-            inference=InferenceConfig(generation_model="test", generation_timeout_seconds=1.0),
+            inference=InferenceConfig(generation_model="test"),
             runtime=RuntimeConfig(model_usage_write_timeout_seconds=5.0, model_usage_flush_timeout_seconds=10.0),
         )
         async with open_builtin_runtime(config) as runtime:
