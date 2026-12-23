@@ -30,12 +30,14 @@ so discovery and backlog counts can read an index range.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
-from sqlalchemy import ColumnElement, bindparam, false, func, insert, or_, select, true, update
+from sqlalchemy import Column, ColumnElement, bindparam, false, func, insert, or_, select, true, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -44,6 +46,7 @@ from powercontext.builtin.artifacts.memory.canonical import canonical_json
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
     InvalidRepositoryArgumentError,
+    PersistenceError,
 )
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_BINDING_STATES_TABLE,
@@ -84,11 +87,45 @@ class StoredArtifactProcessingIntent(BaseModel):
     consecutive_dream_attempts: int = 0
 
 
-# Reads name the counter columns only. Frozen migration validation loads intents on schemas that
-# precede the markers, and no caller needs a marker that the counters already determine.
-_INTENT_COLUMNS = tuple(
-    ARTIFACT_PROCESSING_INTENTS_TABLE.c[name] for name in StoredArtifactProcessingIntent.model_fields
-)
+def _intent_column_definitions(resource: Path, revision: str) -> dict[str, object]:
+    """Read the single complete intent definition recorded at this 1.4 entry point."""
+
+    name = ARTIFACT_PROCESSING_INTENTS_TABLE.name
+    message = f"Invalid frozen definition of {name} in {resource.name}"
+    try:
+        layout = json.loads(resource.read_bytes())
+        if layout["format"] != "powercontext.mysql-state-layouts.v1":
+            raise PersistenceError(message)
+        changes = layout["revisions"][revision]["changes"]
+        if not isinstance(changes, list) or not all(isinstance(change, dict) for change in changes):
+            raise PersistenceError(message)
+        (definition,) = (change[name] for change in changes if name in change)
+        columns = definition["columns"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise PersistenceError(message) from error
+    if not isinstance(columns, dict) or not columns or not all(isinstance(spec, dict) for spec in columns.values()):
+        raise PersistenceError(message)
+    return columns
+
+
+def _intent_counter_columns() -> tuple[Column[object], ...]:
+    # Frozen checks first call load() at s1400 on the 1.3 path and at r1400 on the 1.4 path.
+    # The native layouts give us structured column maps for both, including for SQLite reads.
+    root = Path(__file__).parent / "migrations"
+    shared = _intent_column_definitions(root / "server_resources/schemas/mysql-s1400.json", "s1400")
+    bridge = _intent_column_definitions(root / "server_sources/1.4.0/schemas/mysql-r1400.json", "r1400")
+    table = ARTIFACT_PROCESSING_INTENTS_TABLE
+    if shared != bridge:
+        message = f"Frozen definitions of {table.name} disagree between s1400 and r1400"
+        raise PersistenceError(message)
+    try:
+        return tuple(table.c[name] for name in shared)
+    except KeyError as error:
+        message = f"{table.name} is missing a frozen 1.4 counter column"
+        raise PersistenceError(message) from error
+
+
+_INTENT_COLUMNS = _intent_counter_columns()
 
 
 class FailureReport(BaseModel):
@@ -506,7 +543,7 @@ class ArtifactProcessingIntentRepository:
         if row is None or row["claim_token"] != claim_token:
             raise ArtifactProcessingClaimLostError(binding_name, scope_id, claim_token)
         return StoredArtifactProcessingIntent.model_validate({
-            name: row[name] for name in StoredArtifactProcessingIntent.model_fields
+            column.name: row[column.name] for column in _INTENT_COLUMNS
         })
 
     async def release(

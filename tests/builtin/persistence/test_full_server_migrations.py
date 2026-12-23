@@ -25,10 +25,14 @@ import pytest
 from alembic import command
 from sqlalchemy import create_engine
 
+from powercontext.builtin.persistence.dream import DreamRepository
 from powercontext.builtin.persistence.dream_schema import check_dream_schema
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
+from powercontext.builtin.persistence.migrations.pinned import finish, pinned
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
+from powercontext.builtin.persistence.migrations.sqlite_compatibility import reference
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.runtime.config import BuiltinConfig
@@ -68,6 +72,82 @@ def apply(runner):
 def dump(path):
     with closing(sqlite3.connect(path)) as connection:
         return tuple(connection.iterdump())
+
+
+def _seed_processing_and_dream(connection, source_revision):
+    # Use a terminal task in the released format, independent of today's Dream writer.
+    payload = {
+        "principal_id": "owner",
+        "request_generation": 2,
+        "run": {
+            "scope_id": "scope",
+            "run_id": "legacy-run",
+            "operation": "refine_experience",
+            "status": "failed",
+            "prompt_version": "powercontext.dream.v1",
+            "accepted_at": "2026-01-01T00:00:00Z",
+        },
+        "request": {
+            "operation": "refine_experience",
+            "idempotency_key": "legacy-key",
+            "artifacts": [{"family": "experience", "artifact_id": "evidence", "revision": 1}],
+        },
+    }
+    connection.exec_driver_sql(
+        "INSERT INTO pc_scopes (scope_id,title,summary,scope_id_search,title_search,summary_search,version) "
+        "VALUES ('scope','','','scope','','',1)"
+    )
+    connection.exec_driver_sql(
+        "INSERT INTO pc_dream_runs (scope_id,run_id,principal_key,idempotency_key,request_digest,operation,"
+        "status,accepted_at,generation,request_generation,payload) "
+        "VALUES ('scope','legacy-run',?,'legacy-key',?,'refine_experience','failed',1767225600000000,0,2,?)",
+        (hashlib.sha256(b"owner").hexdigest(), "sha256:" + "0" * 64, json.dumps(payload).encode()),
+    )
+    connection.exec_driver_sql("INSERT INTO pc_artifact_processing_sequences (singleton,sequence) VALUES (1,7)")
+    connection.exec_driver_sql(
+        "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,"
+        "clean_generation,requested_generation,handled_generation,last_auto_scan_generation) "
+        "VALUES ('topic-memory-source-window','scope',7,6,3,5,2,4)"
+    )
+    if source_revision == "r1400":
+        connection.exec_driver_sql("UPDATE pc_artifact_processing_intents SET consecutive_dream_attempts=1")
+
+
+@pytest.mark.parametrize("source_release", [None, "1.4.0"], ids=["s1300", "r1400"])
+def test_frozen_domain_reads_preserve_intents_and_dreams_at_each_revision(source_release, subtests):
+    bundle = server_bundle(source_release=source_release)
+    configuration = {"processing_manifest": canonical_processing_manifest(BuiltinConfig()), "embedding_enabled": False}
+    source_revision = bundle.revisions[0]
+    with reference([]) as connection:
+        config = bundle.config(connection)
+        config.attributes["configuration"] = configuration
+        command.upgrade(config, source_revision)
+        _seed_processing_and_dream(connection, source_revision)
+        # Read the complete source row independently of the live table and model. Only the 1.3
+        # bridge adds a counter before the frozen checks first call load().
+        expected = dict(connection.exec_driver_sql("SELECT * FROM pc_artifact_processing_intents").mappings().one())
+        if source_revision == "s1300":
+            expected["consecutive_dream_attempts"] = 0
+        for revision in bundle.revisions:
+            if revision != source_revision:
+                command.upgrade(config, revision)
+            reader = pinned(connection)
+            with subtests.test(revision=revision, reader="DreamRepository.get"):
+                record = finish(DreamRepository().get(reader, "scope", "legacy-run"))
+                assert record.run.status == "failed"
+                assert record.request_generation == 2
+                assert record.request.idempotency_key == "legacy-key"
+            if revision != "s1300":
+                with subtests.test(revision=revision, reader="ArtifactProcessingIntentRepository.load"):
+                    intent = finish(
+                        ArtifactProcessingIntentRepository().load(reader, "scope", "topic-memory-source-window")
+                    )
+                    assert intent is not None
+                    assert intent.model_dump(exclude_unset=True) == expected
+            if revision == source_revision:
+                bundle.domains.preflight(connection, revision, backend="sqlite", configuration=configuration)
+            else:
+                bundle.domains.apply(connection, revision, backend="sqlite", configuration=configuration)
 
 
 def test_complete_upgrade_preserves_history_backup_and_repeated_apply(source):
