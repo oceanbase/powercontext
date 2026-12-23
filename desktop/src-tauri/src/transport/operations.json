@@ -1,5 +1,5 @@
 {
-  "contractSha256": "8c3ad579f0dfd7f4dc99b1cc4b86ffa33f570f9c416ccb1d450ef77f9bf832c3",
+  "contractSha256": "267df0f5f5fe1b8dc21d169bebf72c1b1c8960b4a3b274570fb9bc3bfc7f74fd",
   "operations": {
     "list_atomic_memories": {
       "method": "POST",

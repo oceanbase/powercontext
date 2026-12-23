@@ -71,6 +71,12 @@ def main() -> None:
     print(json.dumps({"event": "core_starting", "port": int(port)}), flush=True)
     app = create_server_app(settings=settings)
 
+    @app.get("/__benchmark/asyncio-debug")
+    async def benchmark_asyncio_debug() -> dict[str, bool]:
+        import asyncio
+
+        return {"debug": asyncio.get_running_loop().get_debug()}
+
     @app.middleware("http")
     async def observe_context_checks(request, call_next):
         response = await call_next(request)
