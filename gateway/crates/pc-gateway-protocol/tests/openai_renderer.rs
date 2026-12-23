@@ -299,3 +299,118 @@ fn max_tokens_field_name_preserved() {
     assert_eq!(v["max_tokens"], 32, "必须输出 max_tokens");
     assert!(v.get("max_completion_tokens").is_none());
 }
+
+#[test]
+fn complex_history_wire_bytes_are_stable() {
+    let mut extra_fields = serde_json::Map::new();
+    extra_fields.insert("name".into(), serde_json::json!("operator"));
+    extra_fields.insert("metadata".into(), serde_json::json!({"source": "client"}));
+    let mut passthrough_fields = serde_json::Map::new();
+    passthrough_fields.insert("reasoning".into(), serde_json::json!({"effort": "low"}));
+
+    let request = CanonicalRequest {
+        model: "gpt-test".into(),
+        messages: vec![
+            CanonicalMessage {
+                role: Role::User,
+                content: vec![serde_json::json!("first")],
+                content_null: false,
+                tool_calls: None,
+                extra_fields,
+                tool_call_id: None,
+            },
+            CanonicalMessage {
+                role: Role::Assistant,
+                content: Vec::new(),
+                content_null: true,
+                tool_calls: Some(vec![serde_json::json!({
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"}
+                })]),
+                extra_fields: Default::default(),
+                tool_call_id: None,
+            },
+            CanonicalMessage {
+                role: Role::Tool,
+                content: vec![serde_json::json!("result")],
+                content_null: false,
+                tool_calls: None,
+                extra_fields: Default::default(),
+                tool_call_id: Some("call-1".into()),
+            },
+            // The final typed part models an injected context block at a stable
+            // client-owned history location.
+            CanonicalMessage {
+                role: Role::User,
+                content: vec![serde_json::json!({
+                    "type": "text",
+                    "text": "[context]"
+                })],
+                content_null: false,
+                tool_calls: None,
+                extra_fields: Default::default(),
+                tool_call_id: None,
+            },
+        ],
+        tools: vec![serde_json::json!({
+            "type": "function",
+            "function": {"name": "lookup", "parameters": {"type": "object"}}
+        })],
+        instructions: None,
+        native_cache_fields: Some(serde_json::json!({"prompt_cache_key": "native"})),
+        output_limits: OutputLimits {
+            max_output_tokens: Some(32),
+        },
+        stream: true,
+        response_format: Some(serde_json::json!({"type": "json_object"})),
+        tool_choice: Some(serde_json::json!({"type": "function", "function": {"name": "lookup"}})),
+        store: Some(true),
+        previous_response_id: Some("resp-1".into()),
+        conversation: None,
+        passthrough_fields: Some(passthrough_fields),
+        token_limit_field: Some("max_completion_tokens".into()),
+    };
+    let plan = serde_json::json!({"cache_control": {"type": "ephemeral"}});
+    let payload = OpenAiChatRenderer.render(&request, Some(&plan)).unwrap();
+    let expected = serde_json::json!({
+        "cache_control": {"type": "ephemeral"},
+        "max_completion_tokens": 32,
+        "messages": [
+            {
+                "content": "first",
+                "metadata": {"source": "client"},
+                "name": "operator",
+                "role": "user"
+            },
+            {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"}
+                }]
+            },
+            {"content": "result", "role": "tool", "tool_call_id": "call-1"},
+            {"content": [{"type": "text", "text": "[context]"}], "role": "user"}
+        ],
+        "model": "gpt-test",
+        "previous_response_id": "resp-1",
+        "prompt_cache_key": "native",
+        "reasoning": {"effort": "low"},
+        "response_format": {"type": "json_object"},
+        "store": true,
+        "stream": true,
+        "tool_choice": {"type": "function", "function": {"name": "lookup"}},
+        "tools": [{
+            "type": "function",
+            "function": {"name": "lookup", "parameters": {"type": "object"}}
+        }]
+    });
+    assert_eq!(
+        payload.bytes.as_ref(),
+        serde_json::to_vec(&expected).unwrap().as_slice(),
+        "the optimized renderer must preserve the exact Chat wire bytes"
+    );
+}

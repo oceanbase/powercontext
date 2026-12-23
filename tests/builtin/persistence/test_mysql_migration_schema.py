@@ -520,7 +520,7 @@ _REFLECTED_QUEUE_TABLE = (
 @pytest.mark.parametrize("mode", ["", " TABLE_MODE = 'EXTREME'", " TABLE_MODE = 'NORMAL'", " table_mode = 'queuing'"])
 def test_queue_table_layout_does_not_depend_on_its_compaction_mode(server_schema: MySQLSchema, mode: str) -> None:
     # An operator may change how eagerly the server compacts the table; that is not a schema change.
-    expected = server_schema.required(server_schema.bundle.head)["tables"]["pc_artifact_processing_queue"]
+    expected = server_schema.required("v1_6_4")["tables"]["pc_artifact_processing_queue"]
     inventory = _inventory(_ReflectedDatabase({"pc_artifact_processing_queue": _REFLECTED_QUEUE_TABLE + mode}))
     assert inventory["tables"]["pc_artifact_processing_queue"] == expected
 

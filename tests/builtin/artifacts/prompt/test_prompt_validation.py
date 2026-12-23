@@ -213,6 +213,23 @@ def test_valid_demonstrations_preserve_their_original_json(key: str) -> None:
     assert content.model_dump_json() == original
 
 
+@pytest.mark.parametrize("key", ["atomic_memory.extract", "experience.incubate"])
+def test_candidate_schema_and_demonstrations_require_explicit_citations(key: str) -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    schema = definition.output_type.model_json_schema()
+    candidate_ref = schema["properties"]["candidates"]["items"]["$ref"]
+    candidate = schema["$defs"][candidate_ref.rsplit("/", 1)[-1]]
+    assert schema["additionalProperties"] is False
+    assert candidate["additionalProperties"] is False
+    assert "evidence_ids" in candidate["required"]
+    assert candidate["properties"]["evidence_ids"]["minItems"] == 1
+
+    case = _case(key)
+    del case["expected_output"]["candidates"][0]["evidence_ids"]
+    with pytest.raises(PromptError):
+        definition.validate(_content(case))
+
+
 def _atomic_artifact_case() -> dict[str, Any]:
     case = _case("atomic_memory.reconcile")
     ref = {"family": "atomic-memory", "artifact_id": "memory-language", "revision": 2}
@@ -281,6 +298,13 @@ def test_atomic_reconciliation_demonstration_allows_artifact_support_without_con
     case["input"]["proposal"]["evidence_ids"] = case["expected_output"]["evidence_ids"]
     case["expected_output"].update({"action": "create", "compared_ids": [], "target_ids": []})
     PromptRegistry(builtin_prompt_definitions()).get("atomic_memory.reconcile").validate(_content(case))
+
+
+def test_atomic_reconciliation_demonstration_rejects_repeated_targets() -> None:
+    case = _atomic_artifact_case()
+    case["expected_output"]["target_ids"] *= 2
+    with pytest.raises(PromptError):
+        PromptRegistry(builtin_prompt_definitions()).get("atomic_memory.reconcile").validate(_content(case))
 
 
 def test_atomic_reconciliation_demonstration_rejects_unavailable_artifact_evidence() -> None:
@@ -395,6 +419,8 @@ def test_custom_handoff_demonstrations_allow_descriptive_rollover_mentions() -> 
             [{"content": {"title": "t", "summary": "s", "detail": "d"}, "evidence_ids": ["e99"]}],
         ),
         ("topic_memory.planner", ("expected_output", "items", 0, "probe_ids"), ["p99"]),
+        ("topic_memory.planner", ("expected_output", "items", 0, "create_separately"), "true"),
+        ("topic_memory.planner", ("expected_output", "items", 0, "create_separately"), 0),
         (
             "topic_memory.evolve",
             ("expected_output", "proposal"),
@@ -433,7 +459,26 @@ def test_profile_noop_demonstration_uses_null_content() -> None:
     definition.validate(_content(case))
 
 
-def test_planner_demonstrations_group_shared_candidates() -> None:
+@pytest.mark.parametrize("stage", ["probe", "global", "evolve", "temporary"])
+def test_topic_demonstrations_infer_only_unambiguous_evidence(stage: str) -> None:
+    key = f"topic_memory.{stage}"
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    case = deepcopy(_case(key))
+    draft = {"content": {"title": "Ports", "summary": "Ports are checked.", "detail": "Ports are checked."}}
+    if stage == "probe":
+        case["expected_output"] = {"probes": [{"query": "port checks"}]}
+    elif stage == "evolve":
+        case["expected_output"] = {"proposal": draft}
+    else:
+        case["expected_output"] = {"proposals": [draft]}
+    definition.validate(_content(case))
+    case["input"]["evidence"].append({"evidence_id": "e2", "source_type": "source", "content": "Other work."})
+    with pytest.raises(PromptError) as caught:
+        definition.validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+
+
+def test_planner_demonstrations_group_only_selected_candidates() -> None:
     definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.planner")
 
     case = deepcopy(_case("topic_memory.planner"))
@@ -441,11 +486,21 @@ def test_planner_demonstrations_group_shared_candidates() -> None:
         {"probe_id": "p1", "query": "port checks", "evidence_ids": ["e1"], "candidate_ids": ["c1"]},
         {"probe_id": "p2", "query": "port conflicts", "evidence_ids": ["e1"], "candidate_ids": ["c1"]},
     ]
-    case["expected_output"]["items"] = [{"probe_ids": ["p1"]}, {"probe_ids": ["p2"]}]
+    case["expected_output"]["items"] = [{"probe_ids": ["p1"], "create_separately": False}, {"probe_ids": ["p2"]}]
+    definition.validate(_content(case))
+    case["expected_output"]["items"][0]["candidate_id"] = "c1"
     with pytest.raises(PromptError) as caught:
         definition.validate(_content(case))
     assert caught.value.code == "prompt_definition_incompatible"
 
+    # An explicit create can share both a search hit and the source of an update.
+    case["expected_output"]["items"][1]["create_separately"] = True
+    definition.validate(_content(case))
+    case["expected_output"]["items"][1]["candidate_id"] = "c1"
+    with pytest.raises(PromptError):
+        definition.validate(_content(case))
+    del case["expected_output"]["items"][1]["create_separately"]
+    definition.validate(_content(case))
     case["expected_output"]["items"] = [{"probe_ids": ["p1", "p2"]}]
     definition.validate(_content(case))
 
@@ -464,12 +519,51 @@ def test_reconcile_demonstrations_preserve_distinct_historical_identities() -> N
     case["expected_output"]["proposals"] = [dict(proposal)]
     definition.validate(_content(case))
 
+    for ref in ({"proposal_id": "r1"}, {"candidate_id": "cand-1"}):
+        case["expected_output"]["proposals"] = [dict(content=proposal["content"], **ref)]
+        definition.validate(_content(case))
+
     case["expected_output"]["proposals"] = [dict(proposal, candidate_id="cand-2")]
     with pytest.raises(PromptError) as caught:
         definition.validate(_content(case))
     assert caught.value.code == "prompt_definition_incompatible"
 
     case["expected_output"]["proposals"] = [dict(proposal, proposal_id="r99")]
+    with pytest.raises(PromptError) as caught:
+        definition.validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+
+
+@pytest.mark.parametrize("routing", [{"proposal_id": "p1"}, {"candidate_id": "c1"}])
+def test_reconcile_create_cannot_impersonate_a_bound_draft_with_the_same_id(routing: dict[str, str]) -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.reconcile")
+    case = _case("topic_memory.reconcile")
+    update = dict(case["input"]["proposals"][0], proposal_id="p1", candidate_id="c1")
+    create = {
+        "proposal_id": "p1",
+        "content": {"title": "Builds", "summary": "Builds pass.", "detail": "Release builds pass."},
+        "evidence_ids": ["e2"],
+    }
+    case["input"]["proposals"] = [update, create]
+    case["expected_output"]["proposals"] = [{**routing, "content": create["content"], "evidence_ids": ["e2"]}]
+    with pytest.raises(PromptError) as caught:
+        definition.validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+
+    case["expected_output"]["proposals"] = [{**routing, "content": update["content"], "evidence_ids": ["e1"]}]
+    definition.validate(_content(case))
+
+
+def test_reconcile_demonstrations_can_keep_history_only_when_new_evidence_is_retained() -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.reconcile")
+    case = _case("topic_memory.reconcile")
+    create = case["input"]["proposals"][0]
+    update = dict(create, proposal_id="p1", candidate_id="c1", evidence_ids=["e2"])
+    case["input"]["proposals"].append(update)
+    case["expected_output"] = {"keep_candidate_ids": ["c1"], "proposals": [dict(create, evidence_ids=["e1", "e2"])]}
+    definition.validate(_content(case))
+
+    case["expected_output"]["proposals"] = [create]
     with pytest.raises(PromptError) as caught:
         definition.validate(_content(case))
     assert caught.value.code == "prompt_definition_incompatible"
@@ -491,6 +585,9 @@ def test_reconcile_demonstrations_may_bind_unbound_proposals_to_supplied_history
     case["expected_output"]["proposals"] = [dict(unbound, candidate_id="cand-1")]
     definition.validate(_content(case))
 
+    case["expected_output"]["proposals"] = [{"content": unbound["content"], "candidate_id": "cand-1"}]
+    definition.validate(_content(case))
+
     case["expected_output"]["proposals"] = [dict(unbound, candidate_id="cand-99")]
     with pytest.raises(PromptError) as caught:
         definition.validate(_content(case))
@@ -500,10 +597,10 @@ def test_reconcile_demonstrations_may_bind_unbound_proposals_to_supplied_history
 @pytest.mark.parametrize(
     ("key", "contract"),
     [
-        ("topic_memory.probe", "Each probe cites one or more supplied evidence_id values."),
+        ("topic_memory.probe", "Omit evidence_ids only if the entire input has a single ID."),
         ("topic_memory.planner", "Partition every supplied probe exactly once"),
-        ("topic_memory.reduce", "exact union of the supplied evidence_ids"),
-        ("topic_memory.reconcile", "never merge two distinct historical identities"),
+        ("topic_memory.reduce", "The server binds the union of the supplied evidence_ids"),
+        ("topic_memory.reconcile", "Never merge two distinct historical identities"),
     ],
 )
 def test_custom_prompts_retain_stage_operation_contracts(key: str, contract: str) -> None:
@@ -513,6 +610,32 @@ def test_custom_prompts_retain_stage_operation_contracts(key: str, contract: str
     assert resolved.selection == "artifact"
     assert contract in resolved.compiled_instructions
     assert contract in definition.invariant_instructions
+
+
+def test_generated_reconcile_demonstration_preserves_draft_ids_for_inherited_evidence() -> None:
+    first = dict(_case("topic_memory.reconcile")["input"]["proposals"][0], proposal_id="a")
+    second = {
+        "proposal_id": "b",
+        "content": {"title": "Builds", "summary": "Builds pass.", "detail": "Release builds pass."},
+        "evidence_ids": ["e2"],
+    }
+    example = {
+        "input": {"component_id": "group", "proposals": [first, second]},
+        "expected_output": {
+            "proposals": [{"proposal_id": p["proposal_id"], "content": p["content"]} for p in (second, first)]
+        },
+    }
+
+    async def respond(messages, info) -> ModelResponse:
+        return ModelResponse(parts=[TextPart(json.dumps({"demonstrations": [example]}))])
+
+    definition = PromptRegistry(builtin_prompt_definitions()).get("topic_memory.reconcile")
+    generator = PromptDemonstrationGenerator(FunctionModel(respond), limits=InferenceLimits(), model_settings=None)
+    request = GeneratePromptDemonstrations(instructions="Keep distinct topics separate.", demonstration_count=1)
+    result = asyncio.run(generator(definition, request))
+    exported = result.demonstrations[0].model_dump(mode="json")
+    definition.validate(_content(exported))
+    assert [p["proposal_id"] for p in exported["input"]["proposals"]] == ["a", "b"]
 
 
 def test_generated_demonstrations_retry_invalid_references_within_request_budget() -> None:

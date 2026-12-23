@@ -28,11 +28,12 @@ from tests.builtin.persistence.test_portable_storage_migration import apply, con
 
 
 @pytest.mark.parametrize("managed", [True, False])
-def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_path, managed):
+@pytest.mark.parametrize("revision", ["v1_6_3", "v1_6_4"])
+def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_path, managed, revision):
     database = tmp_path / "old.db"
     config = configuration(None)
-    previous = previous_bundle(tmp_path / "old", None, through="v1_6_3")
-    assert apply(SQLiteMigrationRunner(database, previous, configuration=config)).revision == "v1_6_3"
+    previous = previous_bundle(tmp_path / "old", None, through=revision)
+    assert apply(SQLiteMigrationRunner(database, previous, configuration=config)).revision == revision
     original = b'{"name":"original","content":"persisted","materialization":"captured"}'
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute(
@@ -51,7 +52,7 @@ def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_p
     if managed:
         upgraded = SQLiteMigrationRunner(database, server_bundle(), configuration=config)
         plan = upgraded.plan()
-        assert plan.revisions == ("000",)
+        assert plan.revisions == (("v1_6_4", "000") if revision == "v1_6_3" else ("000",))
         assert {"pc_sources_subscriptions", "pc_artifact_processing_queue"} <= set(plan.affected_objects)
         assert apply(upgraded).revision == "000"
         assert upgraded.verify().state == "ready" and not apply(upgraded).changed

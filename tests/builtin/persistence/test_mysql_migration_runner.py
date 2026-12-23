@@ -50,6 +50,7 @@ from powercontext.builtin.persistence.migrations.deployment import deployment_ru
 from powercontext.builtin.persistence.migrations.models import MigrationError, MigrationPlan
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
 from powercontext.builtin.persistence.migrations.mysql_schema import execute_registered_ddl, mysql_inventory
+from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
@@ -59,6 +60,20 @@ from powercontext.builtin.runtime.processing_registry import canonical_processin
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app
 from powercontext.server.settings import ServerSettings
+
+
+def test_pool_tuning_preserves_migration_plans(tmp_path: Path) -> None:
+    def fingerprints(config: SeekDBConfig) -> tuple[str, str]:
+        settings = ServerSettings(database=config)
+        server = deployment_runner(settings)
+        topic = deployment_runner(settings, bundle="topic-memory-recovery")
+        assert isinstance(server, MySQLMigrationRunner)
+        assert isinstance(topic, TopicMemoryRecoveryMigrationRunner)
+        return server.configuration_digest, topic.configuration
+
+    assert fingerprints(SeekDBConfig(path=tmp_path)) == fingerprints(
+        SeekDBConfig(path=tmp_path, pool_size=5, max_overflow=10, pool_timeout=0.25)
+    )
 
 
 @dataclass(frozen=True)
@@ -1270,7 +1285,7 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
         ("CREATE TABLE pc_memory_artifact_archive", "s1400"),
         ("CREATE TABLE pc_atomic_memory_evidence_schema", "v1_5_0_001"),
         ("CREATE TABLE pc_source_evidence_bindings", "v1_5_0_001"),
-        ("ALTER TABLE pc_sources ADD COLUMN origin_key", "v1_6_3"),
+        ("ALTER TABLE pc_sources ADD COLUMN origin_key", "v1_6_4"),
     ],
     ids=(
         "retained-copy",

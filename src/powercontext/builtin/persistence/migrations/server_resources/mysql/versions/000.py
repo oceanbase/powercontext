@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add processing claims, reports and the database queue, Scope-owned Source sharing and subscription progress."""
+"""Add Scope-owned Source sharing, processing controls and subscription progress."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_3"
+down_revision = "v1_6_4"
 
 
 def upgrade() -> None:

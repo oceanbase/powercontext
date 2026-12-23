@@ -33,7 +33,12 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
-from powercontext.builtin.artifacts.generation import SourceGuide, shared_evidence_guide, source_chronology
+from powercontext.builtin.artifacts.generation import (
+    SourceGuide,
+    require_candidate_citations,
+    shared_evidence_guide,
+    source_chronology,
+)
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -156,11 +161,11 @@ class AtomicMemoryExtractionInput(BaseModel):
 
 
 class AtomicMemoryCandidate(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, json_schema_extra=require_candidate_citations)
     kind: Literal["fact", "preference", "decision", "constraint", "working_note"]
     text: str
     description: str = Field(min_length=1, max_length=200)
-    evidence_ids: tuple[str, ...] = Field(min_length=1)
+    evidence_ids: tuple[str, ...] = Field(default_factory=tuple)
 
 
 class AtomicMemoryExtractionOutput(BaseModel):
@@ -250,15 +255,11 @@ def validated_candidates(value: AtomicMemoryExtractionInput, raw: object) -> tup
                 failure_location="atomic-memory-extract",
             ),
         ) from error
-    validate_extraction_output(value, output)
-    return output.candidates
-
-
-def validate_extraction_output(value: AtomicMemoryExtractionInput, output: AtomicMemoryExtractionOutput) -> None:
-    """Validate supported facts before publication and permit bounded provider correction."""
-
     supplied = {item.evidence_id: item for item in value.evidence}
+    candidates = []
     for candidate in output.candidates:
+        if not candidate.evidence_ids and len(value.evidence) == 1:
+            candidate = candidate.model_copy(update={"evidence_ids": (value.evidence[0].evidence_id,)})
         try:
             AtomicMemoryContent(
                 kind=candidate.kind,
@@ -274,9 +275,11 @@ def validate_extraction_output(value: AtomicMemoryExtractionInput, output: Atomi
                     failure_location="atomic-memory-extract",
                 ),
             ) from error
-        if not set(candidate.evidence_ids) <= supplied.keys():
+        if not candidate.evidence_ids or not set(candidate.evidence_ids) <= supplied.keys():
             raise attach_diagnostics(
-                InvalidInferenceOutputError("atomic-memory-extract", "candidate cites unavailable Source evidence"),
+                InvalidInferenceOutputError(
+                    "atomic-memory-extract", "each candidate must cite evidence_ids from the supplied Sources"
+                ),
                 ProcessingDiagnostics(
                     stage=ProcessingStage.BUSINESS_VALIDATION,
                     reason=ProcessingFailureReason.INVALID_OUTPUT,
@@ -297,6 +300,13 @@ def validate_extraction_output(value: AtomicMemoryExtractionInput, output: Atomi
                     failure_location="atomic-memory-extract",
                 ),
             )
+        candidates.append(candidate)
+    return tuple(candidates)
+
+
+def validate_extraction_output(value: AtomicMemoryExtractionInput, output: AtomicMemoryExtractionOutput) -> None:
+    """Apply the same evidence and time checks during provider correction and before publication."""
+    validated_candidates(value, output)
 
 
 def _duplicates_body(value: JsonValue, body: JsonValue) -> bool:

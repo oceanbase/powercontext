@@ -343,7 +343,7 @@ class AtomicMemoryWindowWorkset:
         output: AtomicMemoryReconciliationOutput,
     ) -> str:
         request = self.request(proposal_key, related)
-        validate_reconciliation_decision(request, output)
+        output = _checked_decision(request, output)
         key = self.resolve(proposal_key)
         proposal = self.items[key]
         supplied = {item.key: item for item in related}
@@ -474,6 +474,19 @@ def validate_reconciliation_decision(
     the decision. Demonstration validation keeps the structural rules of ``validate_reconciliation_output``.
     """
 
+    _checked_decision(request, output)
+
+
+def _checked_decision(
+    request: AtomicMemoryReconciliationInput, output: AtomicMemoryReconciliationOutput
+) -> AtomicMemoryReconciliationOutput:
+    """Normalize only generated decisions. Prompt demonstrations must satisfy the original contract."""
+    target_ids = tuple(dict.fromkeys(output.target_ids))
+    citations = output.evidence_ids
+    if output.action != "noop" and not citations and len(request.evidence) == 1:
+        citations = (request.evidence[0].evidence_id,)
+    if target_ids != output.target_ids or citations != output.evidence_ids:
+        output = output.model_copy(update={"target_ids": target_ids, "evidence_ids": citations})
     validate_reconciliation_output(request, output)
     related = {item.item_id: item for item in request.related}
     targets = tuple(related[identifier] for identifier in output.target_ids)
@@ -524,6 +537,7 @@ def validate_reconciliation_decision(
                     failure_location="atomic-memory-reconcile",
                 ),
             )
+    return output
 
 
 def _backfill_only(request: AtomicMemoryReconciliationInput, output: AtomicMemoryReconciliationOutput) -> bool:
