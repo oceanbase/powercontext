@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextvars import Context
 from types import SimpleNamespace
 
 import pytest
@@ -279,6 +280,40 @@ def test_repeated_invalid_output_only_pauses_the_matching_contract():
         with pytest.raises(ProcessingPaused):
             _call(kind="embedding", contract="query")
         _call(contract="revised")
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"), [("generation", "invalid_output"), ("generation", "unavailable"), ("embedding", "rate_limit")]
+)
+@pytest.mark.parametrize("failures_after_success", [0, 2, 4])
+def test_late_report_counts_the_whole_streak_in_call_order(monkeypatch, kind, reason, failures_after_success):
+    now = 100.0
+    monkeypatch.setattr(processing_recovery, "time", SimpleNamespace(monotonic=lambda: now))
+    recovery = ProcessingRecovery()
+
+    def fail(scope):
+        nonlocal now
+        now += 1
+        with recovery.invocation(scope):
+            _call(reason, kind=kind)
+
+    with recovery.invocation("slow"):
+        _call(reason, kind=kind)
+        # Four workers report independently before the slow worker returns both its calls.
+        workers = ("a", "b", "c", "d")
+        split = len(workers) - failures_after_success
+        for scope in workers[:split]:
+            Context().run(fail, scope)
+        now += 1
+        _call(kind=kind, contract="probe" if reason == "invalid_output" else "other")
+        for scope in workers[split:]:
+            Context().run(fail, scope)
+
+    # Only failures completed after the success count toward the next pause.
+    for index in range(5 - failures_after_success):
+        fail(f"next-{index}")
+    with recovery.invocation("blocked"), pytest.raises(ProcessingPaused):
+        _call(kind=kind)
 
 
 @pytest.mark.parametrize("reason", ["configuration", "unavailable", "invalid_output"])

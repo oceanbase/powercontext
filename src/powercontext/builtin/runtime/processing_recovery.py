@@ -154,7 +154,7 @@ class ProcessingRecovery:
         self._min_scopes = runtime.model_recovery_min_scopes
         self._initial_cooldown = runtime.model_recovery_initial_cooldown_seconds
         self._max_cooldown = runtime.model_recovery_max_cooldown_seconds
-        self._recent: OrderedDict[Group, deque[tuple[float, str, CallResult]]] = OrderedDict()
+        self._recent: OrderedDict[Group, list[tuple[Call, str]]] = OrderedDict()
         self._paused: dict[Group, _Pause] = {}
         self._recovered_at: OrderedDict[Group, float] = OrderedDict()
         self._retry_after: OrderedDict[tuple[str, CallKind], float] = OrderedDict()
@@ -195,10 +195,10 @@ class ProcessingRecovery:
 
     def _finish(self, scope: str, invocation: Invocation, trials: dict[Group, _Pause]) -> None:
         now = time.monotonic()
+        reports: dict[Group, list[Call]] = {}
         for call in invocation.calls:
             if call.result is None:
                 continue
-            key = (call.kind, "")
             if call.retry_after:
                 self._retry_after[scope, call.kind] = max(
                     self._retry_after.get((scope, call.kind), 0), call.at + call.retry_after
@@ -206,10 +206,12 @@ class ProcessingRecovery:
                 self._retry_after.move_to_end((scope, call.kind))
                 if len(self._retry_after) > _MAX_SCOPES:
                     self._retry_after.popitem(last=False)
-            self._record(scope, key, call, now)
+            reports.setdefault((call.kind, ""), []).append(call)
             if call.contract:
                 # A provider failure also interrupts a run of invalid responses for this contract.
-                self._record(scope, (call.kind, call.contract), call, now)
+                reports.setdefault((call.kind, call.contract), []).append(call)
+        for group, calls in reports.items():
+            self._record(scope, group, calls, now)
         self._settle_trials(invocation, trials, now)
 
     def _settle_trials(self, invocation: Invocation, trials: dict[Group, _Pause], now: float) -> None:
@@ -236,33 +238,37 @@ class ProcessingRecovery:
                 pause.delay = min(self._max_cooldown, 2 * pause.delay)
                 pause.until = now + max(pause.delay, max((c.retry_after or 0 for c in results), default=0))
 
-    def _record(self, scope: str, group: Group, call: Call, now: float) -> None:
-        if call.result is None or group in self._paused or call.at < self._recovered_at.get(group, 0):
+    def _record(self, scope: str, group: Group, calls: list[Call], now: float) -> None:
+        if group in self._paused:
             return
-        if call.result == "configuration" and not group[1]:
-            self._pause(group, call, now)
+        recovered_at = self._recovered_at.get(group, 0)
+        incoming = []
+        for call in calls:
+            if call.at < recovered_at:
+                continue
+            if call.result == "configuration" and not group[1]:
+                self._pause(group, call, now)
+                return
+            if now - call.at <= self._window_seconds:
+                incoming.append((call, scope))
+        if not incoming:
             return
-        if now - call.at > self._window_seconds:
-            return
-        samples = self._recent.setdefault(group, deque(maxlen=self._failure_threshold))
+        # A late worker can report both a failure and the success that broke its streak.
+        # Decide once, after merging the whole report in completion order.
+        merged = [*self._recent.get(group, ()), *incoming]
+        merged.sort(key=lambda sample: sample[0].at)
+        samples = self._recent[group] = merged[-self._failure_threshold :]
         self._recent.move_to_end(group)
         if len(self._recent) > _MAX_GROUPS:
             self._recent.popitem(last=False)
-        sample = (call.at, scope, call.result)
-        if samples and samples[-1][0] > call.at:
-            # Workers return batches. Late reports must not displace more recent successes.
-            samples = self._recent[group] = deque(
-                sorted((*samples, sample), key=lambda s: s[0]), maxlen=self._failure_threshold
-            )
-        else:
-            samples.append(sample)
+        latest = samples[-1][0]
         if (
             len(samples) == self._failure_threshold
-            and call.result in ({"invalid_output"} if group[1] else {"unavailable", "rate_limit"})
-            and all(now - at <= self._window_seconds and result == call.result for at, _, result in samples)
-            and len({owner for _, owner, _ in samples}) >= self._min_scopes
+            and latest.result in ({"invalid_output"} if group[1] else {"unavailable", "rate_limit"})
+            and all(now - sample.at <= self._window_seconds and sample.result == latest.result for sample, _ in samples)
+            and len({owner for _, owner in samples}) >= self._min_scopes
         ):
-            self._pause(group, call, now)
+            self._pause(group, latest, now)
 
     def _pause(self, group: Group, call: Call, now: float) -> None:
         if call.result is None or (group[1] and len(self._paused) >= _MAX_GROUPS):
