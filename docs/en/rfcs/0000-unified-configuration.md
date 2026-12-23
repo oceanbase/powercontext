@@ -301,9 +301,11 @@ The management interface determines the scope type from the parameter definition
 
 `server` covers the entire deployment. Instance-specific settings such as listen addresses and process roles remain in each instance's startup environment. A future scope type for individual instances could use a stable instance identifier in `dimensions` without adding an instance column. Before introducing a new type, define the source of its identifiers, applicable parameters, permissions, and read and write rules.
 
-### 5.2 Where each parameter applies
+### 5.2 Examples of parameter scopes
 
 A request may read the primary Scope and several referenced Scopes. Recall weights, recall thresholds, and context assembly limits apply across the deployment. All Scopes in a request use the same settings.
+
+The table uses representative parameters to illustrate the scoping rules. Each parameter's `allowed_levels` definition specifies where it can apply. Chapters 11 and 14 describe which parameters come under unified management and the delivery plan.
 
 | Parameter | Server | Scope | Artifact Family | Scope + Artifact |
 |---|:---:|:---:|:---:|:---:|
@@ -321,7 +323,7 @@ A request may read the primary Scope and several referenced Scopes. Recall weigh
 | `generation_model`, `rerank_model`, `decision_model` | ✓ | — | — | — |
 | ~~`gateway_max_concurrent`~~ | ~~✓~~ | ~~—~~ | ~~—~~ | ~~—~~ |
 
-The table shows where each parameter applies. Availability depends on delivery and acceptance checks. A scope that conflicts with a parameter definition causes the entire batch to fail.
+A scope that conflicts with a parameter definition causes the entire batch to fail.
 
 Scheduling parameters retain their existing names and scopes. Each interval applies only to the Family in its name. `profile_schedule_enabled`, `profile_cron`, and `profile_timezone` apply only to Profile.
 
@@ -817,6 +819,14 @@ This proposal provides no model migration, vector recomputation, or credential m
 Gateway queries Core for service capabilities at startup.
 
 In deployments with mandatory target binding, Gateway refuses to start if it cannot verify the required capabilities and identities. In other compatible deployments, failed capability discovery at startup can leave model routes unavailable until a restart and successful discovery.
+
+**How Core configuration changes affect Gateway**
+
+Gateway discovers a subset of Core capabilities and capacity limits at startup. It does not repeat discovery while running. If a Core configuration change affects these values, Gateway must restart to retrieve the updated values.
+
+Request parameters configured independently in Gateway must still satisfy the limits currently in effect in Core. For example, if Core lowers the context assembly entry limit below the number of entries Gateway requests, Core rejects that assembly request.
+
+This proposal adds no mechanism for synchronizing Gateway configuration.
 
 See [Gateway request scope](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/gateway/README.md), [Install Gateway](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/install-gateway.md), and [Deploy Server](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/deploy-server.md).
 

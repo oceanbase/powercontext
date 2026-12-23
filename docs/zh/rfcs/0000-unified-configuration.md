@@ -301,9 +301,11 @@ Generation、Rerank 和 Decision 的模型选择按 `static` 管理，具体规�
 
 `server` 指整个部署。监听地址、进程角色等实例差异继续由各自的启动环境负责。将来如需支持单个实例，可新增作用域类别，在 `dimensions` 中使用稳定的实例标识，无需增加实例列。开放新类别前需明确标识来源、适用参数、权限和读写规则。
 
-### 5.2 各参数的适用范围
+### 5.2 典型参数的作用域
 
 一次请求可能读取主 Scope 和多个引用 Scope。召回权重、召回阈值及上下文组装限制在整个部署共享，同一请求中的各 Scope 使用同一组参数。
+
+下表选取部分代表性参数说明作用域的划分规则。完整的参数适用范围由各参数定义中的 `allowed_levels` 确定，具体接入范围及交付计划见第 11 章和第 14 章。
 
 | 参数 | Server | Scope | Artifact Family | Scope + Artifact |
 |---|:---:|:---:|:---:|:---:|
@@ -321,7 +323,7 @@ Generation、Rerank 和 Decision 的模型选择按 `static` 管理，具体规�
 | `generation_model`、`rerank_model`、`decision_model` | ✓ | — | — | — |
 | ~~`gateway_max_concurrent`~~ | ~~✓~~ | ~~—~~ | ~~—~~ | ~~—~~ |
 
-表中列出各参数的适用范围，实际开放仍取决于交付和验收。提交的作用域与参数定义不匹配时，拒绝整批修改。
+提交的作用域与参数定义不匹配时，拒绝整批修改。
 
 调度参数沿用现有名称和适用范围。每个间隔只适用于名称对应的 Family，`profile_schedule_enabled`、`profile_cron` 和 `profile_timezone` 只适用于 Profile。
 
@@ -817,6 +819,14 @@ Atomic Memory 和 Topic Memory 搜索请求显式指定的 `fusion` 完整替代
 Gateway 在启动时向 Core 查询服务能力。
 
 在要求强制目标绑定的部署中，无法确认必要能力和身份时拒绝启动。其他兼容部署在启动能力发现失败时，模型入口可能暂停服务，直到重新启动并完成发现。
+
+**Core 配置变更对 Gateway 的影响**
+
+Gateway 在启动时获取 Core 的部分能力及容量限制，运行期间不会主动重新发现。涉及这些信息的 Core 配置发生变化后，Gateway 需要重启才能重新获取。
+
+Gateway 独立配置的请求参数仍须满足 Core 当前生效的约束。例如，降低 Core 的上下文组装条数上限后，Gateway 请求的组装条数超过该上限时，Core 将拒绝此次组装请求。
+
+本次不新增 Gateway 配置同步机制。
 
 相关行为见 [Gateway 请求作用域](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/gateway/README.md)、[安装 Gateway](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/install-gateway.md)和[部署 Server](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/deploy-server.md)。
 
