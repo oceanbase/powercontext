@@ -377,7 +377,7 @@ async fn main() {
         default_on("PC_GATEWAY_PREFIX_EXTRACTION").unwrap_or_else(|reason| {
             eprintln!("{reason}");
             std::process::exit(2);
-        });
+        }) && epochs.is_none();
     let context_disambiguation = feature_switch("PC_GATEWAY_CONTEXT_DISAMBIGUATION", false)
         .unwrap_or_else(|reason| {
             eprintln!("{reason}");

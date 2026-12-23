@@ -140,24 +140,29 @@ class EpochStore:
 
     async def start_generation(self) -> str:
         generation = token_urlsafe(24)
+        columns = EPOCHS.c
+        owned = columns.owner.is_not(None)
         async with self.database.transaction() as connection:
             await connection.execute(
                 update(EPOCHS)
-                .where(EPOCHS.c.lifecycle == "active", EPOCHS.c.execution_state != "unknown")
-                .values(
-                    process_generation=generation,
-                    owner=None,
-                    execution_state=case((EPOCHS.c.owner.is_not(None), "unknown"), else_=EPOCHS.c.execution_state),
-                    updated_at=int(self.clock()),
-                    version=EPOCHS.c.version + case((EPOCHS.c.owner.is_not(None), 1), else_=0),
+                .where(columns.lifecycle == "active")
+                .ordered_values(
+                    (columns.process_generation, generation),
+                    (columns.execution_state, case((owned, "unknown"), else_=columns.execution_state)),
+                    (columns.updated_at, case((owned, int(self.clock())), else_=columns.updated_at)),
+                    (columns.version, columns.version + case((owned, 1), else_=0)),
+                    (columns.owner, None),
                 )
             )
         self.generation = generation
         return generation
 
-    async def open(self, session: Session, spec: EpochSpec) -> Epoch:
+    def _check_generation(self, session: Session) -> None:
         if session.generation and session.generation != self.generation:
             raise EpochConflict
+
+    async def open(self, session: Session, spec: EpochSpec) -> Epoch:
+        self._check_generation(session)
         now = int(self.clock())
         async with self.database.transaction() as connection:
             await connection.execute(
@@ -218,8 +223,7 @@ class EpochStore:
     async def close(
         self, session: Session, handle: str, version: int, lifecycle: Literal["closed", "invalidated"]
     ) -> None:
-        if session.generation and session.generation != self.generation:
-            raise EpochConflict
+        self._check_generation(session)
         columns = EPOCHS.c
         now = int(self.clock())
         async with self.database.transaction() as connection:
@@ -229,7 +233,7 @@ class EpochStore:
                     columns.active_key == session.key,
                     columns.handle == handle,
                     columns.version == version,
-                    columns.expires_at > now,
+                    (columns.expires_at > now) | (columns.execution_state == "unknown"),
                     columns.owner.is_(None),
                     columns.process_generation == self.generation,
                 )
@@ -241,8 +245,7 @@ class EpochStore:
     async def transition(
         self, session: Session, predecessor_handle: str, expected_version: int, transition_id: str, spec: EpochSpec
     ) -> Epoch:
-        if session.generation and session.generation != self.generation:
-            raise EpochConflict
+        self._check_generation(session)
         columns = EPOCHS.c
         now = int(self.clock())
         request = json.dumps([predecessor_handle, expected_version, spec.model_dump()], sort_keys=True)
@@ -274,8 +277,7 @@ class EpochStore:
             return await self._result(connection, session, transition_id, request_hash)
 
     async def transition_result(self, session: Session, transition_id: str) -> Epoch:
-        if session.generation and session.generation != self.generation:
-            raise EpochConflict
+        self._check_generation(session)
         async with self.database.transaction() as connection:
             return await self._result(connection, session, transition_id)
 
@@ -317,8 +319,7 @@ class EpochStore:
     async def resolve(
         self, session: Session, *, handle: str | None = None, establishment_reference: str | None = None
     ) -> Epoch:
-        if session.generation and session.generation != self.generation:
-            raise EpochConflict
+        self._check_generation(session)
         columns = EPOCHS.c
         statement = select(columns.handle, columns.version, columns.execution_state, columns.compatibility).where(
             columns.active_key == session.key, columns.expires_at > int(self.clock())
@@ -334,8 +335,7 @@ class EpochStore:
             return Epoch(*row)
 
     async def acquire(self, session: Session, handle: str, expected_version: int, owner: str) -> Execution:
-        if session.generation and session.generation != self.generation:
-            raise EpochConflict
+        self._check_generation(session)
         columns = EPOCHS.c
         now = int(self.clock())
         execution = Execution(
@@ -360,6 +360,9 @@ class EpochStore:
         return execution
 
     async def advance(self, session: Session, execution: Execution, step: Step) -> None:
+        self._check_generation(session)
+        if execution.process_generation != self.generation:
+            raise EpochConflict
         columns = EPOCHS.c
         now = int(self.clock())
         terminal = step in {"completed", "failed", "unknown"}

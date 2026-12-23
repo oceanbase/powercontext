@@ -611,7 +611,7 @@ where
         let mut execution = control.start();
         execution.epoch = call.epoch.take();
         let lifecycle = execution.lifecycle();
-        let outcome = match lifecycle
+        let mut outcome = match lifecycle
             .run(self.execute(
                 call,
                 renderer,
@@ -631,17 +631,20 @@ where
         if let ManagedOutcome::Withheld { retryable, .. } = &outcome {
             evidence.record_withhold(*retryable);
         }
-        let mut outcome = outcome;
         if let Some(epoch) = execution.epoch.take() {
             let send_state = lifecycle.observation().snapshot().model_send;
-            let released = matches!(outcome, ManagedOutcome::Released { .. })
-                && execution
-                    .release_deadline_ms
-                    .is_none_or(|deadline| now_ms() < deadline);
-            if let Err(error) = epoch.finish(send_state, released).await {
+            if matches!(outcome, ManagedOutcome::Released { .. }) {
+                let expired = || {
+                    execution
+                        .release_deadline_ms
+                        .is_some_and(|deadline| now_ms() >= deadline)
+                };
+                let _ = epoch.finish(send_state, !expired()).await;
+                if expired() {
+                    outcome = ManagedOutcome::AdmissionExpired;
+                }
+            } else if let Err(error) = epoch.finish(send_state, false).await {
                 outcome = epoch_outcome(error);
-            } else if !released {
-                outcome = ManagedOutcome::AdmissionExpired;
             }
         }
         recording.finish(&outcome);
@@ -1074,6 +1077,11 @@ where
             Err(outcome) => return outcome,
         };
         let Some((admission, _)) = managed else {
+            if let Some(epoch) = &mut execution.epoch {
+                if let Err(error) = epoch.release_authorized().await {
+                    return epoch_outcome(error);
+                }
+            }
             if (200..300).contains(&raw.status) {
                 // Buffered subscription streams retain their original SSE for the client.
                 let output = recording

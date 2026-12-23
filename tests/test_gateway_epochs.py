@@ -248,7 +248,9 @@ def test_restart_fences_unfinished_executions(tmp_path, stage) -> None:
         async with SQLiteProfile.open(config, tables=()) as profile:
             store = EpochStore(profile.database, clock=lambda: 1000)
             await store.initialize()
-            assert (await store.resolve(SESSION)).execution_state == "unknown"
+            recovered = await store.resolve(SESSION)
+            assert recovered.execution_state == "unknown"
+            assert recovered.version == lease.version + 1
             with pytest.raises(EpochConflict):
                 await store.advance(SESSION, lease, "failed")
 
@@ -326,11 +328,13 @@ def test_expired_unknown_epoch_requires_explicit_close_before_reopening(tmp_path
             lease = await store.acquire(SESSION, epoch.handle, epoch.version, "uncertain")
             await store.advance(SESSION, lease, "sending")
             await store.advance(SESSION, lease, "unknown")
+            assert (await store.resolve(SESSION)).execution_state == "unknown"
             now = 1200
+            await store.start_generation()
             with pytest.raises(EpochConflict):
                 await store.open(SESSION, SPEC.model_copy(update={"establishment_reference": "replacement"}))
-            now = 1000
-            assert (await store.resolve(SESSION)).execution_state == "unknown"
+            with pytest.raises(EpochConflict):
+                await store.close(SESSION, epoch.handle, epoch.version, "closed")
             await store.close(SESSION, epoch.handle, lease.version, "closed")
             reopened = await store.open(SESSION, SPEC.model_copy(update={"establishment_reference": "replacement"}))
             assert reopened.handle != epoch.handle
@@ -352,6 +356,12 @@ def test_old_store_cannot_reacquire_after_restart(tmp_path) -> None:
                 await first.acquire(SESSION, epoch.handle, epoch.version, "old-owner")
             lease = await second.acquire(SESSION, epoch.handle, epoch.version, "new-owner")
             assert lease.process_generation == second.generation
+            stale = replace(SESSION, generation=first.generation)
+            with pytest.raises(EpochConflict):
+                await second.advance(stale, lease, "failed")
+            with pytest.raises(EpochConflict):
+                await first.advance(stale, lease, "failed")
+            await second.advance(replace(SESSION, generation=second.generation), lease, "failed")
 
     asyncio.run(scenario())
 
@@ -415,6 +425,7 @@ def test_bounded_cleanup_retains_active_owned_and_recent_unknown(tmp_path) -> No
             await store.advance(SESSION, lease, "unknown")
             assert await store.cleanup() == 0
             now += 86401
+            await store.start_generation()
             assert await store.cleanup() == 1
             assert await store.cleanup() == 0
 

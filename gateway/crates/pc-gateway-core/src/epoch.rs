@@ -22,14 +22,14 @@ const PATH: &str = "/_powercontext/private/gateway-epochs";
 
 #[derive(Clone)]
 pub struct EpochClient {
-    inner: Arc<EpochInner>,
-}
-
-struct EpochInner {
-    uds: UdsGateClient,
-    token: String,
+    transport: Arc<EpochTransport>,
     generation: String,
     cleanup: Sender<Cleanup>,
+}
+
+struct EpochTransport {
+    uds: UdsGateClient,
+    token: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -81,30 +81,19 @@ impl EpochClient {
         {
             return Err(EpochError::Malformed);
         }
+        let transport = Arc::new(EpochTransport { uds, token });
+        let generation: ProcessGeneration = transport.post("/process", None).await?;
         let (cleanup, mut tasks) = mpsc::channel(64);
         let client = Self {
-            inner: Arc::new(EpochInner {
-                uds,
-                token,
-                generation: String::new(),
-                cleanup,
-            }),
+            transport: transport.clone(),
+            generation: generation.generation,
+            cleanup,
         };
-        let generation: ProcessGeneration = client.post("/process", None).await?;
-        let client = Self {
-            inner: Arc::new(EpochInner {
-                uds: client.inner.uds.clone(),
-                token: client.inner.token.clone(),
-                generation: generation.generation,
-                cleanup: client.inner.cleanup.clone(),
-            }),
-        };
-        let worker = client.clone();
         tokio::spawn(async move {
             while let Some(task) = tasks.recv().await {
                 match task {
                     Cleanup::Advance(session, execution, step) => {
-                        let _ = worker.advance(&session, &execution, step).await;
+                        let _ = transport.advance(&session, &execution, step).await;
                     }
                     Cleanup::Flush(reply) => {
                         let _ = reply.send(());
@@ -120,7 +109,7 @@ impl EpochClient {
         EpochSession {
             scope_id: scope_id.into(),
             conversation_id: conversation_id.into(),
-            generation: self.inner.generation.clone(),
+            generation: self.generation.clone(),
         }
     }
 
@@ -131,29 +120,31 @@ impl EpochClient {
         expires_at: u64,
         compatibility: &str,
     ) -> Result<Epoch, EpochError> {
-        self.post(
-            "/open",
-            Some(
-                &serde_json::to_vec(&serde_json::json!({
-                    "scope_id": session.scope_id,
-                    "conversation_id": session.conversation_id,
-                    "generation": session.generation,
-                    "establishment_reference": establishment_reference,
-                    "expires_at": expires_at,
-                    "compatibility": compatibility,
-                }))
-                .map_err(|_| EpochError::Malformed)?,
-            ),
-        )
-        .await
+        self.transport
+            .post(
+                "/open",
+                Some(
+                    &serde_json::to_vec(&serde_json::json!({
+                        "scope_id": session.scope_id,
+                        "conversation_id": session.conversation_id,
+                        "generation": session.generation,
+                        "establishment_reference": establishment_reference,
+                        "expires_at": expires_at,
+                        "compatibility": compatibility,
+                    }))
+                    .map_err(|_| EpochError::Malformed)?,
+                ),
+            )
+            .await
     }
 
     pub async fn resolve(&self, session: &EpochSession) -> Result<Epoch, EpochError> {
-        self.post(
-            "/resolve",
-            Some(&serde_json::to_vec(session).map_err(|_| EpochError::Malformed)?),
-        )
-        .await
+        self.transport
+            .post(
+                "/resolve",
+                Some(&serde_json::to_vec(session).map_err(|_| EpochError::Malformed)?),
+            )
+            .await
     }
 
     pub async fn transition(
@@ -161,24 +152,25 @@ impl EpochClient {
         session: &EpochSession,
         transition: &EpochTransition,
     ) -> Result<Epoch, EpochError> {
-        self.post(
-            "/transition",
-            Some(
-                &serde_json::to_vec(&serde_json::json!({
-                    "scope_id": session.scope_id,
-                    "conversation_id": session.conversation_id,
-                    "generation": session.generation,
-                    "predecessor_handle": transition.predecessor_handle,
-                    "expected_version": transition.expected_version,
-                    "transition_id": transition.transition_id,
-                    "establishment_reference": transition.establishment_reference,
-                    "expires_at": transition.expires_at,
-                    "compatibility": transition.compatibility,
-                }))
-                .map_err(|_| EpochError::Malformed)?,
-            ),
-        )
-        .await
+        self.transport
+            .post(
+                "/transition",
+                Some(
+                    &serde_json::to_vec(&serde_json::json!({
+                        "scope_id": session.scope_id,
+                        "conversation_id": session.conversation_id,
+                        "generation": session.generation,
+                        "predecessor_handle": transition.predecessor_handle,
+                        "expected_version": transition.expected_version,
+                        "transition_id": transition.transition_id,
+                        "establishment_reference": transition.establishment_reference,
+                        "expires_at": transition.expires_at,
+                        "compatibility": transition.compatibility,
+                    }))
+                    .map_err(|_| EpochError::Malformed)?,
+                ),
+            )
+            .await
     }
 
     pub async fn transition_result(
@@ -186,19 +178,20 @@ impl EpochClient {
         session: &EpochSession,
         transition_id: &str,
     ) -> Result<Epoch, EpochError> {
-        self.post(
-            "/transition-result",
-            Some(
-                &serde_json::to_vec(&serde_json::json!({
-                    "scope_id": session.scope_id,
-                    "conversation_id": session.conversation_id,
-                    "generation": session.generation,
-                    "transition_id": transition_id,
-                }))
-                .map_err(|_| EpochError::Malformed)?,
-            ),
-        )
-        .await
+        self.transport
+            .post(
+                "/transition-result",
+                Some(
+                    &serde_json::to_vec(&serde_json::json!({
+                        "scope_id": session.scope_id,
+                        "conversation_id": session.conversation_id,
+                        "generation": session.generation,
+                        "transition_id": transition_id,
+                    }))
+                    .map_err(|_| EpochError::Malformed)?,
+                ),
+            )
+            .await
     }
 
     pub async fn acquire(
@@ -208,7 +201,6 @@ impl EpochClient {
         owner: &str,
     ) -> Result<EpochGuard, EpochError> {
         let cleanup = self
-            .inner
             .cleanup
             .clone()
             .reserve_owned()
@@ -221,13 +213,14 @@ impl EpochClient {
             owner: owner.into(),
         };
         let mut guard = EpochGuard {
-            client: self.clone(),
+            transport: self.transport.clone(),
             session: session.clone(),
             execution: expected.clone(),
             cleanup: Some(cleanup),
             stage: EpochStage::Preparing,
         };
         let execution: Result<EpochExecution, EpochError> = self
+            .transport
             .post(
                 "/acquire",
                 Some(
@@ -270,37 +263,41 @@ impl EpochClient {
         version: i64,
         lifecycle: &str,
     ) -> Result<(), EpochError> {
-        self.post_unit(
-            "/close",
-            &serde_json::to_vec(&serde_json::json!({
-                "scope_id": session.scope_id,
-                "conversation_id": session.conversation_id,
-                "generation": session.generation,
-                "handle": handle,
-                "version": version,
-                "lifecycle": lifecycle,
-            }))
-            .map_err(|_| EpochError::Malformed)?,
-        )
-        .await
+        self.transport
+            .post_unit(
+                "/close",
+                &serde_json::to_vec(&serde_json::json!({
+                    "scope_id": session.scope_id,
+                    "conversation_id": session.conversation_id,
+                    "generation": session.generation,
+                    "handle": handle,
+                    "version": version,
+                    "lifecycle": lifecycle,
+                }))
+                .map_err(|_| EpochError::Malformed)?,
+            )
+            .await
     }
 
     pub async fn cleanup(&self) -> Result<(), EpochError> {
-        self.post_unit(
-            "/cleanup",
-            &serde_json::to_vec(&serde_json::json!({"generation": self.inner.generation}))
-                .map_err(|_| EpochError::Malformed)?,
-        )
-        .await
+        self.transport
+            .post_unit(
+                "/cleanup",
+                &serde_json::to_vec(&serde_json::json!({"generation": self.generation}))
+                    .map_err(|_| EpochError::Malformed)?,
+            )
+            .await
     }
 
     pub async fn drain(&self) {
         let (reply, receive) = tokio::sync::oneshot::channel();
-        if self.inner.cleanup.send(Cleanup::Flush(reply)).await.is_ok() {
+        if self.cleanup.send(Cleanup::Flush(reply)).await.is_ok() {
             let _ = receive.await;
         }
     }
+}
 
+impl EpochTransport {
     async fn advance(
         &self,
         session: &EpochSession,
@@ -327,9 +324,8 @@ impl EpochClient {
         body: Option<&[u8]>,
     ) -> Result<T, EpochError> {
         let (status, response) = self
-            .inner
             .uds
-            .private_request("POST", &format!("{PATH}{path}"), body, &self.inner.token)
+            .private_request("POST", &format!("{PATH}{path}"), body, &self.token)
             .await
             .map_err(|_| EpochError::Unavailable)?;
         if status == 409 {
@@ -343,14 +339,8 @@ impl EpochClient {
 
     async fn post_unit(&self, path: &str, body: &[u8]) -> Result<(), EpochError> {
         let (status, _) = self
-            .inner
             .uds
-            .private_request(
-                "POST",
-                &format!("{PATH}{path}"),
-                Some(body),
-                &self.inner.token,
-            )
+            .private_request("POST", &format!("{PATH}{path}"), Some(body), &self.token)
             .await
             .map_err(|_| EpochError::Unavailable)?;
         match status {
@@ -362,7 +352,7 @@ impl EpochClient {
 }
 
 pub struct EpochGuard {
-    client: EpochClient,
+    transport: Arc<EpochTransport>,
     session: EpochSession,
     execution: EpochExecution,
     cleanup: Option<OwnedPermit<Cleanup>>,
@@ -388,13 +378,13 @@ struct ProcessGeneration {
 
 impl EpochGuard {
     pub async fn preparing(&self) -> Result<(), EpochError> {
-        self.client
+        self.transport
             .advance(&self.session, &self.execution, "preparing")
             .await
     }
 
     pub async fn sending(&mut self) -> Result<(), EpochError> {
-        self.client
+        self.transport
             .advance(&self.session, &self.execution, "sending")
             .await?;
         self.stage = EpochStage::Sending;
@@ -402,13 +392,13 @@ impl EpochGuard {
     }
 
     pub async fn before_release(&self) -> Result<(), EpochError> {
-        self.client
+        self.transport
             .advance(&self.session, &self.execution, "before_release")
             .await
     }
 
     pub async fn release_authorized(&mut self) -> Result<(), EpochError> {
-        self.client
+        self.transport
             .advance(&self.session, &self.execution, "release_authorized")
             .await?;
         self.stage = EpochStage::ReleaseAuthorized;
@@ -431,7 +421,7 @@ impl EpochGuard {
                 ModelSendState::PossiblySent | ModelSendState::ResponseReceived => "unknown",
             }
         };
-        self.client
+        self.transport
             .advance(&self.session, &self.execution, step)
             .await?;
         self.cleanup.take();
