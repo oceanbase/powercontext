@@ -1236,6 +1236,19 @@ class AccessControlService:
         _require_allowed(decision)
         return decision
 
+    async def check_scope_batch(
+        self,
+        principal: PrincipalRef | None,
+        action: AccessAction,
+        scope_ids: Sequence[str],
+        *,
+        context: AccessAuditContext,
+    ) -> tuple[tuple[str, AccessDecision], ...]:
+        """Keep each decision paired with its Scope, including denials and their reasons."""
+        checks = tuple((action, ResourceRef.scope(scope_id)) for scope_id in scope_ids)
+        decisions = await self.check_batch(principal, checks, context=context)
+        return tuple(zip(scope_ids, decisions, strict=True))
+
     async def check_batch(
         self,
         principal: PrincipalRef | None,

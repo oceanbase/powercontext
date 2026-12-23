@@ -17,9 +17,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -212,18 +211,11 @@ class OrganizationApplication:
             raise AccessDeniedError
         return org, {column.key: row[column] for column in membership}
 
-    async def _member_view(
-        self, org: Row, member: Row, accounts: Mapping[str, OrganizationAccount] | None = None
-    ) -> dict[str, Any]:
-        account_id = member["account_id"]
-        account = None
-        if account_id is not None:
-            account = accounts.get(account_id) if accounts is not None else None
-            if account is None:
-                account = await self.identities.account(PrincipalRef(type="user", id=account_id))
+    @staticmethod
+    def _member_view(org: Row, member: Row, account: OrganizationAccount | None) -> dict[str, Any]:
         return {
             "id": member["member_id"],
-            "account_id": account_id,
+            "account_id": member["account_id"],
             "account_name": "" if account is None else account.name,
             "account_email": (account.verified_email or account.invited_email if account else "")
             or member["invite_email"],
@@ -702,18 +694,21 @@ class OrganizationApplication:
         async with self.database.transaction(consistent_snapshot=True) as connection:
             org, _ = await self._require_membership(connection, slug, principal, admin=True)
             members = await connection.execute(
-                select(MEMBERS)
+                select(MEMBERS, ACCOUNTS.c.name, ACCOUNTS.c.invited_email)
+                .select_from(MEMBERS.outerjoin(ACCOUNTS, MEMBERS.c.account_id == ACCOUNTS.c.account_id))
                 .where(MEMBERS.c.org_id == org["org_id"])
                 .order_by(MEMBERS.c.created_at, MEMBERS.c.member_id)
             )
             rows = members.mappings().all()
             expired = await _expired_invites(connection, org["org_id"])
-        accounts = await self.identities.account_snapshot()
-        views = list(await asyncio.gather(*(self._member_view(org, member, accounts) for member in rows)))
-        for view, member in zip(views, rows, strict=True):
+        accounts = await self.identities.member_profiles(rows)
+        views = []
+        for member in rows:
+            view = self._member_view(org, member, accounts.get(member["account_id"]))
             view["personal_scope_id"] = member["personal_scope_id"] if member["state"] == "active" else None
             if view["state"] == "invited" and view["account_id"] is None and view["id"] in expired:
                 view.update(state="expired", updated_at=expired[view["id"]])
+            views.append(view)
         return views
 
     async def team_names(self, slug: str, principal: PrincipalRef, team_id: str) -> list[str]:
@@ -722,28 +717,19 @@ class OrganizationApplication:
             org, member = await self._require_membership(connection, slug, principal)
             if member["team_id"] != team_id:
                 raise AccessDeniedError
-            accounts = (
-                await connection.execute(
-                    select(MEMBERS.c.account_id, ACCOUNTS.c.name)
-                    .select_from(MEMBERS.outerjoin(ACCOUNTS, MEMBERS.c.account_id == ACCOUNTS.c.account_id))
-                    .where(
-                        MEMBERS.c.org_id == org["org_id"],
-                        MEMBERS.c.team_id == team_id,
-                        MEMBERS.c.state == "active",
-                        MEMBERS.c.account_id.is_not(None),
-                    )
+            members = await connection.execute(
+                select(MEMBERS.c.account_id, ACCOUNTS.c.name, ACCOUNTS.c.invited_email)
+                .select_from(MEMBERS.outerjoin(ACCOUNTS, MEMBERS.c.account_id == ACCOUNTS.c.account_id))
+                .where(
+                    MEMBERS.c.org_id == org["org_id"],
+                    MEMBERS.c.team_id == team_id,
+                    MEMBERS.c.state == "active",
+                    MEMBERS.c.account_id.is_not(None),
                 )
-            ).all()
-        names = [name for _, name in accounts if name]
-        identities = await asyncio.gather(
-            *(
-                self.identities.account(PrincipalRef(type="user", id=account))
-                for account, name in accounts
-                if account is not None and name is None
             )
-        )
-        names.extend(identity.name for identity in identities if identity is not None and identity.name)
-        return sorted(names)
+            rows = members.mappings().all()
+        profiles = await self.identities.member_profiles(rows)
+        return sorted(account.name for account in profiles.values() if account.name)
 
     async def kinds(self, slug: str, principal: PrincipalRef) -> list[dict[str, str]]:
         async with self.database.transaction() as connection:
@@ -760,7 +746,7 @@ class OrganizationApplication:
         if member is None:
             return []
         if not pending:
-            return [await self._member_view(org, member)]
+            return [self._member_view(org, member, await self.identities.account(principal))]
         if member["state"] != "invited":
             return []
         return [
