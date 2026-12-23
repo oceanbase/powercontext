@@ -15,14 +15,18 @@
 """A synchronous flush uses the same durable allowance across runtime restarts."""
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 from sqlalchemy import select
 
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceTimeoutError
+from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
+    InferenceTimeoutError,
+    InvalidInferenceOutputError,
+)
 from powercontext.builtin.persistence import topic_memory_budget
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS
@@ -129,6 +133,110 @@ def test_source_window_timeout_retains_charges_until_one_retry_is_due(
             assert sent == 2 and result.previous_cursor == 0 and result.current_cursor == sequence
             assert await _budget(runtime) is None
             assert (await _flush(runtime, family, scope)).current_cursor == sequence
+            assert sent == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["commit", "interrupted"])
+def test_rejected_competing_flush_preserves_the_inflight_profile_attempt(tmp_path, monkeypatch, cancel):
+    started, release = asyncio.Event(), asyncio.Event()
+    sent = 0
+
+    async def respond(messages, info):
+        nonlocal sent
+        sent += 1
+        started.set()
+        await release.wait()
+        return ModelResponse(parts=[TextPart('{"content":"# Profile"}')])
+
+    _bind_model(monkeypatch, respond)
+
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'overlap.db'}"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(artifact_processing_max_window_reserved_tokens=9_000),
+        )
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+            scope, sequence = await _capture(runtime, "profile")
+            async with asyncio.timeout(20):
+                inflight = asyncio.create_task(_flush(runtime, "profile", scope))
+                await started.wait()
+                reserved = await _budget(runtime)
+                assert reserved is not None
+                try:
+                    with pytest.raises(InferenceBudgetExceededError) as rejected:
+                        await _flush(runtime, "profile", scope)
+                    assert rejected.value.decision.stage == "window_provider_budget_exceeded"
+                    assert rejected.value.requests_sent == 0
+                    assert await _budget(runtime) == reserved
+                    if cancel:
+                        inflight.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await inflight
+                finally:
+                    release.set()
+                if not cancel:
+                    assert (await inflight).current_cursor == sequence
+                    assert sent == 1 and await _budget(runtime) is None
+                    return
+
+        # An interrupted owner cannot mark its remaining balance insufficient.
+        # The next request can still refill it after a full resource cooldown.
+        now = reserved["started_at"] + timedelta(minutes=30) - timedelta(seconds=1)
+
+        async def clock(connection):
+            return now
+
+        monkeypatch.setattr(topic_memory_budget, "database_utc_now", clock)
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+            with pytest.raises(InferenceBudgetExceededError):
+                await _flush(runtime, "profile", scope)
+            assert sent == 1 and await _budget(runtime) == reserved
+            now += timedelta(seconds=1)
+            assert (await _flush(runtime, "profile", scope)).current_cursor == sequence
+            assert sent == 2 and await _budget(runtime) is None
+
+    asyncio.run(scenario())
+
+
+def test_invalid_profile_markdown_starts_backoff_at_failure_across_restart(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+    sent = 0
+
+    async def clock(connection):
+        return now
+
+    async def respond(messages, info):
+        nonlocal sent, now
+        sent += 1
+        if sent == 1:
+            now += timedelta(seconds=14)
+            return ModelResponse(parts=[TextPart('{"content":" "}')])
+        return ModelResponse(parts=[TextPart('{"content":"# Profile"}')])
+
+    _bind_model(monkeypatch, respond)
+    monkeypatch.setattr(topic_memory_budget, "database_utc_now", clock)
+
+    async def scenario():
+        nonlocal now
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'invalid.db'}"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(artifact_processing_max_window_attempts=1),
+        )
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+            scope, sequence = await _capture(runtime, "profile")
+            with pytest.raises(InvalidInferenceOutputError):
+                await _flush(runtime, "profile", scope)
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+            now += timedelta(seconds=299)
+            with pytest.raises(InferenceBudgetExceededError):
+                await _flush(runtime, "profile", scope)
+            assert sent == 1
+            now += timedelta(seconds=1)
+            assert (await _flush(runtime, "profile", scope)).current_cursor == sequence
             assert sent == 2
 
     asyncio.run(scenario())

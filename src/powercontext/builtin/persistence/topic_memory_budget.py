@@ -310,7 +310,7 @@ class SourceWindowWorkBudget(ABC):
                     return str(previous)
                 policy = WindowPolicy.from_row(row)
                 if policy is not None:
-                    policy = policy.renew(row, now, self.limits)
+                    policy = policy.renew(row, now, self.limits, first_tokens=first_tokens)
 
             requests = (row["requests"] if row else 0) + int(bool(first_tokens))
             tokens = (row["tokens"] if row else 0) + first_tokens
@@ -327,6 +327,10 @@ class SourceWindowWorkBudget(ABC):
                 rejection = self._error(
                     "window_provider_budget_exceeded", row, extra_requests=1, extra_tokens=first_tokens
                 )
+                # A denied first reservation does not own the previous attempt.
+                # An in-flight publisher must still be able to spend its balance and commit.
+                if row["finished_at"] is None:
+                    raise rejection
                 await connection.execute(
                     update(table)
                     .where(*self._key())

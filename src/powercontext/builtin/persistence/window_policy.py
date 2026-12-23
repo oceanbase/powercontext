@@ -47,18 +47,25 @@ class WindowPolicy:
     def exceeds(self, requests: int, tokens: int) -> bool:
         return requests - self.base_requests > self.limits.requests or tokens - self.base_tokens > self.limits.tokens
 
-    def _spent(self, row: Mapping[Any, Any]) -> bool:
-        return row["failure_code"] == "window_provider_budget_exceeded" or self.exceeds(
-            row["requests"] + 1, row["tokens"] + 1
-        )
+    def _refill_at(self, row: Mapping[Any, Any], first_tokens: int = 0) -> datetime | None:
+        anchor = row["finished_at"] or row["started_at"]
+        # An interrupted attempt has no settlement to mark the remaining
+        # balance insufficient. Check the actual next dispatch in that case.
+        required = first_tokens if first_tokens and row["finished_at"] is None else 1
+        if anchor is not None and (
+            row["failure_code"] == "window_provider_budget_exceeded"
+            or self.exceeds(row["requests"] + 1, row["tokens"] + required)
+        ):
+            return anchor + _REPLENISH
+        return None
 
     def retry_at(self, row: Mapping[Any, Any]) -> datetime | None:
         """A missed settlement uses the start time. The claim still fences active work."""
         anchor = row["finished_at"] or row["started_at"]
         if anchor is None:
             return None
-        if self._spent(row):
-            return anchor + _REPLENISH
+        if (refill := self._refill_at(row)) is not None:
+            return refill
         if row["last_error_code"] == "head_conflict":
             return None
         extra = row["attempts"] - self.limits.attempts
@@ -66,9 +73,11 @@ class WindowPolicy:
             return None
         return anchor + timedelta(minutes=min(30, 5 * 2 ** min(extra, 3)))
 
-    def renew(self, row: Mapping[Any, Any], now: datetime, configured: WindowLimits) -> WindowPolicy:
+    def renew(
+        self, row: Mapping[Any, Any], now: datetime, configured: WindowLimits, *, first_tokens: int = 0
+    ) -> WindowPolicy:
         """Refill only after a full resource cooldown, without resetting attempts."""
-        if self._spent(row) and (due := self.retry_at(row)) is not None and now >= due:
+        if (due := self._refill_at(row, first_tokens)) is not None and now >= due:
             # An operator can correct a period too small to finish a window.
             # Retain the attempt schedule and all historical reservations.
             limits = WindowLimits(self.limits.attempts, configured.requests, configured.tokens)

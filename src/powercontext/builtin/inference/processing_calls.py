@@ -84,13 +84,23 @@ def bounded_retry_after(retry_after: float | None) -> float | None:
     return min(retry_after, 1800.0) if retry_after is not None and isfinite(retry_after) and retry_after > 0 else None
 
 
-def retry_after_seconds(header: str | None) -> float | None:
+def retry_after_seconds(header: str | None, *, milliseconds: str | None = None) -> float | None:
+    # OpenAI and Anthropic prefer the more precise retry-after-ms header.
+    if milliseconds is not None:
+        with suppress(ValueError):
+            delay = float(milliseconds)
+            if isfinite(delay) and delay >= 0:
+                return delay / 1000
     if header:
         try:
             return float(header)
         except ValueError:
             with suppress(ValueError, TypeError, OverflowError):
-                return (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds()
+                deadline = parsedate_to_datetime(header)
+                if deadline.tzinfo is None:
+                    # HTTP asctime dates have no explicit timezone.
+                    deadline = deadline.replace(tzinfo=UTC)
+                return (deadline - datetime.now(UTC)).total_seconds()
     return None
 
 
@@ -119,8 +129,11 @@ async def record_retry_after(response: httpx2.Response) -> None:
     if wait is None:
         return
     wait.until = 0
-    if header := response.headers.get("Retry-After"):
-        failure = transient_failure(response.status_code, retry_after_seconds(header))
+    if response.status_code >= 400:
+        delay = retry_after_seconds(
+            response.headers.get("Retry-After"), milliseconds=response.headers.get("retry-after-ms")
+        )
+        failure = transient_failure(response.status_code, delay)
         if failure is not None and failure[1] is not None:
             wait.until = monotonic() + failure[1]
 

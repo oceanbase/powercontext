@@ -98,7 +98,10 @@ def _targets(settings: InferenceConfig) -> dict[CallKind, str]:
         provider = (model or "").partition(":")[0].upper().replace("-", "_")
         if provider.startswith("OPENAI"):
             provider = "OPENAI"
-        endpoint = str(url or (os.getenv(f"{provider}_BASE_URL") if provider else "") or "").rstrip("/")
+        elif provider in {"AZURE", "AZURE_RESPONSES"}:
+            provider = "AZURE_OPENAI"
+        endpoint_env = "AZURE_OPENAI_ENDPOINT" if provider == "AZURE_OPENAI" else f"{provider}_BASE_URL"
+        endpoint = str(url or (os.getenv(endpoint_env) if provider else "") or "").rstrip("/")
         transport = {name.lower(): value.get_secret_value() for name, value in headers.items()}
         account = None
         if provider == "ANTHROPIC":
@@ -133,12 +136,24 @@ class Invocation:
     _anchor: tuple[float, float] | None = None
     _reserved: Group | None = None
     _admission_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _retry_until: dict[CallKind, tuple[float, str]] = field(default_factory=dict)
 
     def _now(self) -> float:
         if self._anchor is None:
             return time.monotonic()
         database_time, local = self._anchor
         return database_time + (time.monotonic() - local)
+
+    def retry_group(self, kind: CallKind) -> Group | None:
+        """Return the stage responsible for an unexpired deployment wait in this Scope."""
+        wait = self._retry_until.get(kind)
+        if wait is not None and wait[0] > time.monotonic():
+            return kind, wait[1]
+        return None
+
+    def _check_retry(self, kind: CallKind, contract: str) -> None:
+        if self.retry_group(kind) is not None:
+            raise ProcessingPaused((kind, ""), requested=(kind, contract))
 
     async def admit(self, kind: CallKind, contract: str) -> float:
         for key in ((kind, ""), (kind, contract)):
@@ -147,9 +162,11 @@ class Invocation:
 
         if self.gate is not None:
             async with self._admission_lock:
+                self._check_retry(kind, contract)
                 now = await self.gate(kind, contract)
                 self._anchor = now, time.monotonic()
-                return now
+        # Another call can report a wait while admission is in progress.
+        self._check_retry(kind, contract)
         return self._now()
 
     async def reserve(self, kind: CallKind, contract: str) -> None:
@@ -163,6 +180,8 @@ class Invocation:
         reserved, self._reserved = self._reserved, None
         if reserved != (kind, contract):
             await self.admit(kind, contract)
+        else:
+            self._check_retry(kind, contract)
         # A cancelled or inconclusive call cannot restore a trial. Keep the marker
         # until we have an attributable outcome, also across the spawn boundary.
         self.calls.append(Call(kind, contract, None, None, self._now()))
@@ -179,6 +198,13 @@ class Invocation:
         # Local output validation has no provider-directed retry deadline.
         if result == "invalid_output":
             retry_after = None
+        if retry_after:
+            # The shared row is settled at the end of the invocation. Until
+            # then, enforce the longest live delay across stages locally.
+            until = time.monotonic() + retry_after
+            previous = self._retry_until.get(kind)
+            if previous is None or previous[0] < until:
+                self._retry_until[kind] = until, contract
         self.calls.append(Call(kind, contract, result, retry_after, self._now()))
 
     @contextmanager
@@ -436,7 +462,7 @@ class _Permit:
         inflight = {
             g
             for g, e in groups.items()
-            if e.state.phase == "trial" and e.state.inflight_generation == self.generations[g]
+            if e.state.phase in {"open", "trial"} and e.state.inflight_generation == self.generations[g]
         }
         reports: dict[Group, list[Call]] = {g: [] for g in groups if g in current}
         # Fence each generation independently. A stage pause cannot cancel
@@ -636,14 +662,11 @@ class ProcessingRecovery:
             for group, calls in permit.reports(groups, invocation.calls).items():
                 entry = groups[group]
                 state = entry.state
-                if entry.generation != permit.generations[group]:
-                    # Ordinary calls admitted before the pause may supply evidence
-                    # while the trial runs, but only its owner can settle it.
-                    state.collect(_samples(calls, scope_hash), now, self._policy)
-                    await _save(connection, self._key(group), entry, stamp)
+                current = entry.generation == permit.generations[group]
+                if current and state.phase == "trial" and (state.probe != permit.token or state.until <= now):
                     continue
-                if state.phase == "trial" and (state.probe != permit.token or state.until <= now):
-                    continue
+                # A pre-pause request may receive a longer Scope deadline
+                # during the outage. It cannot settle the deployment's trial.
                 if not group[1]:
                     until = max((c.at + c.retry_after for c in calls if c.retry_after), default=0)
                     if until > now:
@@ -651,6 +674,11 @@ class ProcessingRecovery:
                         retry = entries[retry_key]
                         retry.state = _State(phase="retry", until=max(until, retry.state.until))
                         await _save(connection, retry_key, retry, stamp)
+                if not current:
+                    if state.phase == "trial":
+                        state.collect(_samples(calls, scope_hash), now, self._policy)
+                        await _save(connection, self._key(group), entry, stamp)
+                    continue
                 paused = entry.settle(group, calls, scope_hash, now, invocation.awaiting_worker_report, self._policy)
                 if paused is not None:
                     changes.append((group, state.reason, paused))

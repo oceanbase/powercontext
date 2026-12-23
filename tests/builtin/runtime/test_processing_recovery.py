@@ -338,6 +338,25 @@ async def test_closed_scope_retry_and_deployment_isolation(monkeypatch, tmp_path
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["azure", "azure-responses"])
+async def test_azure_pause_is_scoped_to_the_provider_endpoint_and_account(monkeypatch, provider):
+    async with SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile:
+        settings = InferenceConfig(generation_model=f"{provider}:test")
+
+        def controller(endpoint="https://one.test", account="account-a"):
+            monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", endpoint)
+            monkeypatch.setenv("AZURE_OPENAI_API_KEY", account)
+            return ProcessingRecovery(profile.database, settings)
+
+        async with controller().invocation("outage"):
+            await _call("configuration")
+        group = ("generation", "probe")
+        assert await controller(endpoint="https://one.test/").waiting("peer", group)
+        assert not await controller(endpoint="https://two.test").waiting("peer", group)
+        assert not await controller(account="account-b").waiting("peer", group)
+
+
+@pytest.mark.anyio
 async def test_anthropic_gateway_and_upstream_account_both_identify_the_deployment(monkeypatch):
     async with SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile:
 
@@ -697,3 +716,41 @@ async def test_trial_rechecks_failures_newer_than_its_last_matching_success(reco
             await _call(kind=last_success)
 
     assert await recovery.waiting("next", ("generation", "")) is (last_success == "embedding")
+
+
+@pytest.mark.anyio
+async def test_retry_after_blocks_a_second_stage_in_the_same_invocation(recovery, monkeypatch):
+    clock = RecoveryClock(monkeypatch)
+    async with recovery.invocation("atomic"):
+        await _call("rate_limit", kind="embedding", contract="query", retry_after=121)
+        await _call(contract="reconcile")
+        clock.advance(120)
+        with pytest.raises(ProcessingPaused) as blocked:
+            await _call(kind="embedding", contract="document")
+        assert blocked.value.group == ("embedding", "")
+        assert blocked.value.requested == ("embedding", "document")
+        clock.advance(1)
+        await _call(kind="embedding", contract="document")
+    assert not await recovery.waiting("atomic", ("embedding", "query"))
+
+
+@pytest.mark.anyio
+async def test_inflight_retry_after_outlasts_a_deployment_pause_without_delaying_other_scopes(recovery, monkeypatch):
+    from powercontext.builtin.runtime.processing_recovery import current_invocation
+
+    clock = RecoveryClock(monkeypatch)
+    async with recovery.invocation("slow"):
+        invocation = current_invocation.get()
+        assert invocation is not None
+        await invocation.before("generation", "experience")
+        await asyncio.create_task(_fail_across_scopes(recovery), context=Context())
+        invocation.observe("generation", "experience", "rate_limit", 121)
+    clock.advance(30)
+    async with recovery.invocation("slow"):
+        with pytest.raises(ProcessingPaused):
+            await _call(contract="profile")
+    async with recovery.invocation("healthy"):
+        await _call(contract="profile")
+    clock.advance(91)
+    async with recovery.invocation("slow"):
+        await _call(contract="profile")

@@ -322,25 +322,25 @@ class RelationalProfileService:
             previous_content = None if current is None else current.content.content
             async with budget.track():
                 evidence, through, markdown = await _generate_within_budget(generator, window, previous_content)
-            if markdown is not None:
-                try:
-                    markdown = normalize_profile_markdown(markdown)
-                except ValueError as error:
-                    from powercontext.builtin.inference import InvalidInferenceOutputError
+                if markdown is not None:
+                    try:
+                        markdown = normalize_profile_markdown(markdown)
+                    except ValueError as error:
+                        from powercontext.builtin.inference import InvalidInferenceOutputError
 
-                    reject_generated_output()
-                    raise attach_diagnostics(
-                        InvalidInferenceOutputError("profile-generate", "invalid Markdown"),
-                        ProcessingDiagnostics(
-                            stage=ProcessingStage.BUSINESS_VALIDATION,
-                            reason=ProcessingFailureReason.INVALID_OUTPUT,
-                            input_item_count=len(evidence),
-                            failure_location="profile-generate-markdown",
-                            cause_exception_type=type(error).__name__,
-                        ),
-                    ) from error
-                if current is not None and current.content.content == markdown:
-                    markdown = None
+                        reject_generated_output()
+                        raise attach_diagnostics(
+                            InvalidInferenceOutputError("profile-generate", "invalid Markdown"),
+                            ProcessingDiagnostics(
+                                stage=ProcessingStage.BUSINESS_VALIDATION,
+                                reason=ProcessingFailureReason.INVALID_OUTPUT,
+                                input_item_count=len(evidence),
+                                failure_location="profile-generate-markdown",
+                                cause_exception_type=type(error).__name__,
+                            ),
+                        ) from error
+                    if current is not None and current.content.content == markdown:
+                        markdown = None
         async with observe_processing_failure(
             "profile", "profile.commit_generated", scope_id, storage_location="profile-generation-storage"
         ):

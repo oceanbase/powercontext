@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import httpx2
 import pytest
+import time_machine
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 from pydantic_ai import Embedder
@@ -345,8 +346,18 @@ def test_http_service_outage_suppresses_new_requests_until_a_real_trial(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("outer_deadline", [True, False])
-def test_sdk_retry_timeout_preserves_only_the_remaining_scope_delay(monkeypatch, outer_deadline) -> None:
+@pytest.mark.parametrize(
+    ("outer_deadline", "headers"),
+    [
+        (True, {"Retry-After": "120"}),
+        (False, {"Retry-After": "120"}),
+        (True, {"retry-after-ms": "120000"}),
+        (False, {"retry-after-ms": "120000", "Retry-After": "60"}),
+        (True, {"retry-after-ms": "invalid", "Retry-After": "Tue Jan  1 00:02:00 2030"}),
+    ],
+)
+@time_machine.travel("2030-01-01T00:00:00+00:00", tick=False)
+def test_sdk_retry_timeout_preserves_only_the_remaining_scope_delay(monkeypatch, outer_deadline, headers) -> None:
     clock = RecoveryClock(monkeypatch)
     monkeypatch.setattr(processing_calls, "monotonic", clock.monotonic)
     sent = 0
@@ -357,7 +368,7 @@ def test_sdk_retry_timeout_preserves_only_the_remaining_scope_delay(monkeypatch,
         if sent == 1:
             # Simulate 30 seconds elapsing while the SDK sleeps after this response.
             asyncio.get_running_loop().call_soon(clock.advance, 30)
-            return httpx2.Response(429, json={"error": {"code": "rate_limit"}}, headers={"Retry-After": "120"})
+            return httpx2.Response(429, json={"error": {"code": "rate_limit"}}, headers=headers)
         return _successful_chat_response()
 
     async def run() -> None:

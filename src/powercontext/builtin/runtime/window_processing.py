@@ -32,6 +32,19 @@ from powercontext.builtin.persistence.window_policy import WindowPolicy
 from powercontext.builtin.runtime.processing_recovery import Group, current_invocation
 
 
+def _deferred_code(error: Exception, deferred_stages: Callable[[], Mapping[Group, str]]) -> str | None:
+    if isinstance(error, ProcessingPaused):
+        return deferred_stages().get(error.requested, "model_paused")
+    # A provider can impose a wait on the last call itself. Remember
+    # its stage before a retry spends another attempt on earlier work.
+    invocation = current_invocation.get()
+    if invocation is not None:
+        for group, stage in deferred_stages().items():
+            if invocation.retry_group(group[0]) == group:
+                return stage
+    return None
+
+
 class WindowDispatch(SourceWindowWorkBudget):
     """Open an attempt only after the first complete request passes local admission."""
 
@@ -88,12 +101,11 @@ class WindowDispatch(SourceWindowWorkBudget):
         try:
             yield
         except Exception as error:
-            # Workers report ordinary failures to the scheduler, but release a
-            # deferred claim without a failure report. Save that stage here.
-            if self._started and isinstance(error, ProcessingPaused):
-                await self.record_failure(deferred_stages().get(error.requested, "model_paused"))
-            elif self._started and self.claim_token is None:
-                await self.record_failure(type(error).__name__[:64])
+            # Workers leave ordinary failures to the scheduler.
+            if self._started:
+                code = _deferred_code(error, deferred_stages)
+                if code is not None or self.claim_token is None:
+                    await self.record_failure(code or type(error).__name__[:64])
             raise
         finally:
             window_reservation.reset(token)

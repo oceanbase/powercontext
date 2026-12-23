@@ -273,7 +273,9 @@ class AtomicMemorySourceWindowProcessor:
                 )
                 stages["generation", contract] = f"deferred_one_pass_{stage or operation}"
         if (model := self.application.embedding_model) is not None:
-            for kind in ("query", "document"):
+            # FTS skips query vectors but still embeds documents for publication.
+            kinds = ("document",) if self.config.related_mode == "fts" else ("query", "document")
+            for kind in kinds:
                 stages["embedding", embedding_contract(model.profile, kind)] = f"deferred_embedding_{kind}"
         return stages
 
