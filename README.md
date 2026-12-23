@@ -50,7 +50,7 @@ Run it as a service through HTTP, MCP, Python, or Agent integrations, or embed C
 **Every model call in an agent loop re-sends the accumulated context.** So PowerContext optimizes the round trips and total cost of finishing the whole task: helping the agent find the right code, read the right lines, batch independent work, and run focused tests, with less repeated exploration and fewer unproductive attempts.
 
 - **Same 24 tasks, memory generation included:** **32.57% fewer tokens** and **15.42% lower estimated model cost**, with both groups solving the same 16 tasks. Solving alone uses 40.30% fewer tokens; the best task uses 63.49% fewer.
-- **Fewer round trips:** in a separate run on the same task IDs (OFF vs. MS), main-model requests fell from 708 to 539, **23.87% fewer**. That run uses a different configuration, so its numbers do not combine with the ones above.
+- **Fewer round trips:** In the 24-task token benchmark (OFF/MCS), primary model requests with a response at the gateway fell from 761 to 502 (**34.03% fewer**). In a separate run on the same tasks (OFF/MS), requests sent to the primary model fell from 708 to 539 (**23.87% fewer**).
 - **Memory generation reuses the cache:** generating memories costs tokens, and the 32.57% above includes them. In gateway mode, memory extraction can reuse the context prefix of solving requests, on a Codex subscription too; 97% of input to memory-generation calls with recorded cache fields hit the cache.
 
 This benchmark runs in **gateway mode**, with code retrieval, working guidance, and project memory enabled together:
@@ -134,12 +134,12 @@ Install PowerContext on this machine by following https://powercontext.oceanbase
 <details>
 <summary><b>Install it yourself</b></summary>
 
-You need Python 3.11+, Git, and [uv](https://docs.astral.sh/uv/getting-started/installation/), plus the CLI of any Agent you want to connect. This setup pins **PowerContext 1.6.3** for macOS and Linux; Windows support is experimental. The [installation script](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script) can also provision Python and uv.
+You need Python 3.11+, Git, and [uv](https://docs.astral.sh/uv/getting-started/installation/), plus the CLI of any Agent you want to connect. This setup pins **PowerContext 1.6.4** for macOS and Linux; Windows support is experimental. The [installation script](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script) can also provision Python and uv.
 
 Choose **Basic memory** in the wizard to try explicit saves and recall without a separate Server model API. Automatic extraction requires **Full memory** with Generation and Embedding credentials. SQLite is a simple first storage choice.
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.3"
+uv tool install --force "powercontext[cli,server]==1.6.4"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language en --output .env
 powercontext config validate --env-file .env
@@ -164,7 +164,7 @@ Follow **`.env.next-steps.md`** to create and bind your Scope, using the real `s
 For Codex, install the matching integration:
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.3
+powercontext setup codex --env-file .env --ref powercontext-v1.6.4
 powercontext doctor codex
 ```
 
@@ -237,6 +237,7 @@ maintainer's approval.
 
 ## News
 
+- **2026-12-23 · [v1.6.4](https://powercontext.oceanbase.io/en/changelog/v1.6.4/)** — OceanBase deployments can distribute background work across processes. Gateway supports multiple API and subscription channels. Bind a workspace to a Scope to share project memories across supported agents. Desktop lets you edit or forget individual Atomic Memories. Hybrid search on OceanBase and seekDB makes fewer database round trips. Knowledge bases can import HTML. Existing managed databases require an offline migration.
 - **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/en/changelog/v1.6.3/)** — Under identical load test conditions, Memory processing throughput increased by **640%** in PowerContext v1.6.3 compared with v1.6.2. P95 latency dropped by **at least 96%** for both writes and recall. You can customize prompts for memory extraction and Profile generation per Scope and check request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive.
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — Introduce PC-Mate, an independently deployed maintainer agent that connects GitHub and Feishu discussions to repository work and opens pull requests when explicitly enabled. Improve Gateway recall, Desktop usability, and memory processing reliability; default Server Docker images and Agent installation guidance to embedded seekDB.
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Improve Atomic Memory processing, improve Gateway conversation and integration reliability, and make processing status clearer.
