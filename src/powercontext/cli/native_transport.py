@@ -243,6 +243,12 @@ def resolve_host_transport(host: str, *, dsh_target: DshTarget | None = None) ->
         mcp_url = _antigravity_mcp_url()
         if mcp_url is not None and mcp_url != endpoint:
             raise ValueError("Cannot determine a single PowerContext transport: Antigravity Hook and MCP URLs differ")  # noqa: TRY003
+    if host == "kimi-code":
+        # The Hook reads only the consent that setup saved with its URL, so no other source may allow plaintext here.
+        consent = native.get(consent_key, False)
+        if not isinstance(consent, bool):
+            raise ValueError(_UNKNOWN)
+        return endpoint, consent and native_url == endpoint
     _, allowed = resolve_client_transport(host, server_url=endpoint)
     native_consent = native.get(consent_key, _MISSING)
     if native_consent is not _MISSING:

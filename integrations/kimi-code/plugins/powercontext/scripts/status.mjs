@@ -23,8 +23,8 @@ try {
   console.log(JSON.stringify(await queryObservations(
     { cwd: values.cwd, session_id: values['session-id'] }, loadSettings({ credentials: false }))))
 } catch (error) {
-  const code = ['workspace_required', 'invalid_session', 'invalid_state', 'runtime_capacity_exceeded', 'invalid_settings']
-    .includes(error.code ?? error.message) ? error.code ?? error.message : 'runtime_unavailable'
+  const code = ['workspace_required', 'invalid_session', 'invalid_state', 'runtime_capacity_exceeded', 'invalid_settings',
+    'insecure_http_not_allowed'].includes(error.code ?? error.message) ? error.code ?? error.message : 'runtime_unavailable'
   console.log(JSON.stringify({ schema: 'powercontext.kimi-code.runtime-status.v1', status: 'failed', code }))
   process.exitCode = 1
 }

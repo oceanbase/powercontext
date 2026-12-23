@@ -32,7 +32,7 @@ The source must be a local checkout or the unconfigured plugin directory from it
 
 Setup installs a managed copy at <Kimi home>/plugins/managed/powercontext and registers it in plugins/installed.json. It leaves model configuration and other plugins intact, preserves plugin/MCP disablement, and restores previous registration and plugin contents if publication fails. If rollback itself is denied, setup reports where the previous contents remain; restore the reported target from that path before retrying. Repeat setup to update; omitted endpoint, Scope and capture options preserve installed settings. Reinstall from the source to change files in the managed copy.
 
-Open a **new session** after installation or reconfiguration; an existing session may retain its old Skill or MCP configuration. The plugin is user-wide, not repository-local. Setup does not create a Scope or modify bindings. HTTPS and loopback HTTP are supported; non-loopback plaintext HTTP is rejected.
+Open a **new session** after installation or reconfiguration; an existing session may retain its old Skill or MCP configuration. The plugin is user-wide, not repository-local. Setup does not create a Scope or modify bindings. HTTPS and loopback HTTP are supported; plaintext HTTP to any other address needs [your consent at setup](#connect-to-a-remote-server-over-plaintext-http).
 
 ## Authentication and first use
 
@@ -56,6 +56,33 @@ The Hook has a 4-second total budget within Kimi's 5-second hook timeout. Its re
 
 Explicit Memory operations need no Generation API. Automatic Memory requires the Server's Generation configuration and scheduled processing; Source acceptance alone does not prove Memory creation, and the plugin does not flush. Kimi credentials do not supply Server Generation credentials.
 
+
+## Connect to a remote Server over plaintext HTTP
+
+Prefer HTTPS or an SSH tunnel. Over plaintext HTTP, the Server token, your prompts and recalled memory can be read or
+modified in transit. If you accept that for one Server, pass its URL with `--allow-insecure-http`:
+
+```text
+powercontext setup kimi-code --source /path/to/powercontext --server-url http://192.0.2.10:8000 --scope-id <existing-scope-id> --allow-insecure-http
+```
+
+Without the option, setup asks for confirmation in an interactive terminal and otherwise fails before it changes
+anything. `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP=true` gives the same consent when setup runs. Setup saves the consent
+next to the Server URL in the plugin's `powercontext.json`. The Hook, the plugin's scripts and doctor read only that
+saved consent, so setting the variable for Kimi itself has no effect.
+
+- **One Server**: repeated setup for the same URL keeps the consent. A different plaintext URL needs the option again,
+  and so does the first URL after you moved to another one. Removing the plugin deletes the consent.
+- **Plugins installed by an earlier release**: they refuse these URLs. Run `powercontext setup kimi-code` rather than
+  `powercontext config agent kimi-code`, because only setup updates the installed plugin.
+- **Doctor**: a working connection is reported as `transport: degraded` with a nonzero exit status, as a reminder that
+  the traffic is not encrypted. Setup ends with the same status; `setup complete` in its output confirms the installation.
+- **Without consent**: the Hook sends no request and Kimi continues the conversation. The Hook, the plugin's scripts and
+  the doctor's `settings` check report `insecure_http_not_allowed`.
+
+Kimi opens the MCP connection itself, so its own network rules still apply. The consent does not turn off HTTPS
+certificate checks or change Server authentication; keep authentication enabled on a remote Server. See
+[Connect to a remote Server](../operate/connect-remote-server.md).
 
 ## Workspace Scope binding
 

@@ -28,6 +28,7 @@ import {
 export const MAX_CONTEXT_BYTES = 8000
 export const TOKEN_ENV = 'POWERCONTEXT_KIMI_TOKEN'
 export const PROMPT_RECALL_ENV = 'POWERCONTEXT_KIMI_PROMPT_RECALL'
+export const INSECURE_HTTP_RECOVERY = 'powercontext setup kimi-code --server-url <url> --allow-insecure-http'
 const GIT_TIMEOUT_MS = 500
 
 export class Failure extends Error {
@@ -51,10 +52,15 @@ export function loadSettings({ credentials = true } = {}) {
   // Match the shared transport policy: IPv4 loopback covers the entire 127/8 range.
   const loopback = ['localhost', '[::1]'].includes(url.hostname) ||
     (isIP(url.hostname) === 4 && url.hostname.startsWith('127.'))
-  if (!(url.protocol === 'https:' || url.protocol === 'http:' && loopback) ||
+  if (!['https:', 'http:'].includes(url.protocol) ||
       url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Failure('invalid_settings')
   if (!(value.scope_id === null || isScopeId(value.scope_id)) ||
-      typeof value.capture_prompts !== 'boolean' || typeof value.use_token !== 'boolean') throw new Failure('invalid_settings')
+      typeof value.capture_prompts !== 'boolean' || typeof value.use_token !== 'boolean' ||
+      !['undefined', 'boolean'].includes(typeof value.allow_insecure_http)) throw new Failure('invalid_settings')
+  // Setup saves this consent together with server_url; settings written before the field existed carry none.
+  if (url.protocol === 'http:' && !loopback && value.allow_insecure_http !== true) {
+    throw new Failure('insecure_http_not_allowed')
+  }
   return { serverUrl: url.origin, scopeId: value.scope_id, capturePrompts: value.capture_prompts,
     profile: value.profile ?? 'minimal', useToken: value.use_token, promptRecall: promptRecall(),
     authorization: credentials ? authorization(value.use_token) : undefined }
@@ -195,6 +201,7 @@ export function diagnostic(stage, error, write = line => process.stderr.write(li
   write(JSON.stringify({ component: 'powercontext.kimi_code', event: stage, outcome: failure.code,
     ...(failure.httpStatus === undefined ? {} : { http_status: failure.httpStatus }),
     ...(failure.code === 'server_unavailable' ? { recovery: 'powercontext doctor kimi-code' } : {}),
+    ...(failure.code === 'insecure_http_not_allowed' ? { recovery: INSECURE_HTTP_RECOVERY } : {}),
     ...(stage === 'capture_source' && failure.requestSent &&
       !(failure.httpStatus >= 400 && failure.httpStatus < 500) ? { result: 'unknown' } : {}),
   }))

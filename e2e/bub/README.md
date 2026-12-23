@@ -371,10 +371,10 @@ installs plugins only from its interactive interface, so the ON arm writes the p
 `powercontext setup kimi-code` puts them, configured with the arm's Scope; the agent container sees only the plugin's
 `kimi.plugin.json`, `hooks`, `scripts`, `shared`, and `skills`. The plugin takes the Server token from
 `POWERCONTEXT_KIMI_TOKEN` without the Bearer scheme, reads its Server URL only from that configuration, takes it only
-as an origin, and accepts plain HTTP only on loopback. When `POWERCONTEXT_KIMI_SERVER_URL` is not an HTTP or HTTPS
-origin, every arm therefore ends as an error before its container starts. For a plain-HTTP origin such as
-`host-gateway`, the ON arm runs a relay on `127.0.0.1:47731` in its container and configures the plugin with that
-address. Kimi Code keeps its sessions, the files they edited, a search cache, and logs in its home, so before each
+as an origin, and without saved consent accepts plain HTTP only on loopback. When `POWERCONTEXT_KIMI_SERVER_URL` is not
+an HTTP or HTTPS origin, every arm therefore ends as an error before its container starts. The harness saves no consent:
+for a plain-HTTP origin such as `host-gateway`, the ON arm runs a relay on `127.0.0.1:47731` in its container and
+configures the plugin with that address. Kimi Code keeps its sessions, the files they edited, a search cache, and logs in its home, so before each
 session in both arms the harness empties the home except for the configuration and the installed plugin, and stops
 the arm if Kimi Code still lists a session afterwards.
 
