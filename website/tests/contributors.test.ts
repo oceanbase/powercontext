@@ -58,7 +58,11 @@ test('cards preserve issue attribution, representative work and Unicode URLs', (
     evidenceUrl(getContributor('jackie-cqz')!.summary.highlights[0]),
     'https://github.com/oceanbase/powercontext/pull/1752',
   );
-  assert.ok(getContributor('jingtu666')!.history.every((r) => r.kind === 'issue'));
+  // The original reports must remain attributed even if this person later opens a PR.
+  const reports = getContributor('jingtu666')!.history.filter((r) => r.kind === 'issue');
+  for (const id of [1946, 1886, 1885, 1794, 1766, 1761, 1757, 1732, 1713]) {
+    assert.ok(reports.some((report) => report.id === String(id)));
+  }
   assert.equal(getContributor('伊修')?.summary.github, false);
   assert.equal(profilePath('zh', '伊修'), '/zh/contributor/%E4%BC%8A%E4%BF%AE/');
   assert.equal(getContributor('no-such-login'), undefined);
