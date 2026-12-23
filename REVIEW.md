@@ -7,6 +7,7 @@ Apply [AGENTS.md](AGENTS.md) and the affected contract. Focus on defects introdu
 - Read the issue or RFC, diff, and affected callers. Follow the public operation through its persistence or integration boundary; a changed helper alone rarely explains the outcome.
 - Record the reviewed commit. Check for updates and existing feedback before publishing; recheck findings affected by new commits rather than repeating resolved issues.
 - Support a finding with specific inputs or state, the expected behavior, and the actual result. Prefer a small public API reproduction. A clear code path can establish a defect; distinguish it from executed evidence and hypotheses.
+- Require a supported trigger path. A valid defect must be reachable through a supported public interface (HTTP, MCP, CLI, or SDK), valid configuration, and a supported deployment or upgrade mode. Do not report findings that can only be reproduced through code injection, monkeypatching, mutating private attributes or internal storage invariants directly, or contrived conditions that have no realistic path in supported production usage.
 - Run relevant checks. Do not claim backend or host acceptance from a mock or a directly invoked script. Passing tests do not dismiss a demonstrated failure, and missing tests alone do not establish one.
 
 ## Separate defects from design choices
@@ -15,6 +16,8 @@ Only an owner of an affected module may submit or cancel a blocking review. Othe
 in comments and ask the corresponding owner to assess them. Only Maintainers may merge approved PRs.
 
 As an owner, request changes for demonstrated correctness failures, such as broken authorization, invalid persisted state, lost data, or a violated API or retry contract. State the required behavior without requiring a preferred implementation.
+
+Weigh the cost of a fix against the realistic likelihood and impact of the failure. Do not request defensive guards for contrived or virtually unreachable scenarios when the guard reintroduces lock contention, adds hot-path work, couples unrelated boundaries, or complicates normal execution.
 
 List alternative abstractions, versioning policies, and optimization strategies as `Design note (non-blocking)` unless they violate an established requirement. Explain the tradeoff. Quantify performance concerns and distinguish extra work from failure at a supported scale or a breached budget.
 

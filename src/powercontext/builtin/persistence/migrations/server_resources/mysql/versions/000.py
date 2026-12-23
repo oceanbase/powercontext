@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add processing and Source collection fields through resumable DDL."""
+"""Record explicit Source collection completion confirmation."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_3"
+down_revision = "v1_6_4"
 
 
 def upgrade() -> None:

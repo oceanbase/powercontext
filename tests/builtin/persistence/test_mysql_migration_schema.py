@@ -111,9 +111,9 @@ def test_collection_completion_reflection_preserves_initialization_upgrade_and_d
     ]
     assert schema.identify(reflected) == "000"
     schema.verify(reflected, "000")
-    pending = schema.recovery(schema.required("v1_6_3"), "v1_6_3")
+    pending = schema.recovery(schema.required("v1_6_4"), "v1_6_4")
     assert pending.revision == "000" and pending.pending_statements == schema.statements("000")
-    completed = schema.recovery(reflected, "v1_6_3")
+    completed = schema.recovery(reflected, "v1_6_4")
     assert completed.revision == "000" and completed.pending_statements == ()
 
 
@@ -537,7 +537,7 @@ _REFLECTED_QUEUE_TABLE = (
 @pytest.mark.parametrize("mode", ["", " TABLE_MODE = 'EXTREME'", " TABLE_MODE = 'NORMAL'", " table_mode = 'queuing'"])
 def test_queue_table_layout_does_not_depend_on_its_compaction_mode(server_schema: MySQLSchema, mode: str) -> None:
     # An operator may change how eagerly the server compacts the table; that is not a schema change.
-    expected = server_schema.required("000")["tables"]["pc_artifact_processing_queue"]
+    expected = server_schema.required("v1_6_4")["tables"]["pc_artifact_processing_queue"]
     inventory = _inventory(_ReflectedDatabase({"pc_artifact_processing_queue": _REFLECTED_QUEUE_TABLE + mode}))
     assert inventory["tables"]["pc_artifact_processing_queue"] == expected
 

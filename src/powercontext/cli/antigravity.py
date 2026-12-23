@@ -443,6 +443,9 @@ class AntigravityInstaller:
             "allow_insecure_http": connection.allow_insecure_http,
             "capture_prompts": bool(capture),
         }
+        # Setup has no option for prompt recall, so it keeps the value that the user wrote.
+        if "prompt_recall" in previous:
+            settings["prompt_recall"] = previous["prompt_recall"]
         writes = {
             destination / "powercontext.json": (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode(),
             mcp_path: (json.dumps(mcp, ensure_ascii=False, indent=2) + "\n").encode(),
