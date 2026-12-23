@@ -25,6 +25,7 @@ import argparse
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,10 +185,9 @@ _TYPESCRIPT_ONLY = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*[!:]|\bfunction\b|\([^()]*:[^()]*\)\s*(?::[^=]*)?=>|"
     r"\bas\s+\S|\bsatisfies\b|\b(?:private|protected|public|readonly)\s+\w|[\w$)\]]!(?!=)|\w<(?![<=])"
 )
-# Lifecycle sources may import type declarations from a sibling module that every target has.
-_IMPORT_LINE = re.compile(
-    r"^\s*import\s+(?P<type>type\s+)?(?:(?P<clause>[^'\"]*?)\s+from\s+)?['\"](?P<specifier>[^'\"]+)['\"]\s*;?\s*$"
-)
+# Static, side-effect, dynamic imports and re-exports, matching the test on master.
+_TYPESCRIPT_SPECIFIER = re.compile(r"""\b(?:from|import)\s*\(?\s*['"]([^'"]+)['"]""")
+_IMPORT_TYPE_STATEMENT = re.compile(r"""\bimport\s+type\b[^;]*?\bfrom\s*['"]([^'"]+)['"]""", re.S)
 # Stands in for every character of a comment or literal, so that no pattern matches inside one.
 _MASK = "\0"
 _CASE = re.compile(r"\s*case\b")
@@ -441,18 +441,29 @@ def render(source: Path, target: str) -> str:
     return "".join([*lines[:header], "\n" if header else "", marker, *lines[header:]])
 
 
-def typescript_imports(module: Path) -> list[tuple[str, bool]]:
-    """Return (specifier, is_type_only) for each import in a TypeScript lifecycle source."""
+def typescript_import_problems(text: str, target_has: Callable[[str], bool]) -> list[str]:
+    """Return every disallowed or missing-sibling specifier in a lifecycle source."""
 
-    imports: list[tuple[str, bool]] = []
-    for number, line in enumerate(module.read_text(encoding="utf-8").splitlines(), start=1):
-        if not line.lstrip().startswith("import "):
+    problems: list[str] = []
+    allowed_spans: list[tuple[int, int]] = []
+    for match in _IMPORT_TYPE_STATEMENT.finditer(text):
+        specifier = match.group(1)
+        allowed_spans.append((match.start(), match.end()))
+        if specifier.startswith("node:"):
             continue
-        match = _IMPORT_LINE.match(line)
-        if match is None:
-            raise SystemExit(f"{module.relative_to(ROOT)}:{number}: unsupported import form")  # noqa: TRY003
-        imports.append((match["specifier"], bool(match["type"])))
-    return imports
+        if not specifier.startswith("./") or "/" in specifier[2:] or "\\" in specifier[2:]:
+            problems.append(f"type import {specifier!r} must name a sibling module")
+            continue
+        if not target_has(specifier[2:]):
+            problems.append(f"type import {specifier!r} has no sibling in every target plugin")
+    for match in _TYPESCRIPT_SPECIFIER.finditer(text):
+        specifier = match.group(1)
+        if specifier.startswith("node:"):
+            continue
+        if any(start <= match.start() < end for start, end in allowed_spans):
+            continue
+        problems.append(f"import {specifier!r} is not a Node.js built-in or an allowed import type")
+    return problems
 
 
 def validate_typescript_imports() -> None:
@@ -460,22 +471,14 @@ def validate_typescript_imports() -> None:
 
     for module, targets in TYPESCRIPT_COPIES.items():
         source = TYPESCRIPT_SOURCE / module
-        for specifier, type_only in typescript_imports(source):
-            if specifier.startswith("node:"):
-                continue
-            if not type_only:
-                raise SystemExit(  # noqa: TRY003
-                    f"{source.relative_to(ROOT)}: lifecycle helpers may import only Node.js built-ins "
-                    "or type declarations from a sibling module"
-                )
-            if not specifier.startswith("./") or "/" in specifier[2:] or "\\" in specifier[2:]:
-                raise SystemExit(f"{source.relative_to(ROOT)}: type imports must name a sibling module")  # noqa: TRY003
-            sibling = specifier[2:]
-            for target in targets:
-                if not (ROOT / target).parent.joinpath(sibling).is_file():
-                    raise SystemExit(  # noqa: TRY003
-                        f"{source.relative_to(ROOT)}: {target} has no sibling {sibling} required by the type import"
-                    )
+        target_paths = tuple(targets)
+
+        def target_has(sibling: str, target_paths: tuple[str, ...] = target_paths) -> bool:
+            return all((ROOT / target).parent.joinpath(sibling).is_file() for target in target_paths)
+
+        problems = typescript_import_problems(source.read_text(encoding="utf-8"), target_has)
+        if problems:
+            raise SystemExit("\n".join(f"{source.relative_to(ROOT)}: {problem}" for problem in problems))
 
 
 def expected_copies() -> dict[Path, str]:

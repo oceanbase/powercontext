@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from generate_integration_lifecycle import COPIES, TYPESCRIPT_COPIES, javascript, typescript_imports
+from generate_integration_lifecycle import COPIES, TYPESCRIPT_COPIES, javascript, typescript_import_problems
 
 from powercontext_integration_lifecycle.user_prompt_submit import UserPromptEvent
 
@@ -62,20 +62,44 @@ def _top_level_names(node: ast.Import | ast.ImportFrom) -> set[str]:
 
 @pytest.mark.parametrize("module", sorted(TYPESCRIPT_SOURCE.glob("*.ts")), ids=lambda path: path.name)
 def test_typescript_helper_imports_only_node_builtins_or_shared_type_siblings(module: Path) -> None:
-    outside = []
-    for specifier, type_only in typescript_imports(module):
-        if specifier.startswith("node:"):
-            continue
-        sibling = specifier.removeprefix("./")
-        targets = TYPESCRIPT_COPIES.get(module.name, ())
-        if (
-            type_only
-            and specifier.startswith("./")
-            and all((ROOT / target).parent.joinpath(sibling).is_file() for target in targets)
-        ):
-            continue
-        outside.append(specifier)
-    assert not outside, f"{module.name} imports outside Node.js built-ins or shared type siblings: {', '.join(outside)}"
+    targets = TYPESCRIPT_COPIES.get(module.name, ())
+    problems = typescript_import_problems(
+        module.read_text(encoding="utf-8"),
+        lambda sibling: all((ROOT / target).parent.joinpath(sibling).is_file() for target in targets),
+    )
+    assert not problems, f"{module.name}: {'; '.join(problems)}"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import { PowerContextClient } from './client.ts'\n",
+        "export { PowerContextClient } from './client.ts'\n",
+        "export { z } from 'zod'\n",
+        "const z = await import('zod')\n",
+        "export const z = await import('zod')\n",
+        "import{ z } from 'zod'\n",
+        "import type { X } from 'zod'\n",
+        "import type { X } from './missing.ts'\n",
+        "import type { X } from './nested/client.ts'\n",
+    ],
+)
+def test_typescript_helper_import_check_rejects_non_node_specifiers(source: str) -> None:
+    assert typescript_import_problems(source, lambda sibling: sibling == "client.ts")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import type { Client } from './client.ts'\n",
+        "import type {\n  Client,\n} from './client.ts'\n",
+        "import {\n  readFileSync,\n} from 'node:fs'\n",
+        "export { readFileSync } from 'node:fs'\n",
+        "const fs = await import('node:fs')\n",
+    ],
+)
+def test_typescript_helper_import_check_accepts_node_and_shared_types(source: str) -> None:
+    assert typescript_import_problems(source, lambda sibling: sibling == "client.ts") == []
 
 
 def test_plugin_copies_match_their_source() -> None:
