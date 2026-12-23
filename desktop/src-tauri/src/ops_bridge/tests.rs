@@ -126,6 +126,8 @@ impl Fixture {
                 operation: OpsOperation::RemoveRegistration,
                 options: OpsOptions::default(),
                 resume: None,
+                setup: None,
+                previous_operation_id: None,
             })
             .unwrap();
         let a = reply.approval.unwrap_or_else(|| {
@@ -153,6 +155,8 @@ def digest(v): return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(','
 components=dict(support='supported',registration='not_installed',definition='unknown',manager_ownership='not_loaded',manager='inactive',liveness='unreachable',readiness='not_probed',endpoint=None,maintenance=None,resources='missing_executable',configuration='missing_or_invalid')
 action=request['action']
 behavior=(root/'behavior').read_text() if (root/'behavior').exists() else ''
+if behavior in ('owned','replaced'):
+ components.update(registration='installed',definition='current',manager_ownership='owned' if behavior=='owned' else 'foreign',manager='active',liveness='live',resources='present',configuration='valid',endpoint='http://127.0.0.1:8000',installation_id='personal-a',resource_id='resource-a',resource_digest='1a41e4f4b604815d6b6ed2a76679786a1f5795aed2549542aeeb643094f12c7e')
 if action=='inspect':
  emit(outcome='succeeded',components=components)
 elif action=='config_validate':
@@ -603,7 +607,7 @@ fn packaged_ops_repairs_only_its_cache_and_preserves_it_when_app_resources_are_r
 }
 
 #[test]
-fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
+fn an_intact_ops_installation_is_usable_while_repairs_wait_for_provisioning() {
     let f = Fixture::new();
     fs::rename(f.support.join("bundle"), f.resources.join("ops")).unwrap();
     let host = f.host();
@@ -614,10 +618,19 @@ fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
         .open(f.support.join("bundles/provision.lock"))
         .unwrap();
     lock.lock().unwrap();
-    assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
-    // A forked child may still hold a duplicate of the open file description.
-    lock.unlock().unwrap();
     assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
+    let provision: Value =
+        serde_json::from_slice(&fs::read(f.resources.join("ops-provision.json")).unwrap()).unwrap();
+    let cache = f
+        .support
+        .join("bundles")
+        .join(provision["bundle_manifest_sha256"].as_str().unwrap());
+    fs::write(cache.join("entry.py"), b"damaged").unwrap();
+    assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
+    // End contention explicitly even if a concurrently spawned child still holds a descriptor.
+    lock.unlock().unwrap();
+    let repaired = host.inspect();
+    assert_eq!(repaired.outcome, OpsOutcome::Succeeded, "{repaired:?}");
 }
 
 fn child(
@@ -914,6 +927,8 @@ fn fresh_resume_approval_retains_operation_identity_and_advances_attempt() {
                 operation_id: e.operation_id.clone(),
                 expected_attempt: 1,
             }),
+            setup: None,
+            previous_operation_id: None,
         })
         .unwrap()
         .approval
@@ -1220,6 +1235,8 @@ fn actual_independent_bundle_runs_through_native_trust_and_read_only_bridge() {
             operation: OpsOperation::RemoveRegistration,
             options: OpsOptions::default(),
             resume: None,
+            setup: None,
+            previous_operation_id: None,
         })
         .unwrap();
     assert!(preflight.bridge_error.is_none(), "{preflight:?}");
@@ -1271,7 +1288,9 @@ fn reopening_preserves_approved_action_and_rejects_different_recovery_options() 
             resume: Some(OpsResumeReference {
                 operation_id: result.operation_id,
                 expected_attempt: 1
-            })
+            }),
+            setup: None,
+            previous_operation_id: None,
         }),
         Err(OpsBridgeError::InvalidInput)
     ));
@@ -1350,6 +1369,16 @@ fn local_handoff_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
         host.0.trust.connection_server_version(&components).unwrap(),
         "1.4.2"
     );
+    f.behavior("owned");
+    assert_eq!(
+        host.connection_target().unwrap(),
+        ("http://127.0.0.1:8000".into(), "1.4.2".into())
+    );
+    f.behavior("replaced");
+    assert!(matches!(
+        host.connection_target(),
+        Err(OpsBridgeError::Unavailable)
+    ));
     components.resource_digest = Some("a".repeat(64));
     assert!(matches!(
         host.0.trust.connection_server_version(&components),
