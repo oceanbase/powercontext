@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install Atomic Memory input-budget recovery and processing-intent claim/report columns through the registered MySQL DDL executor."""
+"""Install Atomic Memory input-budget recovery through the registered MySQL DDL executor."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_3"
+down_revision = "v1_6_4"
 
 
 def upgrade() -> None:
