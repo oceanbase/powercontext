@@ -1792,12 +1792,14 @@ test("forgets an Atomic Memory after explicit confirmation and handles stale con
   expect(
     await screen.findByText("Memory forgotten and removed from active recall"),
   ).toBeTruthy();
-  expect(
-    screen.queryByRole("button", { name: "Outdated preference" }),
-  ).toBeNull();
-  expect(
-    screen.queryByRole("complementary", { name: "Memory details" }),
-  ).toBeNull();
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("button", { name: "Outdated preference" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("complementary", { name: "Memory details" }),
+    ).toBeNull();
+  });
 });
 
 test.each(["change_atomic_memory_lifecycle", "get_atomic_memory_state"])(
