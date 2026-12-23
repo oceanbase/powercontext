@@ -26,9 +26,9 @@ description: 按 Scope 修改操作提示词、检查示例并恢复 Prompt 版�
 3. 通过 Artifact API 创建或条件替换 Prompt。保存成功产生不可变 Revision；遇到版本冲突时重新读取后再协调修改。
 4. 再次运行目标操作并检查输出。保存 Prompt 不会重新处理历史 Sources 或重跑先前操作。
 
-下面以 `memory.extract` 为例演示首次创建和条件替换。
+下面以 `atomic_memory.extract` 为例演示首次创建和条件替换。
 
-常见 `prompt_key` 包括：`profile.generate`、`memory.extract`、`memory.rerank`、`experience.incubate`、`experience.generate`、`skill.generate` 和 `handoff.generate`。
+常见 `prompt_key` 包括：`profile.generate`、`atomic_memory.extract`、`memory.rerank`、`experience.incubate`、`experience.generate`、`skill.generate` 和 `handoff.generate`。
 
 > [!IMPORTANT]
 > 提交 POST 或 PUT 前，请先调用 GET 检查目标操作状态。如果状态为 `disabled`、`unsupported`，或当前运行时未配置 Prompt customization provider，保存会返回 `prompt_customization_unavailable`；此时请改用内置 Auto 模式，或先配置支持的运行时。
@@ -40,21 +40,21 @@ export POWERCONTEXT_URL=http://127.0.0.1:8000
 export POWERCONTEXT_SCOPE_ID='已有的-scope-id'
 curl --fail --request POST \
   --header 'Content-Type: application/json' \
-  --data '{"family":"prompt","prompt_key":"memory.extract","content":{"schema_version":"powercontext.prompt.v1","mode":"custom","instructions":"只保存有长期复用价值的决策、约束和事实；每条候选必须引用输入证据。","demonstrations":[]}}' \
+  --data '{"family":"prompt","prompt_key":"atomic_memory.extract","content":{"schema_version":"powercontext.prompt.v1","mode":"custom","instructions":"只保存有长期复用价值的决策、约束和事实；每条候选必须引用输入证据。","demonstrations":[]}}' \
   "$POWERCONTEXT_URL/v1/scopes/$POWERCONTEXT_SCOPE_ID/artifacts"
 ```
 
 再次编辑前读取生效配置和 `artifact_etag`，再把该值作为 `If-Match`：
 
 ```bash
-prompt_json="$(curl --fail -sS "$POWERCONTEXT_URL/v1/scopes/$POWERCONTEXT_SCOPE_ID/prompts/memory.extract")"
+prompt_json="$(curl --fail -sS "$POWERCONTEXT_URL/v1/scopes/$POWERCONTEXT_SCOPE_ID/prompts/atomic_memory.extract")"
 prompt_etag="$(printf '%s' "$prompt_json" | jq -r '.artifact_etag // empty')"
 test -n "$prompt_etag"
 curl --fail --request PUT \
   --header 'Content-Type: application/json' \
   --header "If-Match: $prompt_etag" \
   --data '{"content":{"schema_version":"powercontext.prompt.v1","mode":"custom","instructions":"只保存经过核对、可长期复用的决策、约束和事实；每条候选必须引用输入证据。","demonstrations":[]}}' \
-  "$POWERCONTEXT_URL/v1/scopes/$POWERCONTEXT_SCOPE_ID/artifacts/prompt/memory.extract"
+  "$POWERCONTEXT_URL/v1/scopes/$POWERCONTEXT_SCOPE_ID/artifacts/prompt/atomic_memory.extract"
 ```
 
 写入与版本恢复遵循以下规则：
@@ -86,9 +86,19 @@ Dashboard 在 `/dashboard/prompts`（可通过 **Profile → 画像生成提示�
 export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的长期偏好。"}},"group":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的团队协作约定。"}}}'
 ```
 
-在 Server 的 `system_prompts` 设置里配置带名称和版本的条目。条目可以为 Atomic Memory 的提取与协调、
-Topic Memory 的各阶段以及 Profile 生成提供默认指导。内置操作先采用服务端固定约束，再采用选中的默认指导。
+在 Server 的 `system_prompts` 设置里配置带名称和版本的条目。条目可以为所有已注册且可自定义的内置 Prompt key
+提供默认指导，包括 Atomic Memory 的提取与协调、Topic Memory 的各阶段、Profile 生成、Memory 的提取与重排、
+Experience 的孵化与生成、Skill 生成以及 Handoff 生成。内置操作先采用服务端固定约束，再采用选中的默认指导。
 Custom 指令和示例附在其后。条目中省略某个 key 时，该操作沿用原有行为。
+
+条目可包含旧版 `memory.extract`，但标准 Server 未接入该生成器。绑定条目不会启用它：
+Prompt 读取接口仍返回 `disabled` / `provider_not_configured`，不返回生效的条目 ID。
+Server 的 Atomic Memory 处理器使用 `atomic_memory.extract` 和 `atomic_memory.reconcile`；
+如需为该处理流程提供指导，请配置这两个 key。
+
+为 `handoff.generate` 使用部署指导时，Handoff 会记录生成时选中的条目 ID 和版本，叠加 Custom Prompt 时也是如此。
+绑定 Handoff 指导前，请先将客户端和集成升级至支持这两个字段的版本。采用严格响应校验的旧版客户端（包括
+v1.6.3 Python 客户端）可能拒绝含有新字段的 finalize 或 continue 响应。
 
 Server 管理员可用 `GET /v1/scopes/{scope_id}/prompt-assignment` 读取当前 Scope 的绑定。首次绑定时向同一路径
 发送 `PUT`，请求体为 `{"entry_id":"personal","expected_revision":0}`。后续修改携带返回的版本，
@@ -97,6 +107,8 @@ Server 管理员可用 `GET /v1/scopes/{scope_id}/prompt-assignment` 读取当�
 
 Scope 的 Prompt 编辑、审查和回滚继续使用 `powercontext.prompt.v1`，绑定有自己的历史。
 部署配置移除已绑定的条目时，受覆盖的操作会在调用模型前返回 `system_prompt_entry_missing`。
+启用重排时，即使缺失的条目从未配置 `memory.rerank`，记忆搜索（`/v1/memory/search` 和 `/v1/atomic-memory/search`）
+以及上下文准备（`/v1/context/prepare`）也可能返回带有该错误码的 `503`。
 恢复条目或清除绑定后即可恢复推理。Prompt 读取视图和追踪只报告实际生效的条目 ID 和版本，部署指导正文保留在 Server。
 
 ## 原子记忆与经验 Prompt 的证据要求

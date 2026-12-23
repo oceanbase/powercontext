@@ -23,6 +23,7 @@ import pytest
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
+from powercontext.builtin.artifacts.prompt import SystemPromptEntry
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import InferenceConfig
 from powercontext.client import PowerContextClient, ServerResponseError
@@ -39,8 +40,9 @@ from powercontext.server.factory import create_server_app
 from powercontext.server.settings import BearerAuthConfig, McpConfig, ServerSettings
 
 
+@pytest.mark.parametrize(("with_entry", "custom"), [(False, True), (True, False), (True, True)])
 def test_handoff_provenance_survives_separate_requests_and_rejects_forgery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_entry: bool, custom: bool
 ) -> None:
     def respond(messages, info) -> ModelResponse:
         request = next(
@@ -77,6 +79,9 @@ def test_handoff_provenance_survives_separate_requests_and_rejects_forgery(
         settings=ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'handoff.db'}"),
             inference=InferenceConfig(generation_model="test:handoff"),
+            system_prompts={
+                "team": SystemPromptEntry(version=2, keys={"handoff.generate": "Private handoff guidance."})
+            },
             auth=BearerAuthConfig(enabled=False),
             mcp=McpConfig(enabled=False),
         )
@@ -102,14 +107,21 @@ def test_handoff_provenance_survives_separate_requests_and_rejects_forgery(
                 "instructions": "Keep verified test results.",
                 "demonstrations": [],
             }
-            await client.create_artifact(
-                scope,
-                CreateArtifactRequest.model_validate({
-                    "family": "prompt",
-                    "prompt_key": "handoff.generate",
-                    "content": content,
-                }),
-            )
+            root = f"/v1/scopes/{scope}"
+            if with_entry:
+                assignment = await transport.put(
+                    f"{root}/prompt-assignment", json={"entry_id": "team", "expected_revision": 0}
+                )
+                assert assignment.status_code == 200, assignment.text
+            if custom:
+                await client.create_artifact(
+                    scope,
+                    CreateArtifactRequest.model_validate({
+                        "family": "prompt",
+                        "prompt_key": "handoff.generate",
+                        "content": content,
+                    }),
+                )
             source = await client.create_source(scope, CreateSourceRequest(content="The integration test passed."))
             request = PrepareHandoffRequest.model_validate({
                 "scope_id": scope,
@@ -118,28 +130,42 @@ def test_handoff_provenance_survives_separate_requests_and_rejects_forgery(
             })
             draft = await client.prepare_handoff(request)
             assert draft.generation is not None
-            await client.replace_artifact(
-                scope,
-                "prompt",
-                "handoff.generate",
-                ReplaceArtifactRequest.model_validate({
-                    "content": content | {"instructions": "Keep deployment results."}
-                }),
-                expected_etag='"revision:1"',
-            )
+            if with_entry:
+                assignment = await transport.put(
+                    f"{root}/prompt-assignment", json={"entry_id": None, "expected_revision": 1}
+                )
+                assert assignment.status_code == 200, assignment.text
+            if custom:
+                await client.replace_artifact(
+                    scope,
+                    "prompt",
+                    "handoff.generate",
+                    ReplaceArtifactRequest.model_validate({
+                        "content": content | {"instructions": "Keep deployment results."}
+                    }),
+                    expected_etag='"revision:1"',
+                )
             edited = draft.model_copy(update={"objective": "Continue with the corrected test objective."})
             prepared = await client.finalize_handoff(FinalizeHandoffRequest(scope_id=scope, draft=edited))
             assert prepared.generation == draft.generation
             committed = await client.commit_handoff(CommitHandoffRequest(scope_id=scope, handoff=prepared))
             metadata = committed.content.generation
-            assert metadata is not None and metadata.artifact is not None
-            assert metadata.artifact.revision == 1
+            assert metadata is not None
             assert metadata.edit_status.value == "edited"
-            assert any(ref.family == "prompt" and ref.revision == 1 for ref in committed.artifact_refs)
+            assert any(ref.family == "prompt" and ref.revision == 1 for ref in committed.artifact_refs) == custom
+            assert (metadata.artifact.revision if metadata.artifact else None) == (1 if custom else None)
+            assert metadata.selection.value == ("artifact" if custom else "built_in")
+            wire_generation = committed.content.model_dump(mode="json")["generation"]
             exact = await client.get_artifact(scope, "handoff", committed.reference.artifact_id)
             assert exact is not None
             assert "receipt" not in json.dumps(exact.content)
-            assert "generation" in exact.content
+            assert "Private handoff guidance." not in json.dumps(exact.content)
+            assert "Private handoff guidance." not in committed.content.model_dump_json()
+            expected_entry = {"system_prompt_id": "team", "system_prompt_version": 2} if with_entry else {}
+            for generation in (exact.content["generation"], wire_generation):
+                assert {key: value for key, value in generation.items() if key.startswith("system_prompt_")} == (
+                    expected_entry
+                )
             replay = await client.commit_handoff(CommitHandoffRequest(scope_id=scope, handoff=prepared))
             assert replay.reference == committed.reference
 

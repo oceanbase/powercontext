@@ -14,7 +14,10 @@
 
 from __future__ import annotations
 
+from base64 import urlsafe_b64decode
+
 import pytest
+import rfc8785
 
 from powercontext.builtin.artifacts.handoff import HandoffDraft, HandoffSourceCitation, HandoffStatement
 from powercontext.builtin.artifacts.handoff.generation_metadata import (
@@ -58,6 +61,23 @@ def test_receipt_retains_exact_origin_across_edits_and_key_rotation() -> None:
     metadata = original.verify("scope", receipt, draft.as_content())
     assert metadata.edit_status == "unchanged"
     assert metadata.artifact == prompt.as_ref()
+    # Existing no-entry receipts used this exact canonical shape (including artifact).
+    payload = receipt.receipt.split(".")[0]
+    legacy_origin = {
+        "scope_id": "scope",
+        "prompt_key": "handoff.generate",
+        "selection": "artifact",
+        "artifact": prompt.as_ref().model_dump(mode="json"),
+        "definition_version": selection.definition_version,
+        "builtin_version": selection.builtin_version,
+        "compiled_digest": selection.compiled_digest,
+        "original_draft_digest": metadata.original_draft_digest,
+    }
+    assert urlsafe_b64decode(payload + "=" * (-len(payload) % 4)) == rfc8785.dumps({
+        "purpose": "powercontext.handoff-generation.v1",
+        "origin": legacy_origin,
+    })
+    assert metadata.model_dump(mode="json") == legacy_origin | {"edit_status": "unchanged"}
     edited = draft.model_copy(update={"objective": "Continue with a corrected objective."})
     rotated = HandoffGenerationReceipts(
         b"new-key-for-test".ljust(32, b"x"),

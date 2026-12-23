@@ -2779,6 +2779,17 @@
             "minLength": 1,
             "maxLength": 256
           },
+          "system_prompt_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Deployment Prompt entry selected when the Handoff was generated, if any."
+          },
+          "system_prompt_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Version of the deployment Prompt entry selected at generation time."
+          },
           "compiled_digest": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"

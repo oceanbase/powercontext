@@ -318,7 +318,15 @@ export type HandoffArtifactCitationKind = "artifact";
 export type HandoffCitation = HandoffSourceCitation | HandoffArtifactCitation;
 export type HandoffContent = { generation?: HandoffGenerationMetadata, schema: HandoffSchema, objective: string, state: Array<HandoffStatement>, disposition: HandoffDisposition, next_action: HandoffStatement, omissions: Array<HandoffOmission>, };
 export type HandoffDisposition = "continuable" | "blocked" | "complete";
-export type HandoffGenerationMetadata = { scope_id: string, prompt_key: HandoffPromptKey, selection: Selection, artifact: ArtifactReference, definition_version: string, builtin_version: string, compiled_digest: string, original_draft_digest: string, edit_status: EditStatus, };
+export type HandoffGenerationMetadata = { scope_id: string, prompt_key: HandoffPromptKey, selection: Selection, artifact: ArtifactReference, definition_version: string, builtin_version: string,
+/**
+ * Deployment Prompt entry selected when the Handoff was generated, if any.
+ */
+system_prompt_id?: string,
+/**
+ * Version of the deployment Prompt entry selected at generation time.
+ */
+system_prompt_version?: number, compiled_digest: string, original_draft_digest: string, edit_status: EditStatus, };
 export type HandoffOmission = { text: string, citation: HandoffCitation, };
 export type HandoffPromptKey = "handoff.generate";
 export type HandoffSchema = "powercontext.handoff.v1";

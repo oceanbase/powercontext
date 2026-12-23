@@ -180,8 +180,7 @@ def test_entry_keys_and_prompt_content_are_bounded() -> None:
     assert SystemPromptEntry(version=2**53 - 1, keys={KEY: GUIDANCE}).version == 2**53 - 1
     with pytest.raises(ValidationError):
         SystemPromptEntry(version=2**53, keys={KEY: GUIDANCE})
-    with pytest.raises(ValidationError):
-        SystemPromptEntry(version=1, keys={"handoff.generate": "Out of scope"})
+    assert SystemPromptEntry(version=1, keys={"handoff.generate": "In scope"}).keys == {"handoff.generate": "In scope"}
     with pytest.raises(ValidationError):
         SystemPromptEntry(version=1, keys={KEY: "  "})
     with pytest.raises(ValidationError):

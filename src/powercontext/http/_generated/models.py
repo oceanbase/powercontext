@@ -5646,6 +5646,17 @@ class HandoffGenerationMetadata(BaseModel):
     artifact: Annotated[ArtifactReference | None, Field(...)]
     definition_version: Annotated[StrictStr, Field(max_length=256, min_length=1)]
     builtin_version: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    system_prompt_id: Annotated[
+        StrictStr | None,
+        Field(
+            description="Deployment Prompt entry selected when the Handoff was generated, if any.",
+            max_length=256,
+            min_length=1,
+        ),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
+    system_prompt_version: Annotated[
+        StrictInt | None, Field(description="Version of the deployment Prompt entry selected at generation time.", ge=1)
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     compiled_digest: Annotated[StrictStr, Field(pattern="^[0-9a-f]{64}$")]
     original_draft_digest: Annotated[StrictStr, Field(pattern="^[0-9a-f]{64}$")]
     edit_status: EditStatus

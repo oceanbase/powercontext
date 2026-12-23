@@ -151,6 +151,8 @@ const HANDOFF_GENERATION_METADATA = Type.Object({
   artifact: Type.Union([ARTIFACT_REFERENCE, Type.Null()]),
   definition_version: VERSION_STRING,
   builtin_version: VERSION_STRING,
+  system_prompt_id: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  system_prompt_version: Type.Optional(Type.Integer({ minimum: 1 })),
   compiled_digest: Type.String({ pattern: '^[0-9a-f]{64}$' }),
   original_draft_digest: Type.String({ pattern: '^[0-9a-f]{64}$' }),
   edit_status: Type.Union([Type.Literal('unchanged'), Type.Literal('edited')]),

@@ -66,9 +66,21 @@ export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"pro
 ```
 
 Configure named, versioned entries in the Server's `system_prompts` setting. Each entry can supply default guidance for
-Atomic Memory extraction and reconciliation, Topic Memory stages, and Profile generation. Built-in operations use
-Server-owned invariants followed by the selected default guidance. Custom instructions and demonstrations follow that
-base. A configured entry can omit a key to keep that operation's ordinary behavior.
+every registered customizable Prompt key: Atomic Memory extraction and reconciliation, Topic Memory stages, Profile
+generation, Memory extraction and reranking, Experience incubation and generation, Skill generation, and Handoff
+generation. Built-in operations use Server-owned invariants followed by the selected default guidance. Custom
+instructions and demonstrations follow that base. A configured entry can omit a key to keep that operation's ordinary
+behavior.
+
+The legacy `memory.extract` key is accepted in an entry, but the standard Server does not wire that generator.
+Assigning the entry does not enable it: the Prompt read view still reports `disabled` /
+`provider_not_configured` without an effective entry ID. The Server’s Atomic Memory processor uses
+`atomic_memory.extract` and `atomic_memory.reconcile`; configure those keys to guide that processing.
+
+When deployment guidance is used for `handoff.generate`, the Handoff records the entry ID and version selected at
+generation time, including when a Custom Prompt is applied. Upgrade clients and integrations to versions that
+accept these fields before assigning Handoff guidance. Older clients with strict response validation, including the
+v1.6.3 Python client, can reject the new fields in finalize or continue responses.
 
 A Server administrator can read the Scope assignment with `GET /v1/scopes/{scope_id}/prompt-assignment`. Send a
 `PUT` to the same path with `{"entry_id":"personal","expected_revision":0}` for the first assignment. Use the returned
@@ -77,7 +89,10 @@ mode. A stale revision returns `409 / system_prompt_assignment_conflict`.
 
 Scope Prompt edits, reviews and rollbacks keep using `powercontext.prompt.v1`. The assignment has its own history.
 If an assigned entry is removed from deployment configuration, covered inference fails before model dispatch with
-`system_prompt_entry_missing`. Restore the entry or clear the assignment to resume inference. The Prompt read view and
+`system_prompt_entry_missing`. With reranking enabled, Memory search (`/v1/memory/search` and
+`/v1/atomic-memory/search`) and context preparation (`/v1/context/prepare`) can also return `503` with this code,
+even if the missing entry never configured `memory.rerank`. Restore the entry or clear the assignment to resume
+inference. The Prompt read view and
 traces expose the effective entry ID and version. Deployment guidance text stays on the Server.
 
 ## Evidence in Atomic Memory and Experience prompts
