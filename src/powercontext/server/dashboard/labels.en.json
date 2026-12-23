@@ -1276,6 +1276,8 @@
   "organization_code": "Invitation code",
   "organization_invite": "Invite member",
   "organization_unassigned": "No assigned team",
+  "organization_change_team": "Change team",
+  "organization_service": "Service",
   "organization_save": "Save",
   "organization_member_actions": "Actions",
   "organization_member_remove": "Remove from organization",

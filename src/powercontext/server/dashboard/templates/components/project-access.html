@@ -14,32 +14,25 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+{% from 'components/organization-access.html' import binding_table, member_select, role_select %}
 <div class="card mt-3">
   <div class="card-header"><h2 class="card-title">{{ t.organization_access }}</h2></div>
-  <div class="table-responsive"><table class="table table-vcenter card-table">
-    <thead><tr><th scope="col">{{ t.organization_name }}</th><th scope="col">{{ t.organization_role }}</th><th scope="col"></th></tr></thead>
-    <tbody>{% for item in project_bindings %}<tr>
-      {% set name = member_names.get(item.subject.id) or item.subject.id %}
-      {% set role_text = t.get('organization_' ~ item.role, item.role) %}
-      <td>{{ name }}</td><td>{{ role_text }}</td>
-      <td>{% if item.role in project_roles %}
-        <form method="post" hx-boost="false" action="{{ link(project=project.project_id, binding_cursor=request.query_params.get('binding_cursor')) }}">
-          <input type="hidden" name="selected_project" value="{{ project.project_id }}"><input type="hidden" name="binding" value="{{ item.binding_id }}">
-          <input type="hidden" name="version" value="{{ item.version }}"><input type="hidden" name="request_id" value="{{ generation_idempotency_key }}:{{ item.binding_id }}">
-          <button class="btn btn-sm" name="action" value="revoke" aria-label="{{ t.organization_revoke_access.format(name=name, role=role_text) }}">{{ t.organization_revoke }}</button>
-        </form>
-      {% endif %}</td>
-    </tr>{% else %}<tr><td colspan="3" class="text-secondary">{{ t.organization_empty }}</td></tr>{% endfor %}</tbody>
-  </table></div>
-  {% if bindings_cursor %}<div class="card-footer"><a href="{{ link(project=project.project_id, binding_cursor=bindings_cursor) }}">{{ t.scope_next }}</a></div>{% endif %}
+  {% call(item, name, role_text) binding_table(project_bindings, members_by_id, binding_pager, t) %}
+    {% if item.role in project_roles %}
+      <form method="post" hx-boost="false" action="{{ link(project=project.project_id, binding_cursor=request.query_params.get('binding_cursor'), binding_history=request.query_params.get('binding_history')) }}">
+        <input type="hidden" name="selected_project" value="{{ project.project_id }}">
+        <input type="hidden" name="binding" value="{{ item.binding_id }}">
+        <input type="hidden" name="version" value="{{ item.version }}">
+        <input type="hidden" name="request_id" value="{{ generation_idempotency_key }}:{{ item.binding_id }}">
+        <button class="btn btn-sm" name="action" value="revoke" aria-label="{{ (t.organization_revoke_access|e).format(name=name, role=role_text) }}">{{ t.organization_revoke }}</button>
+      </form>
+    {% endif %}
+  {% endcall %}
   {% if members %}<div class="card-footer">
   <form method="post" hx-boost="false" action="{{ link(project=project.project_id) }}" class="row g-2 align-items-end">
     <input type="hidden" name="selected_project" value="{{ project.project_id }}"><input type="hidden" name="request_id" value="{{ generation_idempotency_key }}">
-    <div class="col-sm"><label class="form-label" for="project-account">{{ t['organization-members'] }}</label><select id="project-account" class="form-select" name="account" required>
-      {% for member in members %}<option value="{{ member.account_id }}">{{ member.account_name or member.account_email }}</option>{% endfor %}</select></div>
-    <div class="col-sm"><label class="form-label" for="project-role">{{ t.organization_role }}</label><select id="project-role" class="form-select" name="role">
-      {% for role in project_roles %}<option value="{{ role }}">{{ t['organization_' ~ role] }}</option>{% endfor %}
-    </select></div>
+    <div class="col-sm"><label class="form-label" for="project-account">{{ t['organization-members'] }}</label>{{ member_select('project-account', members) }}</div>
+    <div class="col-sm"><label class="form-label" for="project-role">{{ t.organization_role }}</label>{{ role_select('project-role', project_roles, t) }}</div>
     <div class="col-auto"><button class="btn btn-primary" name="action" value="grant">{{ t.organization_grant }}</button></div>
   </form></div>{% endif %}
 </div>

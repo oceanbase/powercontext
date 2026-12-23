@@ -18,22 +18,23 @@ from urllib.parse import parse_qs
 
 from fastapi import Request
 
-from powercontext.builtin.authz import AccessAction, ResourceRef
+from powercontext.builtin.authz import AccessAction, AccessRole, ResourceRef
 from powercontext.builtin.authz.service import access_control_for_mode
-from powercontext.server.context import current_principal
+from powercontext.server.context import access_audit_context, current_principal
 from powercontext.server.dashboard.api import DashboardAPI, segment
 from powercontext.server.dashboard.errors import ReadError
+from powercontext.server.dashboard.pagination import cursor_links, list_links, list_page
 from powercontext.server.dashboard.presenters import artifact_destination
 from powercontext.server.dashboard.session import same_origin
 
 SETTINGS = ("organization-members", "organization-invitations", "organization-teams", "organization-projects")
 PAGES = {*SETTINGS, "my-organization", "my-team", "my-projects"}
-PROJECT_ROLES = ("scope.viewer", "scope.contributor", "scope.admin")
+INITIAL_ROLES = (AccessRole.SCOPE_VIEWER, AccessRole.SCOPE_CONTRIBUTOR)
+PROJECT_ROLES = (*INITIAL_ROLES, AccessRole.SCOPE_ADMIN)
+DIRECTORY_PAGE_SIZE = 25
 
 
 async def load_identity(api: DashboardAPI, context) -> None:
-    from powercontext.server.app import _access_audit_context
-
     principal = current_principal()
     access = access_control_for_mode(api.app.state.access_control, mode=api.app.state.access_mode)
     if access is not None:
@@ -42,7 +43,7 @@ async def load_identity(api: DashboardAPI, context) -> None:
                 principal,
                 AccessAction.SERVER_OBSERVE,
                 ResourceRef.server(access.deployment_id),
-                context=_access_audit_context("dashboard_navigation"),
+                context=access_audit_context("dashboard_navigation"),
             )
         except Exception as error:
             raise ReadError.from_exception(error) from error
@@ -50,29 +51,32 @@ async def load_identity(api: DashboardAPI, context) -> None:
     if principal is not None and principal.type == "user" and getattr(api.app.state, "organization", None) is not None:
         memberships = await api.read_list("/v1/my/orgs")
         context["membership"] = memberships[0] if memberships else None
-    if context["page"] in {"runtime", "observability"} and not context["deployment_navigation"]:
+    if context["page"] in context["deployment_pages"] and not context["deployment_navigation"]:
         raise ReadError(403, "access_denied")
 
 
 async def _allowed_scopes(api: DashboardAPI, scopes, action: AccessAction) -> set[str]:
-    from powercontext.server.app import _access_audit_context
-
     access = access_control_for_mode(api.app.state.access_control, mode=api.app.state.access_mode)
     if access is None or not scopes:
         return set(scopes)
     try:
         async with access.defer_decision_audit():
-            pairs = []
+            allowed = set()
+            audit = access_audit_context("dashboard_organization")
             for start in range(0, len(scopes), 100):
-                ids = scopes[start : start + 100]
-                checks = tuple((action, ResourceRef.scope(value)) for value in ids)
-                decisions = await access.check_batch(
-                    current_principal(), checks, context=_access_audit_context("dashboard_organization")
+                decisions = await access.check_scope_batch(
+                    current_principal(), action, scopes[start : start + 100], context=audit
                 )
-                pairs.extend(zip(ids, decisions, strict=True))
+                allowed.update(scope for scope, decision in decisions if decision.allowed)
+            return allowed
     except Exception as error:
         raise ReadError.from_exception(error) from error
-    return {value for value, decision in pairs if decision.allowed}
+
+
+def _directory_page(context, family, rows):
+    window = list_page(rows, context["request"].query_params.get(f"{family}_page"), page_size=DIRECTORY_PAGE_SIZE)
+    context["organization_pager"] = list_links(context, family, window)
+    context[family] = window["items"]
 
 
 async def load_page(api: DashboardAPI, context) -> None:
@@ -83,6 +87,7 @@ async def load_page(api: DashboardAPI, context) -> None:
     if page in SETTINGS and member["member_kind"] != "admin":
         raise ReadError(403, "access_denied")
     context["organization_settings"] = page in SETTINGS
+    context["organization_tabs"] = SETTINGS
     slug = segment(member["org_slug"])
     base = f"/v1/orgs/{slug}"
     if page == "my-organization":
@@ -92,9 +97,10 @@ async def load_page(api: DashboardAPI, context) -> None:
         return
     if page in {"organization-members", "organization-invitations"}:
         rows = await api.read_list(base + "/members")
-        context["members"] = [row for row in rows if (row["state"] == "active") == (page == "organization-members")]
-        if page == "organization-members":
-            context["teams"] = await api.read_list(base + "/teams")
+        active = page == "organization-members"
+        _directory_page(context, "members", [row for row in rows if (row["state"] == "active") == active])
+        if active:
+            context["team_options"] = {row["team_id"]: row["name"] for row in await api.read_list(base + "/teams")}
         return
     if page in {"my-team", "organization-teams"}:
         await _load_teams(api, context, base, member)
@@ -107,16 +113,16 @@ async def _load_teams(api, context, base, member):
     personal = context["page"] == "my-team"
     if personal:
         rows = [row for row in rows if row["team_id"] == member["team_id"]]
-    context["teams"] = rows
-    context["readable_scopes"] = await _allowed_scopes(api, [row["scope_id"] for row in rows], AccessAction.SCOPE_READ)
     selected = context["request"].query_params.get("team")
-    if not personal and selected is None:
+    if not personal and not selected:
+        _directory_page(context, "teams", rows)
         return
     team = rows[0] if personal and rows else next((row for row in rows if row["team_id"] == selected), None)
     if team is None:
         if selected:
             raise ReadError(404, "not_found")
         return
+    context["readable_scopes"] = await _allowed_scopes(api, [team["scope_id"]], AccessAction.SCOPE_READ)
     if personal:
         try:
             names = await api.app.state.organization.team_names(
@@ -132,35 +138,47 @@ async def _load_teams(api, context, base, member):
     context.update(team=team, team_names=names)
 
 
+async def _project_rows(api, context, base, managing, selected):
+    rows = await api.read_list(base + "/projects")
+    if selected:
+        rows = [row for row in rows if row["project_id"] == selected]
+    elif managing:
+        _directory_page(context, "projects", rows)
+        rows = context["projects"]
+    scopes = [row["scope_id"] for row in rows]
+    # Admins can list metadata for every project. Filter personal results before pagination.
+    readable = (
+        await _allowed_scopes(api, scopes, AccessAction.SCOPE_READ)
+        if context["membership"]["member_kind"] == "admin"
+        else set(scopes)
+    )
+    context["readable_scopes"] = readable
+    if not managing:
+        rows = [row for row in rows if row["scope_id"] in readable]
+        if not selected:
+            _directory_page(context, "projects", rows)
+    return rows
+
+
 async def _load_projects(api, context, base):
     managing = context["page"] == "organization-projects"
     if managing and context["request"].query_params.get("view") == "create":
+        context["project_roles"] = INITIAL_ROLES
         context["members"] = [
             row
             for row in await api.read_list(base + "/members")
             if row["state"] == "active" and row["account_id"] != context["membership"]["account_id"]
         ]
         return
-    rows = await api.read_list(base + "/projects")
-    scopes = [row["scope_id"] for row in rows]
-    # Organization admins receive metadata for every project, even in the personal workspace.
-    readable = (
-        await _allowed_scopes(api, scopes, AccessAction.SCOPE_READ)
-        if context["membership"]["member_kind"] == "admin"
-        else set(scopes)
-    )
-    if not managing:
-        rows = [row for row in rows if row["scope_id"] in readable]
-    context.update(projects=rows, readable_scopes=readable)
     selected = context["request"].query_params.get("project")
+    rows = await _project_rows(api, context, base, managing, selected)
     if not selected:
         return
-    project = next((row for row in rows if row["project_id"] == selected), None)
-    if project is None:
+    if not rows:
         raise ReadError(404, "not_found" if managing else "project_unavailable")
-    context["project"] = project
+    project = context["project"] = rows[0]
     scope = project["scope_id"]
-    if scope in readable:
+    if scope in context["readable_scopes"]:
         contributes = await _allowed_scopes(api, [scope], AccessAction.SCOPE_CONTRIBUTE)
         context["project_access"] = "scope.contributor" if contributes else "scope.viewer"
         if not managing and api.builtin is not None:
@@ -172,27 +190,32 @@ async def _load_projects(api, context, base):
             ]
     # The bindings API also authorizes organization admins without a direct Scope role.
     if managing:
-        context["members"] = [row for row in await api.read_list(base + "/members") if row["state"] == "active"]
-        management = {"type": "scope", "scope_id": scope}
-        cursor = context["request"].query_params.get("binding_cursor")
-        result = await api.read(
-            "/v1/access/bindings/list",
-            {
-                "management_resource": management,
-                "state": "active",
-                "cursor": cursor,
-            },
-        )
-        context.update(
-            project_roles=PROJECT_ROLES,
-            project_bindings=[
-                binding
-                for binding in result["items"]
-                if binding["resource"]["type"] == "scope" and binding["resource"]["scope_id"] == scope
-            ],
-            bindings_cursor=result["next_cursor"],
-            member_names={row["account_id"]: row["account_name"] for row in context["members"]},
-        )
+        await _load_project_access(api, context, base, scope)
+
+
+async def _load_project_access(api, context, base, scope):
+    context["members"] = [row for row in await api.read_list(base + "/members") if row["state"] == "active"]
+    management = {"type": "scope", "scope_id": scope}
+    cursor = context["request"].query_params.get("binding_cursor")
+    result = await api.read(
+        "/v1/access/bindings/list",
+        {
+            "management_resource": management,
+            "state": "active",
+            "cursor": cursor,
+            "limit": DIRECTORY_PAGE_SIZE,
+        },
+    )
+    context.update(
+        project_roles=PROJECT_ROLES,
+        project_bindings=[
+            binding
+            for binding in result["items"]
+            if binding["resource"]["type"] == "scope" and binding["resource"]["scope_id"] == scope
+        ],
+        binding_pager=cursor_links(context["request"], context, "binding", result["next_cursor"]),
+        members_by_id={row["account_id"]: row for row in context["members"]},
+    )
 
 
 async def organization_form(request: Request) -> dict[str, str]:
@@ -234,6 +257,7 @@ async def change_organization(api: DashboardAPI, context, form: dict[str, str]) 
         if not target:
             raise ReadError(422, "invalid_request")
         await api.request_json("DELETE", base + "/members/" + segment(target))
+        return context["link"](page, members_page=None)
     elif page == "organization-teams" and action == "create":
         await api.request_json("POST", base + "/teams", {"name": form.get("name")})
     elif page == "organization-projects" and action == "create":
@@ -247,8 +271,6 @@ async def change_organization(api: DashboardAPI, context, form: dict[str, str]) 
 
 
 async def _change_invitation(api: DashboardAPI, context, form: dict[str, str], base: str) -> str | None:
-    from powercontext.server.app import _access_audit_context
-
     action = form.get("action")
     if action == "invite":
         result = await api.request_json(
@@ -267,10 +289,10 @@ async def _change_invitation(api: DashboardAPI, context, form: dict[str, str], b
                     slug,
                     current_principal(),
                     target,
-                    context=_access_audit_context("dashboard_cancel_invitation"),
+                    context=access_audit_context("dashboard_cancel_invitation"),
                     pending_only=True,
                 )
-                return context["link"]("organization-invitations")
+                return context["link"]("organization-invitations", members_page=None)
             code, email = await organization.invitation_link_code(slug, current_principal(), target)
         except Exception as error:
             raise ReadError.from_exception(error) from error
@@ -286,8 +308,6 @@ def allowed_action(page, member) -> bool:
 
 
 async def _create_project(api, context, form):
-    from powercontext.server.app import _access_audit_context
-
     member = context["membership"]
     access = {}
     if account := form.get("account"):
@@ -300,7 +320,7 @@ async def _create_project(api, context, form):
             current_principal(),
             "project",
             form.get("name", ""),
-            context=_access_audit_context("dashboard_create_project"),
+            context=access_audit_context("dashboard_create_project"),
             project_access=access,
         )
     except Exception as error:

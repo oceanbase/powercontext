@@ -1276,6 +1276,8 @@
   "organization_code": "邀请码",
   "organization_invite": "邀请成员",
   "organization_unassigned": "未分配团队",
+  "organization_change_team": "更换团队",
+  "organization_service": "服务",
   "organization_save": "保存",
   "organization_member_actions": "操作",
   "organization_member_remove": "移出组织",

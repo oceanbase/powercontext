@@ -1,0 +1,52 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<div class="modal modal-blur" tabindex="-1" id="assign-organization-team" aria-labelledby="assign-team-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" method="post" action="{{ link('organization-members') }}" hx-boost="false">
+      <div class="modal-header">
+        <h2 class="modal-title" id="assign-team-title">{{ t.organization_change_team }} · <span data-member></span></h2>
+        <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="{{ t.dialog_close }}"></button>
+      </div>
+      <div class="modal-body">
+        <input name="member" type="hidden">
+        <label class="form-label" for="assigned-team">{{ t.my_team_label }}</label>
+        <select class="form-select" id="assigned-team" name="team">
+          <option value="">{{ t.organization_unassigned }}</option>
+          {% for id, name in team_options.items() %}<option value="{{ id }}">{{ name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" type="button" data-bs-dismiss="modal">{{ t.dialog_cancel }}</button>
+        <button class="btn btn-primary" name="action" value="team" type="submit">{{ t.organization_save }}</button>
+      </div>
+    </form>
+  </div>
+  <script>
+    me().run(modal => {
+      modal.on('show.bs.modal', event => {
+        const member = event.relatedTarget?.dataset;
+        if (!member?.memberId) {
+          event.preventDefault();
+          return;
+        }
+        modal.querySelector('[data-member]').textContent = member.memberName;
+        modal.querySelector('input[name="member"]').value = member.memberId;
+        modal.querySelector('select').value = member.teamId;
+      });
+    });
+  </script>
+</div>

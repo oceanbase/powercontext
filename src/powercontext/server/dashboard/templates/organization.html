@@ -17,6 +17,8 @@ limitations under the License.
 {% from 'components/page-heading.html' import page_heading %}
 {% from 'components/page-notice.html' import page_notice %}
 {% from 'components/page-tabs.html' import page_tabs with context %}
+{% from 'components/organization-access.html' import member_label %}
+{% from 'components/pagination.html' import pagination %}
 {% macro memory(entity) %}
   {% if entity.scope_id in readable_scopes %}
     <div class="d-flex flex-wrap gap-2">
@@ -26,7 +28,7 @@ limitations under the License.
 {% endmacro %}
 {% if organization_settings %}
   {{ page_heading(t.organization_settings) }}
-  {{ page_tabs(t.organization_settings, ['organization-members', 'organization-invitations', 'organization-teams', 'organization-projects']) }}
+  {{ page_tabs(t.organization_settings, organization_tabs) }}
 {% elif not project %}
   {{ page_heading(team.name if team else t[page]) }}
 {% endif %}
@@ -65,19 +67,16 @@ limitations under the License.
       <td><strong>{{ member.account_name or member.account_email }}</strong>{% if member.account_name %}<div class="text-secondary small">{{ member.account_email }}</div>{% endif %}</td>
       <td>{{ t['organization_role_' ~ member.member_kind] }}</td>
       <td>{% if page == 'organization-members' %}
-        <form action="{{ link() }}" method="post" hx-boost="false" class="d-flex flex-wrap gap-2">
-          <input type="hidden" name="member" value="{{ member.id }}">
-          <select class="form-select w-auto" name="team" aria-label="{{ t.my_team_label }} · {{ member.account_name or member.account_email }}"><option value="">{{ t.organization_unassigned }}</option>
-            {% for item in teams %}<option value="{{ item.team_id }}" {% if member.team_id == item.team_id %}selected{% endif %}>{{ item.name }}</option>{% endfor %}
-          </select>
-          <button class="btn" name="action" value="team">{{ t.organization_save }}</button>
-        </form>
+        {{ team_options.get(member.team_id, t.organization_unassigned) }}
       {% else %}{{ t['organization_state_' ~ member.state] }}{% endif %}</td>
       {% if page == 'organization-members' %}<td class="text-end">
+        {% set name = member_label(member) %}
+        <button class="btn btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#assign-organization-team"
+          data-member-id="{{ member.id }}" data-member-name="{{ name }}" data-team-id="{{ member.team_id or '' }}"
+          aria-label="{{ t.organization_change_team }} · {{ name }}">{{ t.organization_change_team }}</button>
         {% if member.id != membership.id %}
-          {% set name = member.account_name or member.account_email %}
           <button class="btn btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#remove-organization-member"
-            data-member-id="{{ member.id }}" data-member-name="{{ name }}" aria-label="{{ t.organization_member_remove_label.format(name=name) }}">{{ t.organization_member_remove }}</button>
+            data-member-id="{{ member.id }}" data-member-name="{{ name }}" aria-label="{{ (t.organization_member_remove_label|e).format(name=name) }}">{{ t.organization_member_remove }}</button>
         {% endif %}
       </td>{% else %}<td class="text-end">
         {% if member.state == 'invited' %}
@@ -90,7 +89,10 @@ limitations under the License.
       </td>{% endif %}
     </tr>{% else %}<tr><td colspan="4" class="text-secondary">{{ t.organization_empty }}</td></tr>{% endfor %}</tbody>
   </table></div></div>
-  {% if page == 'organization-members' %}{% include 'components/organization-remove-member.html' %}{% endif %}
+  {% if page == 'organization-members' %}
+    {% include 'components/organization-assign-team.html' %}
+    {% include 'components/organization-remove-member.html' %}
+  {% endif %}
 
 {% elif page in ['my-team', 'organization-teams'] %}
   {% if team %}
@@ -137,3 +139,4 @@ limitations under the License.
     {% else %}<div class="list-group-item text-secondary">{{ t.organization_empty }}</div>{% endfor %}</div></div>
   {% endif %}
 {% endif %}
+{{ pagination(organization_pager, t) }}
