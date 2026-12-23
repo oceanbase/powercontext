@@ -14,9 +14,9 @@ Harness 在下一轮发送原始对话历史时，通常不会带回 Gateway 先
 | Harness | 持有原始历史，回传可信会话关联，决定压缩时机，主动读取活动 Epoch 的全部历史 Recall，并报告采用后的历史。 |
 | Gateway | 验证历史延伸，恢复准确位置，构造最终模型请求，执行 Core 裁决，传递模型响应和 usage。 |
 | Server | 在现有数据库持久化 Epoch、Recall 和执行状态，通过受限私有 UDS 提供状态操作。 |
-| Core | 按当前授权、依赖、隐私和保留规则验证实际发送及释放。 |
+| Core | 按当前授权、依赖、隐私和保留规则验证实际发送及释放，并判定持久 Recall 是否可交付给 Harness。 |
 
-[#3251](https://github.com/oceanbase/powercontext/pull/3251) 提供 Server 仓储和开发用 UDS 基础。[#2864](https://github.com/oceanbase/powercontext/pull/2864) 的进程内实验提供跨轮回填与逐块声明的回归场景。可信关联和执行单写者由 [#2465](https://github.com/oceanbase/powercontext/issues/2465) 承接，历史恢复由 [#2831](https://github.com/oceanbase/powercontext/issues/2831) 承接，Harness 接入与压缩验收对应 [#3209](https://github.com/oceanbase/powercontext/issues/3209)。
+[#3251](https://github.com/oceanbase/powercontext/pull/3251) 是拟提供 Server 仓储和开发用 UDS 基础的独立 PR。[#2864](https://github.com/oceanbase/powercontext/pull/2864) 的进程内实验提供跨轮回填与逐块声明的回归场景。可信关联和执行单写者由 [#2465](https://github.com/oceanbase/powercontext/issues/2465) 承接，历史恢复由 [#2831](https://github.com/oceanbase/powercontext/issues/2831) 承接，Harness 接入与压缩验收对应 [#3209](https://github.com/oceanbase/powercontext/issues/3209)。
 
 ## 第一阶段 · SQL 持久化重放
 
@@ -142,7 +142,9 @@ HTTP 状态和错误格式沿用现有 Gateway 契约。会话竞争与未解决
 
 压缩交接以整个活动 Epoch 为单位，不支持按消息范围交接。生成摘要前，Harness 通过已认证的宿主控制操作读取该 Epoch 内已提交的全部历史 Recall 原始块与原生位置。Server 固定源 Epoch 和快照版本，并返回交接标识。读取不关闭 Epoch，不修改对话历史，也不触发模型调用。
 
-如果可信快照能确定有哪些已提交块，但其中有块缺失，交接读取返回可用块和结构化告警 `recall_incomplete`，标明缺块数量。明确的空结果不算缺块。交接标识绑定该读取结果，Harness 可以用原始历史和可用 Recall 完成压缩。若无法验证源 Epoch 或确定快照应包含哪些块，则返回错误，不建立交接；Harness 仍可自行压缩，但本次压缩不能通过该交接切换 Epoch。缺块降级只适用于压缩交接读取，不改变普通请求的精确重放规则。
+返回 Recall 前，Server 验证请求者是源 Epoch 的授权宿主，并按 Core 的持久重放授权与保留规则核验现存块。只有原始凭据可验证、硬保留期限未到且 Core 当前允许交付的块才能返回。旧的短期发送绑定过期不等于硬保留到期。任一必需块已知到期、按当前规则不可交付，或其交付资格无法验证时，拒绝整次读取，不返回 Recall、不建立交接，也不以 `recall_incomplete` 降级。交接读取不发起模型调用，也不执行模型发送或释放检查。
+
+如果可信快照能确定有哪些已提交块，且确认有块是存储缺失而不是已知到期或不可交付，交接读取返回可交付的块和结构化告警 `recall_incomplete`，标明缺块数量。明确的空结果不算缺块。交接标识绑定该读取结果，Harness 可以用原始历史和可用 Recall 完成压缩。若无法验证源 Epoch 或确定快照应包含哪些块，则返回错误，不建立交接；Harness 仍可自行压缩，但本次压缩不能通过该交接切换 Epoch。缺块降级只适用于压缩交接读取，不改变普通请求的精确重放规则。
 
 Harness 将返回的 Recall 纳入自己的摘要输入。Gateway 不从模型请求识别压缩，不生成摘要，也不决定采用哪份摘要。缺少可信读取和采用集成的宿主沿用普通行为；仅透传 usage 不会让 Recall 进入摘要。
 
@@ -203,6 +205,7 @@ Harness 完成压缩并实际采用摘要后，才提交经认证的采用证据
 | Harness 跟踪窗口或收到超窗错误 | 用真实 usage 跑长对话，另行触发 Gateway 和 Provider 返回的上下文超限错误 | 估算和 usage 保持各自语义，错误不产生虚构 usage | 在真实 Harness 上观察它是否消费 usage，以及超窗后是压缩、更改历史后重试，还是报告错误。对本地估算型宿主单独验证协商后的信号。 |
 | 宿主采用全量压缩 | 读取两轮 Recall，生成摘要并提交 `[S12]` 的采用证据 | 原子关闭 `E1`、建立 `E2`，不迁入任何旧块 | 摘要输入包含 `R1` 和 `R2`。后续 `[S12, Q3]` 即使摘要遗漏细节也不补回两个旧块。 |
 | 源快照可验证，但 `R2` 缺失 | 读取 `E1` 的全部历史 Recall，用可用块生成摘要，再显式确认采用 | 读取和生成摘要时保留 `E1`；采用提交成功后建立 `E2`，不迁入任何旧块 | Harness 收到 `R1` 和缺一块的 `recall_incomplete` 告警。真实摘要输入包含 `R1`；切换后不重放 `R1` 或 `R2`。 |
+| 交接读取时必需块已到硬保留期限或按 Core 当前规则不可交付 | 保留 `R2` 字节，分别测试到期和 Core 拒绝交付；以仅旧短期发送绑定过期且仍可交付为对照 | 到期或拒绝时保留 `E1`，不建立交接；对照允许读取，但采用前不切代 | 到期或拒绝时返回明确错误和零个 Recall 块，不报 `recall_incomplete`；对照返回原始块。 |
 | 仅请求交接第一轮 | 发起只包含第一轮的范围交接 | 保留 `E1` 和原块，不建立交接或后继 | 明确拒绝按范围交接，不返回部分 Recall。 |
 | 已生成摘要，但宿主未采用 | 不提交采用证据，用原句柄发送旧历史 | `E1`、`R1` 和 `R2` 保持活动 | 两个历史块原位重放。未确认的摘要不能推进重放边界。 |
 | 采用操作在提交前中断 | 恢复后查询交接，再重交相同证据 | 重交前只有 `E1`，重交后原子关闭 `E1` 并建立 `E2` | 重交返回新句柄，不重新生成摘要。 |
