@@ -19,11 +19,12 @@ from __future__ import annotations
 import difflib
 import json
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 from fastapi import Request
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
+from powercontext.server.dashboard.interactive import same_origin
 from powercontext.server.dashboard.review_reading import candidate_title, content_fields, family_label, present_detail
 
 KINDS = {"artifact", "tag"}
@@ -219,9 +220,7 @@ async def load_review_inspection(api: DashboardAPI, request: Request, ctx: dict[
 
 
 async def submit_review(api: DashboardAPI, request: Request) -> tuple[str, str, str, str]:
-    origin = request.headers.get("origin")
-    expected = urlsplit(str(request.base_url))
-    if origin != f"{expected.scheme}://{expected.netloc}":
+    if not same_origin(request):
         raise ReadError(403, "cross_origin_request")
     body = await request.body()
     if len(body) > 350_000:

@@ -87,7 +87,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server 启动目录 | 本机项目级 Agent Skill 目录的解析根目录 |
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | 启用 Streamable HTTP MCP |
 | `POWERCONTEXT_SERVER_MCP_PATH` | `/mcp` | MCP 挂载路径 |
-| `POWERCONTEXT_SERVER_DASHBOARD_ENABLED` | `false` | 个人与演示 Dashboard；`disabled` 模式免 token，`enforced` 模式需静态 Bearer token |
+| `POWERCONTEXT_SERVER_DASHBOARD_ENABLED` | `false` | 强制鉴权模式下配置静态部署令牌后，支持成员和部署管理员登录。本地禁用鉴权时免登录。不支持注入的 Provider。 |
+| `POWERCONTEXT_SERVER_ACCOUNT_SECURITY` | JSON 对象 | [密码哈希预算与 PAT 有效期](deploy-server.md#dashboard-与多主体权限隔离) |
 | `POWERCONTEXT_SERVER_AUTH_ENABLED` | `false` | 旧静态 Bearer 兼容开关；`true` 映射为 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 并要求 `POWERCONTEXT_SERVER_AUTH_TOKEN` |
 | `POWERCONTEXT_SERVER_AUTH_TOKEN` | 未设置 | 静态 Bearer token；未注入认证 Provider 时映射为内置管理员 |
 | `POWERCONTEXT_SERVER_ACCESS_MODE` | `disabled` | 正式 Access 开关：`disabled` 或 `enforced` |
@@ -263,7 +264,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 ### 鉴权、Access Control 与安全传输
 
-- **统一开关与 Provider**：`POWERCONTEXT_SERVER_ACCESS_MODE` 为唯一正式开关（`disabled` 或 `enforced`，远程与多用户部署必选 `enforced`）。Authentication 通过 `create_server_app(authentication_provider=...)` 注入，Authorization 默认内置并可通过 `access_control=...` 替换；未注入认证 Provider 时仅接受 `POWERCONTEXT_SERVER_AUTH_TOKEN` 作为静态 Bearer 兼容认证（映射至单一 `server-token` 管理员 Principal）。`/v1/access/me` 返回资源类型与能力配置；Managed Skill 导出/安装复用逻辑 Skill 的 `artifact.read`。
+- **统一开关与 Provider**：`POWERCONTEXT_SERVER_ACCESS_MODE` 为唯一正式开关（`disabled` 或 `enforced`，远程与多用户部署必选 `enforced`）。Authentication 通过 `create_server_app(authentication_provider=...)` 注入，Authorization 默认内置并可通过 `access_control=...` 替换；未注入认证 Provider 时配置 `POWERCONTEXT_SERVER_AUTH_TOKEN` 引导部署管理员 `server-token`。每个组织成员有独立 Principal，该成员的会话和 PAT 共用这个身份。`/v1/access/me` 返回资源类型与能力配置；Managed Skill 导出/安装复用逻辑 Skill 的 `artifact.read`。
 - **内置外部 Authorization 适配器**：
   - `CasbinAuthorizationProvider`：基于嵌入式 Casbin 与 canonical Binding Store，同时作为 decision provider 与 `relationships`，支持 point/batch check、安全资源过滤、过期与 CAS。
   - `AuthZenAuthorizationProvider`：对接 OpenID AuthZEN 1.0 `evaluation`/`evaluations` 的只读决策适配器，配置 `multi_requirement_check=true`、`relationship_management=false`、`safe_resource_filtering=false`（仅接受 HTTPS 或回环 HTTP，拒绝 URL 内嵌凭据）。

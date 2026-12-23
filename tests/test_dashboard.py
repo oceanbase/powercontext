@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from lxml import html
 from pydantic import SecretStr
 from sqlalchemy import insert
 
@@ -59,7 +60,7 @@ def dashboard(tmp_path: Path):
             auth=BearerAuthConfig(token=SecretStr(token)),
         ),
     )
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         client.headers["Authorization"] = f"Bearer {token}"
         yield client
 
@@ -1331,7 +1332,7 @@ def test_authentication_recovers_without_exposing_credentials(tmp_path: Path) ->
             mcp=McpConfig(enabled=False),
         ),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         assert client.get("/dashboard/home").status_code == 401
         assert client.get("/dashboard/static/layout.css").status_code == 200
         assert (
@@ -1340,21 +1341,33 @@ def test_authentication_recovers_without_exposing_credentials(tmp_path: Path) ->
             ).status_code
             == 403
         )
-        response = client.post("/dashboard/session", data={"token": token}, headers={"Origin": "http://testserver"})
+        response = client.post("/dashboard/session", data={"token": token}, headers={"Origin": "http://127.0.0.1"})
         assert response.status_code == 200
-        assert token not in response.text
+        session = client.cookies["pc_session"]
+        assert session.startswith("pc_sess_") and token not in session
+        assert token not in response.text and session not in response.text
         assert client.get("/v1/scopes").status_code == 401
         assert client.get("/v1/scopes", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        origin = {"Origin": "http://127.0.0.1"}
+        assert client.post("/dashboard/logout", headers=origin).status_code == 403
+        csrf = html.fromstring(response.content).find(".//input[@name='csrf']")
+        assert csrf is not None
         assert (
             client.post(
-                "/dashboard/session", data={"token": "invalid"}, headers={"Origin": "http://testserver"}
+                "/dashboard/logout", headers=origin, data={"csrf": csrf.get("value", "")}, follow_redirects=False
+            ).status_code
+            == 303
+        )
+        assert "pc_session" not in client.cookies
+        assert client.get("/dashboard/home", headers={"Cookie": f"pc_session={session}"}).status_code == 401
+        assert (
+            client.post(
+                "/dashboard/session", data={"token": "invalid"}, headers={"Origin": "http://127.0.0.1"}
             ).status_code
             == 401
         )
         assert (
-            client.post(
-                "/dashboard/session", data={"token": token}, headers={"Origin": "http://testserver"}
-            ).status_code
+            client.post("/dashboard/session", data={"token": token}, headers={"Origin": "http://127.0.0.1"}).status_code
             == 200
         )
 
@@ -1369,7 +1382,7 @@ def test_sign_in_returns_to_selected_scope(tmp_path: Path) -> None:
             mcp=McpConfig(enabled=False),
         ),
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         client.headers["Authorization"] = f"Bearer {token}"
         scope = create_scope(client, "Embedded login scope")["scope_id"]
         client.headers.pop("Authorization")
@@ -1381,7 +1394,7 @@ def test_sign_in_returns_to_selected_scope(tmp_path: Path) -> None:
         destination = unescape(next_field[1])
         assert destination == target
         resumed = client.post(
-            "/dashboard/session", data={"token": token, "next": destination}, headers={"Origin": "http://testserver"}
+            "/dashboard/session", data={"token": token, "next": destination}, headers={"Origin": "http://127.0.0.1"}
         )
         assert resumed.status_code == 200
         assert resumed.url.path == "/dashboard/home"

@@ -34,6 +34,7 @@ from uuid import uuid4
 from anyio import CancelScope
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from powercontext.builtin.authz._pat import current_pat, require_non_pat, require_pat_scope
 from powercontext.builtin.authz.errors import (
     AccessBindingNotFoundError,
     AccessConflictError,
@@ -955,6 +956,7 @@ class AccessControlService:
         eligibility = self.scope_eligibility
         if (
             type(self) is not AccessControlService
+            or current_pat.get() is not None
             or context.subject_groups
             or type(eligibility) is not RelationalScopeEligibility
             or eligibility.database.engine.url != connection.engine.url
@@ -1005,6 +1007,7 @@ class AccessControlService:
         """Record a Scope allocator's initial role and audit in the creation transaction."""
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
+        require_non_pat()
         if not isinstance(self.relationships, RelationalAccessRepository):
             raise AccessUnavailableError("transactional_relationships_unavailable")
         subject = _required_principal(principal)
@@ -1039,6 +1042,7 @@ class AccessControlService:
     ) -> None:
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
+        require_non_pat()
         if not isinstance(self.relationships, RelationalAccessRepository):
             raise AccessUnavailableError("transactional_relationships_unavailable")
         repository = self.relationships.with_connection(connection)
@@ -1084,7 +1088,11 @@ class AccessControlService:
             return True
 
     def uses_static_preset(self, principal: PrincipalRef | None) -> bool:
-        return self._static_scope_principal is not None and principal == self._static_scope_principal
+        return (
+            current_pat.get() is None
+            and self._static_scope_principal is not None
+            and principal == self._static_scope_principal
+        )
 
     def can_bootstrap_static_scope(
         self, principal: PrincipalRef | None, action: AccessAction, resource: ResourceRef
@@ -1139,7 +1147,7 @@ class AccessControlService:
         """Materialize the fixed preset for creation or a denied action's cold retry."""
 
         actor = _required_principal(principal)
-        if self._static_scope_principal is None or actor != self._static_scope_principal:
+        if not self.uses_static_preset(actor):
             return
         if self.scope_eligibility is not None and await self.scope_eligibility.manages(scope_id):
             return
@@ -1220,6 +1228,15 @@ class AccessControlService:
             )
             if not eligible:
                 decision = AccessDecision(False, "organization-membership-required", decision.policy_revision)
+        if (pat := current_pat.get()) is not None:
+            decision = pat.restrict(
+                actor,
+                action,
+                resource,
+                decision,
+                context.operation,
+                background=self._background_principal if context.transport == "background" else None,
+            )
         if action is not AccessAction.ACCESS_SELF:
             await _access_call(self._record_decision(actor, action, resource, decision, context=context))
         return decision
@@ -1286,6 +1303,18 @@ class AccessControlService:
                 if allowed or not decision.allowed
                 else AccessDecision(False, "organization-membership-required", decision.policy_revision)
                 for decision, allowed in zip(decisions, eligible, strict=True)
+            )
+        if (pat := current_pat.get()) is not None:
+            decisions = tuple(
+                pat.restrict(
+                    actor,
+                    action,
+                    resource,
+                    decision,
+                    context.operation,
+                    background=self._background_principal if context.transport == "background" else None,
+                )
+                for (action, resource), decision in zip(checks, decisions, strict=True)
             )
         await _access_call(
             self._record_decisions(
@@ -1387,6 +1416,9 @@ class AccessControlService:
         if not self.provider_capabilities.safe_resource_filtering:
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
         _validate_resource_list_query(action=action, resource_type=resource_type, family=family)
+        pat = current_pat.get()
+        if pat is not None and (principal != pat.principal or action not in pat.actions):
+            raise AccessDeniedError
         request = ResourceSearchRequest(
             subject=principal,
             action=action,
@@ -1403,6 +1435,16 @@ class AccessControlService:
             deployment_id=self.deployment_id,
             provider_limit=self.provider_capabilities.max_direct_resource_keys,
         )
+        if pat is not None:
+            # A deployment-wide parent cannot be handed to a query that expands all its children.
+            if any(parent.scope_id is None for parent in authorized_filter.parent_constraints):
+                raise AccessDeniedError
+            authorized_filter = replace(
+                authorized_filter,
+                exact_resources=tuple(r for r in authorized_filter.exact_resources if pat.contains(r.scope_id)),
+                parent_constraints=tuple(r for r in authorized_filter.parent_constraints if pat.contains(r.scope_id)),
+                ownership_only=frozenset(r for r in authorized_filter.ownership_only if pat.contains(r.scope_id)),
+            )
         if authorized_filter.parent_constraints and query_resources is None:
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
         resources = (
@@ -1432,6 +1474,7 @@ class AccessControlService:
         *,
         context: AccessAuditContext,
     ) -> AccessBindingPage:
+        require_non_pat()
         if request.limit < 1 or request.limit > 500:
             raise AccessInvalidRequestError("limit")
         actor = _required_principal(principal)
@@ -1489,6 +1532,7 @@ class AccessControlService:
         *,
         context: AccessAuditContext,
     ) -> AccessAuditPage:
+        require_non_pat()
         if request.limit < 1 or request.limit > 500:
             raise AccessInvalidRequestError("limit")
         if (
@@ -1550,15 +1594,19 @@ class AccessControlService:
         return AccessAuditPage(items=items, next_cursor=next_cursor)
 
     async def record_receipt_identity(self, identity: HandoffReceiptIdentity) -> HandoffReceiptIdentity:
+        require_pat_scope(identity.scope_id)
         return await _access_call(self._relationship_writer().record_receipt_identity(identity))
 
     async def commit_receipt_identity(self, identity: HandoffReceiptIdentity) -> HandoffReceiptIdentity:
+        require_pat_scope(identity.scope_id)
         return await _access_call(self._relationship_writer().commit_receipt_identity(identity))
 
     async def receipt_identity(self, scope_id: str, source_id: str) -> HandoffReceiptIdentity | None:
+        require_pat_scope(scope_id)
         return await _access_call(self._relationship_reader().get_receipt_identity(scope_id, source_id))
 
     async def committed_receipt_identity(self, scope_id: str, source_id: str) -> HandoffReceiptIdentity | None:
+        require_pat_scope(scope_id)
         return await _access_call(self._relationship_reader().get_committed_receipt_identity(scope_id, source_id))
 
     async def establish_artifact_owner(
@@ -1587,6 +1635,7 @@ class AccessControlService:
         for resource, key in resources:
             if resource.type is not AccessResourceType.ARTIFACT:
                 raise AccessInvalidRequestError("artifact-identity")
+            require_pat_scope(resource.scope_id)
             _validate_idempotency_key(key)
             relations.append(
                 ArtifactOwnerRelation(
@@ -1647,6 +1696,7 @@ class AccessControlService:
         if not attestations:
             return ()
         for attestation in attestations:
+            require_pat_scope(attestation.scope_id)
             _validate_idempotency_key(attestation.idempotency_key)
         writer = self._relationship_writer()
         if type(writer) is not RelationalAccessRepository:
@@ -1654,12 +1704,14 @@ class AccessControlService:
         return await _access_call(writer.attest_candidate_owners(attestations))
 
     async def candidate_owner(self, scope_id: str, candidate_id: str) -> CandidateOwnerAttestation | None:
+        require_pat_scope(scope_id)
         return await _access_call(self._relationship_reader().get_candidate_owner(scope_id, candidate_id))
 
     async def candidate_owners(self, scope_id, candidate_ids):
         """Read persisted owner attestations without deriving ownership from grants."""
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
+        require_pat_scope(scope_id)
         repository = self._relationship_reader()
         if type(repository) is RelationalAccessRepository:
             return await _access_call(repository.get_candidate_owners(scope_id, candidate_ids))
@@ -1675,6 +1727,7 @@ class AccessControlService:
 
         if resource.type is not AccessResourceType.ARTIFACT:
             raise AccessInvalidRequestError("artifact-identity")
+        require_pat_scope(resource.scope_id)
         return await _access_call(self._relationship_reader().get_artifact_owner(resource))
 
     async def _scope_management_checks(
@@ -1703,6 +1756,7 @@ class AccessControlService:
         self, actor: PrincipalRef, scope_id: str, *, clearing: bool, context: AccessAuditContext
     ) -> None:
         """Authorize one endpoint of a host mapping, including organization recovery authority."""
+        require_non_pat()
         resource = ResourceRef.scope(scope_id)
         policy = self.scope_eligibility
         if policy is not None and AccessRole.SCOPE_ADMIN in await _access_call(
@@ -1745,6 +1799,7 @@ class AccessControlService:
         context: AccessAuditContext,
         validate_resource: Callable[[ResourceRef], Awaitable[None]] | None = None,
     ) -> AccessBinding:
+        require_non_pat()
         policy = self.scope_eligibility
         if policy is not None and not policy.is_bound and await policy.manages(request.resource.scope_id):
             async with policy.mutation() as connection:
@@ -1791,6 +1846,7 @@ class AccessControlService:
         idempotency_key: str,
         context: AccessAuditContext,
     ) -> AccessBinding:
+        require_non_pat()
         policy = self.scope_eligibility
         _validate_idempotency_key(idempotency_key)
         actor = _required_principal(principal)
@@ -1844,6 +1900,7 @@ class AccessControlService:
         *,
         context: AccessAuditContext,
     ) -> BindingReplacement:
+        require_non_pat()
         policy = self.scope_eligibility
         actor = _required_principal(principal)
         current = await _access_call(self._relationship_reader().get_binding(request.binding_id))
@@ -2055,6 +2112,7 @@ class AccessControlService:
         payload = json.dumps(
             {
                 "action": action.value,
+                **({"pat": pat.credential_id} if (pat := current_pat.get()) is not None else {}),
                 "after": after_key,
                 "family": family,
                 "policy_revision": policy_revision,
@@ -2087,6 +2145,9 @@ class AccessControlService:
             "subject": actor.id,
         }
         if not isinstance(decoded, dict) or any(decoded.get(key) != value for key, value in expected.items()):
+            raise AccessInvalidRequestError("cursor")
+        pat = current_pat.get()
+        if decoded.get("pat") != (pat.credential_id if pat is not None else None):
             raise AccessInvalidRequestError("cursor")
         if decoded.get("policy_revision") != policy_revision:
             raise AccessConflictError("access_cursor_stale")

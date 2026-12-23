@@ -15,7 +15,13 @@
         "CREATE TABLE pc_projects (\n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tproject_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (org_id, project_id), \n\tCONSTRAINT uq_pc_projects_scope_id UNIQUE (scope_id), \n\tFOREIGN KEY(org_id) REFERENCES pc_organizations (org_id), \n\tFOREIGN KEY(scope_id) REFERENCES pc_scopes (scope_id)\n)",
         "CREATE TABLE pc_teams (\n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tteam_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (org_id, team_id), \n\tCONSTRAINT uq_pc_teams_scope_id UNIQUE (scope_id), \n\tFOREIGN KEY(org_id) REFERENCES pc_organizations (org_id), \n\tFOREIGN KEY(scope_id) REFERENCES pc_scopes (scope_id)\n)",
         "CREATE TABLE pc_organization_members (\n\tmember_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\torg_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tinvite_email VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tkind VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tstate VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tinvited_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tupdated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tteam_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tpersonal_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tPRIMARY KEY (member_id), \n\tFOREIGN KEY(org_id, team_id) REFERENCES pc_teams (org_id, team_id), \n\tCONSTRAINT uq_pc_org_members_account UNIQUE (org_id, account_id), \n\tCONSTRAINT uq_pc_org_members_scope UNIQUE (personal_scope_id), \n\tCONSTRAINT ck_pc_org_members_kind CHECK (kind IN ('admin', 'collaborator')), \n\tCONSTRAINT ck_pc_org_members_state CHECK (state IN ('invited', 'active', 'rejected', 'expired')), \n\tCONSTRAINT ck_pc_org_members_active CHECK (state <> 'active' OR (account_id IS NOT NULL AND personal_scope_id IS NOT NULL)), \n\tFOREIGN KEY(org_id) REFERENCES pc_organizations (org_id), \n\tFOREIGN KEY(personal_scope_id) REFERENCES pc_scopes (scope_id),\n\tKEY ix_pc_org_members_account (account_id),\n\tKEY ix_pc_org_members_email (org_id, invite_email),\n\tKEY ix_pc_org_members_team (org_id, team_id)\n)",
-        "CREATE TABLE pc_organization_accounts (\n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tinvited_email VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttoken_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (account_id), \n\tCONSTRAINT uq_pc_org_account_email UNIQUE (invited_email), \n\tCONSTRAINT uq_pc_org_account_token UNIQUE (token_digest)\n)"
+        "CREATE TABLE pc_organization_accounts (\n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tinvited_email VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttoken_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tstate VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'active', \n\tauth_mode VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'password', \n\tsession_epoch INTEGER NOT NULL DEFAULT 1, \n\ttoken_epoch INTEGER NOT NULL DEFAULT 1, \n\temail_verified_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tupdated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (account_id), \n\tCONSTRAINT uq_pc_org_account_email UNIQUE (invited_email), \n\tCONSTRAINT uq_pc_org_account_token UNIQUE (token_digest), \n\tCONSTRAINT ck_pc_org_account_state CHECK (state IN ('active', 'disabled')), \n\tCONSTRAINT ck_pc_org_account_mode CHECK (auth_mode IN ('password', 'legacy_token_pending_enrollment'))\n)",
+        "CREATE TABLE pc_auth_passwords (\n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tpassword_verifier VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tpassword_version INTEGER NOT NULL DEFAULT 1, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tupdated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (account_id), \n\tFOREIGN KEY(account_id) REFERENCES pc_organization_accounts (account_id)\n)",
+        "CREATE TABLE pc_auth_sessions (\n\tsession_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsecret_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsession_epoch INTEGER NOT NULL, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tauthenticated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tlast_seen_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tidle_expires_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tabsolute_expires_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trevoked_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tPRIMARY KEY (session_id), \n\tCONSTRAINT uq_pc_auth_session_secret UNIQUE (secret_digest), \n\tFOREIGN KEY(account_id) REFERENCES pc_organization_accounts (account_id),\n\tKEY ix_pc_auth_sessions_absolute (absolute_expires_at),\n\tKEY ix_pc_auth_sessions_account (account_id, revoked_at, created_at),\n\tKEY ix_pc_auth_sessions_idle (idle_expires_at)\n)",
+        "CREATE TABLE pc_auth_tokens (\n\ttoken_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tselector VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsecret_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttoken_kind VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'pat', \n\tname VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tdescription VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tpermission_profile VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tresource_mode VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\ttoken_epoch INTEGER NOT NULL, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\texpires_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tlast_used_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\trevoked_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\trevoked_by VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tidempotency_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\trequest_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tPRIMARY KEY (token_id), \n\tCONSTRAINT uq_pc_auth_token_selector UNIQUE (selector), \n\tCONSTRAINT uq_pc_auth_token_secret UNIQUE (secret_digest), \n\tCONSTRAINT uq_pc_auth_token_idempotency UNIQUE (account_id, idempotency_digest), \n\tCONSTRAINT ck_pc_auth_token_kind CHECK (token_kind = 'pat'), \n\tCONSTRAINT ck_pc_auth_token_profile CHECK (permission_profile IN ('read', 'contribute', 'review', 'workspace')), \n\tCONSTRAINT ck_pc_auth_token_resources CHECK (resource_mode IN ('selected', 'all_authorized')), \n\tFOREIGN KEY(account_id) REFERENCES pc_organization_accounts (account_id),\n\tKEY ix_pc_auth_tokens_account (account_id, revoked_at, created_at)\n)",
+        "CREATE TABLE pc_auth_token_scopes (\n\ttoken_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tscope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (token_id, scope_id), \n\tFOREIGN KEY(token_id) REFERENCES pc_auth_tokens (token_id)\n)",
+        "CREATE TABLE pc_auth_recovery_codes (\n\trecovery_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\taccount_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsecret_digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tpurpose VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tissued_by_type VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tissued_by_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tpassword_version INTEGER NOT NULL, \n\tcreated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\texpires_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tused_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\trevoked_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tPRIMARY KEY (recovery_id), \n\tCONSTRAINT uq_pc_auth_recovery_secret UNIQUE (secret_digest), \n\tCONSTRAINT ck_pc_auth_recovery_purpose CHECK (purpose IN ('password_reset', 'legacy_password_enroll')), \n\tFOREIGN KEY(account_id) REFERENCES pc_organization_accounts (account_id),\n\tKEY ix_pc_auth_recovery_account (account_id, used_at, revoked_at)\n)",
+        "CREATE TABLE pc_auth_rate_limits (\n\tbucket_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tgeneration VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\twindow_started_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tattempt_count INTEGER NOT NULL, \n\tblocked_until VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tupdated_at VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tPRIMARY KEY (bucket_key),\n\tKEY ix_pc_auth_rate_limits_updated (updated_at)\n)"
       ],
       "changes": [
         {
@@ -2919,13 +2925,99 @@
                     "64"
                   ]
                 ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "state": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
                 "nullable": false,
+                "default": [
+                  "literal",
+                  "active"
+                ],
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "auth_mode": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "password"
+                ],
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "session_epoch": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  1
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "token_epoch": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  1
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "email_verified_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
                 "default": null,
                 "charset": "utf8mb4",
                 "collation": "utf8mb4_bin",
                 "extra": []
               },
               "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "updated_at": {
                 "type": [
                   "varchar",
                   [
@@ -2947,7 +3039,48 @@
               ]
             ],
             "foreign_keys": [],
-            "checks": {},
+            "checks": {
+              "ck_pc_org_account_state": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "state"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "active"
+                    ],
+                    [
+                      "literal",
+                      "disabled"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_org_account_mode": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "auth_mode"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "password"
+                    ],
+                    [
+                      "literal",
+                      "legacy_token_pending_enrollment"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              }
+            },
             "indexes": {
               "uq_pc_org_account_email": {
                 "columns": [
@@ -2968,6 +3101,1065 @@
                   ]
                 ],
                 "unique": true
+              }
+            }
+          }
+        },
+        {
+          "pc_auth_passwords": {
+            "columns": {
+              "account_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "password_verifier": {
+                "type": [
+                  "varchar",
+                  [
+                    "512"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "password_version": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  1
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "updated_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "account_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "account_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organization_accounts",
+                "referred_columns": [
+                  "account_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {},
+            "indexes": {}
+          }
+        },
+        {
+          "pc_auth_sessions": {
+            "columns": {
+              "session_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "secret_digest": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "account_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "session_epoch": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "authenticated_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "last_seen_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "idle_expires_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "absolute_expires_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "revoked_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "session_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "account_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organization_accounts",
+                "referred_columns": [
+                  "account_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {},
+            "indexes": {
+              "uq_pc_auth_session_secret": {
+                "columns": [
+                  [
+                    "secret_digest",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_auth_sessions_absolute": {
+                "columns": [
+                  [
+                    "absolute_expires_at",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              },
+              "ix_pc_auth_sessions_account": {
+                "columns": [
+                  [
+                    "account_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "revoked_at",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "created_at",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              },
+              "ix_pc_auth_sessions_idle": {
+                "columns": [
+                  [
+                    "idle_expires_at",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_auth_tokens": {
+            "columns": {
+              "token_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "account_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "selector": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "secret_digest": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "token_kind": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "pat"
+                ],
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "name": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "description": {
+                "type": [
+                  "varchar",
+                  [
+                    "1024"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "permission_profile": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "resource_mode": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "token_epoch": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "expires_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "last_used_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "revoked_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "revoked_by": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "idempotency_digest": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "request_digest": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "token_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "account_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organization_accounts",
+                "referred_columns": [
+                  "account_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {
+              "ck_pc_auth_token_kind": {
+                "expression": [
+                  "binary",
+                  "=",
+                  [
+                    "column",
+                    "token_kind"
+                  ],
+                  [
+                    "literal",
+                    "pat"
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_auth_token_profile": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "permission_profile"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "read"
+                    ],
+                    [
+                      "literal",
+                      "contribute"
+                    ],
+                    [
+                      "literal",
+                      "review"
+                    ],
+                    [
+                      "literal",
+                      "workspace"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_auth_token_resources": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "resource_mode"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "selected"
+                    ],
+                    [
+                      "literal",
+                      "all_authorized"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "uq_pc_auth_token_selector": {
+                "columns": [
+                  [
+                    "selector",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "uq_pc_auth_token_secret": {
+                "columns": [
+                  [
+                    "secret_digest",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "uq_pc_auth_token_idempotency": {
+                "columns": [
+                  [
+                    "account_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "idempotency_digest",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_auth_tokens_account": {
+                "columns": [
+                  [
+                    "account_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "revoked_at",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "created_at",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_auth_token_scopes": {
+            "columns": {
+              "token_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "token_id",
+                null,
+                "asc"
+              ],
+              [
+                "scope_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "token_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_auth_tokens",
+                "referred_columns": [
+                  "token_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {},
+            "indexes": {}
+          }
+        },
+        {
+          "pc_auth_recovery_codes": {
+            "columns": {
+              "recovery_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "account_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "secret_digest": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "purpose": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "issued_by_type": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "issued_by_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "password_version": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "created_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "expires_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "used_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "revoked_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "recovery_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [
+              {
+                "columns": [
+                  "account_id"
+                ],
+                "referred_schema": null,
+                "referred_table": "pc_organization_accounts",
+                "referred_columns": [
+                  "account_id"
+                ],
+                "ondelete": "restrict",
+                "onupdate": "restrict"
+              }
+            ],
+            "checks": {
+              "ck_pc_auth_recovery_purpose": {
+                "expression": [
+                  "in",
+                  [
+                    "column",
+                    "purpose"
+                  ],
+                  [
+                    [
+                      "literal",
+                      "password_reset"
+                    ],
+                    [
+                      "literal",
+                      "legacy_password_enroll"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "uq_pc_auth_recovery_secret": {
+                "columns": [
+                  [
+                    "secret_digest",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_auth_recovery_account": {
+                "columns": [
+                  [
+                    "account_id",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "used_at",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "revoked_at",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_auth_rate_limits": {
+            "columns": {
+              "bucket_key": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "generation": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "window_started_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "attempt_count": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "blocked_until": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "updated_at": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "bucket_key",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {
+              "ix_pc_auth_rate_limits_updated": {
+                "columns": [
+                  [
+                    "updated_at",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
               }
             }
           }

@@ -56,10 +56,9 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "code opens the default organization "
                 "in an empty logical database and "
                 "makes the new account its first "
-                "administrator. Retrying a successful "
-                "redemption with the same code and "
-                "credential digest returns the "
-                "existing organization session.\n",
+                "administrator. The code can be "
+                "redeemed only once. If the response "
+                "is lost, sign in with the password.\n",
                 "operationId": "register_organization_account",
                 "requestBody": {
                     "content": {
@@ -70,7 +69,10 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "responses": {
                     "200": {
                         "description": "The account, membership, and personal Scope are ready.",
-                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "headers": {
+                            "Set-Cookie": {"schema": {"type": "string"}},
+                            "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+                        },
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationSession"}}
                         },
@@ -79,8 +81,410 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
                 },
                 "security": [],
+            }
+        },
+        "/v1/auth/login": {
+            "post": {
+                "tags": ["authentication"],
+                "summary": "Sign in with email and password",
+                "operationId": "login_account",
+                "requestBody": {
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountLoginRequest"}}},
+                    "required": True,
+                },
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {
+                            "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+                            "Set-Cookie": {"schema": {"type": "string"}},
+                        },
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AuthSession"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [],
+            }
+        },
+        "/v1/auth/session": {
+            "get": {
+                "tags": ["authentication"],
+                "summary": "Read the current account and session",
+                "operationId": "get_auth_session",
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AuthSession"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [{"SessionCookie": []}],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+            }
+        },
+        "/v1/auth/logout": {
+            "post": {
+                "operationId": "logout_account",
+                "summary": "End the current session",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Operation completed.",
+                        "headers": {
+                            "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+                            "Set-Cookie": {"schema": {"type": "string"}},
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/auth/reauthenticate": {
+            "post": {
+                "operationId": "reauthenticate_account",
+                "summary": "Verify the current password again",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/AccountReauthentication"}}
+                    },
+                },
+                "responses": {
+                    "204": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/auth/password": {
+            "put": {
+                "operationId": "change_account_password",
+                "summary": "Change the password and replace the session",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountPasswordChange"}}},
+                },
+                "responses": {
+                    "204": {
+                        "description": "Operation completed.",
+                        "headers": {
+                            "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+                            "Set-Cookie": {"schema": {"type": "string"}},
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/auth/password/reset": {
+            "post": {
+                "tags": ["authentication"],
+                "summary": "Redeem a recovery code and revoke all credentials",
+                "operationId": "reset_account_password",
+                "requestBody": {
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountPasswordReset"}}},
+                    "required": True,
+                },
+                "responses": {
+                    "204": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [],
+            }
+        },
+        "/v1/my/sessions": {
+            "get": {
+                "tags": ["authentication"],
+                "summary": "List active browser sessions",
+                "operationId": "list_my_sessions",
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountSessions"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [{"SessionCookie": []}],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+            }
+        },
+        "/v1/my/sessions/{session_id}": {
+            "delete": {
+                "operationId": "revoke_my_session",
+                "summary": "Revoke one browser session",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {
+                        "name": "session_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 255},
+                    },
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/my/sessions/revoke-others": {
+            "post": {
+                "operationId": "revoke_other_sessions",
+                "summary": "Revoke all other browser sessions",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/my/tokens": {
+            "get": {
+                "operationId": "list_my_tokens",
+                "summary": "List personal access token metadata",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PersonalTokens"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+            "post": {
+                "operationId": "create_my_token",
+                "summary": "Create a personal access token",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreatePersonalToken"}}},
+                },
+                "responses": {
+                    "201": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreatedToken"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+        },
+        "/v1/my/tokens/{token_id}": {
+            "delete": {
+                "operationId": "revoke_my_token",
+                "summary": "Revoke one personal access token",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {
+                        "name": "token_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 255},
+                    },
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/my/tokens/revoke-all": {
+            "post": {
+                "operationId": "revoke_all_tokens",
+                "summary": "Revoke all personal access tokens",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"SessionCookie": []}],
+                "parameters": [
+                    {"name": "X-CSRF-Token", "in": "header", "required": True, "schema": {"type": "string"}},
+                    {"name": "Origin", "in": "header", "required": True, "schema": {"type": "string"}},
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/admin/accounts/{account_id}/password-reset": {
+            "post": {
+                "operationId": "issue_password_reset",
+                "summary": "Issue a single-use recovery code for a local account",
+                "tags": ["authentication"],
+                "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "account_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 255},
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/PasswordResetIssueRequest"}}
+                    },
+                },
+                "responses": {
+                    "201": {
+                        "description": "Operation completed.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/PasswordResetIssueResponse"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "429": {"$ref": "#/components/responses/AuthenticationRateLimit"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
             }
         },
         "/v1/orgs/{slug}": {
@@ -89,7 +493,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Read organization details",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -118,7 +522,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Edit an organization",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -159,7 +563,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "grants.\n",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -190,7 +594,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "List organization roles",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -221,7 +625,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Invite an organization member",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -275,7 +679,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Edit an organization member role",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -313,7 +717,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Remove an organization member or cancel an invitation",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -358,7 +762,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -380,41 +784,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "404": {"$ref": "#/components/responses/NotFound"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
-                "security": [{"BearerAuth": []}],
-                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-            }
-        },
-        "/v1/my/account-token": {
-            "put": {
-                "tags": ["organizations"],
-                "summary": "Replace the current account's Bearer token",
-                "description": "Authenticate with the current "
-                "shared-database account token and "
-                "submit the digest of a fresh token. "
-                "The previous token stops "
-                "authenticating subsequent requests "
-                "after the replacement commits. Save "
-                "the new token before sending the "
-                "request so it can be used to confirm "
-                "an uncertain outcome.",
-                "operationId": "rotate_organization_account_token",
-                "requestBody": {
-                    "content": {
-                        "application/json": {
-                            "schema": {"$ref": "#/components/schemas/RotateOrganizationAccountTokenRequest"}
-                        }
-                    },
-                    "required": True,
-                },
-                "responses": {
-                    "204": {"description": "The credential was replaced."},
-                    "400": {"$ref": "#/components/responses/InvalidRequest"},
-                    "401": {"$ref": "#/components/responses/Unauthorized"},
-                    "403": {"$ref": "#/components/responses/Forbidden"},
-                    "409": {"$ref": "#/components/responses/Conflict"},
-                    "503": {"$ref": "#/components/responses/Unavailable"},
-                },
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -439,7 +809,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -449,7 +819,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Accept an organization invitation",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -475,7 +845,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Reject an organization invitation",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -501,7 +871,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Create a team and its Scope",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -534,7 +904,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "List visible teams",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -563,7 +933,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Set or clear a member's team",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -601,7 +971,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Create a project and its Scope",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -636,7 +1006,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "List visible projects",
                 "tags": ["organizations"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
-                "security": [{"BearerAuth": []}],
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}],
                 "parameters": [
                     {
                         "name": "slug",
@@ -694,6 +1064,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "500": {"$ref": "#/components/responses/InternalError"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {
                     "action": "scope.read",
@@ -727,6 +1098,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "500": {"$ref": "#/components/responses/InternalError"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {
                     "action": "scope.read",
@@ -760,6 +1132,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "500": {"$ref": "#/components/responses/InternalError"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {
                     "action": "scope.read",
@@ -795,6 +1168,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "500": {"$ref": "#/components/responses/InternalError"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "atomic_memory_domain_access"},
             }
@@ -827,6 +1201,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "500": {"$ref": "#/components/responses/InternalError"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "atomic_memory_domain_access"},
             }
@@ -861,6 +1236,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "500": {"$ref": "#/components/responses/InternalError"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "atomic_memory_domain_access"},
             }
@@ -893,6 +1269,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "500": {"$ref": "#/components/responses/InternalError"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "atomic_memory_domain_access"},
             }
@@ -901,6 +1278,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "get": {
                 "tags": ["atomic-memory"],
                 "operationId": "get_atomic_memory_state",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-scope-mode": "current",
                 "summary": "Read the current four-state Atomic Memory lifecycle",
                 "x-powercontext-access": {"resolver": "atomic_memory_state_access"},
@@ -951,6 +1330,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["profile"],
                 "summary": "Atomically write Source to business and subject scopes",
                 "operationId": "create_subject_source",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -992,6 +1373,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["profile"],
                 "summary": "Read Profile policy",
                 "operationId": "get_profile_policy",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -1025,6 +1408,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["profile"],
                 "summary": "Configure Profile policy",
                 "operationId": "put_profile_policy",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {
                     "action": "scope.admin",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -1086,6 +1470,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "500": {"$ref": "#/components/responses/InternalError"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -1194,6 +1579,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
@@ -1212,6 +1598,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
@@ -1243,6 +1630,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
@@ -1272,6 +1660,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "listing, unless `external_reference_kind` is "
                 "`powercontext.plugin`.",
                 "operationId": "list_scopes",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-feature-contracts": ["scope.selection"],
                 "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
                 "parameters": [
@@ -1344,6 +1734,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "Creation alone does not bind the current host "
                 "session.",
                 "operationId": "create_scope",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
                 "requestBody": {
                     "required": True,
@@ -1443,6 +1834,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "its Memory, or authorize cross-Scope "
                 "access.",
                 "operationId": "get_scope",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-feature-contracts": ["scope.selection"],
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "parameters": [
@@ -1468,6 +1861,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["scopes"],
                 "summary": "Replace mutable Scope metadata and relationships",
                 "operationId": "update_scope",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"resolver": "path_scope_admin_access"},
                 "parameters": [
                     {
@@ -1519,6 +1913,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-feature-contracts": ["scope.selection"],
                 "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             },
@@ -1542,6 +1938,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
             },
         },
@@ -1567,6 +1964,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "scope_selection_read_access"},
             }
         },
@@ -1629,6 +2028,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -1667,6 +2068,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -1709,6 +2111,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -1751,6 +2154,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -1807,6 +2211,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -1863,6 +2268,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -1922,6 +2328,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "binding.scope_id"},
@@ -1956,6 +2363,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "404": {"$ref": "#/components/responses/NotFound"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2013,6 +2421,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "409": {"$ref": "#/components/responses/Conflict"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "binding.scope_id"},
@@ -2039,6 +2448,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "code_changed requires "
                 "local sync before retry.",
                 "operationId": "query_code",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2112,6 +2523,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2133,6 +2545,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "or release exactly the approved bytes "
                 "before their deadline.",
                 "operationId": "check_context",
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2221,6 +2634,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2262,6 +2676,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2307,6 +2722,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2395,6 +2811,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2448,6 +2865,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "acknowledge_handoff_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -2500,6 +2918,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2548,6 +2967,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2590,6 +3010,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2638,6 +3059,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -2677,6 +3099,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "commit_handoff_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -2714,6 +3137,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "continue_handoff_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -2773,6 +3197,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "continue_handoff_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -2813,6 +3238,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -3144,6 +3570,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "runner, named server, "
                 "require server.admin.",
                 "operationId": "pc_source_add",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-scope-mode": "none",
                 "x-powercontext-access": {
                     "action": "scope.contribute",
@@ -3184,6 +3611,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "List a Scope's collection targets",
                 "description": "Returns each target's configuration and the status its runner last reported.",
                 "operationId": "pc_source_status",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-scope-mode": "none",
                 "x-powercontext-access": {
                     "action": "scope.read",
@@ -3260,6 +3688,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "require "
                 "server.admin.",
                 "operationId": "pc_source_target_set_enabled",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-scope-mode": "none",
                 "x-powercontext-access": {
                     "action": "scope.contribute",
@@ -3316,6 +3745,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "require "
                 "server.admin.",
                 "operationId": "pc_source_target_delete",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-scope-mode": "none",
                 "x-powercontext-access": {
                     "action": "scope.contribute",
@@ -3414,6 +3844,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "a "
                 "conflict.",
                 "operationId": "pc_source_target_transfer",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-scope-mode": "none",
                 "x-powercontext-access": {
                     "action": "scope.contribute",
@@ -3532,6 +3963,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "each "
                 "input.",
                 "operationId": "merge_artifacts",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "artifact_merge_domain_access"},
                 "parameters": [
@@ -3598,6 +4031,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "merge "
                 "service.",
                 "operationId": "get_artifact_governance",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "artifact_merge_domain_access"},
                 "parameters": [
@@ -3666,6 +4101,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "merge "
                 "service.",
                 "operationId": "forget_artifact",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "artifact_merge_domain_access"},
                 "parameters": [
@@ -3755,6 +4192,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "merge "
                 "service.",
                 "operationId": "restore_artifact",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "artifact_merge_domain_access"},
                 "parameters": [
@@ -3830,6 +4269,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "retrieval "
                 "scores.",
                 "operationId": "search_artifacts",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -3908,6 +4349,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -3949,6 +4391,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -4056,6 +4499,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -4097,6 +4541,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -4137,6 +4582,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -4174,6 +4620,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-feature-contracts": ["memory.explicit"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
@@ -4212,6 +4659,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-feature-contracts": ["memory.explicit"],
                 "x-powercontext-access": {
                     "action": "scope.read",
@@ -4247,6 +4695,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "atomic_memory_domain_access"},
                 "x-powercontext-scope-mode": "none",
             }
@@ -4283,6 +4732,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -4323,6 +4773,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-feature-contracts": ["memory.explicit"],
                 "x-powercontext-access": {"resolver": "exact_memory_access"},
                 "x-powercontext-scope-mode": "current",
@@ -4361,6 +4812,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "exact_memory_write_access"},
                 "x-powercontext-scope-mode": "none",
             }
@@ -4396,6 +4848,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "exact_memory_write_access"},
                 "x-powercontext-scope-mode": "none",
             }
@@ -4436,6 +4889,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -4468,6 +4922,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "background "
                 "processing.",
                 "operationId": "get_artifact_processing_status",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "x-powercontext-scope-mode": "current",
                 "parameters": [
@@ -4512,6 +4968,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["dream"],
                 "summary": "Create an asynchronous Artifact Dream",
                 "operationId": "create_dream_run",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "parameters": [
                     {
@@ -4561,6 +5019,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["dream"],
                 "summary": "List Artifact Dreams",
                 "operationId": "list_dream_runs",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "parameters": [
                     {
@@ -4613,6 +5073,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["dream"],
                 "summary": "Get an Artifact Dream",
                 "operationId": "get_dream_run",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "parameters": [
                     {
@@ -4680,6 +5142,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "experience_candidate_write_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -4718,6 +5181,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "experience_candidate_write_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -4756,6 +5220,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "exact_experience_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -4792,6 +5257,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "skill_candidate_write_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -4828,6 +5294,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "skill_candidate_write_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -4863,6 +5330,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "exact_skill_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -4895,6 +5363,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -4930,6 +5399,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["workspace"],
                 "x-powercontext-access": {"resolver": "skill_identity_write_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -4963,6 +5433,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "exact_skill_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -4993,6 +5464,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "exact_skill_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -5024,6 +5496,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "skill_candidate_write_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -5059,6 +5532,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "skill_usage_access"},
                 "x-powercontext-scope-mode": "current",
             }
@@ -5617,6 +6091,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "review", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -5656,6 +6131,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "review", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -5701,6 +6177,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["review", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.review",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -5745,6 +6222,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["review", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.review",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -5790,6 +6268,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["review", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.review",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -5825,6 +6304,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "review", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -5868,6 +6348,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "scope_selection_read_access"},
                 "x-powercontext-scope-mode": "selection",
             }
@@ -5927,6 +6409,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "scope_selection_read_access"},
                 "x-powercontext-scope-mode": "selection",
             }
@@ -5944,6 +6427,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "journal upper bound recorded "
                 "in the cursor.",
                 "operationId": "list_sources",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "parameters": [
                     {
@@ -5994,6 +6479,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "submitted input; unknown "
                 "types return 404.",
                 "operationId": "create_source",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -6033,6 +6520,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["sources"],
                 "summary": "Get one exact Source",
                 "operationId": "get_source",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "parameters": [
                     {
@@ -6107,6 +6596,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "create_artifact method "
                 "writes revision one.",
                 "operationId": "create_artifact",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "create_artifact_access"},
                 "parameters": [
                     {
@@ -6145,6 +6636,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "List current Artifact heads",
                 "description": "List current heads for one readable Artifact family.",
                 "operationId": "list_artifacts",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -6216,6 +6709,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "summary": "Resolve a stable Artifact handle",
                 "description": "Resolve one scope-local handle to the exact immutable Artifact revision it names.",
                 "operationId": "resolve_artifact_handle",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -6322,6 +6817,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "that "
                 "Scope.",
                 "operationId": "bind_artifact_handle",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {
                     "action": "scope.admin",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -6379,6 +6875,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["artifacts"],
                 "summary": "Get the current Artifact head",
                 "operationId": "get_artifact",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "path_artifact_read_access"},
                 "parameters": [
@@ -6585,6 +7083,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "new "
                 "revision.",
                 "operationId": "replace_artifact",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "path_artifact_write_access"},
                 "parameters": [
@@ -6660,6 +7160,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "valid "
                 "targets.",
                 "operationId": "get_artifact_tags",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_artifact_read_access"},
                 "parameters": [
                     {
@@ -6730,6 +7232,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "valid "
                 "targets.",
                 "operationId": "replace_artifact_tags",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_artifact_tags_write_access"},
                 "parameters": [
                     {
@@ -6806,6 +7310,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "valid "
                 "targets.",
                 "operationId": "get_memory_entry_tags",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_memory_entry_read_access"},
                 "parameters": [
                     {
@@ -6876,6 +7382,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "valid "
                 "targets.",
                 "operationId": "replace_memory_entry_tags",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_memory_entry_write_access"},
                 "parameters": [
                     {
@@ -6946,6 +7454,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "enter model "
                 "prompts.",
                 "operationId": "query_artifact_tags",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "parameters": [
                     {
@@ -6993,6 +7503,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["artifacts"],
                 "summary": "Get one exact immutable Artifact revision",
                 "operationId": "get_artifact_revision",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-scope-mode": "current",
                 "x-powercontext-access": {"resolver": "path_artifact_read_access"},
                 "parameters": [
@@ -7080,6 +7592,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "return "
                 "422.",
                 "operationId": "get_artifact_rendering",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_artifact_read_access"},
                 "parameters": [
                     {
@@ -7137,6 +7651,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "revision "
                 "snapshot.",
                 "operationId": "list_artifact_revisions",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"resolver": "path_artifact_read_access"},
                 "parameters": [
                     {
@@ -7193,6 +7709,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["prompts"],
                 "summary": "Read the Scope deployment guidance assignment.",
                 "operationId": "get_deployment_prompt_assignment",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
                 "parameters": [
                     {
@@ -7233,6 +7750,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["prompts"],
                 "summary": "Set or clear the Scope deployment guidance assignment.",
                 "operationId": "set_deployment_prompt_assignment",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
                 "parameters": [
                     {
@@ -7324,6 +7842,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "ETag for this "
                 "combined view.",
                 "operationId": "get_prompt_configuration",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -7401,6 +7921,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "and "
                 "replacement.",
                 "operationId": "generate_prompt_demonstrations",
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {
                     "action": "scope.admin",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -7499,6 +8020,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-feature-contracts": ["connection.identity"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
@@ -7517,6 +8039,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-feature-contracts": ["access.principal"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
@@ -7542,6 +8066,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7568,6 +8094,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
+                "x-pat-profiles": ["read", "contribute", "workspace"],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7592,6 +8120,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7616,6 +8145,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7641,6 +8171,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7666,6 +8197,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7704,6 +8236,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7728,6 +8261,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7776,6 +8310,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7825,6 +8360,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
+                "security": [{"SessionCookie": []}, {"BearerAuth": []}, {}],
                 "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
             }
         },
@@ -7992,31 +8528,205 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["org_slug", "invitation_code"],
             },
+            "TokenScopeIdentifier": {"type": "string", "maxLength": 256, "minLength": 1},
+            "AccountLoginRequest": {
+                "properties": {
+                    "email": {"type": "string", "maxLength": 255, "minLength": 1},
+                    "password": {"type": "string", "maxLength": 256, "minLength": 1, "writeOnly": True},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["email", "password"],
+            },
+            "AccountReauthentication": {
+                "properties": {"password": {"type": "string", "maxLength": 256, "minLength": 1, "writeOnly": True}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["password"],
+            },
+            "AccountPasswordChange": {
+                "properties": {
+                    "current_password": {"type": "string", "maxLength": 256, "minLength": 1, "writeOnly": True},
+                    "new_password": {"type": "string", "maxLength": 256, "minLength": 15, "writeOnly": True},
+                    "revoke_tokens": {"type": "boolean", "default": False},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["current_password", "new_password"],
+            },
+            "AccountPasswordReset": {
+                "properties": {
+                    "code": {"type": "string", "maxLength": 256, "minLength": 1, "writeOnly": True},
+                    "new_password": {"type": "string", "maxLength": 256, "minLength": 15, "writeOnly": True},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["code", "new_password"],
+            },
+            "PasswordResetIssueRequest": {"additionalProperties": False, "type": "object"},
+            "PasswordResetIssueResponse": {
+                "properties": {
+                    "recovery_id": {"type": "string"},
+                    "code": {"type": "string"},
+                    "expires_at": {"type": "string", "format": "date-time"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["recovery_id", "code", "expires_at"],
+            },
+            "AuthAccount": {
+                "properties": {"id": {"type": "string"}, "email": {"type": "string"}, "name": {"type": "string"}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["id", "email", "name"],
+            },
+            "AuthSessionDetails": {
+                "properties": {
+                    "id": {"type": "string"},
+                    "created_at": {"type": "string", "format": "date-time"},
+                    "idle_expires_at": {"type": "string", "format": "date-time"},
+                    "absolute_expires_at": {"type": "string", "format": "date-time"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["id", "created_at", "idle_expires_at", "absolute_expires_at"],
+            },
+            "AuthSession": {
+                "properties": {
+                    "account": {"$ref": "#/components/schemas/AuthAccount"},
+                    "session": {"$ref": "#/components/schemas/AuthSessionDetails"},
+                    "csrf_token": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["account", "session"],
+            },
+            "AccountSession": {
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "current": {"type": "boolean"},
+                    "last_seen_at": {"type": "string", "format": "date-time"},
+                    "created_at": {"type": "string", "format": "date-time"},
+                    "idle_expires_at": {"type": "string", "format": "date-time"},
+                    "absolute_expires_at": {"type": "string", "format": "date-time"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "session_id",
+                    "current",
+                    "last_seen_at",
+                    "created_at",
+                    "idle_expires_at",
+                    "absolute_expires_at",
+                ],
+            },
+            "AccountSessions": {"items": {"$ref": "#/components/schemas/AccountSession"}, "type": "array"},
+            "CreatePersonalToken": {
+                "properties": {
+                    "name": {"type": "string", "maxLength": 255, "minLength": 1},
+                    "description": {"type": "string", "maxLength": 1024},
+                    "permission_profile": {"type": "string", "enum": ["read", "contribute", "review", "workspace"]},
+                    "resource_mode": {"type": "string", "enum": ["selected", "all_authorized"]},
+                    "scope_ids": {
+                        "items": {"$ref": "#/components/schemas/TokenScopeIdentifier"},
+                        "type": "array",
+                        "maxItems": 500,
+                    },
+                    "expires_in_days": {
+                        "type": "integer",
+                        "maximum": 365.0,
+                        "minimum": 0.0,
+                        "description": "Zero requires explicit permission for non-expiring tokens.",
+                    },
+                    "idempotency_key": {"type": "string", "maxLength": 255, "minLength": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["name", "permission_profile", "resource_mode"],
+            },
+            "PersonalToken": {
+                "properties": {
+                    "token_id": {"type": "string"},
+                    "selector": {"type": "string"},
+                    "name": {"type": "string"},
+                    "description": {"type": "string", "maxLength": 1024, "nullable": True},
+                    "permission_profile": {"type": "string"},
+                    "resource_mode": {"type": "string"},
+                    "scope_ids": {
+                        "items": {"$ref": "#/components/schemas/TokenScopeIdentifier"},
+                        "type": "array",
+                        "maxItems": 500,
+                    },
+                    "created_at": {"type": "string", "format": "date-time"},
+                    "expires_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "last_used_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "revoked_at": {"type": "string", "format": "date-time", "nullable": True},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "token_id",
+                    "selector",
+                    "name",
+                    "description",
+                    "permission_profile",
+                    "resource_mode",
+                    "scope_ids",
+                    "created_at",
+                    "expires_at",
+                    "last_used_at",
+                    "revoked_at",
+                ],
+            },
+            "PersonalTokens": {"items": {"$ref": "#/components/schemas/PersonalToken"}, "type": "array"},
+            "CreatedToken": {
+                "properties": {
+                    "token_id": {"type": "string"},
+                    "selector": {"type": "string"},
+                    "name": {"type": "string"},
+                    "description": {"type": "string", "maxLength": 1024, "nullable": True},
+                    "permission_profile": {"type": "string"},
+                    "resource_mode": {"type": "string"},
+                    "scope_ids": {
+                        "items": {"$ref": "#/components/schemas/TokenScopeIdentifier"},
+                        "type": "array",
+                        "maxItems": 500,
+                    },
+                    "created_at": {"type": "string", "format": "date-time"},
+                    "expires_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "last_used_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "revoked_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "token": {
+                        "type": "string",
+                        "description": "Returned only on first creation. Retries return metadata only.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "token_id",
+                    "selector",
+                    "name",
+                    "description",
+                    "permission_profile",
+                    "resource_mode",
+                    "scope_ids",
+                    "created_at",
+                    "expires_at",
+                    "last_used_at",
+                    "revoked_at",
+                ],
+            },
             "OrganizationRegistrationRequest": {
                 "properties": {
                     "invitation_code": {"type": "string", "maxLength": 256, "minLength": 1},
-                    "token_digest": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{64}$",
-                        "description": "SHA-256 digest of the client-generated Bearer token.",
-                    },
+                    "password": {"type": "string", "maxLength": 256, "minLength": 15, "writeOnly": True},
                     "name": {"type": "string", "maxLength": 255, "minLength": 1},
                 },
                 "additionalProperties": False,
                 "type": "object",
-                "required": ["invitation_code", "token_digest"],
-            },
-            "RotateOrganizationAccountTokenRequest": {
-                "properties": {
-                    "token_digest": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{64}$",
-                        "description": "SHA-256 digest of the fresh client-generated Bearer token.",
-                    }
-                },
-                "additionalProperties": False,
-                "type": "object",
-                "required": ["token_digest"],
+                "required": ["invitation_code", "password"],
             },
             "EditOrganizationRequest": {
                 "properties": {
@@ -18191,6 +18901,11 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
         },
         "responses": {
+            "AuthenticationRateLimit": {
+                "description": "Too many authentication attempts.",
+                "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1.0}}},
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
+            },
             "GatewayDeadlineExceeded": {
                 "description": "Total monotonic work "
                 "deadline exceeded. Best "
@@ -18315,6 +19030,22 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
         },
         "securitySchemes": {
+            "SessionCookie": {
+                "type": "apiKey",
+                "description": "Opaque interactive session. "
+                "Loopback HTTP uses "
+                "pc_session. For all writes "
+                "authenticated by this "
+                "cookie, send a same-origin "
+                "Origin header and "
+                "X-CSRF-Token from GET "
+                "/v1/auth/session. Bearer "
+                "requests do not require "
+                "these headers. Resource "
+                "permissions still apply.",
+                "in": "cookie",
+                "name": "__Host-pc_session",
+            },
             "BearerAuth": {
                 "type": "http",
                 "description": "Bearer credential resolved to "

@@ -181,6 +181,7 @@ from powercontext.builtin.authz import (
     access_control_for_mode,
     bounded_idempotency_key,
 )
+from powercontext.builtin.authz._pat import current_pat, require_pat_scope
 from powercontext.builtin.authz.dream import principal_identity
 from powercontext.builtin.authz.models import (
     ROLE_ACTIONS,
@@ -970,6 +971,7 @@ from powercontext.limits import (
     TagLimits,
 )
 from powercontext.server import mapping
+from powercontext.server.account_passwords import AuthenticationRateLimit
 from powercontext.server.artifact_read_observation import observe_artifact_read
 from powercontext.server.atomic_memory import add_atomic_memory_routes
 from powercontext.server.atomic_memory import record_response as atomic_record_response
@@ -1605,6 +1607,8 @@ def create_app(
                 {"type": "registration_invalid", "loc": ["body"], "msg": "Invalid organization registration request."}
             ]
             if request.url.path == "/v1/org-registration"
+            else [{"type": "credential_invalid", "loc": ["body"], "msg": "Invalid credential request."}]
+            if request.url.path.startswith(("/v1/auth/", "/v1/my/tokens", "/v1/my/sessions", "/v1/admin/accounts/"))
             else _validation_error_details(error)
         )
         scoped_resource_syntax_error = request.url.path.startswith("/v1/scopes/") and any(
@@ -1637,7 +1641,10 @@ def create_app(
     @app.exception_handler(PowerContextError)
     @app.exception_handler(PersistenceError)
     async def application_error(request: Request, error: Exception) -> JSONResponse:
-        return _application_error_response(error)
+        response = _application_error_response(error)
+        if isinstance(error, AuthenticationRateLimit):
+            response.headers["Retry-After"] = str(error.retry_after)
+        return response
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
@@ -2723,6 +2730,8 @@ async def list_scopes(
 
     principal = current_principal()
     caller = "anonymous" if principal is None else f"{principal.type}:{principal.id}"
+    if current_pat.get() is not None:
+        caller = _context_binding_identity()
     discovery = DomainScopeDiscovery(
         query=request.query,
         query_field=None if request.query_field is None else request.query_field.value,
@@ -2735,7 +2744,7 @@ async def list_scopes(
         cursor=request.cursor,
     )
     access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
-    if access is not None and access.scope_eligibility is not None:
+    if access is not None and (access.scope_eligibility is not None or current_pat.get() is not None):
 
         async def visible(connection, batch):
             return await _visible_organization_scopes(
@@ -2758,22 +2767,72 @@ async def _visible_organization_scopes(
 ) -> Sequence[DomainScopeDescriptor]:
     if access is None:
         access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
-    if access is None or access.scope_eligibility is None or not scopes:
+    if access is None or not scopes:
         return scopes
-    principal = _require_principal()
-    managed = await access.scope_eligibility.managed_scope_ids(tuple(scope.scope_id for scope in scopes))
+    if (pat := current_pat.get()) is not None:
+        # Standalone Scopes also need a positive user grant when listing through a PAT.
+        scopes = tuple(scope for scope in scopes if pat.contains(scope.scope_id))
+        managed = tuple(scope.scope_id for scope in scopes)
+    elif access.scope_eligibility is not None:
+        managed = await access.scope_eligibility.managed_scope_ids(tuple(scope.scope_id for scope in scopes))
+    else:
+        return scopes
     if not managed:
         return scopes
+    principal = _require_principal()
     decisions = await access.check_scope_batch(
         principal, AccessAction.SCOPE_READ, managed, context=_access_audit_context(operation)
     )
     hidden = {scope_id for scope_id, decision in decisions if not decision.allowed}
-    return tuple(scope for scope in scopes if scope.scope_id not in hidden)
+    visible = tuple(scope for scope in scopes if scope.scope_id not in hidden)
+    return await _filter_pat_scope_references(request, visible, operation=operation, access=access)
+
+
+async def _filter_pat_scope_references(
+    request: Request,
+    scopes: Sequence[DomainScopeDescriptor],
+    *,
+    operation: str,
+    access: AccessControlService | None = None,
+) -> Sequence[DomainScopeDescriptor]:
+    # Project descriptors before report digests are calculated. A visible child
+    # does not confer permission to discover its parent or its context links.
+    pat = current_pat.get()
+    if pat is None:
+        return scopes
+    references = {
+        reference
+        for scope in scopes
+        for reference in (scope.parent_scope_id, *scope.context_references)
+        if reference is not None
+    }
+    if not references:
+        return scopes
+    targets = sorted(reference for reference in references if pat.contains(reference))
+    visible: set[str] = set()
+    if targets:
+        if access is None:
+            access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
+        if access is None:
+            raise AccessDeniedError
+        decisions = await access.check_scope_batch(
+            _require_principal(), AccessAction.SCOPE_READ, targets, context=_access_audit_context(operation)
+        )
+        visible = {target for target, decision in decisions if decision.allowed}
+    return tuple(
+        scope.model_copy(
+            update={
+                "parent_scope_id": scope.parent_scope_id if scope.parent_scope_id in visible else None,
+                "context_references": tuple(ref for ref in scope.context_references if ref in visible),
+            }
+        )
+        for scope in scopes
+    )
 
 
 def _organization_scope_filter(request: Request, *, operation: str):
     access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
-    if access is None or access.scope_eligibility is None:
+    if access is None or (access.scope_eligibility is None and current_pat.get() is None):
         return None
 
     async def filter_scopes(scopes: Sequence[DomainScopeDescriptor]) -> Sequence[DomainScopeDescriptor]:
@@ -2784,9 +2843,11 @@ def _organization_scope_filter(request: Request, *, operation: str):
 
 async def _require_organization_scope_visibility(
     request: Request, scope: DomainScopeDescriptor, *, operation: str
-) -> None:
-    if not await _visible_organization_scopes(request, (scope,), operation=operation):
+) -> DomainScopeDescriptor:
+    visible = await _visible_organization_scopes(request, (scope,), operation=operation)
+    if not visible:
         raise AccessDeniedError
+    return visible[0]
 
 
 async def create_scope(
@@ -2817,9 +2878,13 @@ async def create_scope(
 
 async def get_scope(
     scope_id: _ScopePathId,
+    http_request: Request,
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
 ) -> ScopeDescriptor:
-    return _scope_descriptor_response(await scopes.get(scope_id))
+    (scope,) = await _filter_pat_scope_references(
+        http_request, (await scopes.get(scope_id),), operation=GET_SCOPE.operation_id
+    )
+    return _scope_descriptor_response(scope)
 
 
 async def update_scope(
@@ -2851,7 +2916,9 @@ async def get_default_scope(
     current = await scopes.default_scope()
     if current is None:
         raise ScopeBindingNotFoundError
-    await _require_organization_scope_visibility(http_request, current, operation=GET_DEFAULT_SCOPE.operation_id)
+    current = await _require_organization_scope_visibility(
+        http_request, current, operation=GET_DEFAULT_SCOPE.operation_id
+    )
     return _scope_descriptor_response(current)
 
 
@@ -2917,6 +2984,9 @@ async def resolve_scope_binding(
         raise
     if access is not None and request.explicit_scope_id is None:
         await access.require_host_binding_read(_require_principal(), resolved.scope_id, context=context)
+    (resolved,) = await _filter_pat_scope_references(
+        http_request, (resolved,), operation=RESOLVE_SCOPE_BINDING.operation_id, access=access
+    )
     return _scope_descriptor_response(resolved)
 
 
@@ -3145,6 +3215,8 @@ async def list_sources(
 ) -> SourcePage:
     principal = current_principal()
     caller = "anonymous" if principal is None else f"{principal.type}:{principal.id}"
+    if current_pat.get() is not None:
+        caller = _context_binding_identity()
     result = await application.records.for_scope(scope_id).list_sources(
         limit=request.limit,
         cursor=request.cursor,
@@ -3853,6 +3925,8 @@ async def query_artifact_tags(
         if principal is not None
         else sha256(http_request.headers.get("authorization", "anonymous").encode()).hexdigest()
     )
+    if current_pat.get() is not None:
+        caller = _context_binding_identity()
     if any(
         family.root == BaseArtifactFamily.MEMORY.value for family in request.families or ()
     ) or TagTargetType.MEMORY_ENTRY in (request.target_types or ()):
@@ -6735,7 +6809,7 @@ def _transport_binding_key(value: DomainScopeBindingKey) -> ScopeBindingKey:
 
 def _add_organization_routes(app: FastAPI) -> None:
     for operation, handler in ORGANIZATION_ROUTES:
-        _add_route(app, operation, handler)
+        _add_route(app, operation, handler, response_model_exclude_unset=operation.operation_id == "create_my_token")
 
 
 def _add_route(
@@ -6780,6 +6854,11 @@ def _authorization_dependency(
                 payload = {}
             else:
                 payload = await _authorization_payload(request, operation)
+            # Some domain-authorized operations resolve their point checks after loading business data.
+            if current_pat.get() is not None:
+                for candidate in (request.path_params.get("scope_id"), payload.get("scope_id")):
+                    if candidate is not None:
+                        require_pat_scope(candidate)
             checks = _resolve_access_requirements(requirement, payload, deployment_id=access.deployment_id)
             await _authorize_checks(request, access, checks, operation=operation.operation_id)
 

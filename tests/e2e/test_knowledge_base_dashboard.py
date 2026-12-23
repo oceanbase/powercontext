@@ -58,9 +58,13 @@ async def dashboard(tmp_path, extra_plugin="", *, extra_env=None):
         try:
             context = await browser.new_context(viewport={"width": 1440, "height": 1000})
             origin = str(client.base_url).rstrip("/")
-            await context.add_cookies([
-                {"name": "powercontext_dashboard_token", "value": ADMIN_AUTHORIZATION_VALUE, "url": origin}
-            ])
+            login = await context.request.post(
+                origin + "/dashboard/session",
+                form={"token": ADMIN_AUTHORIZATION_VALUE},
+                headers={"Origin": origin},
+                max_redirects=0,
+            )
+            assert login.status == 303
             page = await context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))

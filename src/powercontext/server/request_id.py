@@ -19,7 +19,7 @@ from __future__ import annotations
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from powercontext.server.context import bind_request_id, current_request_id, reset_request_id
+from powercontext.server.context import bind_request_id, current_request_id, dashboard_delegation, reset_request_id
 from powercontext.server.tracing import request_id_from_span
 
 REQUEST_ID_HEADER = "X-PowerContext-Request-ID"
@@ -37,7 +37,8 @@ class HttpRequestIdMiddleware:
             await self.app(scope, receive, send)
             return
         state = scope.setdefault("state", {})
-        request_id = (current_request_id() if self._reuse_bound_request_id else None) or request_id_from_span()
+        reuse = self._reuse_bound_request_id or dashboard_delegation.get()
+        request_id = (current_request_id() if reuse else None) or request_id_from_span()
         state["request_id"] = request_id
         token = bind_request_id(request_id)
 

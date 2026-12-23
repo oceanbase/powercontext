@@ -23,6 +23,7 @@ limitations under the License.
 
 /* One reading hierarchy across directories, documents and decisions. */
 .page-body { margin-top: 2rem; margin-bottom: 3rem; }
+#secret textarea { field-sizing: content; }
 .page-title-lg, .reading-heading h1 { font-size: 1.75rem; line-height: 1.35; letter-spacing: -.025em; }
 .page-header p { max-width: 48rem; }
 .nav-section { margin-top: 1.25rem; padding: .875rem 1rem .5rem; border-top: 1px solid var(--tblr-border-color); font-size: .9375rem; font-weight: 700; color: var(--tblr-body-color); letter-spacing: .01em; }

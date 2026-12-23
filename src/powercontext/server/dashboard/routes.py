@@ -28,8 +28,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 from pydantic import ValidationError
 
+from powercontext.server.context import current_authentication
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
+from powercontext.server.dashboard.interactive import csrf_token, dashboard_form
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
     collection_return,
@@ -311,8 +313,11 @@ def reading_link_context(
 def initial_context(request: Request, page: str) -> dict[str, Any]:
     method_kind = request.query_params.get("kind", "experience")
     return_page = "profile" if page == "profile" else "methods" if page in {"experience", "skill"} else "handoff"
+    auth = current_authentication()
     ctx: dict[str, Any] = {
         **presentation(request),
+        "csrf": csrf_token(request),
+        "member_session": auth is not None and auth.credential is not None and auth.credential.kind == "session",
         "request": request,
         "page": page,
         "parent_page": PARENTS.get(page),
@@ -418,6 +423,16 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
 
 async def default_scope(api: DashboardAPI, ctx: dict[str, Any]) -> dict[str, Any] | None:
     if ctx["scope"] is None:
+        if ctx["member_session"]:
+            # Members can read their personal Scope without deployment-wide discovery.
+            try:
+                session = await api.read("/v1/my/org-session")
+            except ReadError as error:
+                if error.status not in {403, 404}:
+                    raise
+            else:
+                ctx["scope"] = session["personal_scope_id"]
+            return None
         try:
             descriptor = await api.read("/v1/scopes/default")
         except ReadError as error:
@@ -586,7 +601,7 @@ async def download_handoff(request: Request) -> Response:
 async def rollback_revision(request: Request) -> Response:
     if not same_origin(request):
         return HTMLResponse(status_code=403)
-    form = await request.form()
+    form = await dashboard_form(request)
     scope = str(form.get("scope") or "")
     family = str(form.get("family") or "")
     artifact_id = str(form.get("artifact_id") or "")
@@ -853,7 +868,7 @@ async def profile_prompt_save(request: Request) -> Response:
         finally:
             await api.client.aclose()
         return _render_profile_prompt_rejection(request, ctx)
-    submission = parse_submission(await request.form())
+    submission = parse_submission(await dashboard_form(request))
     ctx["scope"] = submission.scope or ctx["scope"]
     api = DashboardAPI(request)
     try:
@@ -955,11 +970,15 @@ def _profile_prompt_saved_url(
 
 
 @router.get("/{page}")
-async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
+async def screen(request: Request, page: str) -> Response:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
     api = DashboardAPI(request)
     try:
         validate_selection(page, ctx)
+        if ctx["member_session"] and ctx["scope"] is None and page not in {"entry", "runtime", "observability"}:
+            await default_scope(api, ctx)
+            if ctx["scope"] is None:
+                return RedirectResponse("/dashboard/account", status_code=303)
         if page == "entry":
             await load_entry_scopes(api, request, ctx)
         elif page == "runtime":

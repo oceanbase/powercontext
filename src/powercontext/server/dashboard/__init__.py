@@ -17,7 +17,7 @@
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 from typing_extensions import override
@@ -29,7 +29,7 @@ from powercontext.server.dashboard.plugin_pages import (
     plugin_forward,
     plugin_page,
 )
-from powercontext.server.dashboard.session import save_session
+from powercontext.server.dashboard.session import account_page, invitation_details, login, logout, save_session
 
 
 class _DashboardStaticFiles(StaticFiles):
@@ -42,12 +42,31 @@ class _DashboardStaticFiles(StaticFiles):
         return response
 
 
+def mount_account_pages(app: FastAPI, *, dashboard_enabled: bool) -> None:
+    """Keep recovery and external membership available independently of the full Dashboard."""
+    app.state.dashboard_enabled = dashboard_enabled
+    app.add_api_route("/dashboard/reset", account_page, include_in_schema=False)
+    if not dashboard_enabled:
+        app.add_api_route("/dashboard/organizations", account_page, include_in_schema=False)
+        app.add_api_route(
+            "/dashboard/static/account.js",
+            lambda: FileResponse(Path(__file__).parent / "static/account.js", headers={"Cache-Control": "no-cache"}),
+            include_in_schema=False,
+        )
+
+
 def mount_dashboard(app: FastAPI) -> None:
     from powercontext.server.dashboard.routes import router
 
     app.mount(
         "/dashboard/static", _DashboardStaticFiles(directory=Path(__file__).parent / "static"), name="dashboard-static"
     )
+    app.add_api_route("/dashboard/login", login, include_in_schema=False)
+    app.add_api_route("/dashboard/logout", logout, methods=["POST"], include_in_schema=False)
+    mount_account_pages(app, dashboard_enabled=True)
+    for page in ("join", "account"):
+        app.add_api_route(f"/dashboard/{page}", account_page, include_in_schema=False)
+    app.add_api_route("/dashboard/join", invitation_details, methods=["POST"], include_in_schema=False)
     app.add_api_route(
         "/dashboard/session", save_session, methods=["POST"], include_in_schema=False, response_model=None
     )

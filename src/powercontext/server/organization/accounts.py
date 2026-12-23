@@ -22,13 +22,13 @@ from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 from uuid import uuid4
 
-from sqlalchemy import insert, or_, select
+from sqlalchemy import insert, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.authz.models import PrincipalRef
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.server.organization.storage import ACCOUNTS
+from powercontext.server.organization.storage import ACCOUNTS, TOKENS
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +40,33 @@ class OrganizationAccount:
     name: str = ""
     avatar_url: str = ""
     invited_email: str = ""
+
+
+def email_key(value: str) -> str:
+    """Use one lookup key for invited, local and externally verified identities."""
+    return value.strip().casefold()
+
+
+async def revoke_account_credentials(
+    connection: AsyncConnection, account_id: str, *, sessions: bool, tokens: bool, revoked_by: str
+) -> None:
+    """Advance the affected credential generations within the caller's account transaction."""
+    now = datetime.now(UTC).isoformat()
+    await connection.execute(
+        update(ACCOUNTS)
+        .where(ACCOUNTS.c.account_id == account_id)
+        .values(
+            session_epoch=ACCOUNTS.c.session_epoch + int(sessions),
+            token_epoch=ACCOUNTS.c.token_epoch + int(tokens),
+            updated_at=now,
+        )
+    )
+    if tokens:
+        await connection.execute(
+            update(TOKENS)
+            .where(TOKENS.c.account_id == account_id, TOKENS.c.revoked_at.is_(None))
+            .values(revoked_at=now, revoked_by=revoked_by)
+        )
 
 
 class OrganizationDirectoryUnavailableError(RuntimeError):
@@ -65,10 +92,6 @@ class OrganizationAccountDirectory(Protocol):
 @runtime_checkable
 class OrganizationAccountSnapshot(Protocol):
     async def account_snapshot(self, /) -> Mapping[str, OrganizationAccount]: ...
-
-
-class AccountBearerStore(Protocol):
-    async def account_id_for_token(self, digest: str, /) -> str | None: ...
 
 
 class RelationalOrganizationAccounts:
@@ -123,28 +146,18 @@ class RelationalOrganizationAccounts:
             )
         return profiles
 
-    async def account_id_for_token(self, token_digest: str, connection: AsyncConnection | None = None) -> str | None:
-        async with self.database.connection(connection) as bound:
-            return await bound.scalar(select(ACCOUNTS.c.account_id).where(ACCOUNTS.c.token_digest == token_digest))
-
-    async def create(
-        self, connection: AsyncConnection, *, email: str, name: str, token_digest: str
-    ) -> OrganizationAccount | None:
-        existing = await connection.scalar(
-            select(ACCOUNTS.c.account_id)
-            .where(or_(ACCOUNTS.c.invited_email == email, ACCOUNTS.c.token_digest == token_digest))
-            .limit(1)
-        )
-        if existing is not None:
+    async def create(self, connection: AsyncConnection, *, email: str, name: str) -> OrganizationAccount | None:
+        if await self.find_account(email, connection=connection) is not None:
             return None
         principal = PrincipalRef(type="user", id=uuid4().hex)
+        timestamp = datetime.now(UTC).isoformat()
         await connection.execute(
             insert(ACCOUNTS).values(
                 account_id=principal.id,
                 invited_email=email,
                 name=name,
-                token_digest=token_digest,
-                created_at=datetime.now(UTC).isoformat(),
+                created_at=timestamp,
+                updated_at=timestamp,
             )
         )
         return OrganizationAccount(principal, name=name, invited_email=email)

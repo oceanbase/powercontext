@@ -453,11 +453,25 @@ docker run --rm \
   powercontext-server:local
 ```
 
-Clients then send `Authorization: Bearer <token>`. The liveness and readiness endpoints remain public so an orchestrator can probe them. API, MCP, metrics, and `/openapi.json` require authentication. The `/docs` shell remains public, but requests made from the interactive reference require authentication.
+Use the deployment token for administration and bootstrap. Members sign in with a password and give tools a scoped PAT. Health probes, sign-in, invitation redemption and recovery code redemption remain public. Protected API and MCP calls require authentication.
 
-Personal or demonstration deployments can additionally set `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` to expose `/dashboard/home` on the same port. With `ACCESS_MODE=enforced`, it requires the static Bearer configuration above; startup fails clearly without a token. Local deployments using `ACCESS_MODE=disabled` can open Dashboard without sign-in. When authentication is enabled, browser sign-in uses the Server token, not a model API key. Credentials are stored in an HttpOnly, SameSite=Strict Cookie restricted to `/dashboard`, for up to eight hours. HTTPS sets Secure. Reverse proxies must preserve the external scheme and host for the sign-in same-origin check.
+### Dashboard and account security
 
-All holders of the static token share one administrator identity. The Dashboard does not support multi-user RBAC or provide accounts, SSO, invitations, or grant management. Deployments injecting an Authentication Provider or AccessControlService must disable the Dashboard; an incompatible enabled configuration is rejected at startup. Disabling it does not affect team API or MCP access. For personal setup, see [Install and run](../get-started/install-and-run.md).
+Set `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` to expose the Dashboard on the same port. In enforced mode configure the static deployment token and [onboard the organization](../workflows/scopes-and-access.md#onboard-an-organization). The separate deployment sign-in shares one administrator identity and expires on restart or token rotation. Local deployments with Access disabled can open the Dashboard without signing in. Deployments injecting an Authentication Provider or AccessControlService must disable the Dashboard.
+
+With enforced Access and the Dashboard disabled, a host that authenticates external users can open `/dashboard/organizations` for them to accept or decline pending invitations. The host must supply the existing user’s `Authorization` header on the page request and on calls to `/v1/my/orgs` and `/v1/my/org-membership-requests` including its accept and reject routes. The page never asks for a local password or issues a local session.
+
+Use HTTPS outside local loopback. Preserve the external host and scheme at the trusted entry point. Browser sessions use an HttpOnly, SameSite=Lax cookie at `/` with Secure on HTTPS. Member sessions expire after eight idle hours or seven days in total. Cookie-authenticated writes require the exact same Origin and session CSRF token. Read `csrf_token` from `GET /v1/auth/session` and send it as `X-CSRF-Token`. Password changes, PAT creation and bulk revocation require authentication within ten minutes.
+
+Configure `POWERCONTEXT_SERVER_ACCOUNT_SECURITY` as a JSON object. Defaults are 64 MiB per Argon2id computation (`password_memory_mib`), three iterations (`password_iterations`) and a 256 MiB budget per Server process (`password_memory_budget_mib`). Keep the parameters consistent across replicas. Raising them upgrades verifiers after successful sign-in. A PAT lasts 90 days by default, capped by `max_token_days` (at most 365). Only `allow_non_expiring_tokens=true` permits an explicit lifetime of zero.
+
+After verifying the member's identity, a deployment administrator can issue a private, single-use recovery link without SMTP. Set the deployment token in the environment and use the browser-facing HTTPS URL. The command prints a secret. Keep it out of logs and deliver it privately.
+
+```bash
+powercontext server password-reset ACCOUNT_ID --server-url https://server.example.org
+```
+
+The link opens the password reset form at `/dashboard/reset` and expires in 30 minutes. This form also works when the Dashboard is disabled. Issuing another invalidates its predecessor. Reset revokes every browser session and PAT. Changing a known password preserves PATs unless the member also requests revocation. External identity providers manage their own password recovery.
 
 A shared static token does not enforce human review or prevent an Agent from approving its own Candidate. For separate submission and approval, use distinct authenticated Principals and grant review permission only to the reviewer. See [Separate Agent submission from review](../workflows/review-candidates.md#separate-agent-submission-from-review).
 

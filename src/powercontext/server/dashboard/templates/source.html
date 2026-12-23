@@ -35,12 +35,11 @@ limitations under the License.
       me.standalone-source { height: 100dvh; display: flex; flex-direction: column; }
       me > :not(.source-content-view) { flex-shrink: 0; }
       me .source-content-view { min-height: 0; }
-      me .modal-body { min-height: 0; overflow-y: auto; }
+      me .card-body { min-height: 0; overflow-y: auto; }
     </style>
     <div class="d-flex justify-content-end mb-3">{% include 'components/preferences.html' %}</div>
     <a href="{{ link(origin) }}">← {{ t[origin] }}</a>
-    <h1 class="mt-4">{{ t.source_label }}</h1>
-    <section class="source-content-view d-flex flex-column flex-fill">
+    <section class="source-content-view card mt-4 flex-fill">
       {% with standalone=true %}{% include 'evidence.html' %}{% endwith %}
     </section>
   </main>

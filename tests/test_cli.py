@@ -741,6 +741,23 @@ def test_cli_reports_broken_command_providers(monkeypatch, name: str, value: str
     assert exc.value.__cause__ is error
 
 
+def test_server_password_reset_rejects_insecure_remote_urls_even_with_plaintext_consent(tmp_path) -> None:
+    environment = tmp_path / "server.env"
+    environment.write_text(
+        "POWERCONTEXT_SERVER_ACCESS_MODE=enforced\n"
+        "POWERCONTEXT_SERVER_AUTH_TOKEN=example-operator-secret\n"
+        "POWERCONTEXT_SERVER_ALLOW_INSECURE_HTTP=true\n"
+        "POWERCONTEXT_SERVER_PUBLIC_URL=http://deployment.example.test\n",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        create_cli([server_app]), ["server", "password-reset", "local-account", "--env-file", str(environment)]
+    )
+    assert result.exit_code == 2
+    assert "HTTPS" in result.output
+    assert "example-operator-secret" not in result.output
+
+
 def test_server_identity_reset_requires_offline_confirmation_and_rotates(tmp_path) -> None:
     database = tmp_path / "runtime.db"
     environment = tmp_path / "server.env"

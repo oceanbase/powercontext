@@ -146,8 +146,7 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 
 The Dashboard walkthrough uses a single-identity deployment: `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` and
 `POWERCONTEXT_SERVER_ACCESS_MODE=disabled`, so it needs no sign-in or per-user grants. With enforced authentication, every
-holder of the static Server token shares one administrator identity; the Dashboard provides no multi-user RBAC, accounts,
-or invitations. Deployments injecting an Authentication Provider or AccessControlService must keep the Dashboard disabled.
+holder of the static Server token shares one administrator identity. Members can use individual password sessions. Deployments injecting an Authentication Provider or AccessControlService must keep the Dashboard disabled.
 See [Deploy the Server](../operate/deploy-server.md#enable-authentication) for shared-token and multi-member access
 restrictions.
 

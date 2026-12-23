@@ -17,8 +17,12 @@
 import sqlite3
 from contextlib import closing
 
+import pytest
+
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from tests.account_server import bearer, create_token, open_replicas
 from tests.builtin.persistence.test_portable_storage_migration import apply, configuration, previous_bundle
 
 
@@ -43,3 +47,16 @@ def test_organization_upgrade_from_1_6_3_preserves_standalone_scopes(tmp_path):
             "SELECT s.title, s.version, o.org_id FROM pc_scopes s "
             "LEFT JOIN pc_organization_scope_owners o ON s.scope_id = o.scope_id WHERE s.scope_id = 'existing'"
         ).fetchall() == [("Standalone", 1, None)]
+
+
+@pytest.mark.anyio
+async def test_members_can_register_and_use_tokens_after_upgrade(tmp_path):
+    database = tmp_path / "passwords.db"
+    previous = previous_bundle(tmp_path / "previous", None, through="v1_6_3")
+    config = configuration(None)
+    apply(SQLiteMigrationRunner(database, previous, configuration=config))
+    apply(SQLiteMigrationRunner(database, server_bundle(), configuration=config))
+    async with open_replicas(SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"), tmp_path) as replicas:
+        browser, other, _, _, scope = replicas
+        issued = await create_token(browser, scope)
+        assert (await other.get(f"/v1/scopes/{scope}", headers=bearer(issued["token"]))).status_code == 200
