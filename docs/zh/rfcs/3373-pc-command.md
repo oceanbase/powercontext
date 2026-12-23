@@ -97,7 +97,7 @@ powercontext setup codex / claude-code / antigravity  ->  pc link
 
 ## 本地服务
 
-`pc up` 以用户服务启动 Core 和 Gateway（macOS 上是 launchd，Linux 上是 systemd）。第一次运行时会先注册服务，并在输出里说明。关掉终端后它们继续运行，重新登录后也会再起来。这参照的是 `tailscale up`，而不是前台运行的 `docker compose up`：Agent 随时会连接，跟某个终端绑在一起的进程会把它们断开。想在前台运行 Core，继续用 `powercontext server`。
+`pc up` 以用户服务启动 Core 和 Gateway（macOS 上是 launchd，Linux 上是 systemd）。第一次运行时会先注册服务，并在输出里说明。关掉终端后它们继续运行，重新登录后也会再起来。这参照的是 `tailscale up`，而不是前台运行的 `docker compose up`：Agent 随时会连接，跟某个终端绑在一起的进程会把它们断开。想在前台运行 Core，继续用 `powercontext server run`。
 
 `pc down` 停掉 `pc up` 启动的服务，重新登录后也保持停止。服务文件和设置都保留，下次 `pc up` 原样恢复。
 

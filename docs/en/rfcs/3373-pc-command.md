@@ -97,7 +97,7 @@ manual upgrade                                        ->  pc update
 
 ## Local Services
 
-`pc up` starts Core and the Gateway as user services (launchd on macOS, systemd on Linux). The first run registers them and says so. They keep running after the terminal closes and come back after a new login. This follows `tailscale up` rather than a foreground `docker compose up`: Agents connect at any time, and a process tied to one terminal would drop them. `powercontext server` still runs Core in the foreground.
+`pc up` starts Core and the Gateway as user services (launchd on macOS, systemd on Linux). The first run registers them and says so. They keep running after the terminal closes and come back after a new login. This follows `tailscale up` rather than a foreground `docker compose up`: Agents connect at any time, and a process tied to one terminal would drop them. `powercontext server run` still runs Core in the foreground.
 
 `pc down` stops what `pc up` started and keeps it stopped after a new login. Service files and settings stay, so the next `pc up` brings back the same setup.
 
