@@ -40,6 +40,11 @@ Hook and reaches MCP only when nothing is saved; rerun setup to rotate it.
 Prompt capture can be disabled through the plugin's `capture_prompts` option
 or by setting `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS=false`.
 
+Prompt-time recall can be disabled the same way, through the `prompt_recall`
+option or `POWERCONTEXT_CLAUDE_PROMPT_RECALL=false`. The Hook then sends no
+preparation request and adds no prepared context. With capture off as well, it
+sends no request.
+
 HTTPS and loopback HTTP work by default. To persist an explicit non-loopback
 HTTP endpoint for this host:
 

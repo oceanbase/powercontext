@@ -415,7 +415,7 @@ traffic, schedules, and expected worker duration. Do not apply a 600-second prob
 - Scrape API and background targets separately. Do not add API and background backlog snapshots or leader and standby
   counts for the same deployment/Family. Select the current running leader for backlog/capacity dashboards; preserve
   deployment/group boundaries when combining Families. Counter rates are process-local and may need aggregation
-- With `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database`, standby processes run Workers too.
+- With `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE=database` or `redis`, standby processes run Workers too.
   `used_workers`, `available_workers`, `completed_total`, `failed_total`, `timeouts_total`, the attempt histogram, and
   `last_acknowledgement_timestamp_seconds` describe the scraped process. Add the counts of all background targets of
   the deployment, take the latest acknowledgement time among them, and assess acknowledgement progress over all of

@@ -23,6 +23,12 @@
       "description": "HTTP base URL of the running PowerContext Server",
       "default": "http://127.0.0.1:8000"
     },
+    "prompt_recall": {
+      "type": "boolean",
+      "title": "Recall context for each prompt",
+      "description": "Prepare PowerContext context for each prompt and add it to the turn",
+      "default": true
+    },
     "capture_prompts": {
       "type": "boolean",
       "title": "Capture user prompts",
