@@ -24,21 +24,21 @@ from powercontext.server.dashboard.errors import ReadError
 PAGE_SIZE = 6
 
 
-def list_page(items: list[dict[str, Any]], raw: str | None) -> dict[str, Any]:
+def list_page(items: list[dict[str, Any]], raw: str | None, *, page_size: int = PAGE_SIZE) -> dict[str, Any]:
     try:
         page = int(raw) if raw is not None else 1
     except ValueError as error:
         raise ReadError(422, "invalid_request") from error
     if page < 1:
         raise ReadError(422, "invalid_request")
-    if page > max(1, (len(items) + PAGE_SIZE - 1) // PAGE_SIZE):
+    if page > max(1, (len(items) + page_size - 1) // page_size):
         raise ReadError(404, "not_found")
-    offset = (page - 1) * PAGE_SIZE
+    offset = (page - 1) * page_size
     return {
-        "items": items[offset : offset + PAGE_SIZE],
+        "items": items[offset : offset + page_size],
         "page": page,
         "previous": page - 1 if page > 1 else None,
-        "next": page + 1 if offset + PAGE_SIZE < len(items) else None,
+        "next": page + 1 if offset + page_size < len(items) else None,
     }
 
 
@@ -80,6 +80,8 @@ def cursor_links(request: Request, ctx: dict[str, Any], family: str, following: 
             "revision": None,
             "notes_page": None,
         }
+    if family == "binding":
+        params = {"project": ctx["project"]["project_id"]}
     previous = (
         ctx["link"](**params, **{cursor_key: history[-1], history_key: json.dumps(history[:-1])}) if history else None
     )

@@ -1,0 +1,46 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% from 'components/pagination.html' import pagination %}
+{% macro member_label(member) -%}
+  {{ member.account_name ~ ' · ' if member.account_name and member.account_name != member.account_email else '' }}{{ member.account_email or member.account_id or member.id }}
+{%- endmacro %}
+
+{% macro member_select(id, members, skip=none) %}
+  <select class="form-select" name="account" id="{{ id }}"{% if not skip %} required{% endif %}>
+    {% if skip %}<option value="">{{ skip }}</option>{% endif %}
+    {% for member in members %}<option value="{{ member.account_id }}">{{ member_label(member) }}</option>{% endfor %}
+  </select>
+{% endmacro %}
+
+{% macro role_select(id, roles, t) %}
+  <select class="form-select" id="{{ id }}" name="role">
+    {% for role in roles %}<option value="{{ role }}">{{ t['organization_' ~ role] }}</option>{% endfor %}
+  </select>
+{% endmacro %}
+
+{% macro binding_table(bindings, members_by_id, pager, t) %}
+  <div class="table-responsive"><table class="table table-vcenter card-table">
+    <thead><tr><th scope="col">{{ t.organization_name }}</th><th scope="col">{{ t.organization_role }}</th><th scope="col"></th></tr></thead>
+    <tbody>{% for item in bindings %}<tr>
+      {% set member = members_by_id.get(item.subject.id) if item.subject.type == 'user' else none %}
+      {% set name = member_label(member) if member else (t.organization_service ~ ' · ' if item.subject.type == 'service' else '') ~ item.subject.id %}
+      {% set role = t.get('organization_' ~ item.role, item.role) %}
+      <td>{{ name }}</td><td>{{ role }}</td><td>{{ caller(item, name, role) }}</td>
+    </tr>{% else %}<tr><td colspan="3" class="text-secondary">{{ t.organization_empty }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% if pager.previous or pager.next %}<div class="card-footer">{{ pagination(pager, t, compact=true) }}</div>{% endif %}
+{% endmacro %}

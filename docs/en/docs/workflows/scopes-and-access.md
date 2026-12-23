@@ -34,9 +34,9 @@ callers without that permission receive 403 without the target ID.
 ## Enable access control
 
 For shared or remote use, follow [deployment authentication](../operate/deploy-server.md#enable-authentication) and
-set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`. The built-in static bearer token represents one administrator
-Principal; it does not distinguish individual users. A multi-user deployment must supply an Authentication Provider
-and an appropriate AccessControlService as described in [Configuration](../operate/configuration.md).
+set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`. The static bearer token represents the deployment administrator.
+Organization accounts have individual tokens and principals. Embedded deployments can also configure an Authentication
+Provider and an AccessControlService as described in [Configuration](../operate/configuration.md).
 
 Inspect `GET /v1/access/me` for the active identity and provider capabilities. Roles and Bindings govern Server,
 Scope, and Artifact actions. Scope creation requires `server.admin`; Prompt changes require current `scope.admin`.
@@ -55,9 +55,15 @@ target's tags follows that target's write permission. Use [Tags](manage-artifact
 ## Team access
 
 Members use their own identities through the API, MCP, or host integrations. Deployments with built-in authentication
-and the Dashboard enabled also accept each member's organization account token for sign-in. Never distribute the
-deployment administrator token to members. Keep `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` with custom authentication
-or access control providers.
+and the Dashboard enabled (`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` with enforced Access) also accept each member's
+organization account token for sign-in. Never distribute the deployment administrator token to members. Keep
+`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` with custom authentication or access control providers.
+
+In the Dashboard, members can browse their team, readable projects, and readable Scopes. Organization administrators
+can manage invitations, change team assignments, remove members, and manage project grants. Project creators can immediately
+read and write project memories and optionally grant an existing member access during creation. In organization
+settings, administrators can delegate project Scope administration separately from memory access. Members with
+read access can copy the project Scope ID to use with a connected Agent.
 
 When a link omits the Scope, the home page and built-in content pages open the member's personal Scope. Click the current Scope in the top bar
 or press Ctrl+K (⌘K on macOS) to open the Scope switcher.
@@ -88,14 +94,20 @@ Organization administrators issue subsequent codes for that organization through
 `POST /v1/orgs/{slug}/members/invite`. Existing accounts accept pending invitations through
 `POST /v1/my/org-membership-requests/{slug}/accept`.
 
+In the Dashboard, organization administrators can copy a new account's join link from **Invitations** and send it to
+the invited person. Open the link to review the invitation, save the generated access token, and join the organization.
+You can also choose **Register with an invitation code** on the sign-in page. To resume after a lost response, use
+the same invitation and saved token. Existing accounts sign in with their current credentials and can accept pending
+invitations in **My organization**.
+
 The Python client's `register_organization_account` generates a random Bearer token and calls the supplied
 `save_token` callback before it sends `POST /v1/org-registration`. The request carries the invitation code
 and SHA-256 token digest. Pass the saved token back through the `token` argument when retrying. The client
 uses that token for subsequent Bearer requests. The Server stores the account and digest in the shared database.
 Use the returned `personal_scope_id` as the explicit Scope for the first session.
 
-Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can pass
-an existing account directory to `create_server_app` for authenticated accounts provisioned outside PowerContext.
+Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can supply
+an Authentication Provider with an account directory for users provisioned outside PowerContext.
 
 Each member, team, and project gets a dedicated root Scope. Use the Scope API to organize independent
 Scopes into trees. Creating or moving an independent Scope under a managed root returns `422`.

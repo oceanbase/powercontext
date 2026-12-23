@@ -354,9 +354,11 @@ async def test_dashboard_switcher_groups_only_readable_managed_scopes(tmp_path: 
         # Following an unscoped link must not require access to the deployment default.
         assert (await client.get("/v1/scopes/default", headers=headers)).status_code == 403
         for page in ("runtime", "observability"):
-            global_page = await client.get(f"/dashboard/{page}", headers=headers)
-            assert global_page.status_code == 200
-            link = re.search(r'href="(/dashboard/notes[^"]*)"', global_page.text)
+            assert (await client.get(f"/dashboard/{page}", headers=headers)).status_code == 403
+        for page in ("my-organization", "my-projects"):
+            unscoped_page = await client.get(f"/dashboard/{page}", headers=headers)
+            assert unscoped_page.status_code == 200
+            link = re.search(r'href="(/dashboard/notes[^"]*)"', unscoped_page.text)
             assert link
             notes = await client.get(html.unescape(link[1]), headers=headers)
             assert notes.status_code == 200

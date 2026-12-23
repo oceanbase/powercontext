@@ -27,7 +27,7 @@ Scope 用于隔离项目上下文。不透明的 `scope_id` 仅标识数据边�
 
 ## 启用访问控制
 
-共享或远程部署时，按[部署认证](../operate/deploy-server.md)将 `POWERCONTEXT_SERVER_ACCESS_MODE` 设为 `enforced`：
+共享或远程部署时，按[部署认证](../operate/deploy-server.md)将 `POWERCONTEXT_SERVER_ACCESS_MODE` 设为 `enforced`。静态 Bearer Token 代表部署管理员，组织账号各自持有 Token 并对应独立主体；嵌入式部署也可以注入 Authentication Provider 与 `AccessControlService`，详见[配置](../operate/configuration.md)：
 
 - **身份提供方**：内置静态 Bearer token 仅代表单个管理员 Principal，无法区分多用户；多用户部署须注入 Authentication Provider 与 `AccessControlService`，详见[配置](../operate/configuration.md)。
 - **角色与边界**：通过 `GET /v1/access/me` 检查当前身份与 Provider 能力。Role 与 Binding 共同控制 Server、Scope 与 Artifact 权限：创建 Scope 需 `server.admin`，修改 Prompt 需当前 `scope.admin`，读权限与审批权限相互独立。
@@ -36,7 +36,9 @@ Scope 用于隔离项目上下文。不透明的 `scope_id` 仅标识数据边�
 
 ## 团队使用入口
 
-成员通过 API、MCP 或宿主集成使用各自的身份。启用 Dashboard 的内置认证部署也可以使用个人组织账号的 Token 登录。不要把部署管理员 Token 分发给成员。使用自定义认证或访问控制提供方时，保持 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false`。
+成员通过 API、MCP 或宿主集成使用各自的身份。在 Access 强制模式下启用 Dashboard（`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`）的内置认证部署，也可以使用个人组织账号的 Token 登录。不要把部署管理员 Token 分发给成员。使用自定义认证或访问控制提供方时，保持 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false`。
+
+在 Dashboard 中，成员可查看所属团队、可读项目及可读 Scope；组织管理员可管理邀请、调整团队归属、移出成员和管理项目授权。创建者可以直接读写项目记忆，也可以在创建时为已加入组织的成员授权。组织管理员可在组织设置中单独授予项目 Scope 管理权限，该权限不包含记忆读取权限。具有读取权限的成员可在项目页复制项目 Scope ID，交给已连接的 Agent 使用。
 
 组织成员打开首页或内置内容页时，若链接没有指定 Scope，页面会打开个人范围。点击顶栏的当前范围，或按 Ctrl+K（macOS 上按 ⌘K），都可以打开范围切换窗口。可以直接进入个人或团队范围，按页浏览项目，或展开独立范围。
 
@@ -58,13 +60,17 @@ POWERCONTEXT_SERVER_AUTH_TOKEN=<deployment-administrator-token>
 后续由组织管理员通过 `POST /v1/orgs/{slug}/members/invite` 为该组织签发邀请码。已有账号通过
 `POST /v1/my/org-membership-requests/{slug}/accept` 接受待处理邀请。
 
+组织管理员可在 Dashboard 的**邀请**页复制新账号的加入链接，转交给受邀者。打开链接，查看邀请信息并保存生成的访问令牌后，
+即可加入组织。也可以在登录页选择**使用邀请码注册**。若响应丢失，使用原邀请和已保存的令牌重试。
+已有账号用当前凭据登录，在**我的组织**中接受待处理邀请。
+
 Python 客户端的 `register_organization_account` 生成随机 Bearer Token，并在发出 `POST /v1/org-registration`
 之前调用传入的 `save_token` 保存凭据。请求携带邀请码和 Token 的 SHA-256 摘要。重试时通过 `token`
 参数传入已保存的 Token。客户端随后用该 Token 发起 Bearer 请求。Server 将账号和摘要存入共享数据库。
 首次会话显式选择返回的 `personal_scope_id`。
 
-Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式部署可向 `create_server_app` 传入已有账号目录，
-接纳在 PowerContext 之外配置的认证账号。
+Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式部署可提供带账号目录的 Authentication Provider，
+接纳在 PowerContext 之外配置的账号。
 
 每个活跃成员、团队和项目各有一个专属根 Scope。独立 Scope 可以通过 Scope API 组成树。
 在受管根下新建或挂入独立 Scope 会返回 `422`。

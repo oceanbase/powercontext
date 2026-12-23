@@ -33,8 +33,22 @@ limitations under the License.
         {{ t.loading_error }} <a href="{{ link() }}">{{ t.retry }}</a>
       </div>
       {% from 'components/read-error.html' import read_error with context %}
-      {% if page_error %}
+      {% if access_recovery %}
+        {% from 'components/page-heading.html' import page_heading %}
+        {% from 'components/page-notice.html' import page_notice %}
+        {{ page_heading(page_title) }}
+        {% call page_notice('warning', t.organization_project_unavailable_reason if page_error.code == 'project_unavailable' else t.organization_memory_denied, t.organization_memory_denied_hint) %}
+          <a class="btn btn-primary" href="{{ link('my-projects') }}">{{ t.organization_back_projects }}</a>
+          <a class="btn" href="{{ link('notes') }}">{{ t.organization_open_personal }}</a>
+        {% endcall %}
+      {% elif page_error %}
         {{ read_error(page_error, t.method_generation_failed if page == 'methods' and request.method == 'POST' else '') }}
+      {% elif organization_page %}
+        {% include 'organization.html' %}
+      {% elif page in deployment_pages %}
+        {% from 'components/page-tabs.html' import page_tabs with context %}
+        {{ page_tabs(t.deployment_management, deployment_pages) }}
+        {% include page ~ '.html' %}
       {% elif plugin_page %}
         {% include 'plugin.html' %}
       {% elif not scope_descriptor and not record_only and not prompt_draft and not global_page %}
