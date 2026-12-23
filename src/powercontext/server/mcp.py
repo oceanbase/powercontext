@@ -45,7 +45,7 @@ from mcp.types import CallToolRequestParams, ToolAnnotations
 from pydantic import ValidationError
 from typing_extensions import override
 
-from powercontext.http import RecordTaskOutcomeRequest
+from powercontext.http import RecordTaskOutcomeRequest, TaskCheckStatus, TaskStopReasonKind
 from powercontext.http._generated.operations import (
     ACKNOWLEDGE_HANDOFF,
     ACTIVATE_HANDOFF,
@@ -343,6 +343,13 @@ class _TaskOutcomeValidationMiddleware(Middleware):
                     loc = loc[:-1]  # Unknown keys are caller input too.
                 path = "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in loc).lstrip(".")
                 message = f"Invalid task outcome at {path or 'request'} ({issue['type']})."
+                if issue["type"] == "enum":
+                    # Only expose choices from the generated contract, never the validation message or input.
+                    match loc:
+                        case ("outcome", "checks", int(), "status"):
+                            message += f" Allowed values: {', '.join(TaskCheckStatus)}."
+                        case ("outcome", "stop_reason", "kind"):
+                            message += f" Allowed values: {', '.join(TaskStopReasonKind)}."
                 raise ToolError(message) from None
         return await call_next(context)
 
@@ -460,6 +467,26 @@ def _describe_artifact_content_tool(route: HTTPRoute, component: OpenAPITool) ->
         )
 
 
+def _preserve_tool_input(route: HTTPRoute, component: OpenAPITool, openapi_spec: Mapping[str, Any]) -> None:
+    """Restore request constraints lost when FastMCP flattens the body into tool arguments."""
+
+    operation = openapi_spec["paths"][route.path][route.method.lower()]
+    request_schema = operation.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")
+    if not isinstance(request_schema, Mapping):
+        return
+    definitions = openapi_spec["components"]["schemas"]
+    if route.operation_id == RECORD_TASK_OUTCOME.operation_id:
+        body = _resolve_openapi_schema(request_schema, definitions)
+        component.parameters["additionalProperties"] = body["additionalProperties"]
+    _preserve_nullable_input(
+        component.parameters,
+        request_schema,
+        definitions,
+        component.parameters.get("$defs", {}),
+        set(),
+    )
+
+
 def _annotate_mcp_component(
     route: HTTPRoute,
     component: OpenAPITool | OpenAPIResource | OpenAPIResourceTemplate,
@@ -470,16 +497,7 @@ def _annotate_mcp_component(
 
     if not isinstance(component, OpenAPITool):
         return
-    operation = openapi_spec["paths"][route.path][route.method.lower()]
-    request_schema = operation.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")
-    if isinstance(request_schema, Mapping):
-        _preserve_nullable_input(
-            component.parameters,
-            request_schema,
-            openapi_spec["components"]["schemas"],
-            component.parameters.get("$defs", {}),
-            set(),
-        )
+    _preserve_tool_input(route, component, openapi_spec)
     if route.operation_id == GET_HANDOFF_REPORT.operation_id:
         # This operation returns either a JSON object or Markdown text. MCP's
         # object output schema would require structured content for both formats.

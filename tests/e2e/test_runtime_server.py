@@ -72,6 +72,8 @@ from powercontext.http import (
     FinalizeHandoffRequest,
     FlushMemoryRequest,
     GetHandoffReportRequest,
+    HandoffArtifactCitation,
+    HandoffCitation,
     HandoffCurrentWorkRequest,
     HandoffSelection,
     HandoffSourceCitation,
@@ -81,6 +83,7 @@ from powercontext.http import (
     PublishArtifactRequest,
     ReadinessStatus,
     RecordTaskOutcomeRequest,
+    RemainingWorkItem,
     RememberMemoryRequest,
     ReplaceArtifactRequest,
     ReportFormat,
@@ -88,6 +91,9 @@ from powercontext.http import (
     ReviseMemoryEntryRequest,
     ScopeSelection,
     SearchMemoryRequest,
+    TaskCheck,
+    TaskCheckStatus,
+    WorkClaimBasis,
     WorkingNoteKind,
 )
 from powercontext.http import MemorySearchMode as HttpMemorySearchMode
@@ -679,6 +685,52 @@ def test_sdk_handoff_lifecycle_reaches_generation_and_persistence(tmp_path: Path
         assert published.selected_revision == publication.target.artifact
         assert published.current_revision == publication.target.artifact
         assert published.content == committed.content
+
+    asyncio.run(scenario())
+
+
+def test_sdk_first_write_preserves_appended_task_outcome_fields_on_readback_and_replay(tmp_path: Path) -> None:
+    app = create_server_app(settings=_server_settings(tmp_path / "appended-outcome.db"))
+
+    async def scenario() -> None:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as transport,
+        ):
+            client = PowerContextClient("http://testserver", http_client=transport, trust_transport_security=True)
+            scope_id = (await client.get_default_scope()).scope_id
+            memory = await client.remember_memory(
+                RememberMemoryRequest(scope_id=scope_id, kind="decision", text="Reject rows with missing durations.")
+            )
+            artifact = memory.records[0].artifact
+            request = RecordTaskOutcomeRequest.model_validate({
+                "scope_id": scope_id,
+                "source_id": "check-rows",
+                "outcome": {
+                    "objective": "Validate durations.",
+                    "status": "partial",
+                    "summary": "One row failed.",
+                    "observations": [{"text": "Row two has no duration."}],
+                },
+            })
+            check = TaskCheck(name="Rows", status=TaskCheckStatus.FAILED, basis=WorkClaimBasis.VERIFIED)
+            check.evidence.append(HandoffCitation(HandoffArtifactCitation(kind="artifact", artifact_ref=artifact)))
+            request.outcome.checks.append(check)
+            request.outcome.produced_artifacts.append(artifact)
+            request.outcome.remaining_work.append(RemainingWorkItem("Correct row two."))
+
+            receipt = await client.record_task_outcome(request)
+            stored = await client.get_source(scope_id, receipt.source.name, receipt.source.source_id)
+            content = json.loads(stored.content)
+            assert content["checks"] == [check.model_dump(mode="json")]
+            assert content["produced_artifacts"] == [artifact.model_dump(mode="json")]
+            assert content["remaining_work"] == ["Correct row two."]
+            assert await client.record_task_outcome(request) == receipt
+            replay = await transport.post(
+                "/v1/work/outcomes/record", json=request.model_dump(mode="json", by_alias=True)
+            )
+            assert replay.status_code == 202
+            assert replay.json() == receipt.model_dump(mode="json")
 
     asyncio.run(scenario())
 

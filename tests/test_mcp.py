@@ -465,6 +465,70 @@ def test_mcp_access_log_counts_the_logical_tool_call_without_the_bridge(caplog) 
     assert not any(record.transport == "http" and record.operation == "list_memory_entries" for record in records)
 
 
+def test_task_outcome_discovery_and_invocation_reject_top_level_summary() -> None:
+    async def exercise() -> None:
+        async with Client(create_mcp_server(create_app())) as client:
+            tool = next(tool for tool in await client.list_tools() if tool.name == "record_task_outcome")
+            validator = Draft202012Validator(tool.inputSchema)
+            args = {
+                "scope_id": "test",
+                "source_id": "attempt",
+                "outcome": {
+                    "objective": "Check rows.",
+                    "status": "succeeded",
+                    "summary": "All rows passed.",
+                    "observations": [{"text": "Three rows."}],
+                },
+            }
+            validator.validate(args)
+            extra = {**args, "summary": "sensitive"}
+            assert not validator.is_valid(extra)
+            with pytest.raises(ToolError) as exc:
+                await client.call_tool(tool.name, extra)
+            assert "request (extra_forbidden)" in str(exc.value)
+            assert "summary" not in str(exc.value)
+            assert "sensitive" not in str(exc.value)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("field", "path", "choices"),
+    [
+        (
+            {"checks": [{"name": "sensitive", "status": "succeeded"}]},
+            "outcome.checks[0].status",
+            ("passed", "failed", "skipped", "timed_out", "unavailable", "cancelled", "unknown"),
+        ),
+        (
+            {"stop_reason": {"kind": "permission", "condition": "sensitive"}},
+            "outcome.stop_reason.kind",
+            ("safety", "authorization", "capability", "missing_evidence", "scope"),
+        ),
+    ],
+)
+def test_task_outcome_enum_errors_offer_safe_choices(field, path, choices) -> None:
+    async def exercise() -> None:
+        async with Client(create_mcp_server(create_app())) as client:
+            outcome = {
+                "objective": "sensitive",
+                "status": "blocked",
+                "summary": "sensitive",
+                "observations": [{"text": "sensitive"}],
+                **field,
+            }
+            with pytest.raises(ToolError) as exc:
+                await client.call_tool(
+                    "record_task_outcome", {"scope_id": "test", "source_id": "attempt", "outcome": outcome}
+                )
+            message = str(exc.value)
+            assert path in message
+            assert all(choice in message for choice in choices)
+            assert all(value not in message for value in ("sensitive", "succeeded", "permission", "input_value"))
+
+    asyncio.run(exercise())
+
+
 def test_mcp_rejects_invalid_task_outcome_fields_before_http() -> None:
     app = create_app()
     requests = []
