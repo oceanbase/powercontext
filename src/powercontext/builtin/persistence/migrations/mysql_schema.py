@@ -169,7 +169,8 @@ class MySQLSchema:
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
-            self._load_state_layouts(manifest["mysql_state_layouts"])
+            gateway_revision = manifest.get("gateway_state", {}).get("revision")
+            self._load_state_layouts(manifest["mysql_state_layouts"], gateway_revision=gateway_revision)
             if embedded_code:
                 self._extend_embedded_code(manifest)
             if bundle.vector_profile is not None:
@@ -224,7 +225,9 @@ class MySQLSchema:
                     "invalid_bundle", "Frozen MySQL layouts disagree with the registered revision steps."
                 )
 
-    def _load_state_layouts(self, resources: list[str]) -> None:  # noqa: C901 -- Keep ordered admission checks with their operation.
+    def _load_state_layouts(
+        self, resources: list[str], *, gateway_revision: str | None = None
+    ) -> None:  # noqa: C901 -- Keep ordered admission checks with their operation.
         registered = {"revisions": {}}
         for resource in resources:
             if resource not in self.bundle.resources:
@@ -249,7 +252,14 @@ class MySQLSchema:
         for revision in self.bundle.revisions:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
-            if (
+            if self.bundle.gateway_state and "gateway_state" in entry:
+                name, table = _parse_table(entry["gateway_state"])
+                statements.append(entry["gateway_state"])
+                changes.append({name: table})
+            optional_no_op = (
+                revision == gateway_revision and not self.bundle.gateway_state and not statements and not changes
+            )
+            if not optional_no_op and (
                 not statements
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)

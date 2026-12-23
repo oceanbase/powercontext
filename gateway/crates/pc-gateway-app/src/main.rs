@@ -88,6 +88,7 @@ pub struct AppState {
     pub evidence: Arc<dyn EvidenceSink>,
     telemetry: Arc<telemetry::Telemetry>,
     pub api_key: Option<String>,
+    pub epochs: Option<pc_gateway_core::EpochClient>,
     /// Explicit OpenAI-compatible upstream for `GET /gateway/v1/models`.
     pub(crate) models_upstream: Option<models::ModelsUpstream>,
     /// 是否调 prepare 注入上下文（默认关）。
@@ -247,6 +248,29 @@ async fn main() {
         );
     }
     let core_link = CoreLink::from_env();
+    let epochs = match std::env::var("PC_GATEWAY_STATE_TOKEN") {
+        Ok(token) => {
+            if api_key.is_none() {
+                eprintln!("PC_GATEWAY_STATE_TOKEN requires PC_GATEWAY_API_KEY");
+                std::process::exit(2);
+            }
+            match &core_link {
+                CoreLink::Uds(client) => Some(
+                    pc_gateway_core::EpochClient::start(client.clone(), token)
+                        .await
+                        .unwrap_or_else(|_| {
+                            eprintln!("Gateway epoch state is unavailable");
+                            std::process::exit(2);
+                        }),
+                ),
+                CoreLink::Http(_) => {
+                    eprintln!("PC_GATEWAY_STATE_TOKEN requires Core over UDS");
+                    std::process::exit(2);
+                }
+            }
+        }
+        Err(_) => None,
+    };
     if target_binding_required {
         core_link.validate_target_resolution_transport().unwrap_or_else(|_| {
             eprintln!("PC_GATEWAY_TARGET_BINDING=required requires Core over UDS, HTTPS or literal loopback HTTP");
@@ -599,7 +623,7 @@ async fn main() {
         models: OnceLock::new(),
         telemetry: Arc::new(
             telemetry::Telemetry::new(evidence.clone(), exporter.clone(), logs.clone())
-                .with_context_disambiguation(disambiguation_enabled)
+                .with_context_disambiguation(disambiguation_enabled && epochs.is_none())
                 .with_session_evidence(
                     std::env::var("PC_GATEWAY_SESSION_EVIDENCE").as_deref() == Ok("on")
                         && std::env::var("PC_GATEWAY_EVIDENCE").as_deref() != Ok("off"),
@@ -607,6 +631,7 @@ async fn main() {
         ),
         evidence,
         api_key,
+        epochs: epochs.clone(),
         models_upstream,
         injection: injection_mode(
             std::env::var("PC_GATEWAY_INJECTION").ok().as_deref(),
@@ -825,6 +850,9 @@ async fn main() {
         request_timeout,
     )
     .await;
+    if let Some(epochs) = &state.epochs {
+        epochs.drain().await;
+    }
     if let Some(worker) = recovery {
         worker.abort();
         let _ = worker.await;

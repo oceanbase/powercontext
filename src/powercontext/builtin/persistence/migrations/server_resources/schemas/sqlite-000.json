@@ -1,0 +1,7 @@
+{
+  "statements": [],
+  "gateway_state": [
+    "CREATE TABLE pc_gateway_conversations (\n\thandle VARCHAR(64) NOT NULL, \n\tsession_key VARCHAR(64) NOT NULL, \n\tactive_key VARCHAR(64), \n\testablishment_reference VARCHAR(128) NOT NULL, \n\tcompatibility VARCHAR(1024) NOT NULL, \n\tlifecycle VARCHAR(16) NOT NULL, \n\texpires_at BIGINT NOT NULL, \n\tupdated_at BIGINT NOT NULL, \n\texecution_state VARCHAR(24) NOT NULL, \n\towner VARCHAR(128), \n\tprocess_generation VARCHAR(64) NOT NULL, \n\tversion BIGINT NOT NULL, \n\tlast_transition_id VARCHAR(128), \n\trequest_hash VARCHAR(64), \n\tresult_version BIGINT, \n\tPRIMARY KEY (handle), \n\tUNIQUE (session_key, establishment_reference), \n\tUNIQUE (session_key, last_transition_id), \n\tUNIQUE (active_key)\n)",
+    "CREATE INDEX ix_pc_gateway_expiry ON pc_gateway_conversations (owner, expires_at)"
+  ]
+}

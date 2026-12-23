@@ -17405,4 +17405,20 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "503": {"$ref": "#/components/responses/GatewayStopped"},
         },
     },
+    "x-powercontext-gateway-epoch-private": {
+        "exposure": "combined_uds_only",
+        "channel_header": "X-PowerContext-Gateway-State",
+        "operations": [
+            "process",
+            "resolve",
+            "open",
+            "acquire",
+            "advance",
+            "transition",
+            "transition-result",
+            "close",
+            "cleanup",
+        ],
+        "errors": {"conflict": 409, "unavailable": 503},
+    },
 }

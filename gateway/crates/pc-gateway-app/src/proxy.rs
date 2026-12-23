@@ -107,6 +107,9 @@ impl tower::Service<HyperUri> for UnixConnector {
 }
 
 pub async fn fallback(State((_, proxy)): State<SharedProxy>, req: Request) -> Response {
+    if req.uri().path().starts_with("/_powercontext/private/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Some(inner) = proxy.inner else {
         return (
             StatusCode::NOT_FOUND,
@@ -143,6 +146,7 @@ pub async fn fallback(State((_, proxy)): State<SharedProxy>, req: Request) -> Re
         .header("host", HeaderValue::from_static("powercontext"));
     if let Some(headers) = fwd.headers_mut() {
         *headers = parts.headers;
+        headers.remove("x-powercontext-gateway-state");
         if !headers.contains_key("host") {
             headers.insert("host", HeaderValue::from_static("powercontext"));
         }

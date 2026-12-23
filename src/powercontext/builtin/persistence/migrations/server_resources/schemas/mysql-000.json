@@ -1,0 +1,10 @@
+{
+  "format": "powercontext.mysql-state-layouts.v1",
+  "revisions": {
+    "000": {
+      "gateway_state": "CREATE TABLE pc_gateway_conversations (\n\thandle VARCHAR(64) NOT NULL,\n\tsession_key VARCHAR(64) NOT NULL,\n\tactive_key VARCHAR(64),\n\testablishment_reference VARCHAR(128) NOT NULL,\n\tcompatibility VARCHAR(1024) NOT NULL,\n\tlifecycle VARCHAR(16) NOT NULL,\n\texpires_at BIGINT NOT NULL,\n\tupdated_at BIGINT NOT NULL,\n\texecution_state VARCHAR(24) NOT NULL,\n\towner VARCHAR(128),\n\tprocess_generation VARCHAR(64) NOT NULL,\n\tversion BIGINT NOT NULL,\n\tlast_transition_id VARCHAR(128),\n\trequest_hash VARCHAR(64),\n\tresult_version BIGINT,\n\tPRIMARY KEY (handle),\n\tUNIQUE KEY uq_pc_gateway_active (active_key),\n\tUNIQUE KEY uq_pc_gateway_establishment (session_key, establishment_reference),\n\tUNIQUE KEY uq_pc_gateway_transition (session_key, last_transition_id),\n\tKEY ix_pc_gateway_expiry (owner, expires_at)\n) DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin",
+      "statements": [],
+      "changes": []
+    }
+  }
+}

@@ -86,6 +86,7 @@ pub struct ManagedCall {
     /// The host marked this request as a non-turn (`X-PowerContext-Turn: internal`).
     pub internal: bool,
     pub prepared_contexts: Vec<PreparedContextLocation>,
+    pub epoch: Option<crate::EpochGuard>,
     /// 调用方能在响应到达时接收它的出口。只有 Core 对这次请求许可提前交付时才会用到；用到时，返回的
     /// [`ManagedOutcome`] 说明放行记录与沉淀的结果，响应正文已经从这个出口交付。
     pub live: Option<pc_gateway_transport::LiveOutput>,
@@ -446,15 +447,26 @@ where
 
     /// Commit handoff under the same lock used to close admission. Constructing the
     /// transport future is the public transport boundary; no async wait holds the lock.
+    #[allow(clippy::too_many_arguments)]
     async fn send_attempt(
         &self,
         send: AdmittedSend,
         has_context: bool,
         requested_chat_choices: Option<u64>,
         continuation: Option<pc_gateway_transport::Continuation>,
+        valid_until_ms: Option<u64>,
         execution: &mut Execution,
         recording: &mut CallRecorder<'_>,
     ) -> Result<SendOutcome, ManagedOutcome> {
+        if valid_until_ms.is_some_and(|deadline| now_ms() >= deadline) {
+            return Err(ManagedOutcome::AdmissionExpired);
+        }
+        if let Some(epoch) = &mut execution.epoch {
+            epoch.sending().await.map_err(epoch_outcome)?;
+        }
+        if valid_until_ms.is_some_and(|deadline| now_ms() >= deadline) {
+            return Err(ManagedOutcome::AdmissionExpired);
+        }
         let evidence = recording.sink();
         let timer;
         let work = {
@@ -595,7 +607,9 @@ where
             },
             call.internal,
         );
+        let mut call = call;
         let mut execution = control.start();
+        execution.epoch = call.epoch.take();
         let lifecycle = execution.lifecycle();
         let outcome = match lifecycle
             .run(self.execute(
@@ -617,6 +631,19 @@ where
         if let ManagedOutcome::Withheld { retryable, .. } = &outcome {
             evidence.record_withhold(*retryable);
         }
+        let mut outcome = outcome;
+        if let Some(epoch) = execution.epoch.take() {
+            let send_state = lifecycle.observation().snapshot().model_send;
+            let released = matches!(outcome, ManagedOutcome::Released { .. })
+                && execution
+                    .release_deadline_ms
+                    .is_none_or(|deadline| now_ms() < deadline);
+            if let Err(error) = epoch.finish(send_state, released).await {
+                outcome = epoch_outcome(error);
+            } else if !released {
+                outcome = ManagedOutcome::AdmissionExpired;
+            }
+        }
         recording.finish(&outcome);
         execution.finish(&outcome);
         outcome
@@ -633,6 +660,14 @@ where
     ) -> ManagedOutcome {
         if let Err(stop) = self.attempt_checkpoint(execution) {
             return stop;
+        }
+        if let Some(epoch) = &execution.epoch {
+            if let Err(error) = epoch.preparing().await {
+                return epoch_outcome(error);
+            }
+            if let Err(stop) = execution.checkpoint() {
+                return stop;
+            }
         }
         let mut call = call;
         // Preserve the uninjected request for replay, capture and explicitly permitted
@@ -671,6 +706,7 @@ where
             reprepare: false,
             rewritten_query: None,
             query_evidence: (self.context_disambiguation
+                && execution.epoch.is_none()
                 && matches!(purpose, CallPurpose::Turn { .. })
                 && kind == TurnKind::UserTurn
                 && !call.internal)
@@ -928,6 +964,7 @@ where
                             scope_id: call.scope_id.clone(),
                             conversation_id: call.conversation_id.clone(),
                         }),
+                        current.map(|admission| admission.valid_until_ms),
                         execution,
                         recording,
                     )
@@ -1025,6 +1062,11 @@ where
         // 释放阶段。
         if let Err(stop) = execution.checkpoint() {
             return stop;
+        }
+        if let Some(epoch) = &execution.epoch {
+            if let Err(error) = epoch.before_release().await {
+                return epoch_outcome(error);
+            }
         }
         let original_body = raw.body.clone();
         let raw = match restore_protocol_response(&call.request, renderer, raw, independent) {
@@ -1165,9 +1207,18 @@ where
                         if now_ms() >= release_deadline {
                             return ManagedOutcome::AdmissionExpired;
                         }
+                        execution.release_deadline_ms = Some(release_deadline);
                         if inspect_original {
                             inspect_original = false;
                             continue;
+                        }
+                        if let Some(epoch) = &mut execution.epoch {
+                            if let Err(error) = epoch.release_authorized().await {
+                                return epoch_outcome(error);
+                            }
+                        }
+                        if now_ms() >= release_deadline {
+                            return ManagedOutcome::AdmissionExpired;
                         }
                         // 同一回合的不同终止记录各自沉淀；工具循环的中间响应不沉淀。
                         // 记录取自注入前的请求，不含准备结果（防止旧记忆被当成新用户证据）。
@@ -1316,6 +1367,7 @@ where
                     return;
                 };
                 let decision = if self.context_disambiguation
+                    && execution.epoch.is_none()
                     && !policy.reprepare
                     && policy.kind == TurnKind::UserTurn
                     && !call.internal
@@ -1414,6 +1466,7 @@ where
         let list_key = renderer.message_list_key();
         let auxiliary = ManagedCall {
             live: None,
+            epoch: None,
             scope_id: call.scope_id.clone(),
             target_profile: call.target_profile.clone(),
             request: auxiliary_request(&call.request, list_key),
@@ -1687,7 +1740,7 @@ where
             stream: call.request.stream,
         };
         let outcome = match self
-            .send_attempt(send, false, None, None, execution, recording)
+            .send_attempt(send, false, None, None, None, execution, recording)
             .await
         {
             Ok(outcome) => outcome,
@@ -1753,6 +1806,19 @@ fn restore_protocol_response<R: WireRenderer>(
 
 // Capacity failure withholds the incomplete body without clearing possible billing.
 // Other uncertain sends keep their existing indeterminate terminal; none is retried.
+pub fn epoch_outcome(error: crate::EpochError) -> ManagedOutcome {
+    match error {
+        crate::EpochError::Conflict => ManagedOutcome::GateRejected {
+            status: 409,
+            code: Some("epoch_conflict".into()),
+            reason_codes: vec!["epoch_conflict".into()],
+        },
+        crate::EpochError::Unavailable | crate::EpochError::Malformed => {
+            ManagedOutcome::GatePaused("epoch_state_unavailable".into())
+        }
+    }
+}
+
 fn indeterminate_outcome(reason: SendIndeterminateReason) -> ManagedOutcome {
     match reason {
         SendIndeterminateReason::BufferLimitExceeded => ManagedOutcome::Withheld {
@@ -2010,6 +2076,7 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
                 &mut execution,
                 &mut recording,
             )
@@ -2026,6 +2093,7 @@ mod tests {
             .send_attempt(
                 send("https://unattempted.example/model"),
                 false,
+                None,
                 None,
                 None,
                 &mut execution,

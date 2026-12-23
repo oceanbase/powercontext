@@ -15,7 +15,7 @@
 //! UDS 连接池正确性回归：keep-alive 连接上的连续响应必须逐次正确解析。
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
-use pc_gateway_core::{GateClient, GateError, UdsGateClient};
+use pc_gateway_core::{EpochClient, GateClient, GateError, UdsGateClient};
 use pc_gateway_types::{CheckDecision, CheckPhase, ContextCheckRequest, ModelJsonPayload};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -137,6 +137,28 @@ async fn invalid_core_token_never_reaches_uds_peer() {
     assert!(matches!(
         client.capabilities().await,
         Err(GateError::Malformed(_))
+    ));
+    assert!(!server.await.unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn invalid_gateway_state_token_never_reaches_uds_peer() {
+    let dir =
+        std::env::temp_dir().join(format!("pc-uds-invalid-state-token-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("core.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept())
+            .await
+            .is_ok()
+    });
+
+    let client = UdsGateClient::with_token(&socket, Some("core-token".into()));
+    assert!(matches!(
+        EpochClient::start(client, "state\r\nX-Evil: 1".into()).await,
+        Err(pc_gateway_core::EpochError::Malformed)
     ));
     assert!(!server.await.unwrap());
     std::fs::remove_dir_all(dir).unwrap();

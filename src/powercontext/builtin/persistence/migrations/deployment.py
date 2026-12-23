@@ -44,13 +44,17 @@ if TYPE_CHECKING:
 
 
 def server_bundle(
-    *, embedding_profile: EmbeddingProfile | None = None, source_release: Literal["1.4.0"] | None = None
+    *,
+    embedding_profile: EmbeddingProfile | None = None,
+    source_release: Literal["1.4.0"] | None = None,
+    gateway_state: bool = False,
 ) -> MigrationBundle:
     """The shared Server chain, optionally reached through a frozen source bridge."""
     root = Path(__file__).parent
     return MigrationBundle(
         root / "server_resources",
         embedding_profile=embedding_profile,
+        gateway_state=gateway_state,
         source_directory=root / "server_sources" / source_release if source_release else None,
     )
 
@@ -129,6 +133,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     database = settings.database
     configuration = _migration_configuration(settings)
     profile = embedding_profile or configured_embedding_profile(settings)
+    gateway_state = settings.gateway_state_token is not None
     if bundle in {"server", "processing", "atomic-projection"}:
         if profile is not None and bundle != "server":
             raise MigrationError(
@@ -136,17 +141,19 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
                 "This partial maintenance bundle has no registered vector configuration path.",
             )
         configuration["embedding_enabled"] = profile is not None
+        if gateway_state:
+            configuration["gateway_state"] = True
         if profile is not None:
             configuration["embedding_profile"] = profile.model_dump(mode="json")
         if settings.code.enabled and isinstance(database, SeekDBConfig):
             configuration["embedded_code_enabled"] = True
     selected = (
-        server_bundle(embedding_profile=profile)
+        server_bundle(embedding_profile=profile, gateway_state=gateway_state)
         if bundle in {"server", "processing", "atomic-projection"}
         else production_bundle()
     )
     sources = (
-        (server_bundle(embedding_profile=profile, source_release="1.4.0"),)
+        (server_bundle(embedding_profile=profile, source_release="1.4.0", gateway_state=gateway_state),)
         if bundle in {"server", "processing", "atomic-projection"}
         else ()
     )
