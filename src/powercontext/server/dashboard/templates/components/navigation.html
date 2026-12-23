@@ -74,7 +74,7 @@ limitations under the License.
             <a href="{{ link('organization-members') }}" {% if organization_settings %}aria-current="page"{% endif %}>{{ t.organization_settings }}</a>
           {% endif %}
         {% endif %}
-        {% if deployment_navigation %}<a href="{{ link('runtime') }}" {% if page in ['runtime', 'observability'] %}aria-current="page"{% endif %}>{{ t.deployment_management }}</a>{% endif %}
+        {% if deployment_navigation %}<a href="{{ link('runtime') }}" {% if page in deployment_pages %}aria-current="page"{% endif %}>{{ t.deployment_management }}</a>{% endif %}
       </nav>
       {% if membership %}<p class="small text-secondary mb-0">{{ membership.account_name or membership.account_email }} · {{ membership.org_name }}</p>{% endif %}
     </div>

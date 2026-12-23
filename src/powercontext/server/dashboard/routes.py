@@ -34,7 +34,6 @@ from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
-    GLOBAL_PAGES,
     collection_return,
     directory_context,
     positive_revision,
@@ -71,6 +70,7 @@ PARENTS = {
     "skill": "methods",
     "handoff-download": "handoff",
 }
+DEPLOYMENT_PAGES = ("runtime", "observability")
 PAGES = {
     "home",
     "handoff",
@@ -83,8 +83,7 @@ PAGES = {
     "usage",
     "review",
     "processing",
-    "runtime",
-    "observability",
+    *DEPLOYMENT_PAGES,
     "context-diagnostics",
     "context-diagnostic-detail",
     *ORGANIZATION_PAGES,
@@ -321,6 +320,8 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "request": request,
         "page": page,
         "parent_page": PARENTS.get(page),
+        "deployment_pages": DEPLOYMENT_PAGES,
+        "global_page": page in DEPLOYMENT_PAGES or page in ORGANIZATION_PAGES,
         "scope": request.query_params.get("scope"),
         "period": request.query_params.get("period", "7d"),
         "method_kind": method_kind,
@@ -357,6 +358,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "scope_storage_key": scope_storage_key(request),
         "membership": None,
         "deployment_navigation": request.app.state.access_mode == "disabled",
+        "organization_page": page in ORGANIZATION_PAGES,
         "organization_settings": False,
         "own_team": None,
         "members": [],
@@ -1015,10 +1017,10 @@ async def screen(request: Request, page: str) -> Response:  # noqa: C901 -- Keep
     try:
         validate_selection(page, ctx)
         await load_identity(api, ctx)
-        if page in ORGANIZATION_PAGES:
+        if ctx["organization_page"]:
             await load_page(api, ctx)
             return render(request, ctx)
-        if ctx["scope"] is None and f"/dashboard/{page}" not in GLOBAL_PAGES:
+        if ctx["scope"] is None and not ctx["global_page"]:
             if ctx["membership"] and ctx["membership"]["state"] == "invited":
                 return RedirectResponse(ctx["link"]("my-organization"), status_code=303)
             ctx["scope"] = await _member_scope(api)
@@ -1058,9 +1060,7 @@ async def screen(request: Request, page: str) -> Response:  # noqa: C901 -- Keep
     except ReadError as error:
         if error.status == 401:
             return login_response(request=request)
-        denied_memory = (
-            error.status == 403 and ctx["scope"] and page not in ORGANIZATION_PAGES | {"runtime", "observability"}
-        )
+        denied_memory = error.status == 403 and ctx["scope"] and not ctx["global_page"]
         if (
             ctx["membership"]
             and ctx["membership"]["state"] == "active"

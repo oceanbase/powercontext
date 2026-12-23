@@ -141,9 +141,12 @@ async def read_managed_scope_ids(connection: AsyncConnection, scope_ids: Sequenc
         )
     if not has_catalog:
         return ()
+    return await select_managed_scope_ids(connection, scope_ids)
+
+
+async def select_managed_scope_ids(connection: AsyncConnection, scope_ids: Sequence[str]) -> Sequence[str]:
+    """Query an installed catalog. Authorization must not treat a missing table as an empty catalog."""
     unique_ids = tuple(dict.fromkeys(scope_ids))
-    if len(unique_ids) <= MANAGED_SCOPE_BATCH_SIZE:
-        return (await connection.scalars(managed_scope_query(unique_ids))).all()
     managed: list[str] = []
     for offset in range(0, len(unique_ids), MANAGED_SCOPE_BATCH_SIZE):
         batch = unique_ids[offset : offset + MANAGED_SCOPE_BATCH_SIZE]

@@ -34,7 +34,7 @@ from powercontext.builtin.authz.service import _require_allowed, access_control_
 from powercontext.builtin.runtime.models import GetTopicMemoryRequest
 from powercontext.errors import ArtifactNotFoundError
 from powercontext.server import mapping
-from powercontext.server.context import current_principal
+from powercontext.server.context import access_audit_context, current_principal
 from powercontext.server.dashboard.errors import ReadError as ReadError
 from powercontext.server.dashboard.session import authentication_headers
 
@@ -115,7 +115,6 @@ class DashboardAPI:
     async def revision_history(self, scope, family, artifact, selected, *, cursor, compare, snapshot=None):
         """Authorize history and its optional write controls against the same read snapshot."""
         from powercontext.server.app import (
-            _access_audit_context,
             _path_artifact_read_access,
             _path_artifact_write_access,
         )
@@ -132,7 +131,7 @@ class DashboardAPI:
                 decisions = await access.for_read(reader.connection).check_batch(
                     current_principal(),
                     (*read_checks, *write_checks),
-                    context=_access_audit_context("dashboard_history"),
+                    context=access_audit_context("dashboard_history"),
                 )
                 _require_allowed(decisions[0])
                 writable = decisions[1].allowed
@@ -204,7 +203,7 @@ class DashboardAPI:
         if self.builtin is None:
             return await self.read("/v1/candidates/list", payload)
         from powercontext.builtin.runtime.models import ListCandidatesRequest
-        from powercontext.server.app import _access_audit_context, _atomic_execution_context
+        from powercontext.server.app import _atomic_execution_context
 
         scope = payload["scope_id"]
         access = access_control_for_mode(self.app.state.access_control, mode=self.app.state.access_mode)
@@ -219,7 +218,7 @@ class DashboardAPI:
                         current_principal(),
                         AccessAction.SCOPE_READ,
                         ResourceRef.scope(scope),
-                        context=_access_audit_context("dashboard_review"),
+                        context=access_audit_context("dashboard_review"),
                     )
                 page = await self.builtin.review.for_scope(scope).catalog(
                     ListCandidatesRequest.model_validate(payload),
@@ -250,7 +249,6 @@ class DashboardAPI:
                 )["versions"]
             return candidate, versions
         from powercontext.builtin.runtime.models import GetCandidateRequest
-        from powercontext.server.app import _access_audit_context
 
         access = access_control_for_mode(self.app.state.access_control, mode=self.app.state.access_mode)
         try:
@@ -262,7 +260,7 @@ class DashboardAPI:
                     await access.for_read(reader.connection).require_all(
                         current_principal(),
                         ((AccessAction.SCOPE_READ, ResourceRef.scope(scope)),),
-                        context=_access_audit_context("dashboard_review_inspection"),
+                        context=access_audit_context("dashboard_review_inspection"),
                     )
                 candidate, versions = await self.builtin.review.for_scope(scope).read_view(
                     GetCandidateRequest(candidate_id=candidate_id),

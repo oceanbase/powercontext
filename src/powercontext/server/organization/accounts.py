@@ -15,7 +15,8 @@
 
 """Account directory and stored credentials for organization onboarding."""
 
-from collections.abc import Mapping
+import asyncio
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
@@ -101,13 +102,26 @@ class RelationalOrganizationAccounts:
             return self._profile(row)
         return None if self.fallback is None else await self.fallback.find_account(email)
 
-    async def account_snapshot(self, /) -> Mapping[str, OrganizationAccount]:
-        async with self.database.transaction() as connection:
-            result = await connection.execute(select(ACCOUNTS.c.account_id, ACCOUNTS.c.name, ACCOUNTS.c.invited_email))
-            stored = {row["account_id"]: self._profile(row) for row in result.mappings()}
-        if isinstance(self.fallback, OrganizationAccountSnapshot):
-            return {**await self.fallback.account_snapshot(), **stored}
-        return stored
+    async def member_profiles(self, rows: Sequence[RowMapping]) -> Mapping[str, OrganizationAccount]:
+        """Use the member query's local profiles before consulting the external directory."""
+        profiles = {row["account_id"]: self._profile(row) for row in rows if row["name"] is not None}
+        if self.fallback is None:
+            return profiles
+        missing = {row["account_id"] for row in rows if row["account_id"] is not None and row["name"] is None}
+        if missing and isinstance(self.fallback, OrganizationAccountSnapshot):
+            snapshot = await self.fallback.account_snapshot()
+            profiles.update((key, snapshot[key]) for key in missing if key in snapshot)
+            missing.difference_update(profiles)
+        if missing:
+            accounts = await asyncio.gather(
+                *(self.fallback.account(PrincipalRef(type="user", id=key)) for key in missing)
+            )
+            profiles.update(
+                (key, account)
+                for key, account in zip(missing, accounts, strict=True)
+                if account is not None and account.principal.id == key
+            )
+        return profiles
 
     async def account_id_for_token(self, token_digest: str, connection: AsyncConnection | None = None) -> str | None:
         async with self.database.connection(connection) as bound:

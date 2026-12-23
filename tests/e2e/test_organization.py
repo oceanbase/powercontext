@@ -38,11 +38,9 @@ from pydantic import SecretStr
 from powercontext.builtin.authz import AccessDeniedError
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.models import PrincipalRef
-from powercontext.builtin.authz.scope_eligibility import RelationalScopeEligibility
 from powercontext.builtin.authz.worker import WorkerSecuritySpec, open_worker_security
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
-from powercontext.builtin.persistence.scope_ownership import read_managed_scope_ids, read_scope_owners
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.portability import BundleCompatibilityError
 from powercontext.builtin.runtime import (
@@ -58,7 +56,6 @@ from powercontext.client import PowerContextClient
 from powercontext.server.authentication import AuthenticationRejectedError, AuthenticationResult, ProviderReadiness
 from powercontext.server.factory import create_server_app
 from powercontext.server.organization.accounts import OrganizationAccount
-from powercontext.server.organization.application import OrganizationApplication, OrganizationError
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, ServerSettings
 from powercontext_integration_lifecycle.bootstrap_state import BootstrapState
 from powercontext_integration_lifecycle.diagnostics import DiagnosticThrottle
@@ -581,6 +578,12 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
         assert [response.status_code for response in outcomes] == [204, 204]
         (member,) = (await second.get("/v1/my/orgs", headers=mei)).json()
         member_id = member["id"]
+        roster = await second.get(f"{base}/members", headers=admin)
+        assert roster.status_code == 200, roster.text
+        profiles = {row["id"]: row for row in roster.json()}
+        assert {row["account_email"] for row in profiles.values()} == {_BOOTSTRAP["email"], "mei@example.test"}
+        assert profiles[member_id]["account_name"] == "mei"
+        assert profiles[member_id]["account_id"] == member["account_id"]
 
         for path in ("teams", "projects"):
             created = await first.post(f"{base}/{path}", headers=admin, json={"name": path})
@@ -1764,16 +1767,6 @@ async def test_demoted_creator_keeps_explicit_project_access_and_handoff_delegat
 
         project_scope = (await _create_entity(client, admin))["scope_id"]
 
-        # Trailing-space member_id must be rejected on edit/remove (including PAD SPACE DB matches).
-        assert (
-            await client.post(
-                f"{base}/members/{admin_member_id}%20/edit",
-                headers=admin,
-                json={"member_kind": "collaborator"},
-            )
-        ).status_code in {403, 404}
-        assert (await client.delete(f"{base}/members/{admin_member_id}%20", headers=admin)).status_code in {403, 404}
-
         demotion = await client.post(
             f"{base}/members/{admin_member_id}/edit",
             headers=mei,
@@ -1880,15 +1873,21 @@ async def test_demoted_creator_keeps_explicit_project_access_and_handoff_delegat
 
 
 @pytest.mark.anyio
-async def test_organization_target_rejects_pad_space_mismatch(monkeypatch: pytest.MonkeyPatch):
-    async def fake_one(_connection, _table, *_conditions):
-        return {"member_id": "abc123", "org_id": "org1", "kind": "admin", "state": "active"}
+async def test_membership_changes_require_the_exact_member_id(migration_backend):
+    settings = ServerSettings(database=migration_backend.config, access=AccessControlConfig(mode="enforced"))
+    await _seed_organization_admin(settings)
+    async with _replica(settings, Accounts()) as client:
+        admin, _ = await _bootstrap_admin(client, _headers("admin"))
+        peer, member = await _join_organization(client, admin, kind="admin")
+        target = f"/v1/orgs/example/members/{member['id']}"
+        change = {"member_kind": "collaborator"}
 
-    monkeypatch.setattr("powercontext.server.organization.application._one", fake_one)
-    app = object.__new__(OrganizationApplication)
-    with pytest.raises(OrganizationError) as error:
-        await app._target(None, "org1", "abc123 ")  # type: ignore[arg-type]
-    assert error.value.status == 404
+        # PAD SPACE collations can match a different identifier with trailing spaces.
+        assert (await client.post(f"{target}%20/edit", headers=admin, json=change)).status_code == 404
+        assert (await client.delete(f"{target}%20", headers=admin)).status_code == 404
+        assert (await client.get("/v1/orgs/example/members", headers=peer)).status_code == 200
+        assert (await client.post(f"{target}/edit", headers=admin, json=change)).status_code == 204
+        assert (await client.delete(target, headers=admin)).status_code == 204
 
 
 @pytest.mark.anyio
@@ -2007,18 +2006,32 @@ async def test_project_dream_rechecks_original_requester_before_commit(tmp_path,
 
 
 @pytest.mark.anyio
-async def test_managed_scope_ownership_and_eligibility_batch_past_sqlite_bind_limit(tmp_path: Path):
-    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'many-scopes.sqlite'}")
-    prepare_server_storage(ServerSettings(database=config))
-    async with SQLiteProfile.open(config, tables=()) as profile:
-        scope_ids = tuple(f"scp_{index:04d}" for index in range(1050))
-        async with profile.database.transaction() as connection:
-            assert set(await read_managed_scope_ids(connection, scope_ids)) == set()
-            assert await read_scope_owners(connection, scope_ids) == {}
-        eligibility = await RelationalScopeEligibility.open(profile.database)
-        assert eligibility is not None
-        assert set(await eligibility.managed_scope_ids(scope_ids)) == set()
-        assert await eligibility.membership(PrincipalRef(type="user", id="mei"), scope_ids) == {}
+async def test_ownership_plan_checks_restricted_projects_at_the_end_of_large_requests(tmp_path, monkeypatch):
+    connect = sqlite3.connect
+
+    def limited_connection(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", limited_connection)
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'many-scopes.sqlite'}"),
+        access=AccessControlConfig(mode="enforced"),
+    )
+    await _seed_organization_admin(settings)
+    operator = _headers("admin")
+    async with _replica(settings, Accounts()) as client:
+        admin, _ = await _bootstrap_admin(client, operator)
+        project = await _create_entity(client, admin)
+        default = (await client.get("/v1/scopes/default", headers=operator)).json()["scope_id"]
+        plan = "/v1/access/ownership/plan"
+        allowed = await client.post(plan, headers=operator, json={"scope_ids": [default]})
+        assert allowed.status_code == 200, allowed.text
+
+        scope_ids = [default, *(f"legacy-{index}" for index in range(1000)), project["scope_id"]]
+        denied = await client.post(plan, headers=operator, json={"scope_ids": scope_ids})
+        assert denied.status_code == 403, denied.text
 
 
 _BINDING_URL = "/v1/scope-bindings"
