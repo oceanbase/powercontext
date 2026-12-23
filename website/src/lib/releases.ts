@@ -33,7 +33,7 @@ export const releaseAnchor = (version: string) => version.replaceAll('.', '-');
 export const releases: Release[] = [
   {
     "version": "v1.6.4",
-    "date": "2026-12-22",
+    "date": "2026-12-23",
     "title": {
       "en": "Distributed background processing · Gateway routing · Shared agent context · Desktop memory editing",
       "zh": "分布式后台处理 · Gateway 多渠道路由 · Agent 共享项目记忆 · 桌面端记忆管理"
