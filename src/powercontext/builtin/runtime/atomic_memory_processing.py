@@ -273,7 +273,6 @@ class AtomicMemorySourceWindowProcessor:
                 )
                 stages["generation", contract] = f"deferred_one_pass_{stage or operation}"
         if (model := self.application.embedding_model) is not None:
-            # FTS skips query vectors but still embeds documents for publication.
             kinds = ("document",) if self.config.related_mode == "fts" else ("query", "document")
             for kind in kinds:
                 stages["embedding", embedding_contract(model.profile, kind)] = f"deferred_embedding_{kind}"
@@ -326,7 +325,14 @@ class AtomicMemorySourceWindowProcessor:
                 if context is None or context.access is None
                 else context.access.point_decision_batch(context.principal, context=context.audit)
             )
-            async with budget.track(deferred_stages=self._deferred_stages):
+            # Switching to FTS drops query vectors, but publication still needs
+            # document embeddings. Recheck that contract before another extraction.
+            async with budget.track(
+                deferred_stages=self._deferred_stages,
+                retry_stages={"deferred_embedding_query": "deferred_embedding_document"}
+                if self.config.related_mode == "fts"
+                else None,
+            ):
                 async with policy_batch:
                     extraction_input = await self._select_extraction(scope_id, eligible, pipeline)
                     while True:

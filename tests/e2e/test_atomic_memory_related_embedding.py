@@ -721,7 +721,7 @@ class _EmbeddingEndpoint:
         )
 
 
-def _managed_related_runtime(tmp_path, monkeypatch, client, generations, *, mode="vector"):
+def _managed_related_runtime(tmp_path, monkeypatch, client, generations, *, mode="vector", **settings):
     from pydantic_ai.messages import ModelResponse, TextPart
     from pydantic_ai.models.function import FunctionModel
 
@@ -739,7 +739,9 @@ def _managed_related_runtime(tmp_path, monkeypatch, client, generations, *, mode
     monkeypatch.setattr("powercontext.builtin.runtime.composition._open_pydantic_ai_model", open_model)
     config = BuiltinConfig(
         database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'related.db'}"),
-        runtime=RuntimeConfig(atomic_memory_related_mode=mode, artifact_processing_families=(), dream_enabled=False),
+        runtime=RuntimeConfig(
+            atomic_memory_related_mode=mode, artifact_processing_families=(), dream_enabled=False, **settings
+        ),
         inference=InferenceConfig(generation_model="test"),
     )
     return open_builtin_runtime(config, embedding_model=_minimax(client), dispatch_processing=False)
@@ -787,6 +789,40 @@ def test_query_retry_after_defers_generation_without_spending_the_last_attempt(t
     asyncio.run(scenario())
 
 
+def test_switch_to_fts_preserves_the_last_attempt_until_document_embedding_recovers(tmp_path, monkeypatch):
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock
+
+    clock = RecoveryClock(monkeypatch)
+    generations = []
+    endpoint = _EmbeddingEndpoint()
+    endpoint.query_failure = "unavailable"
+    settings = {"artifact_processing_recovery_failure_threshold": 2, "artifact_processing_recovery_min_scopes": 1}
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(endpoint.respond)) as client:
+            async with _managed_related_runtime(tmp_path, monkeypatch, client, generations, **settings) as runtime:
+                scope = await _capture_preference(runtime)
+                memory = runtime.atomic_memory.for_scope(scope)
+                for _ in range(2):
+                    with pytest.raises(InferenceUnavailableError):
+                        await memory.flush()
+                assert len(generations) == 2
+            async with _managed_related_runtime(
+                tmp_path, monkeypatch, client, generations, mode="fts", **settings
+            ) as runtime:
+                memory = runtime.atomic_memory.for_scope(scope)
+                with pytest.raises(ProcessingPaused):
+                    await memory.flush()
+                assert len(generations) == 2
+                assert (await memory.cursor()).sequence == 0
+                clock.advance(31)
+                assert (await memory.flush()).current_cursor == 1
+                assert len(endpoint.query_requests) == 2 and len(endpoint.document_requests) == 1
+
+    asyncio.run(scenario())
+
+
 def test_switch_to_fts_skips_a_deferred_query_but_still_embeds_the_document(tmp_path, monkeypatch):
     from powercontext.builtin.inference.processing_calls import embedding_contract
     from powercontext.builtin.runtime.processing_recovery import Group, Invocation, ProcessingPaused
@@ -803,8 +839,13 @@ def test_switch_to_fts_skips_a_deferred_query_but_still_embeds_the_document(tmp_
                     await runtime.atomic_memory.for_scope(scope).flush()
                 assert len(generations) == 1
             async with _managed_related_runtime(tmp_path, monkeypatch, client, generations, mode="fts") as runtime:
+                memory = runtime.atomic_memory.for_scope(scope)
+                document: Group = ("embedding", embedding_contract(PROFILE, "document"))
+                with Invocation(paused | {document}).bind(), pytest.raises(ProcessingPaused):
+                    await memory.flush()
+                assert len(generations) == 1
                 with Invocation(paused).bind():
-                    assert (await runtime.atomic_memory.for_scope(scope).flush()).current_cursor == 1
+                    assert (await memory.flush()).current_cursor == 1
             assert not endpoint.query_requests and len(endpoint.document_requests) == 1
 
     asyncio.run(scenario())

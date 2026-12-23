@@ -29,6 +29,7 @@ from powercontext.builtin.inference.errors import InferenceBudgetExceededError, 
 from powercontext.builtin.inference.window_reservations import window_reservation
 from powercontext.builtin.persistence.topic_memory_budget import SourceWindowWorkBudget
 from powercontext.builtin.persistence.window_policy import WindowPolicy
+from powercontext.builtin.processing_diagnostics import ProcessingStage, diagnostics_of
 from powercontext.builtin.runtime.processing_recovery import Group, current_invocation
 
 
@@ -39,9 +40,17 @@ def _deferred_code(error: Exception, deferred_stages: Callable[[], Mapping[Group
     # its stage before a retry spends another attempt on earlier work.
     invocation = current_invocation.get()
     if invocation is not None:
-        for group, stage in deferred_stages().items():
+        stages = deferred_stages()
+        for group, stage in stages.items():
             if invocation.retry_group(group[0]) == group:
                 return stage
+        # This failure can itself pause the deployment when the invocation
+        # settles, even if the provider gave no Retry-After.
+        diagnostics = diagnostics_of(error)
+        if invocation.calls and diagnostics is not None and diagnostics.stage is ProcessingStage.EMBEDDING:
+            last = invocation.calls[-1]
+            if last.kind == "embedding" and last.result in {"unavailable", "rate_limit", "configuration"}:
+                return stages.get((last.kind, last.contract))
     return None
 
 
@@ -78,13 +87,19 @@ class WindowDispatch(SourceWindowWorkBudget):
         )
 
     @asynccontextmanager
-    async def track(self, *, deferred_stages: Callable[[], Mapping[Group, str]] = dict) -> AsyncIterator[None]:
+    async def track(
+        self,
+        *,
+        deferred_stages: Callable[[], Mapping[Group, str]] = dict,
+        retry_stages: Mapping[str, str] | None = None,
+    ) -> AsyncIterator[None]:
         # An Atomic extraction can fan out. Only one dispatch creates the attempt.
         lock = asyncio.Lock()
 
         async def check_previous(code: str) -> None:
             invocation = current_invocation.get()
             if invocation is not None:
+                code = (retry_stages or {}).get(code, code)
                 for group, stage in deferred_stages().items():
                     if stage == code:
                         await invocation.admit(*group)

@@ -271,14 +271,15 @@ async def test_cluster_single_trial_and_bounded_ramp(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_expired_trial_and_old_inflight_success_cannot_close_new_pause(recovery, monkeypatch):
+@pytest.mark.parametrize("result", ["success", "rate_limit"])
+async def test_expired_trial_and_old_inflight_success_cannot_change_new_pause(recovery, monkeypatch, result):
     clock = RecoveryClock(monkeypatch)
 
     async def race():
         await _fail_across_scopes(recovery)
         clock.advance(30)
         async with recovery.invocation("trial", lease_seconds=10):
-            await _call()
+            await _call(result, retry_after=300 if result == "rate_limit" else None)
             clock.advance(71)
 
             async def replacement():
@@ -297,6 +298,7 @@ async def test_expired_trial_and_old_inflight_success_cannot_close_new_pause(rec
     assert await recovery.waiting("a", ("generation", ""))
     clock.advance(1)
     assert not await recovery.waiting("a", ("generation", ""))
+    assert not await recovery.waiting("trial", ("generation", ""))
 
 
 @pytest.mark.anyio
@@ -752,5 +754,52 @@ async def test_inflight_retry_after_outlasts_a_deployment_pause_without_delaying
     async with recovery.invocation("healthy"):
         await _call(contract="profile")
     clock.advance(91)
+    async with recovery.invocation("slow"):
+        await _call(contract="profile")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phase", ["recovering", "closed", "reopened"])
+async def test_inflight_retry_after_received_after_trial_still_blocks_its_scope(recovery, monkeypatch, phase):
+    from powercontext.builtin.runtime.processing_recovery import current_invocation
+
+    clock = RecoveryClock(monkeypatch)
+
+    async def recover():
+        await _fail_across_scopes(recovery)
+        clock.advance(30)
+        async with recovery.invocation("trial"):
+            await _call()
+        if phase == "reopened":
+            async with recovery.invocation("relapse"):
+                await _call("unavailable")
+        elif phase == "closed":
+            for i in range(3):
+                async with recovery.invocation(f"ramp-{i}"):
+                    await _call()
+                clock.advance(10)
+            async with recovery.invocation("normal"):
+                await _call()
+
+    async with recovery.invocation("slow"):
+        invocation = current_invocation.get()
+        assert invocation is not None
+        await invocation.before("generation", "experience")
+        await asyncio.create_task(recover(), context=Context())
+        clock.advance(1)
+        invocation.observe("generation", "experience", "rate_limit", 121)
+
+    # The second cooldown is 60 seconds. Only the affected Scope must
+    # continue waiting once other Scopes can run their next trial.
+    elapsed = 60 if phase == "reopened" else 0
+    clock.advance(elapsed)
+    with pytest.raises(ProcessingPaused):
+        async with recovery.invocation("slow"):
+            await _call(contract="profile")
+    async with recovery.invocation("healthy"):
+        await _call(contract="profile")
+    clock.advance(120 - elapsed)
+    assert await recovery.waiting("slow", ("generation", "profile"))
+    clock.advance(1)
     async with recovery.invocation("slow"):
         await _call(contract="profile")

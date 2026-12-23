@@ -275,7 +275,7 @@ class _State(BaseModel):
     until: float = 0
     delay: float = RETRY_BASE_SECONDS
     probe: str = ""
-    inflight_generation: int = -1
+    recovered_at: float = 0
     step: int = 0
     used: int = 0
     successes: int = 0
@@ -335,7 +335,8 @@ class _Entry:
                 state.used = state.successes = 0
                 state.until = now + _RAMP_SECONDS
             if state.step == len(_RAMP_LIMITS):
-                self.state = _State()
+                # Requests sent before the pause can still receive a fresh Retry-After.
+                self.state = _State(recovered_at=state.recovered_at)
             else:
                 state.used += 1
             return
@@ -352,7 +353,6 @@ class _Entry:
         if state.phase == "closed":
             state.record(group, _samples(calls, scope_hash), now, policy)
             if state.phase == "open":
-                state.inflight_generation = self.generation
                 self.generation += 1
                 return True
         elif not calls and not lost:
@@ -377,8 +377,6 @@ class _Entry:
             return None
         elif lost or any(c.result != "success" for c in calls):
             retry_until = max((c.at + (c.retry_after or 0) for c in calls), default=0)
-            if state.phase == "recovering":
-                state.inflight_generation = self.generation
             state.pause(now, retry_until, policy, failed_trial=True)
             self.generation += 1
             return True
@@ -393,6 +391,7 @@ class _Entry:
                 self.generation += 1
                 return True
             state.phase = "recovering"
+            state.recovered_at = last_success
             state.probe = ""
             state.step = state.used = state.successes = 0
             state.until = now + _RAMP_SECONDS
@@ -442,6 +441,7 @@ async def _save(connection: AsyncConnection, key: str, entry: _Entry, now: datet
 class _Permit:
     token: str = field(default_factory=lambda: str(uuid4()))
     generations: dict[Group, int] = field(default_factory=dict)
+    trials: set[Group] = field(default_factory=set)
 
     def needs_grant(self, group: Group, requested: Group, entry: _Entry, now: float) -> bool:
         state = entry.state
@@ -458,12 +458,9 @@ class _Permit:
 
     def reports(self, groups: dict[Group, _Entry], calls: deque[Call]) -> dict[Group, list[Call]]:
         current = {g for g, e in groups.items() if self.generations[g] == e.generation}
-        # A superseded trial must never influence its replacement.
-        inflight = {
-            g
-            for g, e in groups.items()
-            if e.state.phase in {"open", "trial"} and e.state.inflight_generation == self.generations[g]
-        }
+        # An ordinary request may span multiple pauses. A superseded trial
+        # must never influence its replacement, even with a late Retry-After.
+        inflight = groups.keys() - current - self.trials
         reports: dict[Group, list[Call]] = {g: [] for g in groups if g in current}
         # Fence each generation independently. A stage pause cannot cancel
         # a valid deployment Retry-After, or vice versa.
@@ -639,14 +636,17 @@ class ProcessingRecovery:
             entries = await _lock(connection, keys, stamp)
             stamp = await database_utc_now(connection)
             now = (stamp - _EPOCH).total_seconds()
-            granted: dict[Group, int] = {}
+            granted: dict[Group, _Entry] = {}
             for group, key in zip(groups, keys, strict=True):
                 entry = entries[key]
                 if permit.needs_grant(group, requested, entry, now):
                     entry.grant(permit.token, lease_seconds, now)
                     await _save(connection, key, entry, stamp)
-                granted[group] = entry.generation
-        permit.generations.update(granted)
+                granted[group] = entry
+        for group, entry in granted.items():
+            permit.generations[group] = entry.generation
+            if entry.state.phase == "trial":
+                permit.trials.add(group)
         return now
 
     async def _finish(self, database: AsyncDatabase, scope: str, invocation: Invocation, permit: _Permit) -> None:
@@ -665,10 +665,13 @@ class ProcessingRecovery:
                 current = entry.generation == permit.generations[group]
                 if current and state.phase == "trial" and (state.probe != permit.token or state.until <= now):
                     continue
-                # A pre-pause request may receive a longer Scope deadline
-                # during the outage. It cannot settle the deployment's trial.
+                # A fresh response can impose a Scope wait even after recovery.
+                # A delayed report of a failure preceding the trial success cannot.
                 if not group[1]:
-                    until = max((c.at + c.retry_after for c in calls if c.retry_after), default=0)
+                    until = max(
+                        (c.at + c.retry_after for c in calls if c.retry_after and c.at >= state.recovered_at),
+                        default=0,
+                    )
                     if until > now:
                         retry_key = self._retry_key(scope, group[0])
                         retry = entries[retry_key]
