@@ -38,7 +38,7 @@ from tests.git_worktree_support import (
 )
 
 _SCOPE_BODY = json.dumps({"scope_id": "scope-1"}).encode()
-_DRIP_INTERVAL_SECONDS = 0.05
+_DRIP_INTERVAL_SECONDS = 0.02
 _DRIP_WRITES = 60
 _DRIP_HEADER_LINES = 60
 _LARGE_PAYLOAD_BYTES = 1_000_000
@@ -47,7 +47,7 @@ _LARGE_PAYLOAD_BYTES = 1_000_000
 @contextmanager
 def _serve(handler: type[BaseHTTPRequestHandler]) -> Generator[str, None, None]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}"
@@ -94,7 +94,7 @@ def test_response_body_drip_aborts_at_the_request_timeout(
             scope_module.resolve_scope_id(
                 str(tmp_path),
                 session_id=None,
-                settings=_settings(scope_module, server_url, request_timeout_seconds=0.3),
+                settings=_settings(scope_module, server_url, request_timeout_seconds=0.15),
                 deadline=time.monotonic() + 2.0,
             )
         elapsed = time.monotonic() - started
@@ -135,7 +135,7 @@ def test_response_header_drip_aborts_at_the_request_timeout(
             scope_module.resolve_scope_id(
                 str(tmp_path),
                 session_id=None,
-                settings=_settings(scope_module, server_url, request_timeout_seconds=0.3),
+                settings=_settings(scope_module, server_url, request_timeout_seconds=0.15),
                 deadline=time.monotonic() + 2.0,
             )
         elapsed = time.monotonic() - started
