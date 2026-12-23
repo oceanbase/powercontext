@@ -319,6 +319,11 @@ def test_sqlite_lock_path_resolves_uri_and_memory_urls(tmp_path: Path) -> None:
     assert _sqlite_memory_identity(slash_name) == _sqlite_memory_identity(triple_slash_name)
     assert _sqlite_memory_identity(slash_name) == _sqlite_memory_identity(localhost_name)
 
+    literal = (tmp_path / "100%2Fdata.db").resolve()
+    assert _sqlite_lock_path(make_url(f"sqlite+aiosqlite:///{literal.as_posix()}")) == literal
+    uri = make_url(f"sqlite+aiosqlite:///file:{literal.as_posix()}?uri=true")
+    assert _sqlite_lock_path(uri) == (tmp_path / "100" / "data.db").resolve()
+
 
 def test_sweep_counters_pass_the_logging_allowlist() -> None:
     from powercontext.server.logging import JsonFormatter

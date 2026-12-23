@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy import delete, func, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.types import LargeBinary
 
@@ -92,26 +92,30 @@ def _sqlite_query(url) -> dict[str, str]:
     return {name: str(value).lower() for name, value in url.query.items()}
 
 
+def _sqlite_uri_mode(url) -> bool:
+    return _sqlite_query(url).get("uri") in {"1", "true", "yes", "on"}
+
+
 def _sqlite_is_memory_uri(url) -> bool:
     raw = url.database or ""
     query = _sqlite_query(url)
     if not raw or raw == ":memory:":
         return True
-    if not raw.startswith("file:"):
+    if not _sqlite_uri_mode(url) or not raw.startswith("file:"):
         return False
     if query.get("mode") == "memory" or query.get("vfs") == "memdb":
         return True
     return unquote(raw[5:]) in {"", ":memory:"}
 
 
-def _sqlite_filename(raw: str) -> str:
-    if raw.startswith("file:"):
+def _sqlite_filename(raw: str, *, uri_mode: bool) -> str:
+    if uri_mode and raw.startswith("file:"):
         parsed = urlsplit(raw)
         value = unquote(parsed.path)
         if parsed.netloc and parsed.netloc.lower() != "localhost":
             value = f"//{parsed.netloc}{value}"
         return value
-    return unquote(raw)
+    return raw
 
 
 def _sqlite_lock_path(url) -> Path | None:
@@ -119,7 +123,7 @@ def _sqlite_lock_path(url) -> Path | None:
 
     if _sqlite_is_memory_uri(url):
         return None
-    return Path(_sqlite_filename(url.database or "")).resolve()
+    return Path(_sqlite_filename(url.database or "", uri_mode=_sqlite_uri_mode(url))).resolve()
 
 
 def _sqlite_memory_identity(url) -> str | None:
@@ -130,7 +134,7 @@ def _sqlite_memory_identity(url) -> str | None:
     raw = url.database or ""
     if raw in {"", ":memory:"}:
         return None
-    value = _sqlite_filename(raw)
+    value = _sqlite_filename(raw, uri_mode=_sqlite_uri_mode(url))
     if value in {"", ":memory:"}:
         return ":memory:"
     # file:/name, file:///name and file://localhost/name are spellings of
@@ -503,20 +507,10 @@ class PrepareDiagnosticsRetention:
                 statement = statement.where(extra)
             if after is not None:
                 finished_at, record_id = after
-                statement = statement.where(
-                    or_(
-                        table.c.finished_at > finished_at,
-                        and_(table.c.finished_at == finished_at, table.c.record_id > record_id),
-                    )
-                )
+                statement = statement.where(tuple_(table.c.finished_at, table.c.record_id) > (finished_at, record_id))
             if stream.cursor is not None:
                 finished_at, record_id = stream.cursor
-                statement = statement.where(
-                    or_(
-                        table.c.finished_at > finished_at,
-                        and_(table.c.finished_at == finished_at, table.c.record_id > record_id),
-                    )
-                )
+                statement = statement.where(tuple_(table.c.finished_at, table.c.record_id) > (finished_at, record_id))
             page_size = min(self._chunk_size, _REFILL_PAGE_SIZE)
             rows = list(
                 (
