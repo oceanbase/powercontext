@@ -1074,15 +1074,17 @@ class RelationalAccessRepository:
     async def _begin_binding_mutation(
         self, connection: AsyncConnection, binding_id: str
     ) -> tuple[Mapping[Any, Any], int]:
-        # The resource is immutable. Locate its head without changing lock order,
-        # then validate the binding again under lock before applying the CAS.
+        # Advance the Server epoch on revocations and replacements so pre-split
+        # nodes sharing storage during a rolling upgrade invalidate cached point
+        # batches. High-frequency additive writes stay isolated to Scope heads.
         binding = await _binding_by_id(connection, binding_id)
         if binding is None:
             raise AccessConflictError("binding-version")
-        revision = await self._increment_policy_revision(connection, binding["scope_id"])
+        await self._increment_policy_revision(connection, None)
         locked = await _binding_by_id(connection, binding_id, for_update=True)
         if locked is None or locked["scope_id"] != binding["scope_id"]:
             raise AccessConflictError("binding-version")
+        revision = await self._read_current_policy_revision(connection, locked["scope_id"])
         return locked, revision
 
     @staticmethod
@@ -1103,16 +1105,24 @@ class RelationalAccessRepository:
                 .values(name=name, revision=amount)
                 .on_duplicate_key_update(revision=heads.c.revision + amount)
             )
-        read_current = (
+        await connection.execute(statement)
+        return await RelationalAccessRepository._read_current_policy_revision(connection, scope_id)
+
+    @staticmethod
+    async def _read_current_policy_revision(connection: AsyncConnection, scope_id: str | None) -> int:
+        heads = ACCESS_POLICY_HEADS_TABLE
+        if (
             scope_id is not None
             and connection.dialect.name == "mysql"
             and await connection.get_isolation_level() != "READ COMMITTED"
-        )
-        await connection.execute(statement)
-        if read_current:
+        ):
             # Under REPEATABLE READ, a plain SELECT could combine our current
-            # increment with an old Server value and reuse a prior audit revision.
-            current = select(heads.c.revision).where(heads.c.name.in_((_POLICY_HEAD, name))).with_for_update(read=True)
+            # increment with an older sibling head snapshot and reuse a prior audit revision.
+            current = (
+                select(heads.c.revision)
+                .where(heads.c.name.in_((_POLICY_HEAD, _scope_head(scope_id))))
+                .with_for_update(read=True)
+            )
             return sum((await connection.scalars(current)).all())
         scopes = frozenset() if scope_id is None else frozenset((scope_id,))
         return int((await connection.execute(select(policy_revision_expression(scopes)))).scalar_one())
