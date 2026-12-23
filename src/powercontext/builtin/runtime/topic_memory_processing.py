@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import ContextVar
@@ -51,6 +52,7 @@ from powercontext.builtin.artifacts.topic_memory.admission import TopicMemoryCon
 from powercontext.builtin.artifacts.topic_memory.generation import (
     MAX_TOPIC_MEMORY_STAGE_ITEMS,
     TOPIC_MEMORY_PROBE_INSTRUCTIONS,
+    TopicMemoryAssignmentConflict,
     TopicMemoryEvidence,
     TopicMemoryEvolveInput,
     TopicMemoryEvolveOutput,
@@ -59,6 +61,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryGlobalOutput,
     TopicMemoryHistoricalPreview,
     TopicMemoryHistoricalSlot,
+    TopicMemoryPlanCorrectionError,
     TopicMemoryPlanItem,
     TopicMemoryPlannerInput,
     TopicMemoryPlannerOutput,
@@ -67,13 +70,18 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryProbeInput,
     TopicMemoryProbeOutput,
     TopicMemoryProposal,
+    TopicMemoryReconcileBindingError,
     TopicMemoryReconcileInput,
     TopicMemoryReconcileOutput,
+    TopicMemoryReconcileOverflowError,
     TopicMemoryReductionInput,
     TopicMemoryReductionOutput,
     TopicMemoryTemporaryInput,
     TopicMemoryTemporaryOutput,
+    bind_evidence,
+    replacement_creates,
     topic_memory_stage_fixed_prompt,
+    validate_retryable_output,
 )
 from powercontext.builtin.artifacts.topic_memory.relatedness import (
     topic_memory_lexical_signature,
@@ -551,7 +559,7 @@ class TopicMemoryProcessor:
     @property
     def _concurrency(self) -> int:
         # Searches and the budget reservation before each generation use nested transactions.
-        if self._generation_concurrency > 1 and self._database.owns_shared_transaction():
+        if self._generation_concurrency > 1 and self._database is not None and self._database.owns_shared_transaction():
             return 1
         return self._generation_concurrency
 
@@ -784,19 +792,34 @@ class TopicMemoryProcessor:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 global_output = (await self._stages.global_evolver.generate(global_input)).output
             if not global_output.ambiguous and self._global_targets_bind(global_output.proposals, candidates):
-                proposals = self._validate_proposals(
-                    global_output.proposals, evidence, candidates, internal_ids=internal_ids
-                )
+                eligible = {item.evidence_id for item in evidence}
+                drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
+                proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
                 return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
-        proposals = await self._plan(probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids)
-        return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
+        proposals, initial_hits, coverage = await self._plan(
+            probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
+        )
+        coordinated, candidates = await self._coordinate(
+            scope_id,
+            proposals,
+            candidates,
+            evidence,
+            initial_hits=initial_hits,
+            coverage=coverage,
+            internal_ids=internal_ids,
+        )
+        if coverage is not None:
+            coverage.validate(coordinated)
+        return coordinated, candidates
 
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
         async def probe_batch(batch: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 output = (await self._stages.probe.generate(TopicMemoryProbeInput(evidence=batch))).output
-            self._validate_probes(output.probes, batch)
-            return output.probes
+            eligible = {item.evidence_id for item in batch}
+            grounded = tuple(bind_evidence(item, eligible) for item in output.probes)
+            self._validate_probes(grounded, batch)
+            return grounded
 
         # Compact in evidence order without retaining every fragment's output at once.
         batches = iter(self._evidence_batches(evidence, "probe"))
@@ -882,17 +905,7 @@ class TopicMemoryProcessor:
             request = self._reduction_input(items[:size], temporary=temporary)
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
                 output = (await self._stages.reducer.generate(request)).output
-            result = output.temporary if temporary else output.probe
-            other = output.probe if temporary else output.temporary
-            expected_evidence = {eid for item in items[:size] for eid in item.evidence_ids}
-            if (
-                result is None
-                or other is not None
-                or sorted(output.covered_indices) != list(range(size))
-                or set(result.evidence_ids) != expected_evidence
-                or (isinstance(result, TopicMemoryProposal) and (result.candidate_id or result.proposal_id))
-            ):
-                raise TopicMemoryGenerationError("invalid_reduction")
+            result = output.normalized_result(request)
             result_tokens = self._stages.estimator.estimate(result.model_dump_json())
             if result_tokens > request.max_result_tokens:
                 raise attach_diagnostics(
@@ -1100,44 +1113,37 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         *,
         internal_ids: set[str] | None = None,
-    ) -> tuple[TopicMemoryProposal, ...]:
+    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...], _FallbackCoverage | None]:
+        coverage = None
         known_ids = set() if internal_ids is None else internal_ids
         known_ids.update(item.probe_id for item in probes)
         planner_input = _bounded_planner_input(probes, planner_history)
         if self._stages.fits(planner_input, "planner"):
             with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                plan = (await self._stages.planner.generate(planner_input)).output
+                try:
+                    plan = (await self._stages.planner.generate(planner_input)).output
+                except TopicMemoryAssignmentConflict as conflict:
+                    plan, coverage = _recover_conflicting_plan(probes, conflict.update_targets)
+                except TopicMemoryPlanCorrectionError as error:
+                    raise TopicMemoryGenerationError("invalid_plan") from error
         else:
             plan = _deterministic_plan(probes)
-        expected_probes = {probe.probe_id for probe in probes}
-        observed = [probe_id for item in plan.items for probe_id in item.probe_ids]
-        if set(observed) != expected_probes or len(observed) != len(set(observed)):
+        items = plan.normalized_items(planner_input)
+        if any(item.candidate_id is not None and item.candidate_id not in candidates for item in items):
             raise TopicMemoryGenerationError("invalid_plan")
-        targets = [item.candidate_id for item in plan.items if item.candidate_id is not None]
-        if len(targets) != len(set(targets)) or any(target not in candidates for target in targets):
-            raise TopicMemoryGenerationError("invalid_plan")
-        probe_map = {probe.probe_id: probe for probe in probes}
-        item_by_probe = {
-            probe_id: item_index for item_index, item in enumerate(plan.items) for probe_id in item.probe_ids
-        }
-        for candidate_id in candidates:
-            assigned_items = {item_by_probe[probe.probe_id] for probe in probes if candidate_id in probe.candidate_ids}
-            if len(assigned_items) > 1:
-                raise TopicMemoryGenerationError("invalid_plan")
-        for item in plan.items:
-            if item.candidate_id is None:
-                continue
-            item_probes = set(item.probe_ids)
-            if any(item.candidate_id not in probe_map[probe_id].candidate_ids for probe_id in item.probe_ids):
-                raise TopicMemoryGenerationError("invalid_plan")
-            shared_probes = {probe.probe_id for probe in probes if item.candidate_id in probe.candidate_ids}
-            if not shared_probes <= item_probes:
-                raise TopicMemoryGenerationError("invalid_plan")
+        probe_map = {probe.probe_id: probe for probe in planner_input.probes}
+        work_evidence_ids = [
+            tuple(dict.fromkeys(eid for pid in item.probe_ids for eid in probe_map[pid].evidence_ids)) for item in items
+        ]
+        usage = Counter(eid for ids in work_evidence_ids for eid in ids)
+        query_usage = Counter(query for item in items for query in {probe_map[pid].query for pid in item.probe_ids})
         evidence_map = {item.evidence_id: item for item in evidence}
 
-        async def evolve(indexed: tuple[int, TopicMemoryPlanItem]) -> TopicMemoryProposal | None:
+        async def evolve(
+            indexed: tuple[int, TopicMemoryPlanItem],
+        ) -> tuple[TopicMemoryProposal, frozenset[str]] | None:
             index, item = indexed
-            ids = tuple(dict.fromkeys(eid for pid in item.probe_ids for eid in probe_map[pid].evidence_ids))
+            ids = work_evidence_ids[index - 1]
             work_evidence = tuple(evidence_map[eid] for eid in ids)
             historical = (
                 None
@@ -1150,62 +1156,97 @@ class TopicMemoryProcessor:
                 historical=historical,
             )
             known_ids.add(evolve_input.work_id)
-            if self._stages.fits(evolve_input, "evolve"):
-                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                    proposal = (await self._stages.evolver.generate(evolve_input)).output.proposal
-            else:
-                temporary: list[TopicMemoryProposal] = []
-                for batch_index, batch in enumerate(
-                    self._evidence_batches(work_evidence, "temporary"),
-                    start=1,
+            if not self._stages.fits(evolve_input, "evolve"):
+                evolve_input = await self._compact_evolve_input(
+                    index,
+                    evolve_input.work_id,
+                    work_evidence,
+                    historical,
+                    known_ids=known_ids,
+                )
+            # Two items can cite the same message. Distinguish their assignments
+            # without making an otherwise fitting request require compaction.
+            if any(usage[eid] > 1 for eid in ids):
+                assigned = tuple(probe_map[pid] for pid in item.probe_ids)
+                queries = tuple(probe.query for probe in assigned)
+                detailed = tuple(
+                    f"{probe.query} ({', '.join(probe.keywords)})"
+                    if probe.keywords and query_usage[probe.query] > 1
+                    else probe.query
+                    for probe in assigned
+                )
+                for focus in dict.fromkeys((detailed, queries)):
+                    focused = evolve_input.model_copy(update={"focus": focus})
+                    if self._stages.fits(focused, "evolve"):
+                        evolve_input = focused
+                        break
+            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                output = (await self._stages.evolver.generate(evolve_input)).output
+            proposal = output.normalized_proposal(evolve_input)
+            if proposal is None:
+                return None
+            # A source can support different work items. Only the item's probes identify its search hits.
+            hits = frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids)
+            return proposal, hits
+
+        results = await bounded_map(self._concurrency, evolve, enumerate(items, start=1))
+        proposals = tuple(result[0] for result in results if result is not None)
+        initial_hits = tuple(result[1] for result in results if result is not None)
+        drafts = self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids)
+        return drafts, initial_hits, coverage
+
+    async def _compact_evolve_input(
+        self,
+        index: int,
+        work_id: str,
+        work_evidence: tuple[TopicMemoryEvidence, ...],
+        historical: TopicMemoryHistoricalSlot | None,
+        *,
+        known_ids: set[str],
+    ) -> TopicMemoryEvolveInput:
+        temporary: list[TopicMemoryProposal] = []
+        for batch_index, batch in enumerate(self._evidence_batches(work_evidence, "temporary"), start=1):
+            temporary_input = TopicMemoryTemporaryInput(work_id=work_id, evidence=batch)
+            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                output = (await self._stages.temporary.generate(temporary_input)).output
+            allowed_evidence = {source.evidence_id for source in batch}
+            for draft in output.proposals:
+                temp = bind_evidence(draft, allowed_evidence)
+                if temp.proposal_id is not None:
+                    known_ids.add(temp.proposal_id)
+                if (
+                    temp.candidate_id is not None
+                    or not temp.evidence_ids
+                    or not allowed_evidence.issuperset(temp.evidence_ids)
                 ):
-                    temporary_input = TopicMemoryTemporaryInput(
-                        work_id=evolve_input.work_id,
-                        evidence=batch,
-                    )
-                    with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                        output = (await self._stages.temporary.generate(temporary_input)).output
-                    allowed_evidence = {source.evidence_id for source in batch}
-                    for temp in output.proposals:
-                        if temp.candidate_id is not None or not set(temp.evidence_ids) <= allowed_evidence:
-                            raise TopicMemoryGenerationError("invalid_temporary")
-                        temporary_id = f"temp-{index:04d}-{batch_index:04d}-{len(temporary):04d}"
-                        known_ids.add(temporary_id)
-                        temporary.append(temp.model_copy(update={"proposal_id": temporary_id}))
-                        temporary = list(
-                            cast(
-                                tuple[TopicMemoryProposal, ...],
-                                await self._compact_intermediates(temporary, temporary=True),
-                            )
-                        )
+                    raise TopicMemoryGenerationError("invalid_temporary")
+                temporary_id = f"temp-{index:04d}-{batch_index:04d}-{len(temporary):04d}"
+                known_ids.add(temporary_id)
+                temporary.append(temp.model_copy(update={"proposal_id": temporary_id}))
                 temporary = list(
                     cast(
                         tuple[TopicMemoryProposal, ...],
-                        await self._compact_intermediates(temporary, temporary=True, historical=historical),
+                        await self._compact_intermediates(temporary, temporary=True),
                     )
                 )
-                flattened = TopicMemoryEvolveInput(
-                    work_id=evolve_input.work_id,
-                    temporary=tuple(temporary),
-                    historical=historical,
-                )
-                if not self._stages.fits(flattened, "evolve"):
-                    raise self._input_budget_error(
-                        flattened,
-                        "evolve",
-                        input_item_count=len(temporary) + (1 if historical is not None else 0),
-                    )
-                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                    proposal = (await self._stages.evolver.generate(flattened)).output.proposal
-            if proposal is not None and (
-                proposal.candidate_id != item.candidate_id or not set(proposal.evidence_ids) <= set(ids)
-            ):
-                raise TopicMemoryGenerationError("invalid_work_item")
-            return proposal
-
-        results = await bounded_map(self._concurrency, evolve, enumerate(plan.items, start=1))
-        proposals = tuple(result for result in results if result is not None)
-        return self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids)
+        temporary = list(
+            cast(
+                tuple[TopicMemoryProposal, ...],
+                await self._compact_intermediates(temporary, temporary=True, historical=historical),
+            )
+        )
+        evolve_input = TopicMemoryEvolveInput(
+            work_id=work_id,
+            temporary=tuple(temporary),
+            historical=historical,
+        )
+        if not self._stages.fits(evolve_input, "evolve"):
+            raise self._input_budget_error(
+                evolve_input,
+                "evolve",
+                input_item_count=len(temporary) + (1 if historical is not None else 0),
+            )
+        return evolve_input
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1214,14 +1255,19 @@ class TopicMemoryProcessor:
         candidates: dict[str, PublishedTopicMemory],
         evidence: tuple[TopicMemoryEvidence, ...],
         *,
+        initial_hits: tuple[frozenset[str], ...] = (),
+        coverage: _FallbackCoverage | None = None,
         internal_ids: Iterable[str] = (),
     ) -> tuple[tuple[TopicMemoryProposal, ...], dict[str, PublishedTopicMemory]]:
         known_ids = set(internal_ids)
+        known_ids.update(item.proposal_id for item in proposals if item.proposal_id is not None)
         proposals = tuple(
             proposal.model_copy(update={"proposal_id": f"proposal-{index:04d}"})
             for index, proposal in enumerate(proposals, start=1)
         )
         known_ids.update(item.proposal_id for item in proposals if item.proposal_id is not None)
+        if all(item.candidate_id is not None for item in proposals):
+            return self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids), candidates
         related_scores: dict[str, float] = {}
         discovered: dict[tuple[str, int], tuple[float, ArtifactRef]] = {}
         signatures = tuple(topic_memory_lexical_signature(proposal.content) for proposal in proposals)
@@ -1291,9 +1337,18 @@ class TopicMemoryProcessor:
             vectors=vectors,
             signatures=signatures,
         )
-
-        async def reconcile(indexed: tuple[int, tuple[int, ...]]) -> tuple[TopicMemoryProposal, ...]:
-            component_index, component = indexed
+        # Only group for comparison. Initial hits must never add eligible historical targets.
+        if initial_hits:
+            hits_by_component = [
+                frozenset(cid for index in component for cid in initial_hits[index]) for component in components
+            ]
+            pending = deque(_overlapping_groups(hits_by_component))
+        else:
+            pending = deque((index,) for index in range(len(components)))
+        work: list[tuple[TopicMemoryProposal, ...] | TopicMemoryReconcileInput] = []
+        while pending:
+            group = pending.popleft()
+            component = sorted(index for part in group for index in components[part])
             members = tuple(proposals[index] for index in component)
             creates = tuple(member for member in members if member.candidate_id is None)
             bound_candidates = {member.candidate_id for member in members if member.candidate_id is not None}
@@ -1304,32 +1359,58 @@ class TopicMemoryProcessor:
             )[: MAX_TOPIC_MEMORY_STAGE_ITEMS - len(bound_candidates)]
             history_ids = sorted(bound_candidates | set(ranked_candidates))
             if not creates or (len(component) == 1 and not history_ids):
-                return members
+                work.append(members)
+                continue
             reconcile_input = TopicMemoryReconcileInput(
-                component_id=f"component-{component_index:04d}",
+                component_id=f"component-{group[0] + 1:04d}",
                 proposals=members,
+                independent_targets=frozenset()
+                if coverage is None
+                else frozenset(coverage.updates).intersection(history_ids),
                 historical=tuple(
                     _historical_slot(candidate_id, candidates[candidate_id]) for candidate_id in history_ids
                 ),
             )
-            if not self._stages.fits(reconcile_input, "reconcile"):
+            # Comparing extra drafts must not displace second-pass matches or exceed the token budget.
+            fits = self._stages.fits(reconcile_input, "reconcile")
+            if len(group) > 1 and (len(ranked_candidates) < len(related_candidates) or not fits):
+                pending.extendleft((part,) for part in reversed(group))
+                continue
+            if not fits:
                 raise self._input_budget_error(reconcile_input, "reconcile", input_item_count=len(members))
             known_ids.add(reconcile_input.component_id)
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                reconciled = (await self._stages.reconciler.generate(reconcile_input)).output.proposals
-            self._validate_reconciliation(
-                members,
-                reconciled,
-                candidates,
-                evidence,
-                allowed_targets=set(history_ids),
-                internal_ids=known_ids,
-            )
-            return reconciled
+            work.append(reconcile_input)
 
-        results = await bounded_map(self._concurrency, reconcile, enumerate(components, start=1))
+        async def reconcile(
+            item: tuple[TopicMemoryProposal, ...] | TopicMemoryReconcileInput,
+        ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[str, ...] | None]:
+            if not isinstance(item, TopicMemoryReconcileInput):
+                return item, None
+            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                try:
+                    output = (await self._stages.reconciler.generate(item)).output
+                except TopicMemoryPlanCorrectionError as error:
+                    raise TopicMemoryGenerationError("invalid_plan") from error
+                except TopicMemoryReconcileBindingError as error:
+                    raise TopicMemoryGenerationError("identity_merge") from error
+                except TopicMemoryReconcileOverflowError as error:
+                    # Keep the Window's original failure code when structured retries run out.
+                    raise TopicMemoryGenerationError("invalid_reconciliation") from error
+            known_ids.update(proposal.proposal_id for proposal in output.proposals if proposal.proposal_id is not None)
+            return output.normalized_proposals(item), output.keep_candidate_ids
+
+        coordinated: list[TopicMemoryProposal] = []
+        for results, kept in await bounded_map(self._concurrency, reconcile, work):
+            if kept is not None and coverage is not None:
+                coverage.record_kept_updates(results, kept)
+            for item in results:
+                if kept is not None and item.proposal_id is None:
+                    # Allocate outside the original range, including IDs of other components.
+                    proposal_id = f"proposal-{len(proposals) + len(coordinated) + 1:04d}"
+                    item = item.model_copy(update={"proposal_id": proposal_id})
+                coordinated.append(item)
         validated = self._validate_proposals(
-            tuple(item for group in results for item in group),
+            tuple(coordinated),
             evidence,
             candidates,
             internal_ids=known_ids,
@@ -1470,7 +1551,6 @@ class TopicMemoryProcessor:
             ),
         )
         targets: set[str] = set()
-        proposal_ids: set[str] = set()
         for proposal in proposals:
             if not proposal.evidence_ids or not set(proposal.evidence_ids) <= allowed:
                 raise TopicMemoryGenerationError("invalid_evidence")
@@ -1478,54 +1558,10 @@ class TopicMemoryProcessor:
                 if proposal.candidate_id not in candidates or proposal.candidate_id in targets:
                     raise TopicMemoryGenerationError("invalid_target")
                 targets.add(proposal.candidate_id)
-            if proposal.proposal_id is not None:
-                if proposal.proposal_id in proposal_ids:
-                    raise TopicMemoryGenerationError("invalid_proposal")
-                proposal_ids.add(proposal.proposal_id)
             rejection = admission.rejection(proposal.content, proposal.evidence_ids, proposal.candidate_id)
             if rejection is not None:
                 raise TopicMemoryGenerationError(rejection)
         return proposals
-
-    def _validate_reconciliation(
-        self,
-        inputs: tuple[TopicMemoryProposal, ...],
-        outputs: tuple[TopicMemoryProposal, ...],
-        candidates: Mapping[str, PublishedTopicMemory],
-        evidence: tuple[TopicMemoryEvidence, ...],
-        *,
-        allowed_targets: set[str],
-        internal_ids: Iterable[str] = (),
-    ) -> None:
-        input_ids = {item.proposal_id for item in inputs}
-        output_ids = [item.proposal_id for item in outputs]
-        if None in output_ids or not set(output_ids) <= input_ids or len(output_ids) != len(set(output_ids)):
-            raise TopicMemoryGenerationError("invalid_reconciliation")
-        input_targets = {item.candidate_id for item in inputs if item.candidate_id is not None}
-        input_by_id = {item.proposal_id: item for item in inputs}
-        output_by_id = {item.proposal_id: item for item in outputs}
-        input_evidence = {evidence_id for item in inputs for evidence_id in item.evidence_ids}
-        output_targets = [item.candidate_id for item in outputs if item.candidate_id is not None]
-        if (
-            not input_targets <= set(output_targets)
-            or not set(output_targets) <= allowed_targets
-            or len(output_targets) != len(set(output_targets))
-        ):
-            raise TopicMemoryGenerationError("identity_merge")
-        if any(
-            item.proposal_id not in output_by_id or output_by_id[item.proposal_id].candidate_id != item.candidate_id
-            for item in input_by_id.values()
-            if item.candidate_id is not None
-        ):
-            raise TopicMemoryGenerationError("identity_merge")
-        if any(not set(item.evidence_ids) <= input_evidence for item in outputs):
-            raise TopicMemoryGenerationError("invalid_reconciliation")
-        self._validate_proposals(
-            outputs,
-            evidence,
-            candidates,
-            internal_ids=(*internal_ids, *(item.proposal_id for item in inputs if item.proposal_id is not None)),
-        )
 
     def _usage(self, purpose: ModelUsagePurpose, *, embedding: bool = False):
         reporter = self._usage_reporter
@@ -1722,33 +1758,95 @@ def _bounded_planner_keywords(values: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(selected)
 
 
-def _deterministic_plan(probes: tuple[TopicMemoryProbeCandidates, ...]) -> TopicMemoryPlannerOutput:
-    pending = set(range(len(probes)))
-    items: list[TopicMemoryPlanItem] = []
+def _overlapping_groups(hits: Sequence[frozenset[str]]) -> list[tuple[int, ...]]:
+    """Group transitive overlaps in input order, keeping empty searches independent."""
+    pending = set(range(len(hits)))
+    groups: list[tuple[int, ...]] = []
     while pending:
-        component = {min(pending)}
-        candidates = set(probes[next(iter(component))].candidate_ids)
-        changed = True
-        while changed:
-            changed = False
-            for index in sorted(pending - component):
-                if candidates.intersection(probes[index].candidate_ids):
-                    component.add(index)
-                    candidates.update(probes[index].candidate_ids)
-                    changed = True
+        first = min(pending)
+        component = {first}
+        candidates = set(hits[first])
+        while connected := {index for index in pending - component if candidates.intersection(hits[index])}:
+            component.update(connected)
+            for index in connected:
+                candidates.update(hits[index])
         pending.difference_update(component)
-        ordered = tuple(sorted(component))
-        common = set(probes[ordered[0]].candidate_ids)
-        for index in ordered[1:]:
-            common.intersection_update(probes[index].candidate_ids)
-        target = next((item for item in probes[ordered[0]].candidate_ids if item in common), None)
-        items.append(
-            TopicMemoryPlanItem(
-                probe_ids=tuple(probes[index].probe_id for index in ordered),
-                candidate_id=target,
-            )
-        )
-    return TopicMemoryPlannerOutput(items=tuple(items))
+        groups.append(tuple(sorted(component)))
+    return groups
+
+
+@dataclass(frozen=True, slots=True)
+class _FallbackCoverage:
+    evidence: frozenset[str]
+    updates: dict[str, set[str]] = field(default_factory=dict)
+    kept: set[str] = field(default_factory=set)
+
+    def record_kept_updates(self, results: tuple[TopicMemoryProposal, ...], kept: tuple[str, ...]) -> None:
+        # A create can replace only one explicitly rejected match with the same evidence.
+        rejected = self.updates.keys() & set(kept)
+        if not rejected or not any(item.candidate_id in self.updates for item in results if item.candidate_id):
+            return
+        creates = Counter(frozenset(item.evidence_ids) for item in replacement_creates(results))
+        required = Counter(frozenset(self.updates[target]) for target in rejected)
+        if required <= creates:
+            self.kept.update(rejected)
+
+    def validate(self, proposals: tuple[TopicMemoryProposal, ...]) -> None:
+        if not self.evidence.issubset(eid for proposal in proposals for eid in proposal.evidence_ids):
+            raise TopicMemoryGenerationError("invalid_plan")
+        # Several corrections can cite one Source. Evidence alone cannot distinguish the updates.
+        actual = {item.candidate_id: item.evidence_ids for item in proposals}
+        if any(not self.updates[key].issubset(actual.get(key, ())) for key in self.updates.keys() - self.kept):
+            raise TopicMemoryGenerationError("invalid_plan")
+
+
+def _recover_conflicting_plan(
+    probes: tuple[TopicMemoryProbeCandidates, ...], update_targets: Mapping[str, frozenset[str]]
+) -> tuple[TopicMemoryPlannerOutput, _FallbackCoverage]:
+    evidence = frozenset(eid for probe in probes for eid in probe.evidence_ids)
+    targets = {target for choices in update_targets.values() for target in choices}
+    if len(update_targets) < 2 or len(targets) < 2:
+        return _deterministic_plan(probes), _FallbackCoverage(evidence)
+
+    # Keep a competing probe separate so a shared hit cannot absorb an independent correction.
+    groups: dict[str, list[str]] = {}
+    updates: dict[str, set[str]] = {}
+    competing: list[TopicMemoryProbeCandidates] = []
+    remaining: list[TopicMemoryProbeCandidates] = []
+    for probe in probes:
+        choices = update_targets.get(probe.probe_id)
+        if not choices:
+            remaining.append(probe)
+        elif len(choices) > 1:
+            competing.append(probe)
+        else:
+            (target,) = choices
+            groups.setdefault(target, []).append(probe.probe_id)
+            updates.setdefault(target, set()).update(probe.evidence_ids)
+
+    # A rejected plan cannot bind a draft. Require coverage only when the supporting
+    # evidence is unambiguous, and never ask a single draft to cover multiple updates.
+    if len(targets) > len(groups) + len(competing):
+        raise TopicMemoryGenerationError("invalid_plan")
+    for target in targets - updates.keys():
+        supports = {frozenset(p.evidence_ids) for p in competing if target in update_targets[p.probe_id]}
+        if len(supports) != 1:
+            raise TopicMemoryGenerationError("invalid_plan")
+        updates[target] = set(supports.pop())
+
+    items = tuple(TopicMemoryPlanItem(probe_ids=tuple(ids)) for ids in groups.values())
+    items += tuple(TopicMemoryPlanItem(probe_ids=(probe.probe_id,)) for probe in competing)
+    if remaining:
+        items += _deterministic_plan(tuple(remaining)).items
+    return TopicMemoryPlannerOutput(items=items), _FallbackCoverage(evidence, updates)
+
+
+def _deterministic_plan(probes: tuple[TopicMemoryProbeCandidates, ...]) -> TopicMemoryPlannerOutput:
+    # A search hit alone cannot bind an update. Leave each group unbound for secondary retrieval.
+    groups = _overlapping_groups([frozenset(probe.candidate_ids) for probe in probes])
+    return TopicMemoryPlannerOutput(
+        items=tuple(TopicMemoryPlanItem(probe_ids=tuple(probes[index].probe_id for index in group)) for group in groups)
+    )
 
 
 def _distinct_hits(values: Iterable[TopicMemorySearchHit]) -> tuple[TopicMemorySearchHit, ...]:
@@ -2082,6 +2180,7 @@ async def _topic_memory_processor(
                 budget=stage_allowance,
                 operation=prompt_key,
                 stage=stage_name,
+                output_check=validate_retryable_output if stage_name != "reduce" else None,
             )
             bounded = BudgetedTopicMemoryGenerator(
                 raw,

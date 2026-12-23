@@ -172,12 +172,21 @@ def test_one_pass_rank_lookups_overlap_outside_shared_transaction(tmp_path: Path
     _run(tmp_path, conversation, scenario)
 
 
-def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path) -> None:
+@pytest.mark.parametrize("repeat", ["neither", "target", "operation", "different explanation"])
+def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path, repeat: str) -> None:
+    def revise(shown: dict[str, Any]) -> dict[str, Any]:
+        target = shown["existing_memories"][0]["id"]
+        targets = [target, target] if repeat == "target" else [target]
+        update = _write("revise", BUDGET_200, *targets)
+        if repeat == "different explanation":
+            return {"operations": [update, {**update, "reason": "Apply the new budget."}]}
+        return {"operations": [update, update] if repeat == "operation" else [update]}
+
     conversation = _Conversation(
         _facts("rollout budget"),
         {"operations": [_write("create", BUDGET_100)]},
         _facts("rollout budget payments"),
-        lambda shown: {"operations": [_write("revise", BUDGET_200, shown["existing_memories"][0]["id"])]},
+        revise,
     )
 
     async def scenario(contexts, memory) -> None:
@@ -189,7 +198,7 @@ def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path) 
         assert result.current_cursor == 2
         (revised,) = (await memory.list()).items
         assert revised.artifact.content.text == BUDGET_200
-        assert revised.ref.artifact_id == created.ref.artifact_id and revised.ref.revision > created.ref.revision
+        assert revised.ref.artifact_id == created.ref.artifact_id and revised.ref.revision == created.ref.revision + 1
         assert {ref.source_id for ref in revised.artifact.lineage.sources} == {"second"}
         first, second, third, fourth = conversation.turns
         # Each later step continues the earlier one under the same instructions.
@@ -389,16 +398,26 @@ def test_recheck_accepts_every_evidence_id_of_the_window(tmp_path: Path) -> None
         return {"operations": [_write("create", BUDGET_200, evidence_ids=[evidence["budget"]])]}
 
     def run(
-        path: Path, *cited: str, text: str = f"{BUDGET_200} {OWNER}"
+        path: Path, *cited: str, text: str = f"{BUDGET_200} {OWNER}", repeat: Literal["same", "inherit"] | None = None
     ) -> tuple[Any, tuple[Any, ...], InvalidInferenceOutputError | None]:
         """Revise the recalled budget in step 3 to ``text``, citing ``cited`` or every Source of the window."""
 
         def recheck(listed: dict[str, Any]) -> dict[str, Any]:
             (entry,) = listed["recheck"]
             label = entry["existing_memories"][0]["id"]
-            evidence_ids = list(cited or evidence.values())
-            operation = _write("revise", text, label, evidence_ids=evidence_ids)
-            return {"operations": [{**operation, "id": entry["id"]}]}
+            evidence_ids = [evidence.get(name, name) for name in cited] or list(evidence.values())
+            operation = _write("revise", text, label, evidence_ids=evidence_ids, id=entry["id"])
+            operations = [operation]
+            if repeat == "same":
+                operations.append({**operation, "evidence_ids": evidence_ids * 2, "reason": "Update the budget."})
+            elif repeat == "inherit":
+                operations.append({
+                    "action": "revise",
+                    "target_ids": [label],
+                    "id": entry["id"],
+                    "reason": "Apply the created memory.",
+                })
+            return {"operations": operations}
 
         outcome: list[Any] = []
 
@@ -424,6 +443,22 @@ def test_recheck_accepts_every_evidence_id_of_the_window(tmp_path: Path) -> None
     assert revised.artifact.content.text == f"{BUDGET_200} {OWNER}"
     assert revised.ref.artifact_id == original.ref.artifact_id
     assert {ref.source_id for ref in revised.artifact.lineage.sources} == {"budget", "owner"}
+
+    original, (revised,), rejected = run(tmp_path / "repeated", repeat="same")
+    assert rejected is None and revised.ref.revision == original.ref.revision + 1
+    assert revised.artifact.content.text == f"{BUDGET_200} {OWNER}"
+    assert sorted(ref.source_id for ref in revised.artifact.lineage.sources) == ["budget", "owner"]
+
+    # The repeated decision inherits its content and citations from the budget proposal alone.
+    original, (revised,), rejected = run(tmp_path / "inherited", "budget", text=BUDGET_200, repeat="inherit")
+    assert rejected is None and revised.ref.revision == original.ref.revision + 1
+    assert revised.ref.artifact_id == original.ref.artifact_id and revised.artifact.content.text == BUDGET_200
+    assert [ref.source_id for ref in revised.artifact.lineage.sources] == ["budget"]
+
+    # The same text explicitly citing the owner as well still conflicts with the inherited citation.
+    original, (unchanged,), rejected = run(tmp_path / "different", text=BUDGET_200, repeat="inherit")
+    assert rejected is not None and rejected.operation == "atomic-memory-recheck-conflict"
+    assert unchanged.ref == original.ref
 
     # An evidence id that is not in the window is still rejected.
     original, items, rejected = run(tmp_path / "unknown", "unknown")
@@ -462,6 +497,17 @@ def _published(tmp_path: Path, *replies) -> tuple[set[str], InvalidInferenceOutp
     return outcome[-1], outcome[0] if len(outcome) == 2 else None
 
 
+def test_duplicate_update_cannot_cover_an_undecided_entry(tmp_path: Path) -> None:
+    def repeated(shown: dict[str, Any]) -> dict[str, Any]:
+        (notes,) = shown["existing_memories"]
+        update = _write("revise", f"{NOTES} {BUDGET_200}", notes["id"])
+        return {"operations": [update, update]}
+
+    texts, rejected = _published(tmp_path, _facts("rollout notes", "rollout owner"), repeated)
+    assert rejected is not None
+    assert texts == {NOTES}
+
+
 def test_two_operations_revising_one_shown_memory_are_rejected(tmp_path: Path) -> None:
     def each_on_its_own(shown: dict[str, Any]) -> dict[str, Any]:
         (notes,) = shown["existing_memories"]
@@ -488,6 +534,19 @@ def test_two_operations_revising_one_shown_memory_are_rejected(tmp_path: Path) -
 
     texts, rejected = _published(tmp_path / "combined", _facts("rollout notes", "payments service"), combined)
     assert rejected is None and texts == {f"{NOTES} {BUDGET_200} {OWNER}"}
+
+
+def test_conflicting_decisions_for_one_rechecked_item_do_not_overwrite_each_other(tmp_path: Path) -> None:
+    def conflicting(listed: dict[str, Any]) -> dict[str, Any]:
+        (entry,) = listed["recheck"]
+        (notes,) = entry["existing_memories"]
+        return {"operations": [_write("revise", text, notes["id"], id=entry["id"]) for text in (BUDGET_200, OWNER)]}
+
+    texts, rejected = _published(
+        tmp_path, _facts("unrelated"), {"operations": [_write("create", f"{NOTES} {BUDGET_200}")]}, conflicting
+    )
+    assert rejected is not None
+    assert texts == {NOTES}
 
 
 def test_two_rechecked_memories_revising_one_memory_are_rejected(tmp_path: Path) -> None:

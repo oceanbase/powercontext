@@ -113,9 +113,13 @@ processed in the current run.
 ## Topic evidence and Source lineage
 
 The Source Window only bounds the input that the model may read; it is not the evidence for every Topic. The server
-creates operation-local evidence IDs for Sources in the Window. For each CREATE or UPDATE, the model returns the
-`evidence_ids` it actually used. The server maps them back to exact SourceRefs and rejects references that do not exist
-or fall outside the Window.
+issues operation-local evidence IDs and limits them to material visible in the current call. This may be a fragment
+batch, the filtered Window, the Work Item's original evidence or temporary summaries, or a group's proposals. With
+one distinct ID in the entire input, the server can bind it to each nonempty result. With multiple IDs, each result
+must supply its actual `evidence_ids`, even when citing just one. The server deduplicates in first-seen order, rejects
+out-of-range references and checks the exact SourceRefs again at publication. When missing citations cannot
+be recovered in a multi-source request, the stage uses its existing structured-output retry allowance. Exhausting
+it follows the usual Window failure path.
 
 For example:
 
@@ -303,6 +307,10 @@ all original Source Window content
 If the total fits within the context budget and the server can bind outputs to operation targets deterministically, it
 skips the Work Planner and lets the Global Topic Evolver produce the final content directly.
 
+Global, Planner and Reconcile treat search results as optional. They should select a historical target
+only when the entity, specific matter and scope match. A correction or a single hit can still require
+a separate Topic. The model need not quote an old sentence to establish a match.
+
 The Global Evolver is an optimization path, not a correctness mechanism. If one output could correspond to multiple
 UPDATEs, cannot be bound to one historical Topic, or remains target-ambiguous after structural validation, the server
 discards the unpublished in-memory result and falls back to the Work Planner. Model timeouts, network errors, and
@@ -323,14 +331,65 @@ The Planner does not read complete Sources or all historical Detail. It divides 
 following rules:
 
 - each Probe belongs to exactly one Work Item;
-- Probes that hit the same historical ArtifactRef must enter the same Work Item;
+- Probes with overlapping matches can explicitly update different Topics. Each Probe in an update must list its target.
+- A create that matched a selected update must explicitly set `create_separately=true` and omit the target.
+- For Work Items updating the same target, the server combines Probes and deduplicates evidence before one full rewrite.
 - one historical Topic Head is owned by only one Work Item in a wave;
 - the same SourceRef may belong to Work Items for different topics;
 - an UpdateWorkItem binds exactly one target ArtifactRef held by the server;
 - a CreateWorkItem binds no historical target.
 
-Each Work Item then loads its own original Source content and at most one complete historical Topic body. If the
-material fits within the context budget, the Item Evolver produces final Topic content directly.
+After schema validation the server removes exact duplicate Work Items before checking assignments.
+If a plan omits or repeats a Probe, includes an unknown Probe, selects an ineligible target or leaves
+a shared match unresolved, the Planner sends the violated rule back within its existing structured-output
+request budget. For missing or repeated Probes, the feedback identifies the position in the input. Each
+corrected plan must pass the same checks.
+
+A Probe can either update one eligible historical Topic or contribute to a new Topic. Only distinct
+Probes can choose different actions for a shared match. For example, when opening hours change and
+a new admission fee is announced, the hours Probe can update the existing schedule while the fee
+Probe creates a separate Topic. If the Planner assigns the hours Probe to both actions, it must
+choose one. The Planner must also correct an item that specifies both `candidate_id` and
+`create_separately=true`. If any Probe is assigned to competing historical targets, the feedback asks
+the Planner to resolve the target instead of treating it as a binary choice between updating and creating.
+
+When the correction budget runs out, a plan with a missing or unknown Probe or an ineligible target
+fails the Window with `invalid_plan`, leaving the Cursor and stored Topics unchanged. If every Probe is
+present and all references are valid but assignments conflict, repeat or leave shared matches unresolved,
+the server regroups the Probes without binding any targets. By default it groups Probes whose candidate
+sets overlap. This is also the rule when the planning input exceeds its own budget.
+
+After an assignment conflict, if at least two Probes propose updates and together name at least two
+distinct historical targets, the server groups single-target Probes by target and gives each Probe with
+competing targets its own unbound Work Item. Probes without a proposed update still group by overlapping
+hits. This can require extra Evolve calls. The rejected plan cannot authorize writes. Secondary retrieval
+determines which historical Topics are eligible.
+
+For example, if the hours Probe names both the schedule and the fee while the fee Probe names only the
+fee, the server prepares two drafts. The fee Probe supplies the evidence required for the fee update.
+For a target named only by competing Probes, all those Probes must agree on its evidence IDs. If the
+evidence is ambiguous or the proposed updates require more targets than the available update drafts,
+the Window fails with `invalid_plan`. When multiple targets are available in the same group, Reconcile
+can use its existing correction budget to check for missing independent updates.
+
+The final result after a conflict must cover every evidence ID cited by the Probes. Each independent
+update must cite its own supporting evidence, even when both corrections came from one Source. Updating
+the fee alone cannot satisfy a separate change in opening hours. If the Planner matched unrelated history,
+Reconcile may explicitly keep that target in `keep_candidate_ids` when the same group confirms another
+independent update. Each such rejection needs a distinct new Topic in the group with the same evidence
+IDs after normalization. An exact copy of an update does not count as a separate Topic. Creating new
+Topics for all corrections leaves the original records stale.
+Missing coverage fails the Window with `invalid_plan` and leaves the Cursor and stored Topics unchanged.
+Ordinary planning and budget-only grouping still allow NOOP.
+
+When Work Items share evidence, the server can include each item's Probe queries in the optional `focus` field
+of the Evolve input. If different items use the same query, the server includes bounded Probe keywords to
+distinguish the subjects. If the request would exceed the budget, it tries the queries alone, then omits
+`focus`. These hints guide the rewrite and cannot supply evidence.
+
+Each Work Item loads its own Source content and at most one complete historical Topic body. When the material
+fits, the Item Evolver can produce final content or return NOOP. The server binds the selected target. The model
+can omit it, and the server rejects explicit conflicts.
 
 ### Oversized Work Items and temporary Topics
 
@@ -352,8 +411,10 @@ to the result. A temporary Topic has no identity, is not written to the database
 and is discarded when the Worker ends.
 
 Temporary results are reduced incrementally before count or token overflow, and again if needed before adding the
-historical Topic. Reduction never publishes intermediate state. Missing input coverage, invented evidence or targets,
-an oversized result, or failure to make progress aborts the Window with its Cursor unchanged. If even a reduced result
+historical Topic. Reduction must list every input position exactly once in `covered_indices`. The server then
+derives the union of evidence IDs, so the model can omit that list. Reduction never publishes intermediate state.
+Incomplete coverage, conflicting evidence, invented targets, an oversized result or failure to make progress
+abort the Window with its Cursor unchanged. If even a reduced result
 plus the historical Topic cannot fit, the Worker fails closed; it does not split or truncate historical content or
 start an unlimited reduction loop. This does not guarantee semantic summary quality or successful processing of
 arbitrarily large input within the Worker timeout.
@@ -363,7 +424,10 @@ arbitrarily large input within the Worker timeout.
 Before publication, CREATE content produced by any path searches historical Topics a second time using the complete
 `title + summary + detail`. This second retrieval compensates for historical Topics that a Probe failed to recall.
 
-The server forms bounded related groups from the second retrieval. For example:
+The server forms bounded groups using the second retrieval and draft similarity. For planned Work Items,
+drafts that shared an initial search hit are also compared. This does not add the hit to the eligible update
+targets. If a combined request would drop historical candidates or exceed the token budget, the server keeps
+the original groups. The following example shows one reconciliation.
 
 ~~~text
 CREATE B from this wave + CREATE C from this wave + historical Topic D
@@ -374,6 +438,42 @@ The Planner should eliminate obvious duplication first; related-group reconcilia
 combine multiple CREATEs from the current wave into one CREATE, or fold multiple CREATEs from the current wave into one
 UPDATE of the same historical Topic. It must not merge two existing historical Artifact identities. If there is no
 CREATE, the second retrieval and reconciliation are skipped.
+
+Reconcile is instructed to consolidate new drafts that agree on subject, action, conditions and outcome,
+citing the union of their evidence IDs, and to keep distinct matters separate. The server keeps temporary
+IDs of unbound creates for validation and omits them from the Reconcile request and its token estimate.
+Generated Prompt demonstrations retain these IDs so unchanged outputs can inherit their drafts' citations.
+After schema validation the server removes exact duplicate proposals. The remaining proposal count
+cannot exceed the group's input draft count. Historical candidates do not raise this limit.
+
+Reconcile must account for every bound target exactly once. It updates matching targets. If a draft
+concerns a different fact, Reconcile can leave the target unchanged by listing its `candidate_id` in
+`keep_candidate_ids` (KEEP). KEEP writes no Revision. Other validated results in the group must preserve
+the new information and collectively cite every evidence ID from the draft.
+
+KEEP can also list an unbound historical candidate supplied in the group. This leaves the candidate
+unchanged and does not satisfy any bound target's decision. Omitting a bound target never implies KEEP.
+The server rejects duplicate IDs, IDs outside the group and targets selected for both KEEP and update.
+
+If a response exceeds the count limit, Reconcile tells the model the maximum count and asks it to omit
+unchanged history. Missing decisions and invalid KEEP selections also receive targeted feedback within
+the existing structured-output retry budget. If retries run out, the Window fails without publishing or
+advancing the Cursor. The same checks apply to every response.
+
+An update can identify a binding by proposal ID or historical target ID. When supplied together, both
+must match the original binding.
+If a result matches only kept drafts in both content and evidence set, the server rejects writing it
+verbatim to another historical Topic. Reconciliation can direct new drafts to unbound historical Topics in the group.
+When either ID of a bound update is omitted, the server compares
+its content and evidence set with those of all input drafts, including new drafts. If there are exact
+matches but none is the bound draft, the server rejects the update.
+Reordering results or citations does not change these bindings.
+
+Multi-source reconciliation has one exception. When citations are absent or empty and the title, summary
+and detail match exactly one input draft, the server reuses that draft's evidence if the historical target is
+unchanged and any supplied proposal ID matches. Rewritten content, ambiguous matches and explicit invalid
+citations do not qualify. Within a group, the server keeps only the first create with identical content and
+the same set of evidence IDs.
 
 ## Evolution operations and model output
 
@@ -426,18 +526,30 @@ partially publish a Window. Ordinary empty results keep normal NOOP semantics. N
 Admission inspects only the current bounded proposals, Window evidence and selected history; it performs no Scope scan.
 Evidence normalization is shared within a validation batch. Topic content and persistence schemas are unchanged.
 
-All seven built-in stage prompts include concrete-content guidance, evidence boundaries and stage-specific empty
-output rules. Their built-in versions are `v2`; custom invariants retain the same content requirements, and custom
-examples use the runtime admission policy. Auto compilation and other Artifact families remain unchanged. All token
-budgets account for the actual selected instructions and schemas. Direct generic writes and stored historical revisions
-retain their existing contracts; automatic historical repair is outside this processing operation.
+All seven Topic Memory stages use prompt definition version `v2` and built-in prompt version `v3`. They define
+content requirements, evidence boundaries and stage-specific empty outputs. Custom prompts retain these
+requirements and their examples follow the runtime admission policy.
+
+- Planner output accepts the optional JSON boolean `create_separately` (default `false`). A create matching a
+  selected update must explicitly set it to `true` and omit `candidate_id`. Strings and numbers are invalid.
+- Evolve input accepts an optional `focus` array of strings for Work Items with shared evidence. The server binds
+  the Work Item's target, so the model can omit `candidate_id`.
+- In Probe, Global, Temporary, Evolve and Reconcile, a result can omit `evidence_ids` if the stage sees only one
+  distinct evidence ID. With multiple IDs, only Reconcile can inherit citations from a unique unchanged draft
+  with the same binding. Reduce derives their union after verifying complete `covered_indices`.
+- Reconcile identifies bound updates by `proposal_id` or `candidate_id`. The optional `keep_candidate_ids`
+  array defaults to empty. The server assigns new draft IDs.
+
+Budgets account for the selected instructions and schemas. Auto compilation, other Artifact families, direct
+generic writes and stored Topic revisions retain their existing contracts.
 
 Custom demonstration checks use only explicit evidence bodies and the selected historical Topic as support for
 quoted templates. Intermediate proposals carry references, not Source evidence. In `reduce`, `reconcile`, or an
 `evolve` example without sufficient explicit evidence or selected history, a template quotation is rejected even
 when it repeats intermediate input. Use concrete explanatory content instead, or supply supporting evidence where
 the stage input permits it. Ordinary business content remains allowed. Saved custom Prompts are checked again when
-resolved; unsupported examples fail with `prompt_definition_incompatible`. Example JSON and stage schemas are unchanged.
+resolved. The server preserves the stored example JSON and rejects incompatible examples with
+`prompt_definition_incompatible`.
 
 ## Detail chunks and deployment-enabled retrieval channels
 
