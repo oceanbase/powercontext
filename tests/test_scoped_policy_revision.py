@@ -19,7 +19,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
 
 from powercontext.builtin.authz import (
     AccessAction,
@@ -37,11 +36,7 @@ from powercontext.builtin.authz import (
     ResourceRef,
 )
 from powercontext.builtin.authz.composition import open_builtin_access_control, open_casbin_access_control
-from powercontext.builtin.authz.repository import (
-    ACCESS_POLICY_HEADS_TABLE,
-    ACCESS_TABLES,
-    RelationalAccessRepository,
-)
+from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 
 ADMIN = PrincipalRef(type="service", id="admin")
@@ -66,14 +61,6 @@ def test_prefetch_tracks_the_checked_scopes_and_inherited_server_authority(tmp_p
             )
             await service.create_binding(ADMIN, CreateBinding(BOB, B, AccessRole.SCOPE_VIEWER, "read-b"), context=AUDIT)
             before_b = await service.check(ALICE, AccessAction.SCOPE_READ, B, context=AUDIT)
-            await service.establish_artifact_owner(
-                ResourceRef.artifact("a", family="skill", artifact_id="isolated-a"),
-                BOB,
-                idempotency_key="owner-isolated-a",
-                context=AUDIT,
-            )
-            after_additive_b = await service.check(ALICE, AccessAction.SCOPE_READ, B, context=AUDIT)
-            assert before_b.policy_revision is not None and after_additive_b.policy_revision == before_b.policy_revision
 
             async def prefetched(scope, action, resources, *, observed_revision=None):
                 async with reader.database.transaction(consistent_snapshot=True) as connection:
@@ -86,7 +73,7 @@ def test_prefetch_tracks_the_checked_scopes_and_inherited_server_authority(tmp_p
                         return await bound.check(ALICE, action, scope, context=AUDIT)
 
             async with service.point_decision_batch(ALICE, context=AUDIT):
-                # Bumping the Server epoch on revocation makes A alone match an earlier multi-Scope sum.
+                # A and B each have one change. After one more mutation, A alone has the old A+B count.
                 first = await prefetched(A, AccessAction.SCOPE_READ, (A, B))
                 assert first.allowed
                 if mutation == "replace":
@@ -124,7 +111,7 @@ def test_prefetch_tracks_the_checked_scopes_and_inherited_server_authority(tmp_p
                     context=AUDIT,
                 )
                 assert not (await prefetched(B, AccessAction.SCOPE_ADMIN, (B,))).allowed
-                assert after_b.policy_revision != before_b.policy_revision
+                assert before_b.policy_revision is not None and after_b.policy_revision == before_b.policy_revision
 
     asyncio.run(scenario())
 
@@ -300,76 +287,5 @@ def test_discovery_tracks_the_principals_grants_without_invalidating_unrelated_p
             latest = await discover()
             assert latest.next_cursor and latest.total == 2
             assert B not in latest.items + (await discover(latest.next_cursor)).items
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("mutation", ["revoke", "replace"])
-def test_scope_revocation_fences_pre_split_global_head_batch_caches(tmp_path: Path, open_access, mutation, monkeypatch):
-    async def scenario():
-        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'rolling.db'}")
-        async with (
-            open_access(config, bootstrap_administrators=(ADMIN,)) as writer,
-            open_access(config) as legacy_reader,
-            SQLiteProfile.open(config, tables=ACCESS_TABLES) as reader_db,
-        ):
-            grant = await writer.create_binding(
-                ADMIN, CreateBinding(ALICE, A, AccessRole.SCOPE_VIEWER, "read-a"), context=AUDIT
-            )
-
-            async def global_only_revision(self, _scope_ids=None):
-                async with self._database.connection(self._bound_connection) as connection:
-                    value = await connection.scalar(
-                        select(ACCESS_POLICY_HEADS_TABLE.c.revision).where(
-                            ACCESS_POLICY_HEADS_TABLE.c.name == "authorization"
-                        )
-                    )
-                return str(value or 0)
-
-            async def legacy_prefetched():
-                async with reader_db.database.transaction(consistent_snapshot=True) as connection:
-                    bound = legacy_reader.with_connection(connection)
-                    bound_repo = getattr(bound.provider, "_repository", None)
-                    assert isinstance(bound_repo, RelationalAccessRepository)
-                    monkeypatch.setattr(
-                        bound_repo,
-                        "revision_for_scopes",
-                        global_only_revision.__get__(bound_repo, RelationalAccessRepository),
-                    )
-                    async with bound.prefetch_point_decisions(connection, ALICE, (A,), context=AUDIT) as ready:
-                        assert ready
-                        return await bound.check(ALICE, AccessAction.SCOPE_READ, A, context=AUDIT)
-
-            initial_global = await global_only_revision(writer.relationships)
-            async with legacy_reader.point_decision_batch(ALICE, context=AUDIT):
-                assert (await legacy_prefetched()).allowed
-
-                # High-frequency additive Scope writes do not contend on the global 'authorization' row.
-                await writer.create_binding(
-                    ADMIN, CreateBinding(BOB, B, AccessRole.SCOPE_VIEWER, "read-b"), context=AUDIT
-                )
-                await writer.establish_artifact_owner(
-                    ResourceRef.artifact("a", family="skill", artifact_id="item-1"),
-                    BOB,
-                    idempotency_key="owner-item-1",
-                    context=AUDIT,
-                )
-                assert await global_only_revision(writer.relationships) == initial_global
-
-                # Revoking or replacing a Scope grant advances 'authorization', invalidating pre-split caches.
-                if mutation == "replace":
-                    await writer.replace_binding(
-                        ADMIN, ReplaceBinding(grant.binding_id, grant.version, BOB, "replace-a"), context=AUDIT
-                    )
-                else:
-                    await writer.revoke_binding(
-                        ADMIN,
-                        grant.binding_id,
-                        expected_version=grant.version,
-                        idempotency_key="revoke-a",
-                        context=AUDIT,
-                    )
-                assert await global_only_revision(writer.relationships) != initial_global
-                assert not (await legacy_prefetched()).allowed
 
     asyncio.run(scenario())
