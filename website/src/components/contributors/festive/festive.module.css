@@ -193,6 +193,12 @@ button.toggle.toggle[data-on='false'] {
   background: rgb(112 176 255 / 0.14);
   box-shadow: inset 0 0 0 1px rgb(112 176 255 / 0.32);
 }
+/* Before the page takes over, the server's switch already looks the way the visitor left it. */
+:global(html[data-xmas='off']) button.toggle.toggle[data-on='true'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--color-fd-muted-foreground);
+}
 .tooltip {
   position: absolute;
   top: calc(100% + 8px);

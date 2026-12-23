@@ -29,13 +29,15 @@ import {
 // `data-xmas` attribute keeps the decoration out of sight.
 let current: boolean | undefined;
 const listeners = new Set<() => void>();
+/** The visitor's choice where the browser refuses to store it. */
+let unsaved: string | null = null;
 
 function read() {
-  let stored: string | null = null;
+  let stored = unsaved;
   try {
-    stored = localStorage.getItem(FESTIVE_STORAGE_KEY);
+    stored = localStorage.getItem(FESTIVE_STORAGE_KEY) ?? unsaved;
   } catch {
-    // Without storage the page still follows its address and the default.
+    // Without storage the page still follows its address, this visit's choice and the default.
   }
   return resolveFestive({ search: location.search, stored });
 }
@@ -45,25 +47,24 @@ function publish(next: boolean) {
   for (const listener of listeners) listener();
 }
 
-const refresh = () => {
+/** Reads the address and the saved choice again, after either may have changed. */
+export const refreshFestive = () => {
   const next = read();
   if (next !== current) publish(next);
 };
 const onStorage = (event: StorageEvent) => {
-  if (event.key === FESTIVE_STORAGE_KEY || event.key === null) refresh();
+  if (event.key === FESTIVE_STORAGE_KEY || event.key === null) refreshFestive();
 };
 
 function subscribe(listener: () => void) {
   if (!listeners.size) {
     window.addEventListener('storage', onStorage);
-    window.addEventListener('popstate', refresh);
   }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
     if (listeners.size) return;
     window.removeEventListener('storage', onStorage);
-    window.removeEventListener('popstate', refresh);
     // The next contributor page starts from the address and the saved choice again.
     current = undefined;
   };
@@ -74,12 +75,17 @@ const serverSnapshot = () => FESTIVE_CHRISTMAS_ENABLED;
 
 export const useFestive = () => useSyncExternalStore(subscribe, snapshot, serverSnapshot);
 
+const never = () => () => {};
+
+/** False while the server's HTML hydrates, when `useFestive` can only repeat the server's default. */
+export const useResolved = () => useSyncExternalStore(never, () => true, () => false);
+
 /** Turns the look on or off and remembers it, over any `?xmas=` the page was opened with. */
 export function setFestive(next: boolean) {
   try {
     localStorage.setItem(FESTIVE_STORAGE_KEY, next ? 'on' : 'off');
   } catch {
-    // The choice still holds for this visit.
+    unsaved = next ? 'on' : 'off';
   }
   const address = withoutFestiveParameters(location.href);
   if (address !== location.pathname + location.search + location.hash) history.replaceState(history.state, '', address);

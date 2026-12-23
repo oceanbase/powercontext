@@ -55,6 +55,12 @@
   text-transform: uppercase;
   color: var(--quiet);
 }
+/* Narrow screens keep the seasonal switch in this row's right corner. */
+@media (max-width: 1023px) {
+  .besideSwitch {
+    padding-right: 48px;
+  }
+}
 /* Each figure stays whole on its line; a dot separates it from the one before. */
 .eyebrow > span {
   white-space: nowrap;
@@ -975,7 +981,8 @@
   z-index: -1;
   top: -40px;
   left: -260px;
-  width: min(1120px, 100vw + 260px);
+  /* The column starts 16px in, so this ends at the window's edge at most. */
+  width: min(1120px, 100vw + 244px);
   height: 380px;
   background: radial-gradient(
     50% 50%,
@@ -1008,6 +1015,11 @@
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.92),
     0 6px 20px -14px rgb(28 66 130 / 0.22);
+}
+:global(html[data-xmas='on']) .search:focus-within {
+  border-color: var(--iris);
+  background: var(--surface-raised);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--iris) 30%, transparent);
 }
 :global(html[data-xmas='on']:not(.dark)) .roster article:hover {
   border-color: rgb(96 150 220 / 0.6);

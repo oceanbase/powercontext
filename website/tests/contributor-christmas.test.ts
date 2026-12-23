@@ -51,9 +51,35 @@ test('contributors who were only here before this year are credited for the year
   for (const { login, since } of early) {
     assert.deepEqual(keywordOf(login), { year: Number(since.slice(0, 4)), zh: '最早点亮炉火', en: 'First Spark', icon: 'sparkle' });
   }
-  for (const person of contributors) {
-    if (!early.includes(person)) assert.equal(keywordOf(person.login).year, ANNUAL_YEAR, person.login);
+});
+
+test('a keyword names a year its contributor was active in', () => {
+  for (const { login, since } of contributors) {
+    const active = getContributor(login)!.history.some((r) => r.date.startsWith(String(ANNUAL_YEAR)));
+    assert.equal(keywordOf(login).year, active ? ANNUAL_YEAR : Number(since.slice(0, 4)), login);
   }
+  // A later refresh also brings people who joined after the year the keywords were made for.
+  const later = annualKeyword({ serial: '9999', since: '2027-03-01' }, [record('feat(desktop): add a tray menu', 'pull', '2027-03-01T00:00:00Z')]);
+  assert.deepEqual([later.year, later.en], [2027, 'Right on the Desk']);
+});
+
+test('only a fix that answers their own report credits someone with both', () => {
+  const report = record('bug(sqlite): avoid N+1 probes during vector completeness checks', 'issue', '2026-08-01T00:00:00Z');
+  const both = (...history: Evidence[]) => annualKeyword(newcomer, history).en === 'Found It, Fixed It';
+  assert.ok(both(report, record('fix(sqlite): batch vector completeness checks', 'pull', '2026-08-02T00:00:00Z')));
+  assert.ok(both({ ...report, id: '1631' }, record('fix: batch the probes (closes #1631)', 'pull', '2026-08-02T00:00:00Z')));
+  // An unrelated fix, new work, or a fix that came before the report.
+  assert.ok(!both(report, record('fix(cli): keep the exit code', 'pull', '2026-08-02T00:00:00Z')));
+  assert.ok(!both(report, record('feat: add vector completeness checks', 'pull', '2026-08-02T00:00:00Z')));
+  assert.ok(!both(report, record('fix(sqlite): batch vector completeness checks', 'pull', '2026-07-01T00:00:00Z')));
+});
+
+test('a rarer field outweighs one that everybody touches', () => {
+  const history = [
+    ...Array.from({ length: 12 }, (_, i) => record(`feat(memory): change ${i}`)),
+    ...Array.from({ length: 10 }, (_, i) => record(`feat(knowledge-base): change ${i}`)),
+  ];
+  assert.equal(annualKeyword(newcomer, history).en, 'Sharp Page Finder');
 });
 
 test('work done this year decides the keyword', () => {
@@ -73,12 +99,14 @@ test('a newly added profile gets a keyword even when its titles say little', () 
 });
 
 test('the look follows the site flag, then the address, then the saved choice, then the default', () => {
-  assert.equal(resolveFestive({}), true);
-  assert.equal(resolveFestive({ stored: 'off' }), false);
-  assert.equal(resolveFestive({ stored: 'off', search: '?xmas=1' }), true);
-  assert.equal(resolveFestive({ stored: 'on', search: '?christmas=0' }), false);
-  assert.equal(resolveFestive({ search: '?xmas=0&christmas=1' }), false);
-  assert.equal(resolveFestive({ stored: 'off', search: '?xmas=maybe' }), false);
+  // The flag is passed in, so these hold after the season too, when the site's own flag is off.
+  const inSeason = (visit: { search?: string; stored?: string }) => resolveFestive({ enabled: true, ...visit });
+  assert.equal(inSeason({}), true);
+  assert.equal(inSeason({ stored: 'off' }), false);
+  assert.equal(inSeason({ stored: 'off', search: '?xmas=1' }), true);
+  assert.equal(inSeason({ stored: 'on', search: '?christmas=0' }), false);
+  assert.equal(inSeason({ search: '?xmas=0&christmas=1' }), false);
+  assert.equal(inSeason({ stored: 'off', search: '?xmas=maybe' }), false);
   assert.equal(resolveFestive({ enabled: false, stored: 'on', search: '?xmas=1' }), false);
 });
 
@@ -96,7 +124,7 @@ test('the script that runs before the first paint reaches the same decision as t
         localStorage: { getItem: (key: string) => (key === FESTIVE_STORAGE_KEY ? stored : null) },
         document: { documentElement: { dataset } },
       });
-      assert.equal(dataset.xmas, resolveFestive({ search, stored }) ? 'on' : 'off', `${search} ${stored}`);
+      assert.equal(dataset.xmas, resolveFestive({ enabled: true, search, stored }) ? 'on' : 'off', `${search} ${stored}`);
     }
   }
 });

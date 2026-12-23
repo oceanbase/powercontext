@@ -102,13 +102,14 @@ export function startSnowfall(canvas: HTMLCanvasElement) {
   const root = document.documentElement;
   const still = window.matchMedia('(prefers-reduced-motion: reduce)');
   const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
-  const scale = Math.min(2, Math.max(1, Math.round(window.devicePixelRatio || 1)));
+  const density = () => Math.min(2, Math.max(1, Math.round(window.devicePixelRatio || 1)));
 
   const [x, y, speed, phase, period, shade, pushX, pushY] = [field(), field(), field(), field(), field(), field(), field(), field()];
   const sprite = new Uint8Array(CAPACITY);
   const layerOf = new Uint8Array(CAPACITY);
   const pointer = { x: -1e4, y: -1e4, travel: 0 };
   let dark = root.classList.contains('dark');
+  let scale = density();
   let atlas = bake(dark, scale);
   let [width, height, count, clock, last, frame] = [0, 0, 0, 0, 0, 0];
 
@@ -121,7 +122,7 @@ export function startSnowfall(canvas: HTMLCanvasElement) {
 
   function fit() {
     const [nextWidth, nextHeight] = [window.innerWidth, window.innerHeight];
-    if (nextWidth === width && nextHeight === height) return;
+    if (nextWidth === width && nextHeight === height && canvas.width === width * scale) return;
     // Flakes already falling keep their place across a resize.
     for (let i = 0; width && i < count; i++) x[i] *= nextWidth / width;
     [width, height] = [nextWidth, nextHeight];
@@ -197,6 +198,7 @@ export function startSnowfall(canvas: HTMLCanvasElement) {
   }
 
   function tick(now: number) {
+    matchScreen();
     advance(last ? Math.min((now - last) / 1000, 0.05) : 0);
     last = now;
     paint();
@@ -210,8 +212,16 @@ export function startSnowfall(canvas: HTMLCanvasElement) {
     if (!still.matches && !document.hidden) frame = requestAnimationFrame(tick);
   }
   function resize() {
+    matchScreen();
     fit();
     paint();
+  }
+  /** A window dragged to a screen of another density needs its sprites and canvas drawn again. */
+  function matchScreen() {
+    if (scale === density()) return;
+    scale = density();
+    atlas = bake(dark, scale);
+    fit();
   }
   function brush(event: PointerEvent) {
     if (event.pointerType !== 'mouse') return;

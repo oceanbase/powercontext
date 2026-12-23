@@ -28,6 +28,8 @@ type Words = Omit<AnnualKeyword, 'year'>;
 type Action = 'build' | 'fix' | 'report';
 type Domain = {
   match: RegExp;
+  /** Roughly the share of all the project's records this domain takes. Work in a rare one says more about a person. */
+  common: number;
   icon: AnnualKeyword['icon'];
   /** `start` stands in for `build` while there are only a few records. */
   words: Record<Action, readonly [zh: string, en: string]> & { start?: readonly [zh: string, en: string] };
@@ -36,6 +38,7 @@ type Domain = {
 const FIRST_SPARK: Words = { zh: '最早点亮炉火', en: 'First Spark', icon: 'sparkle' };
 const NEWCOMER: Words = { zh: '岁末添把新柴', en: 'Winter New Spark', icon: 'sparkle' };
 const ALL_ROUND: Words = { zh: '哪里缺人补哪里', en: 'Fills Every Gap', icon: 'sparkle' };
+const FASTER: Words = { zh: '把等待磨短一截', en: 'Shaved the Wait', icon: 'snowflake' };
 const FOUND_AND_FIXED: Words = { zh: '自己发现自己修', en: 'Found It, Fixed It', icon: 'sparkle' };
 const HANDS_ON: Words = { zh: '实干修补匠', en: 'Hands-On Fixer', icon: 'pine' };
 const LANTERN: Words = { zh: '踩坑先帮人点灯', en: 'Early Bug Lantern', icon: 'sparkle' };
@@ -44,6 +47,7 @@ const LANTERN: Words = { zh: '踩坑先帮人点灯', en: 'Early Bug Lantern', i
 const DOMAINS: readonly Domain[] = [
   {
     match: /\b(desktop|tauri)\b/,
+    common: 0.07,
     icon: 'pine',
     words: {
       build: ['桌面上触手可及', 'Right on the Desk'],
@@ -53,6 +57,7 @@ const DOMAINS: readonly Domain[] = [
   },
   {
     match: /\b(knowledge[- ]base|documents?|slides?|pdf|rag)\b/,
+    common: 0.02,
     icon: 'pine',
     words: {
       build: ['翻书找页不迷路', 'Sharp Page Finder'],
@@ -62,6 +67,7 @@ const DOMAINS: readonly Domain[] = [
   },
   {
     match: /\b(gateway|proxy|inference|transport|responses)\b/,
+    common: 0.08,
     icon: 'snowflake',
     words: {
       build: ['不卡壳的信号塔', 'Steady Signal Relay'],
@@ -71,6 +77,7 @@ const DOMAINS: readonly Domain[] = [
   },
   {
     match: /\b(eval|evaluation|benchmarks?|locomo|longmemeval)\b/,
+    common: 0.02,
     icon: 'snowflake',
     words: {
       build: ['拿实测数字说话', 'Proof by Benchmark'],
@@ -80,6 +87,7 @@ const DOMAINS: readonly Domain[] = [
   },
   {
     match: /\b(migrations?|persistence|sqlite|seekdb|oceanbase|oceanseek|duckdb|postgres|pgvector|storage|database|db|schema|backup)\b/,
+    common: 0.06,
     icon: 'snowflake',
     words: {
       build: ['老数据稳稳搬家', 'Safe Data Crossing'],
@@ -90,6 +98,7 @@ const DOMAINS: readonly Domain[] = [
   {
     match:
       /\b(integrations?|plugins?|mcp|dsh|pi|zcode|codex|opencode|openclaw|moltbot|hermes|kimi(-code)?|workbuddy|bub|claude(-code)?|dify|minimax|cindy|langchain|langgraph|pydantic|deepagents|antigravity|cursor|hooks?)\b/,
+    common: 0.19,
     icon: 'sparkle',
     words: {
       build: ['跨工具穿针引线', 'Cross-Agent Threader'],
@@ -100,6 +109,7 @@ const DOMAINS: readonly Domain[] = [
   },
   {
     match: /\b(cli|install(er|ation)?|docker|helm|packag(e|ing)|windows|service|setup|init|config(uration)?|deploy(ment)?|env)\b/,
+    common: 0.07,
     icon: 'pine',
     words: {
       build: ['第一次启动就顺手', 'Smooth First Run'],
@@ -108,16 +118,38 @@ const DOMAINS: readonly Domain[] = [
     },
   },
   {
-    match: /\b(ci|e2e|tests?|release|observability|tracing|logging|metrics|deps|lint)\b/,
+    match: /\b(releases?|changelog|version|publish(ing)?)\b/,
+    common: 0.02,
     icon: 'pine',
     words: {
       build: ['发版夜守灯人', 'Release Night Watch'],
+      fix: ['出发前再查一遍', 'Last Check Before Go'],
+      report: ['新版本试吃员', 'First Taste Tester'],
+    },
+  },
+  {
+    match: /\b(rfcs?|proposal|propose|design|contracts?)\b/,
+    common: 0.02,
+    icon: 'sparkle',
+    words: {
+      build: ['动手前先画好图', 'Draws It First'],
+      fix: ['把图纸改到合身', 'Redraws to Fit'],
+      report: ['先问为什么的人', 'Asks Why First'],
+    },
+  },
+  {
+    match: /\b(ci|e2e|tests?|observability|tracing|logging|metrics|deps|lint)\b/,
+    common: 0.09,
+    icon: 'pine',
+    words: {
+      build: ['让绿灯一直亮着', 'Green Light Keeper'],
       fix: ['红灯一盏盏修绿', 'Red-to-Green Fixer'],
       report: ['流水线听诊人', 'Pipeline Listener'],
     },
   },
   {
     match: /\b(dashboard|web|ui|console)\b/,
+    common: 0.02,
     icon: 'pine',
     words: {
       build: ['一眼就能看清楚', 'Clear at a Glance'],
@@ -126,7 +158,8 @@ const DOMAINS: readonly Domain[] = [
     },
   },
   {
-    match: /\b(pc-mate|community|governance|contributors?)\b/,
+    match: /\b(pc-mate|community|governance)\b/,
+    common: 0.02,
     icon: 'sparkle',
     words: {
       build: ['社区热水续杯人', 'Community Warm-Up'],
@@ -136,6 +169,7 @@ const DOMAINS: readonly Domain[] = [
   },
   {
     match: /\b(server|api|sdk|authz?|access|client|runtime|processing|http)\b/,
+    common: 0.09,
     icon: 'snowflake',
     words: {
       build: ['请求背后的掌柜', 'Behind Every Request'],
@@ -146,6 +180,7 @@ const DOMAINS: readonly Domain[] = [
   {
     match:
       /\b(memory|memories|recall|context|sources?|artifacts?|experiences?|handoff|intelligence|dream|topic|search|rerank(er)?|embeddings?|retrieval|scopes?|agents?)\b/,
+    common: 0.18,
     icon: 'snowflake',
     words: {
       build: ['记忆深水区修路', 'Deep-Core Paving'],
@@ -155,7 +190,8 @@ const DOMAINS: readonly Domain[] = [
     },
   },
   {
-    match: /\b(docs?|blog|readme|rfcs?|website|site|examples?|tutorials?|guides?|typo)\b/,
+    match: /\b(docs?|blog|readme|website|site|examples?|tutorials?|guides?|typo)\b/,
+    common: 0.07,
     icon: 'pine',
     words: {
       build: ['把难懂的讲明白', 'Plain-Spoken Guide'],
@@ -168,17 +204,38 @@ const DOMAINS: readonly Domain[] = [
 const HOUSEKEEPING = /^(merge\b|resolve conflicts?)/;
 // Scopes that name a kind of file rather than a part of the product.
 const GENERAL = /^(docs?|rfcs?|zh|tests?|examples?|deps|blog)$/;
+const FIX = /^\[?(fix|bug|hotfix|revert)\b|\bfix(es|ed)?\b/i;
 
 function action(records: readonly Evidence[]): Action {
   if (records.every((record) => record.kind === 'issue')) return 'report';
-  const work = records.filter((record) => record.kind !== 'issue');
-  const fixes = work.filter((record) => /^(fix|bug|hotfix|revert)\b|\bfix(es|ed)?\b/i.test(record.title)).length;
+  // A merge names the branch it came from, which says nothing about the kind of work.
+  const work = records.filter((record) => record.kind !== 'issue' && !HOUSEKEEPING.test(record.title.toLowerCase()));
+  const fixes = work.filter((record) => FIX.test(record.title)).length;
   return fixes > work.length / 2 ? 'fix' : 'build';
 }
 
+const PLAIN = new Set(['with', 'from', 'when', 'that', 'this', 'after', 'once', 'make', 'more', 'than', 'into', 'does', 'without']);
+const terms = (title: string) =>
+  new Set((title.toLowerCase().match(/[a-z][a-z0-9-]{3,}/g) ?? []).filter((word) => !PLAIN.has(word)));
+
+/** Whether a fix answers a report of the same person: it came later, and it names the report or speaks of the same things. */
+function fixedOwnReport(records: readonly Evidence[]) {
+  const fixes = records.filter((record) => record.kind !== 'issue' && FIX.test(record.title));
+  return records.some((report) => {
+    if (report.kind !== 'issue') return false;
+    const reported = terms(report.title);
+    return fixes.some(
+      ({ title, date }) =>
+        date >= report.date &&
+        (new RegExp(`#${report.id}\\b`).test(title) || [...terms(title)].filter((word) => reported.has(word)).length >= 2),
+    );
+  });
+}
+
 /**
- * How strongly each domain shows in the records, in the order of `DOMAINS`. The scope a title names,
+ * How strongly each domain marks these records out, in the order of `DOMAINS`. The scope a title names,
  * as in `fix(desktop): ...`, says where the work was; only titles without a telling one are read in full.
+ * A domain that everyone touches has to fill more of the records than one that few people work in.
  */
 function strengths(records: readonly Evidence[]) {
   const scores = DOMAINS.map(() => 0);
@@ -190,7 +247,7 @@ function strengths(records: readonly Evidence[]) {
     if (named >= 0 && !GENERAL.test(scope)) scores[named] += 2;
     else DOMAINS.forEach((domain, i) => (scores[i] += domain.match.test(rest) || domain.match.test(type) ? 1 : 0));
   }
-  return scores;
+  return scores.map((score, i) => score / Math.sqrt(DOMAINS[i].common));
 }
 
 /**
@@ -209,13 +266,16 @@ export function annualKeyword(person: Pick<Contributor, 'serial' | 'since'>, his
   const records = inYear(year);
   if (person.since >= `${year}-12` && records.length <= 3) return { year, ...NEWCOMER };
 
+  if (records.length <= 4 && fixedOwnReport(records)) return { year, ...FOUND_AND_FIXED };
+  const work = records.filter((record) => record.kind !== 'issue');
+  if (work.length >= 3 && work.filter((record) => /^perf\b/i.test(record.title)).length >= work.length / 3) return { year, ...FASTER };
+
   const scores = strengths(records);
-  const total = scores.reduce((sum, score) => sum + score, 0);
   const best = scores.indexOf(Math.max(...scores));
-  if (!total) return { year, ...(action(records) === 'report' ? LANTERN : HANDS_ON) };
-  if (records.length >= 20 && scores[best] / total < 0.24) return { year, ...ALL_ROUND };
-  const kinds = new Set(records.map((record) => record.kind));
-  if (records.length <= 4 && kinds.has('issue') && kinds.has('pull')) return { year, ...FOUND_AND_FIXED };
+  if (!scores[best]) return { year, ...(action(records) === 'report' ? LANTERN : HANDS_ON) };
+  // Only someone whose work has no peak at all is described by its breadth.
+  const [first, , third] = [...scores].sort((a, b) => b - a);
+  if (records.length >= 20 && first < third * 1.1) return { year, ...ALL_ROUND };
   const { icon, words } = DOMAINS[best];
   const did = action(records);
   const [zh, en] = did === 'build' && words.start && records.length <= 3 ? words.start : words[did];

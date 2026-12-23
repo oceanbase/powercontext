@@ -58,7 +58,7 @@ export default async function Page({ params }: Props) {
       <FestiveBackdrop />
       <main className={styles.main}>
         {FESTIVE_CHRISTMAS_ENABLED && <FestiveToggle lang={lang} floating />}
-        <p className={styles.eyebrow}>
+        <p className={FESTIVE_CHRISTMAS_ENABLED ? `${styles.eyebrow} ${styles.besideSwitch}` : styles.eyebrow}>
           <span>IRIS / 2026</span>
           <span>
             {contributors.length} {copy[lang].people}

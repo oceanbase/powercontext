@@ -16,14 +16,15 @@
 
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { FESTIVE_CHRISTMAS_ENABLED, festiveScript } from '@/lib/festive';
 import styles from './festive.module.css';
 import './page-climate.css';
 import { PixelBank, PixelOrb, PixelSnowman } from './pixel-art';
 import { Sky } from './sky';
 import { startSnowfall } from './snowfall';
-import { useFestive } from './use-festive';
+import { refreshFestive, useFestive, useResolved } from './use-festive';
 
 const LEAVE_MS = 450;
 
@@ -33,28 +34,44 @@ const LEAVE_MS = 450;
  */
 export function FestiveBackdrop() {
   const on = useFestive();
+  // Until the visitor's own choice is known, what the inline script decided stands and nothing is drawn.
+  const resolved = useResolved();
   // Drawn only in the browser. On the way out it stays for the length of one fade, then unmounts.
   const [shown, setShown] = useState(false);
   // The attribute colors the header and footer too, so it leaves together with the contributor pages.
   useLayoutEffect(() => {
-    if (!FESTIVE_CHRISTMAS_ENABLED) return;
+    if (!FESTIVE_CHRISTMAS_ENABLED || !resolved) return;
     const { dataset } = document.documentElement;
     dataset.xmas = on ? 'on' : 'off';
     return () => void delete dataset.xmas;
-  }, [on]);
+  }, [on, resolved]);
   useEffect(() => {
+    if (!resolved) return;
     if (on) return setShown(true);
     const timer = window.setTimeout(() => setShown(false), LEAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [on]);
-  if (!shown) return null;
+  }, [on, resolved]);
   return (
-    <div className={styles.backdrop} data-leaving={!on || undefined} aria-hidden="true">
-      <Sky className={styles.sky} />
-      <Snow />
-      <Scene />
-    </div>
+    <>
+      <Suspense>
+        <AddressWatch />
+      </Suspense>
+      {shown && (
+        <div className={styles.backdrop} data-leaving={!on || undefined} aria-hidden="true">
+          <Sky className={styles.sky} />
+          <Snow />
+          <Scene />
+        </div>
+      )}
+    </>
   );
+}
+
+/** Follows `?xmas=` through navigation that keeps the page mounted. It waits in Suspense, as a static export requires. */
+function AddressWatch() {
+  const query = useSearchParams().toString();
+  useEffect(refreshFestive, [query]);
+  return null;
 }
 
 function Snow() {
@@ -95,14 +112,12 @@ export function FestiveOnly({ children }: { children: ReactNode }) {
   return useFestive() ? children : null;
 }
 
-const never = () => () => {};
-
 /**
  * Settles `data-xmas` before the first paint. The script belongs to the server's HTML: it is there while
  * that HTML hydrates and absent from pages opened later in the browser, where it could not run anyway.
  */
 export function FestiveScript() {
-  const fromServer = useSyncExternalStore(never, () => false, () => true);
-  if (!FESTIVE_CHRISTMAS_ENABLED || !fromServer) return null;
+  const resolved = useResolved();
+  if (!FESTIVE_CHRISTMAS_ENABLED || resolved) return null;
   return <script dangerouslySetInnerHTML={{ __html: festiveScript }} />;
 }
