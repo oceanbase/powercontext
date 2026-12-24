@@ -331,7 +331,7 @@ def drain(settings: CodexPluginSettings) -> None:
     if not enabled(settings):
         return
     owner = _owner(settings)
-    for _ in range(16):
+    for remaining in reversed(range(16)):
         with _transaction() as db:
             row = db.execute(
                 "SELECT * FROM deliveries WHERE owner=? AND payload IS NOT NULL AND due<=? "
@@ -351,12 +351,17 @@ def drain(settings: CodexPluginSettings) -> None:
             retry = True
         delay = min(300, 2 ** min(row["attempts"], 9))
         with _transaction() as db:
-            db.execute(
+            due = time() + delay
+            updated = db.execute(
                 "UPDATE deliveries SET payload=?, attempts=attempts+1, due=? WHERE id=? AND due=?",
-                (row["payload"] if retry else None, time() + delay, row["id"], lease),
+                (row["payload"] if retry else None, due, row["id"], lease),
             )
-        if retry and delay <= 16:
-            sleep(delay)
+        # Longer backoffs still belong to this bounded batch. Never wait inside the transaction.
+        if retry and remaining and updated.rowcount:
+            sleep(max(0, min(due, row["expires"]) - time()))
+            settings = CodexPluginSettings()
+            if not enabled(settings) or _owner(settings) != owner:
+                return
 
 
 if __name__ == "__main__":

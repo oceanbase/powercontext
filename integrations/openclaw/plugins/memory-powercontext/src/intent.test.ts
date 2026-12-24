@@ -50,7 +50,7 @@ function harness(settings: Record<string, unknown> = {}) {
   });
   const sources = new Map<string, Record<string, unknown>>();
   const calls: Record<string, unknown>[] = [];
-  const wire = { scope: "scope-A", offline: false, lost: false, denied: false, resolutions: 0 };
+  const wire = { scope: "scope-A", offline: false, lost: false, denied: false, resolutions: 0, onWrite: () => {} };
   const client = {
     async post(path: string, body: Record<string, unknown>) {
       if (wire.offline) throw new PowerContextRequestError(path, "offline", 503);
@@ -62,6 +62,7 @@ function harness(settings: Record<string, unknown> = {}) {
       if (path === "/v1/sources/content") {
         calls.push(body);
         sources.set(String(body.source_id), body);
+        wire.onWrite();
         if (wire.lost) {
           wire.lost = false;
           throw new PowerContextRequestError(path, "lost acknowledgement");
@@ -104,8 +105,9 @@ function harness(settings: Record<string, unknown> = {}) {
       { role: "assistant", content: [{ type: "thinking", thinking: "private thoughts" }, { type: "text", text: reply }] },
     ],
   }, ctx);
-  const disk = () => readFileSync(join(home, "memory-powercontext-intent-v1", "capture.sqlite")).toString();
-  return { begin, mark, tool, end, hook, wire, calls, sources, config, restart, disk };
+  const database = join(home, "memory-powercontext-intent-v1", "capture.sqlite");
+  const disk = () => readFileSync(database).toString();
+  return { begin, mark, tool, end, hook, wire, calls, sources, config, restart, disk, database };
 }
 
 describe("intent capture at the OpenClaw lifecycle boundary", () => {
@@ -199,6 +201,64 @@ describe("intent capture at the OpenClaw lifecycle boundary", () => {
     await h.hook("before_compaction", { messages: [{ role: "user", content: status }] }, { sessionKey: context.sessionKey });
     await vi.advanceTimersByTimeAsync(5);
     expect(h.calls).toEqual([]);
+  });
+
+  it.each(["online", "lost receipt", "rebound", "stopped"])(
+    "resumes pending work after SQLite contention without another agent_end (%s)", async (recovery) => {
+      const h = harness();
+      await h.begin();
+      await h.mark();
+      await h.end();
+      expect(h.disk()).toContain(decision);
+
+      const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+      const writer = new sqlite.DatabaseSync(h.database);
+      try {
+        writer.exec("BEGIN IMMEDIATE");
+        await vi.advanceTimersByTimeAsync(10);
+        expect(h.calls).toEqual([]);
+      } finally {
+        writer.close();
+      }
+
+      h.wire.lost = recovery === "lost receipt";
+      if (recovery === "rebound") h.wire.scope = "scope-B";
+      if (recovery === "stopped") await h.hook("gateway_stop", {});
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      if (recovery === "rebound" || recovery === "stopped") {
+        expect(h.calls).toEqual([]);
+        expect(h.disk().includes(decision)).toBe(recovery === "stopped");
+        return;
+      }
+      expect(h.calls).toHaveLength(recovery === "lost receipt" ? 2 : 1);
+      expect(h.calls[0]).toEqual(h.calls.at(-1));
+      expect(h.calls[0]).toMatchObject({ content: "User: " + decision, scope_id: "scope-A" });
+      expect(h.sources.size).toBe(1);
+      expect(h.disk()).not.toContain(decision);
+    },
+  );
+
+  it("reuses the same Source when a writer blocks local acknowledgement", async () => {
+    const h = harness();
+    await h.begin();
+    await h.mark();
+    await h.end();
+    const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+    const writer = new sqlite.DatabaseSync(h.database);
+    try {
+      h.wire.onWrite = () => writer.exec("BEGIN IMMEDIATE");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(h.calls).toHaveLength(1);
+      expect(h.disk()).toContain(decision);
+    } finally {
+      h.wire.onWrite = () => {};
+      writer.close();
+    }
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[0]).toEqual(h.calls[1]);
+    expect(h.sources.size).toBe(1);
+    expect(h.disk()).not.toContain(decision);
   });
 
   it("recovers a selected delivery after restart and lost acknowledgement, never trusts a cold offline Scope", async () => {

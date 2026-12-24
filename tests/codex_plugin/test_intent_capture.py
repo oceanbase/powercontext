@@ -29,7 +29,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from .conftest import PLUGIN_ROOT
+from .conftest import PLUGIN_ROOT, _load_module
 
 DECISION = "Use calendar-month splits for future model reviews."
 STATUS = "Is today's training run finished?"
@@ -48,7 +48,9 @@ def _server(state):
             status = 200
             if self.headers.get("Authorization") != AUTH:
                 status, result = 401, {}
-            elif state.offline:
+            elif state.offline or state.failures_left:
+                if state.failures_left:
+                    state.failures_left -= 1
                 status, result = 503, {}
             elif self.path == "/v1/scope-bindings/resolve":
                 result = {"scope_id": state.scope}
@@ -87,6 +89,7 @@ def host(tmp_path, monkeypatch):
     plugin = tmp_path / "plugin"
     shutil.copytree(PLUGIN_ROOT, plugin, ignore=shutil.ignore_patterns(".venv", "__pycache__"))
     state = SimpleNamespace(scope="scope-A", offline=False, lost=False, attempts=[], journal={}, paths=[])
+    state.failures_left = 0
     monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", AUTH)
     monkeypatch.setenv("POWERCONTEXT_CODEX_CAPTURE_MODE", "intent")
     monkeypatch.setenv("POWERCONTEXT_CODEX_PROMPT_RECALL", "false")
@@ -98,6 +101,8 @@ def host(tmp_path, monkeypatch):
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
     path = plugin / ".mcp.json"
+    state.mcp_path = path
+    state.cwd = str(tmp_path)
     config = json.loads(path.read_text())
     config["mcpServers"]["powercontext"]["url"] = f"http://127.0.0.1:{http.server_port}/mcp/"
     path.write_text(json.dumps(config))
@@ -267,6 +272,50 @@ def test_cached_outage_and_lost_acknowledgement_use_one_immutable_source(host):
     assert len(host.journal) == 1
     assert host.attempts[0] == host.attempts[1]
     assert AUTH.encode() not in host.db.read_bytes()
+
+
+@pytest.mark.parametrize("recovery", ["online", "lost_ack", "rebound", "expired", "disabled"])
+def test_background_delivery_after_six_failures_without_another_stop(host, monkeypatch, recovery):
+    host.hook("UserPromptSubmit", prompt=DECISION)
+    host.mark()
+    monkeypatch.syspath_prepend(str(PLUGIN_ROOT))
+    capture = _load_module("codex_intent_capture", PLUGIN_ROOT / "intent_capture.py")
+    monkeypatch.setattr(sys.modules[capture.CodexPluginSettings.__module__], "_MCP_CONFIGURATION_PATH", host.mcp_path)
+    settings = capture.CodexPluginSettings()
+    # Drive the worker in process so only its clock advances, leaving the real HTTP server and SQLite in place.
+    with monkeypatch.context() as worker:
+        worker.setattr(capture.subprocess, "Popen", lambda *args, **kwargs: None)
+        capture.finish({"hook_event_name": "Stop", "session_id": "S", "turn_id": "A", "cwd": host.cwd}, settings)
+    host.failures_left = 6
+    host.lost = recovery == "lost_ack"
+    now = time.time()
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+        if not host.failures_left:
+            if recovery == "rebound":
+                host.scope = "scope-B"
+            if recovery == "expired":
+                now += 86400
+            if recovery == "disabled":
+                monkeypatch.setenv("POWERCONTEXT_CODEX_CAPTURE_PROMPTS", "false")
+
+    monkeypatch.setattr(capture, "time", lambda: now)
+    monkeypatch.setattr(capture, "sleep", advance)
+    capture.drain(settings)
+    assert not host.failures_left
+    if recovery in {"rebound", "expired", "disabled"}:
+        assert not host.attempts
+        if recovery != "disabled":
+            assert DECISION.encode() not in host.db.read_bytes()
+        return
+    assert len(host.journal) == 1
+    assert len(host.attempts) == (2 if recovery == "lost_ack" else 1)
+    assert host.attempts[0] == host.attempts[-1]
+    assert host.attempts[0]["content"] == "User: " + DECISION
+    assert host.attempts[0]["scope_id"] == "scope-A"
+    assert DECISION.encode() not in host.db.read_bytes()
 
 
 def test_no_capture_with_master_disabled_or_unverified_identity(host, monkeypatch):

@@ -45,6 +45,18 @@ export type Delivery = {
 
 type Pending = { id: string; payload: string; attempts: number; lease: number };
 
+function retryDelay(attempts: number): number {
+  return Math.min(300_000, 1000 * 2 ** Math.min(attempts, 9));
+}
+
+function isSqliteContention(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ERR_SQLITE_ERROR" ||
+      !("errcode" in error) || typeof error.errcode !== "number") return false;
+  // SQLite extended result codes keep SQLITE_BUSY and SQLITE_LOCKED in the low byte.
+  const primary = error.errcode & 0xff;
+  return primary === 5 || primary === 6;
+}
+
 function transaction<T>(stateDir: string, run: (db: DatabaseSync) => T): T {
   if (!isAbsolute(stateDir)) throw new Error("Missing private state directory");
   const root = join(stateDir, "memory-powercontext-intent-v1");
@@ -108,18 +120,33 @@ export function createUploader(
   let timer: NodeJS.Timeout | undefined;
   let running = false;
   let stopped = false;
+  let lockFailures = 0;
   function wake(delay = 0) {
     if (stopped || running || (timer && delay)) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
-      running = true;
-      void drain().catch(() => undefined).finally(() => { running = false; });
+      void run();
     }, delay);
     timer.unref();
   }
 
-  async function drain() {
+  async function run() {
+    running = true;
+    let next: number | undefined;
+    try {
+      next = await drain();
+      lockFailures = 0;
+    } catch (error) {
+      // Claim and acknowledgement can both contend. Reopen the queue and respect any existing lease.
+      if (isSqliteContention(error)) next = retryDelay(lockFailures++);
+    } finally {
+      running = false;
+    }
+    if (next !== undefined) wake(next);
+  }
+
+  async function drain(): Promise<number | undefined> {
     const account = owner(config());
     if (!account) return;
     const dir = directory();
@@ -135,15 +162,10 @@ export function createUploader(
         return { ...next, lease };
       });
       if (!row) return;
-      if (!("lease" in row)) {
-        timer = setTimeout(() => { timer = undefined; wake(); }, Math.max(1, row.due - Date.now()));
-        timer.unref();
-        return;
-      }
+      if (!("lease" in row)) return Math.max(1, row.due - Date.now());
       await deliver(dir, account, row as Pending);
     }
-    timer = setTimeout(() => { timer = undefined; wake(); }, 1000);
-    timer.unref();
+    return 1000;
   }
 
   async function deliver(dir: string, account: string, row: Pending) {
@@ -156,7 +178,7 @@ export function createUploader(
       const status = error instanceof PowerContextRequestError ? error.status : undefined;
       retry = !status || status === 408 || status === 429 || status >= 500;
     }
-    const delay = Math.min(300_000, 1000 * 2 ** Math.min(row.attempts, 9));
+    const delay = retryDelay(row.attempts);
     transaction(dir, (db) => {
       db.prepare("UPDATE deliveries SET payload=?, attempts=attempts+1, due=? WHERE id=? AND due=?")
         .run(retry ? row.payload : null, Date.now() + delay, row.id, row.lease);
