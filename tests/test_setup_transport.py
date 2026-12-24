@@ -16,6 +16,7 @@
 
 import json
 import shlex
+import tomllib
 from unittest.mock import Mock
 
 import pytest
@@ -504,9 +505,64 @@ def test_codex_setup_updates_native_mcp_endpoint_without_touching_headers(tmp_pa
         },
     )
     CodexInstaller().configure(SetupTransport("codex", "http://192.0.2.10:8000", True))
-    changed = json.loads(path.read_text())["mcpServers"]["powercontext"]
+    user = tmp_path / "config.toml"
+    assert json.loads(path.read_text()) == original
+    changed = tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]
     assert changed["url"] == "http://192.0.2.10:8000/mcp/"
     assert changed["env_http_headers"] == original["mcpServers"]["powercontext"]["env_http_headers"]
+
+
+def test_codex_preserves_user_settings_during_reconfiguration_and_removal(tmp_path, monkeypatch):
+    from powercontext.cli import system
+    from powercontext.cli.native_transport import configured_native_endpoint
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1"})
+    monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
+    user = tmp_path / "config.toml"
+    original = b'# keep this\r\n[mcp_servers.other]\r\ncommand = "keep"\r\n'
+    user.write_bytes(original)
+    installer = system.CodexInstaller()
+    for url in ("http://127.0.0.1:17429", "https://proxy.example/path"):
+        installer.configure(SetupTransport("codex", url, False))
+        assert user.read_bytes().startswith(original)
+        assert configured_native_endpoint("codex") == url
+    installer.remove()
+    assert user.read_bytes() == original
+
+
+def test_codex_preserves_an_unmanaged_same_name_server(tmp_path, monkeypatch):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1"})
+    monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
+    user = tmp_path / "config.toml"
+    original = '[mcp_servers.powercontext]\ncommand = "custom"\n'
+    user.write_text(original)
+    installer = system.CodexInstaller()
+    with pytest.raises(system.SetupError, match=r"mcp_servers\.powercontext"):
+        installer.configure(SetupTransport("codex", "http://127.0.0.1:17429", False))
+    installer.remove()
+    assert user.read_text() == original
+
+
+def test_codex_keeps_user_tool_policy_when_switching_ports(tmp_path, monkeypatch):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1"})
+    installer = system.CodexInstaller()
+    installer.configure(SetupTransport("codex", "http://127.0.0.1:17429", False))
+    user = tmp_path / "config.toml"
+    policy = '\n[mcp_servers.powercontext.tools.remember_memory]\napproval_mode = "prompt"\n'
+    user.write_text(user.read_text() + policy)
+    installer.configure(SetupTransport("codex", "http://127.0.0.1:18080", False))
+    assert user.read_text().endswith(policy)
+    assert tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]["url"] == "http://127.0.0.1:18080/mcp/"
 
 
 def test_workbuddy_setup_aligns_mcp_with_selected_endpoint(tmp_path):

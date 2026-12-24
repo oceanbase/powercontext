@@ -26,16 +26,6 @@ The command adds the repository as a Codex marketplace, installs the PowerContex
 environment, and creates the user data directory. It is safe to run again. Pass the same `--ref` used to install the
 PowerContext tool.
 
-On a fresh install with `--source /path/to/powercontext` and the standard single-plugin marketplace, setup registers
-a private copy under `$CODEX_HOME/powercontext/marketplace`. It writes the MCP URL and credential helper to both
-the copy and the plugin cache. Rebuilding the cache from this copy preserves both settings. Rerun setup with the
-same source to pick up checkout changes. The credential stays in its separate file.
-
-If Codex already has the checkout registered directly, setup keeps that registration and updates only the cache.
-Setup leaves the checkout unchanged. Rebuilding from the checkout or installing from another source can reset
-the settings. Rerun setup with the desired `--server-url` to restore them. Git and shared marketplaces keep their
-existing behavior.
-
 The plugin's hooks and its MCP credential helper run through `uv` from `PATH`, so setup needs `uv` and, on a first
 install, access to the package index. Building the environment at setup keeps the first session from building it
 while Codex starts the hooks and MCP together. uv rebuilds the environment when `UV_PYTHON` names a different
@@ -122,16 +112,15 @@ policy is never" and nothing reaches the Server. For unattended runs, approve th
 `config.toml`, one tool at a time:
 
 ```toml
-[plugins."powercontext@powercontext".mcp_servers.powercontext.tools.remember_memory]
+[mcp_servers.powercontext.tools.remember_memory]
 approval_mode = "approve"
 ```
 
-Use the plugin ID that `codex plugin list` reports, `powercontext@<marketplace>`. An approved tool runs whenever the
-model calls it, without asking, in every session that uses this Codex configuration, interactive ones included. The
-call still uses the saved credential, and while the plugin's hooks are trusted it stays in the session's bound Scope;
-approval does not let the model choose another Scope. Setting `default_tools_approval_mode = "approve"` in the
-server's table, `[plugins."powercontext@powercontext".mcp_servers.powercontext]`, instead approves every PowerContext
-MCP tool, including tools added by later plugin versions. Setup never grants either approval.
+After setup, Codex uses user-level MCP policies. Review any tool restrictions and approvals previously set under
+`[plugins."powercontext@powercontext".mcp_servers.powercontext]` and reapply them under `[mcp_servers.powercontext]`.
+Setup grants no approvals. An approved tool runs without prompting in all sessions using this configuration.
+Setting `default_tools_approval_mode = "approve"` in the server table approves every tool, including future ones.
+Only enabled, trusted plugin hooks bind calls to the session's Scope.
 
 ## Hand off the current work in one turn
 
@@ -496,7 +485,7 @@ powercontext doctor codex
 Setup stores a URL-bound credential under `$CODEX_HOME/powercontext/credentials.json` (by default,
 `~/.codex/powercontext/credentials.json`) and configures a native MCP `http_headers_helper` to read that same record.
 New Codex sessions on Linux, macOS, and Windows do not need an authorization export. Use a Codex build supporting
-`http_headers_helper`; this path is verified with Codex CLI 0.153.4. The helper command contains only local paths,
+`http_headers_helper`. The helper command contains local paths and the Server URL,
 and saved credentials are rejected for a different endpoint, malformed storage, or unsafe POSIX permissions.
 The prompt Hook reads the same record. An explicit `POWERCONTEXT_CODEX_AUTHORIZATION` value overrides saved
 authorization without changing it. Do not put the token in `.mcp.json`, the Server URL, or a static MCP header.
@@ -556,31 +545,16 @@ The Server Scheduler processes new Sources at the configured interval.
 
 ## Check both Hook and MCP connections
 
-The Hook derives its Server URL from the installed plugin's `.mcp.json`, which MCP also reads.
-Both default to `http://127.0.0.1:8000`. For a custom port, SSH forwarding, or HTTPS, update that shared file.
-It takes precedence over `POWERCONTEXT_CODEX_SERVER_URL`; exporting that variable alone does not change the endpoint.
-`setup codex` updates the installed MCP URL and adds a credential helper with absolute paths for that installation.
-Keep the environment override in the base configuration:
+Run `powercontext setup codex --server-url <server-url>` to change the address, then open a new session.
+Setup saves the address under `hosts.codex` in `~/.config/powercontext/clients.json` and writes the matching
+`[mcp_servers.powercontext]` entry in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`).
+Codex reads its own configuration. Hooks and the credential helper read the saved client address.
+The helper checks the configured MCP URL before supplying a saved credential.
 
-```json
-{
-  "mcpServers": {
-    "powercontext": {
-      "type": "http",
-      "url": "http://127.0.0.1:8000/mcp/",
-      "required": false,
-      "env_http_headers": {
-        "Authorization": "POWERCONTEXT_CODEX_AUTHORIZATION"
-      }
-    }
-  }
-}
-```
-
-Use `powercontext setup codex --server-url <server-url>` to update the endpoint and helper together. If editing the
-installed file, preserve its generated `http_headers_helper`; the example above is only the base configuration.
-The token is never hard-coded in JSON. The
-Hook binds the Scope and injects it into MCP data operations; a planned title or directory name is not a Scope ID.
+Setup keeps the marketplace source and the plugin's `.mcp.json` intact. Rebuilding the same plugin version
+preserves the connection. Rerun setup after changing plugin versions to refresh the helper path.
+If you already manage a same-name MCP entry, review and move it before setup. Without a saved client address,
+Hooks fall back to the plugin's `.mcp.json`. The Hook binds the Scope for MCP data operations.
 
 Desktop apps do not inherit changes made inside an already running terminal. On Windows, setup persists the value in
 the current user's environment, but an already running Desktop instance must still be restarted. Run `powercontext
@@ -592,6 +566,11 @@ Complete the [Source, topic evolution, and cross-session recall check](../get-st
 ```bash
 powercontext setup codex --remove
 ```
+
+Setup removes its generated MCP entry and leaves custom entries alone. Disabling or uninstalling the plugin
+directly in Codex leaves the user-level MCP entry active. To disable it as well, set `enabled = false` under
+`[mcp_servers.powercontext]` and restart Codex. For a full uninstall, use the command above even if you already
+removed the plugin. If an edited entry remains, review it and run `codex mcp remove powercontext` to delete it.
 
 This removes the plugin with `codex plugin remove`, along with its marketplace when that marketplace offers only
 PowerContext and no other installed plugin uses it. It also deletes the stored credential and the saved Codex
@@ -617,9 +596,8 @@ CLI is not on `PATH`, the plugin and its marketplace stay, and removal prints th
 | `POWERCONTEXT_CODEX_FLUSH_MAX_CALLS` | `4` | Maximum flush calls per prompt |
 
 Hooks allow loopback HTTP by default; remote HTTP requires explicit consent, and HTTPS certificate validation stays
-enabled. Setup saves consent and updates the installed plugin's `.mcp.json`, which supplies the URL for both hooks
-and native MCP. Changing only a Hook URL variable does not change that native endpoint; rerun setup if an upgrade
-replaces `.mcp.json`. Codex's own MCP policy still applies. See
+enabled. Setup saves consent for the selected endpoint. Changing only a Hook variable cannot redirect native MCP.
+Codex's own MCP policy still applies. See
 [Connect to a remote Server](../operate/connect-remote-server.md).
 
 If `PreToolUse` denies a tool call, a timeout or unavailable Server does not establish that a binding is missing.

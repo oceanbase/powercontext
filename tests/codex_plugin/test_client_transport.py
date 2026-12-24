@@ -107,13 +107,16 @@ def test_invalid_transport_boolean_is_rejected_even_for_https(plugin, monkeypatc
 
 
 def test_saved_consent_is_bound_to_the_normalized_server_endpoint(plugin):
-    _host, _prefix, _constructor, create, save = plugin
+    host, _prefix, _constructor, create, save = plugin
     save()
     assert create("http://memory.example:8000/").allow_insecure_http is True
-    with pytest.raises(ValueError):
-        create("http://another.example:8000")
-    with pytest.raises(ValueError):
-        create("http://memory.example:8000/another")
+    for other in ("http://another.example:8000", "http://memory.example:8000/another"):
+        if host == "codex":
+            # A rebuilt cache cannot redirect the Hook or reuse the saved HTTP consent for its own URL.
+            assert create(other).server_url == "http://memory.example:8000"
+        else:
+            with pytest.raises(ValueError):
+                create(other)
 
 
 def test_environment_false_overrides_saved_consent(plugin, monkeypatch):
@@ -153,10 +156,10 @@ def test_opt_in_does_not_allow_credentials_or_ambiguous_urls(plugin, url):
 
 def test_environment_loader_uses_the_persisted_url(plugin):
     host, _prefix, constructor, _create, save = plugin
-    if host not in {"claude-code", "workbuddy"}:
-        pytest.skip("Codex uses its MCP file; Hermes uses its provider configuration")
+    if host == "hermes":
+        pytest.skip("Hermes uses its provider configuration")
     save()
-    settings = constructor.from_environment()
+    settings = constructor() if host == "codex" else constructor.from_environment()
     assert settings.server_url == "http://memory.example:8000"
     assert settings.allow_insecure_http is True
 

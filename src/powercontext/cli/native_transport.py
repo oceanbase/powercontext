@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tomllib
 from pathlib import Path
 from typing import Any, cast
 
@@ -75,19 +76,22 @@ def _environment_url(*names: str) -> str | None:
 def _codex_url() -> str | None:
     from powercontext.cli.system import _installed_codex_plugin
 
-    if not (_home("CODEX_HOME", ".codex") / "plugins/cache").is_dir():
+    home = _home("CODEX_HOME", ".codex")
+    try:
+        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        config = {}
+    except (OSError, ValueError):
+        raise ValueError(_UNKNOWN) from None
+    servers = _object_at(config, "mcp_servers")
+    if "powercontext" in servers:
+        return _url(_object_at(servers, "powercontext").get("url"))
+    if not (home / "plugins/cache").is_dir():
         return None
     plugin = _installed_codex_plugin()
     if plugin is None:
         return None
-    path = (
-        _home("CODEX_HOME", ".codex")
-        / "plugins/cache"
-        / plugin["marketplaceName"]
-        / "powercontext"
-        / plugin["version"]
-        / ".mcp.json"
-    )
+    path = home / "plugins/cache" / plugin["marketplaceName"] / "powercontext" / plugin["version"] / ".mcp.json"
     return _url(_object_at(_read(path), "mcpServers", "powercontext").get("url"))
 
 

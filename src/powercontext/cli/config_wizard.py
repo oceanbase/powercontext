@@ -1682,9 +1682,9 @@ def _codex_endpoint_steps(state: Wizard) -> list[str]:
         state.ui.text(
             "Codex: setup codex applies the following connection and installs a credential helper so new sessions "
             "can use saved authorization without exporting it. If you change the connection manually, rerun setup "
-            "codex, then restart Codex. Preserve the generated http_headers_helper when editing the installed file.",
+            "codex to update clients.json and the user MCP entry in config.toml, then restart Codex.",
             "Codex：setup codex 会应用下方连接并安装凭据 helper，新会话无需重复导出授权变量。"
-            "如果手工修改连接，请重新运行 setup codex，然后重启 Codex；编辑已安装文件时保留生成的 http_headers_helper。",
+            "更换地址请重新运行 setup codex，同步更新 clients.json 和 config.toml 中的用户级 MCP 配置，然后重启 Codex。",
         ),
         "",
         "```json",

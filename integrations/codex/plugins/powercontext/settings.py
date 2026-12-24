@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from powercontext_lifecycle.client_config import parse_boolean, resolve_allow_insecure_http
+from powercontext_lifecycle.client_config import load_client_settings, parse_boolean, resolve_allow_insecure_http
 from powercontext_lifecycle.scope_binding import ScopeBindingSettings
 from powercontext_lifecycle.user_prompt_submit import PromptSettings
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -99,17 +99,17 @@ class BootstrapHandoff(BaseModel):
 
 
 class _McpEndpointSettingsSource(PydanticBaseSettingsSource):
-    """Load the hook endpoint from the same file consumed by Codex MCP."""
+    """Use the saved connection across cache rebuilds, with the plugin default for manual installs."""
 
     @override
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         if field_name == "server_url":
-            return _server_url_from_mcp_configuration(), field_name, False
+            return self()["server_url"], field_name, False
         return None, field_name, False
 
     @override
     def __call__(self) -> dict[str, Any]:
-        return {"server_url": _server_url_from_mcp_configuration()}
+        return {"server_url": load_client_settings("codex").get("server_url") or _server_url_from_mcp_configuration()}
 
 
 class _StoredAuthorizationSettingsSource(PydanticBaseSettingsSource):
@@ -118,12 +118,12 @@ class _StoredAuthorizationSettingsSource(PydanticBaseSettingsSource):
     @override
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         if field_name == "authorization":
-            return _stored_authorization(_server_url_from_mcp_configuration()), field_name, False
+            return self().get("authorization"), field_name, False
         return None, field_name, False
 
     @override
     def __call__(self) -> dict[str, Any]:
-        authorization = _stored_authorization(_server_url_from_mcp_configuration())
+        authorization = _stored_authorization(self.current_state["server_url"])
         return {"authorization": authorization} if authorization else {}
 
 

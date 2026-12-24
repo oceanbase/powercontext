@@ -98,10 +98,15 @@ clears any stale saved receipt and injects nothing.
 
 Set `POWERCONTEXT_CODEX_SCOPE_ID` only when the host must explicitly bind every
 request to one known Scope.
-`.mcp.json` is the single Server endpoint configuration consumed by Codex and
-the hook: the hook validates its PowerContext MCP URL and derives the HTTP API
-base by removing the final `/mcp` path segment. Change that file before
-installing the plugin when the loopback default is not appropriate. MCP URLs
+Setup writes `[mcp_servers.powercontext]` in `$CODEX_HOME/config.toml` for native MCP.
+Hooks and the credential helper use the saved Codex address in `clients.json`.
+Hooks fall back to the bundled `.mcp.json` for manual installs without a saved address.
+Rerun setup after a plugin version change to refresh the helper path.
+Use `powercontext setup codex --remove` to remove the generated entry.
+Uninstalling the plugin directly in Codex leaves user-level MCP settings in place.
+Review any remaining entry before running `codex mcp remove powercontext` to delete it.
+
+MCP URLs
 cannot contain credentials, query strings, or fragments. Plain HTTP is accepted
 for loopback hosts by default. To configure a non-loopback HTTP server explicitly:
 
@@ -134,10 +139,10 @@ Optional local bearer authentication uses `POWERCONTEXT_CODEX_AUTHORIZATION`,
 whose value must be a complete `Bearer <token>` header. `powercontext setup
 codex` saves a URL-bound credential under
 `$CODEX_HOME/powercontext/credentials.json` (default `~/.codex/powercontext/credentials.json`)
-and adds a native `http_headers_helper` to the installed MCP configuration. The helper
+and adds a native `http_headers_helper` to the user MCP configuration. The helper
 and Hook read the same URL-bound record, so new sessions do not need an authorization
 export. Codex must support `http_headers_helper` (verified with CLI 0.153.4).
-The generated command contains only absolute local paths, including the credential
+The generated command contains the Server URL and absolute paths, including the credential
 path because Codex filters the helper environment. An explicit process authorization
 overrides the saved credential. On Windows, setup also maintains the user environment
 for Desktop compatibility. Restart Codex after setup. Missing credentials preserve the default unauthenticated
