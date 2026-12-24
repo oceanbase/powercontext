@@ -175,7 +175,7 @@ Phase 1 maintains a single adapter (`multihop_rag`). Chinese corpora (CRUD-RAG a
 ### Explicitly excluded from corpus-wide primary benchmarks
 
 - **Qasper** (AI2): Originally a **single-paper QA** dataset containing paper-relative questions (such as *"What datasets are used?"* or *"What is the baseline?"*) that become ambiguous and misleading when evaluated across a multi-paper corpus. If used later for intra-document chunk retrieval, it must be scoped strictly per paper via `path_prefix` rather than run corpus-wide.
-- **watsonxDocsQA**: Only 30 test queries (3.33% weight each), 2/3 model-synthesized, and minimal industry adoption; smoke runs reuse fixed-seed subsets of the two Phase 1 datasets instead of maintaining a separate adapter.
+- **watsonxDocsQA**: Only 30 test queries (3.33% weight each), 2/3 model-synthesized, and minimal industry adoption; smoke runs reuse a fixed-seed subset of the Phase 1 primary dataset instead of maintaining a separate adapter.
 - **CRAG / BrowseComp-Plus**: Rely on mock web/KG search APIs or multi-turn open-web research rather than local document ingestion.
 - **AA-LCR / LongBench v2 / LoCoMo / LongMemEval**: Target long-context reasoning or cross-session agent memory (covered under `evaluation/memory/`), not document knowledge-base retrieval.
 
