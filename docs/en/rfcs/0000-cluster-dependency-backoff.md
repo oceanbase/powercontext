@@ -14,7 +14,7 @@ description: "Ordinary 429s and 503s trigger local backoff first. Cluster cooldo
 
 **Ordinary 429s and ordinary 5xx failures trigger local backoff first.** Three consecutive failures of one kind on a model dependency start local cooldown and open an observation. If a second independent node reaches the same threshold for the same kind within 30 seconds, allow another three seconds for evidence of success. Only then, without a valid success report, pause the dependency across the cluster. Confirmed deployment outages or shared rate limits can trigger cluster cooldown directly. Normal calls on a healthy cache hit add no per-call database reads or writes.
 
-Nodes refresh active dependencies in batches about once a second. A cluster pause can take one to two seconds to propagate. The parent instance controls local trials. Only the database can grant and settle the exclusive cluster trial. Core adds one nullable field, `recovery_state`, to `pc_artifact_processing_leases`. Scheduling leases and recovery records have independent lifecycles. No new table or historical backfill is needed.
+Nodes refresh active dependencies in batches about once a second. A cluster pause can take one to two seconds to propagate. The parent instance controls local trials. Only the database can grant and settle the exclusive cluster trial. Core adds one nullable `TEXT` column, `recovery_state`, to `pc_artifact_processing_leases`. Scheduling leases and recovery records have independent lifecycles. No new table or historical backfill is needed.
 
 # Motivation
 
@@ -131,7 +131,7 @@ The processor checks authorization, selects the kind of work and determines whet
 The schema requires a single change.
 
 ```sql
-ALTER TABLE pc_artifact_processing_leases ADD COLUMN recovery_state BLOB NULL;
+ALTER TABLE pc_artifact_processing_leases ADD COLUMN recovery_state TEXT NULL;
 ```
 
 Each scheduling group occupies one row. Each dependency that has entered observation or cluster cooldown occupies a separate row. For 100,000 Scopes using the same generation and embedding deployments, those two dependencies add at most two rows. Keep recovery state off the `global` and per-artifact scheduling rows.
@@ -142,7 +142,7 @@ Each scheduling group occupies one row. Each dependency that has entered observa
 | `holder_id` | Scheduling leader identifier | A fresh UUID for each trial. In other phases a random UUID grants no authority |
 | `supervisor_generation` | Term of this scheduling group | Independent generation of this dependency, starting at 1 |
 | `lease_expires_at` | Existing single-process or distributed lease rules | Collection or confirmation deadline during observation, earliest trial time during cooldown, token expiry during a trial and `NULL` when healthy |
-| `recovery_state` | Always SQL `NULL` | Non-null, versioned UTF-8 JSON bytes |
+| `recovery_state` | Always SQL `NULL` | Non-null, versioned UTF-8 JSON text |
 
 Encode the SHA-256 digest of the normalized dependency identity using lowercase Base32 without padding. Its 52 characters plus `dep:v1:` total 59, within the existing 64-character key limit. The key excludes Scope, artifact, binding and scheduling group. The same deployment still resolves to the same row after a switch from global to dedicated scheduling.
 
@@ -155,6 +155,22 @@ Encode the SHA-256 digest of the normalized dependency identity using lowercase 
 | `cooldown`, `trial` | Effective cluster delay. While awaiting corroboration of a trial failure, also retain the first failing node digest, failure class and first failure time `failed_at` |
 
 Use node digests only for deduplication in that round and clear them when it ends. Never store node lists, per-call outcomes, Scope identities or digests, plaintext credentials, input, model output, cursors or window budgets.
+
+### Inspect cluster state with SQL
+
+Core binds JSON as a string to the `TEXT` column and validates the version and fields on read. Operators can inspect the retained dependency records directly without decoding values or using database-specific JSON functions.
+
+```sql
+SELECT supervisor_group, supervisor_generation, lease_expires_at, recovery_state
+FROM pc_artifact_processing_leases
+WHERE supervisor_group LIKE 'dep:v1:%'
+  AND recovery_state IS NOT NULL
+ORDER BY supervisor_group;
+```
+
+Read `phase` in `recovery_state` to identify the current stage. During observation, `kind` identifies the failure class and `lease_expires_at` gives the collection or confirmation deadline. The same column gives the earliest trial time during cooldown and the token expiry during a trial. A successful trial sets `phase` to `healthy` and records the recovery time in `recovered_at`. Cancelling observation leaves the recovery time unchanged.
+
+Use this query only for troubleshooting. Keep it out of the call path. Results exclude local failure counts and backoff deadlines and do not provide a complete incident history.
 
 ### Independent lifecycles
 
@@ -304,7 +320,7 @@ Scheduling mode changes, Atomic Memory maintenance and Topic Memory maintenance 
 | Operation | Requirement |
 | --- | --- |
 | Initialization and startup | Verify the layout and completed Processing bootstrap before creating any recovery row. Readiness must reject startup if the new column is missing. The Processing marker alone cannot establish the layout |
-| Existing database upgrade | Register the DDL in cumulative Server revision `000` together with SQLite and MySQL-compatible snapshots, native recovery layouts and all sources and profiles. Existing scheduling rows read `NULL`. Adding the column leaves holders, terms and deadlines intact and requires no business data transfer or backfill |
+| Existing database upgrade | Register the DDL for the nullable `TEXT` column in cumulative Server revision `000` together with SQLite and MySQL-compatible snapshots, native recovery layouts and all sources and profiles. Existing scheduling rows read `NULL`. Adding the column leaves holders, terms and deadlines intact and requires no business data transfer or backfill |
 | Historical migrations and standalone maintenance | Register the exact four-column and five-column layouts. Historical steps run on the old layout without referencing a missing column or changing frozen scripts. Standalone Topic maintenance must recognize `leases_v0` and the extended layout and select the appropriate revocation statement. Reject unknown layouts and reserved-key conflicts before writing |
 | Deployment | Follow the [migration guide](../docs/operate/database-migrations.md) to stop writers, back up, plan, apply, verify and start compatible instances together. Older nodes can bypass admission and old maintenance tools can overwrite recovery records. Mixed versions and direct downgrade are unsupported |
 | Cleanup | Scan by recovery key prefix in batches. Delete only `healthy` rows unchanged for at least 24 hours. Recheck key, phase, generation, holder and time under lock. Settle due observations under section 4 first. Never directly delete observation, cooldown or trial records. Keep scheduling rows untouched and table scans off the call path |
@@ -321,7 +337,8 @@ If coordination reads fail, defer the managed call and handle connectivity under
 | Database queue capacity one, both nodes online, A's first connection is refused, B has spare capacity and polls normally | Cover refusal before and after reservation. A backs off locally and returns an unused trial. Preserve the old report, due time and effective count. A cannot reclaim the message on its own put or wake-up. B handles the sole request after redelivery. With no healthy node verify no busy loop or obstruction of unrelated work |
 | Synchronous calls and spawned Workers share a failing path and receive a 503 on reconnection | Enforce the same local probe limit. The 503 confirms connectivity and counts once under the model rules. Background work spends no business attempt. Never replay synchronous calls automatically |
 | Trial interruption, slow generation holding a downstream embedding slot and multiple embedding batches | Return definitely unused slots. After a local disconnect following dispatch, admit independent competition without replaying the original call. With no outcome after holder loss, verify expiry, takeover and rejection of late reports. Check preceding work, per-batch timeouts and remaining execution time |
-| Column addition, repeated upgrade, leader change, renewal, shutdown, mode switch and both memory maintenance paths | Adding the column preserves all prior scheduling values. Revocation during observation, cooldown and trial leaves recovery rows byte-for-byte unchanged. Recovery and cleanup leave scheduling terms and deadlines intact |
+| Column addition, repeated upgrade, leader change, renewal, shutdown, mode switch and both memory maintenance paths | Adding the column preserves all prior scheduling values. Revocation during observation, cooldown and trial preserves every recovery column value. Recovery and cleanup leave scheduling terms and deadlines intact |
+| Run the diagnostic query in section 3 on SQLite and MySQL-compatible backends | Scheduling rows have SQL `NULL` in `recovery_state` and stay out of the results. JSON text is directly readable during observation, cooldown, trial and recovery. Each phase agrees with its deadline |
 | Mismatched key and field, unknown version, incorrect nulls, recreation after cleanup, late reports | Invalid rows cannot be taken over, overwritten or deleted. Old tokens cannot affect new rows. Other groups and dependencies remain unaffected |
 | One node receives ordinary 503, 502 and 500 for one dependency, with three HTTP requests in the first call | Cover one Scope and different artifacts. Count and pace the first two locally. The third starts local cooldown and registers observation. Late concurrent results cannot vote again or bypass trials. No added Scope delay or attempt charge from the first interruption |
 | The model returns a bare 429, a 429 with only `Retry-After` or an explicit per-user limit | An ordinary 429 starts local pacing and preserves attempts on the first failure. Register observation only on the third. Check absent, invalid, excessive and valid hints. With a 120-second hint, a shorter hint and a concurrent success, keep the latest valid deadline. A confirmed per-user limit retains existing handling without observation |
@@ -388,7 +405,7 @@ A separate SQLite prototype extended effective attempt counting in an isolated c
 
 On the [master baseline](https://github.com/oceanbase/powercontext/commit/018351200f1a13291c3662cd6b0486fb31d8b81c), an ordinary leadership change preserved a cooldown record inserted after adding the column in an isolated SQLite database. Switching from global to dedicated scheduling with the existing migration changed its recovery generation from 7 to 8 and brought the deadline forward. The existing standalone Topic maintenance validator also rejected the five-column layout. Both paths require adaptation.
 
-Separate SQL experiments ran on SQLite and OceanBase CE 4.3.5.6. Adding the column preserved the original values of `global` and `artifact:memory` and both new fields read `NULL`. Restricting revocation to scheduling keys and null payloads preserved cooldown and trial rows and two controls with mismatched keys and fields. Of eight concurrent connections on one host, none obtained a token during cooldown, one succeeded at the deadline and one took over after expiry. Expired, superseded and duplicate success reports had no effect.
+Separate SQL experiments ran on SQLite and OceanBase CE 4.3.5.6. Adding the column preserved the original values of `global` and `artifact:memory` and the new column read `NULL` for both rows. On both backends the query in section 3 returned `recovery_state` directly as JSON text during cooldown, during a trial and after recovery. It excluded both scheduling rows. Restricting revocation to scheduling keys and null payloads preserved cooldown and trial rows and two controls with mismatched keys and fields. Of eight concurrent connections on one host, none obtained a token during cooldown, one succeeded at the deadline and one took over after expiry. Expired, superseded and duplicate success reports had no effect.
 
 These experiments have yet to cover the full migration chain, automatic background recovery under the proposed rules, multi-host throughput or live model services.
 
