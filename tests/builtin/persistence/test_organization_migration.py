@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Preserve independent Scopes when adding organization ownership after 1.6.3."""
+"""Preserve independent Scopes when adding organization ownership after 1.6.4."""
 
 import sqlite3
 from contextlib import closing
@@ -22,11 +22,11 @@ from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRu
 from tests.builtin.persistence.test_portable_storage_migration import apply, configuration, previous_bundle
 
 
-def test_organization_upgrade_from_1_6_3_preserves_standalone_scopes(tmp_path):
+def test_organization_upgrade_from_1_6_4_preserves_standalone_scopes(tmp_path):
     database = tmp_path / "standalone.db"
-    previous = previous_bundle(tmp_path / "previous", None, through="v1_6_3")
+    previous = previous_bundle(tmp_path / "previous", None, through="v1_6_4")
     config = configuration(None)
-    assert apply(SQLiteMigrationRunner(database, previous, configuration=config)).revision == "v1_6_3"
+    assert apply(SQLiteMigrationRunner(database, previous, configuration=config)).revision == "v1_6_4"
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute(
             "INSERT INTO pc_scopes (scope_id,title,summary,scope_id_search,title_search,summary_search,version) "
@@ -34,7 +34,7 @@ def test_organization_upgrade_from_1_6_3_preserves_standalone_scopes(tmp_path):
         )
 
     upgraded = SQLiteMigrationRunner(database, server_bundle(), configuration=config)
-    assert upgraded.plan().source_revision == "v1_6_3"
+    assert upgraded.plan().source_revision == "v1_6_4"
     assert apply(upgraded).revision == upgraded.bundle.head
     assert upgraded.verify().state == "ready"
     assert not apply(upgraded).changed

@@ -436,7 +436,9 @@ def test_grounded_identity_content_publishes_with_exact_sources(path, material):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("identifier", [None, "proposal-0002", "component-0001", "work-0001", "temp-0001-0001-0000"])
+@pytest.mark.parametrize(
+    "identifier", [None, "proposal-0002", "proposal-9999", "component-0001", "work-0001", "temp-0001-0001-0000"]
+)
 def test_generation_retains_stage_ids_and_merged_inputs(identifier):
     boilerplate = identifier is not None
 
@@ -506,7 +508,7 @@ def test_generation_retains_stage_ids_and_merged_inputs(identifier):
                     TopicMemoryReconcileOutput(
                         proposals=(
                             TopicMemoryProposal(
-                                proposal_id="proposal-0001",
+                                proposal_id="proposal-9999",
                                 candidate_id="candidate-0001",
                                 content=content,
                                 evidence_ids=("evidence-0001",),

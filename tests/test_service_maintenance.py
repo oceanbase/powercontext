@@ -533,7 +533,19 @@ def test_start_rejects_an_external_listener_after_the_managed_launcher_exits(
         adapter.loaded_definition = adapter.definition
 
     monkeypatch.setattr(adapter, "start", start)
-    controller = ServiceController(adapter, probe=probe, readiness_probe=probe)
+    clock = 0.0
+
+    def sleep(delay: float) -> None:
+        nonlocal clock
+        clock += delay
+
+    controller = ServiceController(
+        adapter,
+        probe=probe,
+        readiness_probe=probe,
+        sleep=sleep,
+        monotonic=lambda: clock,
+    )
     monkeypatch.setattr(service_cli, "_controller", lambda: controller)
 
     result = CliRunner().invoke(service_cli.app, ["start"])
@@ -845,18 +857,16 @@ def test_stop_waits_for_transient_connection_conflict(tmp_path: Path) -> None:
     assert adapter.suspended
 
 
-def test_stop_rejects_a_persistent_listener_after_wait_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import powercontext.service.controller as module
-
+def test_stop_rejects_a_persistent_listener_after_wait_budget(tmp_path: Path) -> None:
     _, adapter = _installed(tmp_path)
     elapsed = iter([0.0, 0.1, 31.0])
-    monkeypatch.setattr(module.time, "monotonic", lambda: next(elapsed))
     controller = ServiceController(
         adapter,
         probe=lambda _: ProbeResult(
             ProbeState.LIVE if adapter.manager is ManagerState.ACTIVE else ProbeState.CONFLICT, "listener remains"
         ),
         sleep=lambda _: None,
+        monotonic=lambda: next(elapsed),
     )
     with pytest.raises(ServiceError, match=r"cannot prove.*stopped"):
         controller.stop()

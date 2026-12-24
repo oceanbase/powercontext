@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add processing claim/queue tables and the organization and account schema."""
+"""Add organization and account tables."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ from pathlib import Path
 from alembic import op
 
 revision = "000"
-down_revision = "v1_6_3"
+down_revision = "v1_6_4"
 
 
 def upgrade():

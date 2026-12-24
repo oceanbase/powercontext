@@ -138,6 +138,19 @@ agy
 
 若要切换到不同的 Server URL，请重新运行 `powercontext setup antigravity --server-url …`，不要只单独设置 `POWERCONTEXT_ANTIGRAVITY_SERVER_URL`：`PreToolUse` 会在 Hook 的 URL 与 `mcp_config.json` 不一致时拒绝 PowerContext MCP 调用。
 
+### 关闭提示词召回
+
+每次提交提示词时，`PreInvocation` Hook 会准备上下文并注入当前轮次。若只想停止自动召回、保留提示词采集，可为单次启动设置：
+
+```bash
+export POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false
+agy
+```
+
+如需长期关闭，请在 `~/.gemini/config/plugins/powercontext/powercontext.json` 中加入 `"prompt_recall": false`；重新运行 setup 会保留该值。
+
+关闭后，Hook 不再发送准备请求，也不注入 Prepared Context，但仍会采集提示词，并添加简短的任务结果记录指引。若同时关闭采集，Hook 不发送任何请求，也不添加任何内容。启动上下文与 MCP 工具不受影响，模型仍可在需要时检索 Memory。
+
 ## 连接启用认证的 Server
 
 从 secret manager 加载 token，再启动 Server：
@@ -172,6 +185,7 @@ setup 会以 `0600` 权限保存与 URL 绑定的凭据，并将规范化后的 
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT` | `false` | 在 `SessionStart` 事件中注入精选启动 profile |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` | `4096` | 启动上下文总预算（512 到 8192 bytes） |
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` | 未设置 | 一个 exact committed Handoff 的 JSON 身份（如 `{"artifact_id":"...","revision":3}`） |
+| `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL` | `true` | 为每个提示词准备并注入上下文 |
 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` | `true` | 把用户 prompt 采集为普通 Source 证据 |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理（用于测试） |
 | `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Hook 单次请求超时。`PreToolUse` 的每次 Scope 查询最多用 3 秒。 |
