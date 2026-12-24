@@ -13,7 +13,7 @@ description: "This proposal describes how PowerContext stores and manages shared
 **Design baseline**　PowerContext [`37b924f22`](https://github.com/oceanbase/powercontext/commit/37b924f22497dceedf228a14e244092ca87b79e5)\
 **Scope**　Server, Runtime, Inference, ~~Gateway~~, Desktop
 
-> Chapter 2 and the descriptions of current behavior for each module cover capabilities available at the baseline. This proposal introduces the parameter and version tables, the Core configuration API, configuration import during initialization and upgrades, and live updates. The proposed background check interval is 5 seconds. The time it takes changes to take effect needs verification in the deployment environment.
+> Chapter 2 and the descriptions of current behavior for each module cover capabilities available at the baseline. This proposal introduces the parameter and version tables, the Core configuration API, initial setup and subsequent backfills at Server startup, and live updates. The proposed background check interval is 5 seconds. The time it takes changes to take effect needs verification in the deployment environment.
 >
 > Strikethrough marks the deferred proposal to manage Gateway settings through Core. Gateway keeps its own deployment configuration. Its existing capability discovery, access control, and request handling rules continue to apply.
 
@@ -45,7 +45,7 @@ The design makes the following choices.
 | Update behavior | `dynamic`, `static`, `readonly` |
 | Reads | The API reads the table per request. The scheduling process checks the version once for all Supervisors, which apply their rules independently. New Workers receive the applicable dynamic business settings at dispatch |
 | Sensitive information | Processes read it as needed from existing protected sources. The unified interface never accepts, stores, or displays it |
-| Compatibility | New installations and upgrades use the same one-time import from existing deployment inputs. Every writable parameter coming under management receives an initial value, using the explicit setting if present and the new version's default otherwise. Routine restarts skip import |
+| Compatibility | At each startup, Server checks the records for managed writable parameters. During initial setup, it uses explicit settings where provided and product defaults elsewhere. Once initialized, it ignores environment variables and file settings for managed parameters, keeps existing records, and fills gaps with the current release's defaults |
 
 **Each parameter has one authoritative source.**
 
@@ -174,11 +174,11 @@ Authority transfers once for each parameter as it comes under management. The ex
 | Embedding Profile | `pc_server_storage_profile.embedding_profile` in the managed vector database | Read-only in the unified interface. Server reuses the existing declaration at startup |
 | Model service endpoints and credentials | Deployment environment or protected local settings | The unified interface does not import, display, or modify them |
 
-**The system reads the original deployment input for a parameter only when it first takes over that parameter.** Initialization or upgrade writes the explicit setting if present and the current release's default otherwise. All subsequent reads use the parameter table. The system silently ignores the old environment variables, file assignments, and aliases without validating their values.
+**Server reads initial values for managed writable parameters from startup settings only when it first initializes the configuration tables.** From then on, Server silently ignores the corresponding environment variables, file assignments, and aliases without validating their values. It fills missing records only with the current release's defaults.
 
 For example, a file still contains `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=8` when an administrator changes Memory's `max_workers` to 3. A routine restart still uses 3.
 
-Fields outside unified management retain the precedence and validation rules of each existing entry point. A JSON object that also contains deployment settings must still be parseable so that those fields can be read. File identity and format requirements remain unchanged. Chapter 12 covers one-time import.
+Fields outside unified management retain the precedence and validation rules of each existing entry point. A JSON object that also contains deployment settings must still be parseable so that those fields can be read. File identity and format requirements remain unchanged. Chapter 12 covers initial setup and how subsequent startups fill gaps.
 
 ---
 
@@ -200,7 +200,7 @@ Every parameter covered by unified configuration management must specify the fol
 | `edit_level` | How to change the parameter and when changes take effect |
 | `allowed_levels` | Permitted scope types. Each writable parameter specifies exactly one, initially either `server` or `artifact` |
 | Management responsibility | Managed in the parameter table or displayed read-only from deployment settings or a declaration in the managed database |
-| Legacy names and applicable versions | Identify explicit inputs and their aliases during initialization and upgrades |
+| Legacy names and applicable versions | Recognize aliases in startup settings when first initializing the configuration tables |
 | Consumers and read points | Identify uses by requests, Supervisors, Workers, or startup procedures. A parameter can have multiple consumers |
 | `constraints` | Value ranges, dependencies, and other constraints |
 | `unit` | Unit of measurement for time, capacity, and similar quantities |
@@ -348,8 +348,8 @@ To update multiple Families together, specify each Family and its value in one s
 
 | Assignment | `is_explicit` | How it is determined |
 |---|---|---|
-| Default | `false` | The system finds no value for this scope during initial import and applies the default rules |
-| Explicit | `true` | The original deployment specified a value at initial import, or an administrator set it through the unified interface |
+| Default | `false` | No value was specified during initial setup, or a later startup filled a missing record with the current release's default |
+| Explicit | `true` | A user specified the value during initial setup or an administrator set it through the unified interface |
 
 For example, Profile's default concurrency is 4. If an administrator explicitly sets it to 4, `value` stays at 4 and `is_explicit` changes to `true`. A later upgrade that adjusts only default assignments preserves this explicit setting.
 
@@ -374,7 +374,7 @@ See [Existing Runtime parameters and Family defaults](https://github.com/oceanba
 | Table | Responsibility |
 |---|---|
 | `pc_config_parameters` | Stores writable parameter values and assignment flags by scope, plus mirrors of shared read-only settings |
-| `pc_config_head` | Holds a single revision record for the database so background scheduling processes can detect changes quickly |
+| `pc_config_head` | Holds one revision record per database. At startup, Server checks it alongside the parameter records to determine initialization status. Background scheduling processes use the revision number to detect changes |
 
 Neither table uses `deployment_id`. Access control uses `access.deployment_id` to identify resources for authorization. The persisted `server_id` identifies the Server. Neither participates in configuration lookups. After a Server identity rotation through the existing maintenance procedure, the configuration in the primary database remains available. Access control always performs its own identity and permission checks.
 
@@ -399,7 +399,7 @@ See [Deployment identifiers in access control](https://github.com/oceanbase/powe
 
 The composite unique key orders its columns as `level`, `dimensions`, and `name`. The `name` uniquely identifies a parameter, while `level` and `dimensions` identify the object the record applies to.
 
-When management begins, the system writes one record for each writable Server parameter and one record per applicable Family for each writable Family parameter. Worker concurrency and timeout settings have only Family records. Concurrency must be a positive integer and timeouts must be positive numbers.
+Each writable Server parameter has one record. Each writable Family parameter has one record per applicable Family. Worker concurrency and timeout settings have only Family records. Concurrency must be a positive integer and timeouts must be positive numbers.
 
 **How to keep one record per parameter and scope**
 
@@ -407,7 +407,7 @@ When management begins, the system writes one record for each writable Server pa
 
 **How to query by index**
 
-Construct complete composite keys from the parameter names and specific objects, then look up the exact records in a batch. For example, reading Memory's `max_workers` looks up only the corresponding Memory record. A missing required record is a configuration error.
+Construct complete composite keys from the parameter names and specific objects, then look up the exact records in a batch. For example, reading Memory's `max_workers` looks up only the corresponding Memory record.
 
 New scope types can reuse the composite key. This index cannot efficiently search arbitrary fields inside JSON. Before enabling a scope type, verify valid identifier lengths, exact comparisons, and query plans on all three backends. Domain identifiers must never be truncated.
 
@@ -426,11 +426,13 @@ New scope types can reuse the composite key. This index cannot efficiently searc
 
 The concurrency records show the result of the change in Section 5.3. The `dynamic` designation depends on passing the live update acceptance checks in Chapter 14.
 
-The type, category, and edit level in the parameter table come from the definitions in code. Callers supply only the parameter, scope, and value. The system determines `is_explicit`. After initialization or upgrade, a missing required record for a managed parameter is a configuration error. Normal operation neither fills in missing records nor falls back to defaults in code.
+The type, category, and edit level in the parameter table come from the definitions in code. Callers supply only the parameter, scope, and value. The system determines `is_explicit`. At startup, Server initializes the configuration tables or fills in missing records for writable parameters as described in Chapter 12. During normal operation, a missing required record raises a configuration error. Components neither create the missing record nor fall back to defaults in code.
 
 ### 6.2 Version table `pc_config_head`
 
-Initialization creates one revision record per managed primary database. This record always exists and is shared across processes, Families, and Server identities.
+Each managed primary database has a single revision record shared across processes, Families, and Server identities. During initial setup, Server creates the revision record and all records for managed writable parameters in one transaction.
+
+**The presence of the revision record means initialization is complete.** The numeric value of `revision` does not affect this decision. Missing individual parameter records never trigger reinitialization. Initial setup runs only when both the revision record and all records for managed writable parameters are absent. If any such parameter records exist without a revision record, Server reports a configuration storage error and refuses to start.
 
 | Field | Description |
 |---|---|
@@ -565,7 +567,7 @@ See [Existing Access permission boundaries](https://github.com/oceanbase/powerco
 
 ### 8.1 Where do components read values after a save?
 
-When unified management begins, the system writes all managed writable parameters to the primary database. Components read each record directly by parameter name and the object it applies to. A missing required record or a failed read raises an error. Components do not fall back to defaults in code or old environment variables.
+At startup, Server initializes configuration records or fills in missing ones as described in Chapter 12. Components read each record directly by parameter name and the object it applies to. During normal operation, a missing required record or a failed read raises an error. Components do not fall back to defaults in code or old environment variables.
 
 The **desired value** is the value stored in the configuration record. The **effective value** is the value a component actually uses.
 
@@ -575,7 +577,7 @@ Read-only parameters remain under their original management interfaces. Mirrors 
 
 Processes read static parameters when initializing components. For example, a queue's capacity is fixed when the queue is created. Saving a new capacity neither restarts the service automatically nor changes the existing queue. The change takes effect only when the relevant process restarts and successfully creates the queue with its new capacity.
 
-At startup, a process first uses deployment settings to connect to the primary database. It then reads and validates the latest desired values for the static parameters it needs. If reading, validation, or initialization fails, affected components cannot become ready.
+At startup, a process uses deployment settings to connect to the primary database. Once it confirms that the configuration tables are accessible and have the expected schema, it reads or determines parameter values as described in Chapter 12. Startup checks that depend on these values must use the combined configuration. For example, when processing capabilities are not explicitly declared, PC [infers them from the Generation model](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/processing_registry.py#L47-L69). Server must therefore resolve the model before checking the inferred capabilities against [the declaration in the database](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/persistence/migrations/server_resources/server_domain.py#L143-L150). If reading, validation, or initialization fails, affected components cannot become ready.
 
 The deployment environment always supplies the settings needed to connect to the primary database. Other parameters used early in startup qualify for unified management only if they can be adjusted safely once the primary database is ready. For example, PC [initializes logging](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/server/cli.py#L894-L914) before [checking storage readiness](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/server/factory.py#L223-L235). This proposal uses the product's default log level early in startup and applies the configured level once the primary database is ready.
 
@@ -630,6 +632,14 @@ In-flight operations keep the values they already obtained. A process's runtime 
 
 SQLite and embedded SeekDB use a single host with the `all` role. The same Server process handles API requests and background scheduling. OceanBase also supports separate `api` and `background` processes. Splitting these responsibilities across processes leaves parameter scopes unchanged. Process roles are independent of the `global` and `dedicated` scheduling modes.
 
+Multiple Server replicas may start concurrently during initial setup. Database transactions and uniqueness constraints ensure that only one replica can commit the full set of initial values. Other replicas read the committed configuration and discard their own proposed initial values.
+
+After initialization, if multiple replicas detect the same missing record, only one replica can insert it. Other replicas read the committed value without overwriting it or advancing the revision again.
+
+Each parameter has a single desired value per scope. Subsequent changes go through the unified configuration interface. This proposal does not support per-replica assignments. A future extension could distinguish instances by adding a stable instance identifier to `dimensions`, as described in Section 5.1.
+
+**TODO — Configuration differences between separate API and Background deployments**  Determine whether the two roles can have different startup settings. If only one role explicitly sets a parameter, clarify how to prevent the other role from writing the default first during initialization.
+
 For example, an administrator changes the Server-level recall weights in Runtime once. After the change commits, each new hybrid search that uses the default weights reads the new values from the primary database, regardless of which API replica handles the request. When dispatching a task that needs these weights, the background process reads the same settings and passes them to the Worker. Requests and tasks in progress keep the values they already received.
 
 When an administrator changes the Generation model, all replicas connected to the same primary database share the new desired value. Each API or background process that uses the model adopts it after restarting and loading it successfully. Replicas may use different models during a staged restart.
@@ -638,7 +648,7 @@ Dashboard and Desktop submit changes through Core and query individual parameter
 
 ### 9.2 Configuration revision and effective values
 
-`pc_config_head` records only the revision of changes in the primary database. Each Supervisor remembers the scheduling revision it applied successfully only while it holds its current Lease. The API keeps no dynamic configuration revision across requests. For static parameters, compare the actual value used at process startup with the current desired value.
+The revision number in `pc_config_head` identifies the committed configuration revision in the primary database. Each Supervisor remembers the scheduling revision it applied successfully only while it holds its current Lease. The API keeps no dynamic configuration revision across requests. For static parameters, compare the actual value used at process startup with the current desired value.
 
 For example, the primary database advances from revision 10 to 11. New requests can already use new recall weights, while the queue keeps its pre-restart capacity. In `dedicated` mode, the following states can coexist in a single process.
 
@@ -698,7 +708,7 @@ Running processes read only the credentials they need from existing sources. Uni
 
 - Parameter definitions in code, the parameter table, and the version table exclude credentials and values derived from them.
 - The Core configuration API never accepts, stores, or returns credentials. Query results omit credential names, masked placeholders, configuration status, and availability status.
-- Initialization and upgrades import only non-sensitive fields explicitly allowed by the parameter definitions. Dry runs, error messages, logs, and metrics must exclude credentials.
+- Initial setup and subsequent backfills write only non-sensitive fields explicitly allowed by the parameter definitions. Dry runs, error messages, logs, and metrics must exclude credentials.
 - Arbitrary JSON, request headers, and service URLs containing authentication information cannot be used to write credentials indirectly.
 
 Section 11.5 describes the existing management paths for Desktop connection credentials and local model credentials.
@@ -896,75 +906,86 @@ See [Manage Prompts](https://github.com/oceanbase/powercontext/blob/37b924f22497
 
 ## 12. Upgrades, restarts, and maintenance migrations
 
-**New installations and upgrades from older versions share a one-time import procedure.** It uses the deployment inputs already available to the current entry point. It requires no separate import or export command or intermediate file. Initialization writes initial values for all managed writable parameters to each managed primary database. Upgrades create records for parameters newly added or coming under management for the first time.
+**Server initializes the configuration tables at startup.** Database migrations for unified configuration management only create or change the table schema. At every startup, Server checks the revision record and the records for managed writable parameters to determine whether to initialize them or fill in gaps under Section 12.2. No separate import or export command or intermediate file is required.
 
 ### 12.1 New installations
 
 1. **Prepare deployment settings.** Continue using `config init` offline to generate `.env` or inject settings directly through the deployment environment. The wizard needs no advance database connection.
 2. **Initialize the database.** The first local startup can initialize an empty persistent SQLite or embedded SeekDB database. OceanBase retains its explicit `server db-migrate` maintenance procedure. When creating a vector database, follow the existing procedure to validate and register the Embedding Profile.
-3. **Write initial values.** After creating the tables and before the service is ready, the initializing process writes a record for each managed writable parameter. Deployment settings identified under Section 12.2 take precedence. The rest use the current version's defaults.
+3. **Initialize the configuration tables.** After confirming that the tables are accessible and have the expected schema, Server determines the initial values from explicit startup settings and product defaults. It combines these values with deployment settings, runs the required startup checks, commits the initial values, and then initializes the components that depend on them.
 See [Configuration wizard](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/get-started/configure-server-environment.md) and [Database initialization and readiness checks](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/database-migrations.md).
 
 ### 12.2 Upgrading from an older version
 
-Existing databases keep their procedure for suspending writes and explicitly upgrading. `server db-migrate` creates records for newly added or newly managed parameters. A routine Server startup does not perform outstanding migrations.
+When the existing database requires migration, follow the established procedure to suspend writes and run an explicit upgrade. `server db-migrate` does not write initial values for managed writable parameters. After upgrading from a release without unified configuration management, the first Server startup initializes the configuration tables using the same rules as a new installation.
 
-Parameters already under management retain their stored values and assignment flags. Changes to product defaults never rewrite existing records automatically. If a release needs to update existing default assignments, its migration rules specify the parameters and scopes, updating only writable records with `is_explicit=false` and preserving explicit assignments.
+Subsequent upgrades of an initialized deployment preserve existing values and assignment flags. Server uses the current release's defaults for new product parameters and other missing records. Changes to product defaults never rewrite existing records automatically. If a release needs to update existing default assignments, it must explicitly identify the parameters and scopes and update only writable records with `is_explicit=false`, preserving explicit assignments.
 
-#### Import rules shared by initialization and upgrades
+**Preserve custom values when taking over existing settings.** During initial setup, the first release of unified configuration management must preserve the deployment values of all applicable parameters covered by this RFC. Any later release that brings other existing settings under management must define a compatibility policy before taking them over. It must never simply replace custom values with product defaults.
 
-1. **Identify assignment sources.** Follow precedence and aliases at the original entry point. Extract only non-sensitive parameters eligible for unified management. Mark values explicitly supplied by the original deployment as `is_explicit=true`, including values written to a file by the wizard, entered manually, or injected by the deployment environment. If the scope is confirmed to have no assignment, initialize it with the current release's default and mark it `is_explicit=false`.
-2. **Verify sources.** List the identified parameter names, scopes, and sources in the initial setup result or existing upgrade plan so users can check custom settings. Include only eligible non-sensitive fields. Never output the raw environment or credentials.
-3. **Validate and write.** Check types, scopes, and existing constraints on combinations under Section 7.3. Commit values, assignment flags, configuration revision, and the step's completion record in one transaction. Write all required records even without explicit input. On failure, the step stays incomplete and can be retried through the existing initialization or migration procedure.
+#### Rules for every Server startup
 
-The completion record for the corresponding migration step determines whether import has finished. A required record missing after completion is a configuration error. The system must never reimport old environment variables to fill the gap.
+1. **Check the configuration tables.** Connect to the primary database and confirm that the tables are accessible and have the expected schema. Read the revision record in `pc_config_head` and the records for managed writable parameters from the same database snapshot. Report query failures as errors. A failed read never establishes that a record is missing.
+2. **Determine parameter values.** Apply the current release's parameter definitions and scopes according to the table below. Preserve existing values and assignment flags. A record with a value of `null` counts as an existing record.
+3. **Validate and commit.** Combine these values with the deployment settings. Validate proposed values and existing constraints on combinations under Section 7.3 and perform the startup checks that depend on these settings, including model, vector space, and processing ownership checks. Once validation succeeds, commit the parameter values, assignment flags, and configuration revision in one transaction. If another replica has already committed, read the committed configuration under Section 9.1 and validate it again. If validation or writing fails, leave this batch uncommitted and keep Server from becoming ready.
+4. **Initialize components.** Each process initializes its components with the validated, committed configuration.
 
-#### Which startup settings can be identified?
+| Revision record | Records for managed writable parameters | Action | Configuration revision |
+|---|---|---|---|
+| Absent | None | Initialize using explicit startup settings with `is_explicit=true` where provided. Use current release defaults with `is_explicit=false` for the rest | Create together with all initial parameter records |
+| Absent | Some or all present | Report a configuration storage error, refuse to start, and preserve existing records | Do not create |
+| Present | Incomplete | Ignore startup settings for managed parameters. Fill only the missing records with the current release's defaults and set `is_explicit=false` | Advance once for the batch only if records were inserted |
+| Present | Complete | Use stored values directly without writing to the tables | Unchanged |
 
-| Scenario | Source for one-time import |
+The startup result lists the parameter name, scope, and assignment source for each newly created record. It excludes the raw environment and credentials.
+
+#### Configuration sources for initial setup
+
+| Scenario | Source used when first initializing the configuration tables |
 |---|---|
-| `server run` initializing an empty local database | For applicable parameters, startup options take precedence over the process environment, which takes precedence over the selected `.env` |
+| `server run` | For applicable parameters, startup options take precedence over the process environment, which takes precedence over the selected `.env` |
 | Native personal service and local Ops | Use the protected file referenced by the service registration. Retain file identity checks and leave the original file unchanged |
-| `db-migrate` with a specified or automatically discovered environment file | Follow the maintenance entry point's rules. The selected file is authoritative and must represent the original deployment's actual settings |
-| Container or Kubernetes deployment without an environment file | The deployment system can inject the same explicit settings into the initialization or migration process. The process uses only inputs it can see |
+| `db-migrate` | Command inputs serve only the existing maintenance procedure. They never supply initial values for the parameter table |
+| Container or Kubernetes deployment without an environment file | Use the explicit settings the deployment system injects into the current Server process |
 | ~~Gateway~~ | ~~The process's own environment inputs~~. ~~Export only Gateway parameters coming under Core management in this step~~ |
 | Gateway | ~~Gateway exports from its own source.~~ Keep the existing independent configuration |
 | SDK settings supplied directly by an application | Other processes cannot infer them from deployment files. No automatic import |
 
-**TODO　How to verify startup settings unavailable to the migration process**
+Initial setup follows the precedence rules and aliases of each startup entry point. Values written to a file by the wizard, entered manually, or injected by the deployment environment count as explicit settings. After initialization, these sources no longer supply values for managed writable parameters.
 
-For example, `.env` sets Memory concurrency to 8 and the old service's process environment overrides it to 3. `server run` can identify 3, but a migration process with access only to that file sees 8. If the API and background processes receive different values, a single process cannot determine which one should be shared either.
-
-The existing upgrade workflow still needs a way to verify missing overrides and resolve differences between roles. If the migration process cannot see an input, it cannot assume the user left it unset. The first replica to start cannot decide the shared value.
-
-Import leaves the original file intact. Users need not register a personal service again just because old keys remain. Existing service registration requirements still apply to software upgrades and other deployment changes.
+Initial setup and subsequent backfills leave the original file intact. Users need not register a personal service again just because old keys remain. Existing service registration requirements still apply to software upgrades and other deployment changes.
 
 See [Personal service registration and updates](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/deploy-server.md), [Configuration switching in local Ops](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/operate/local-server-ops.md), and [Unified database migration contract](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/rfcs/1771-unified-database-migrations.md).
-#### Migration examples
 
-| Input from the old deployment | Result |
+#### Examples of initial setup and subsequent backfills
+
+Unless otherwise stated, these examples describe initial setup.
+
+| Scenario | Result |
 |---|---|
 | `memory_max_workers` explicitly set to 8 | Write 8 to `max_workers` for `memory` |
+| After initialization, `max_workers` for `memory` is 3 and startup settings specify `memory_max_workers=8` | Keep 3 and its existing assignment flag |
+| After initialization, the `max_workers` record for `memory` is missing and startup settings specify `memory_max_workers=8` | Ignore 8 and write the current release's default with `is_explicit=false` |
 | Aliases `artifact_processing_max_workers` and `artifact_processing_worker_timeout_seconds` | Map to `max_workers` and `worker_timeout_seconds` for `topic-memory` respectively. Other Families are unaffected |
 | Old `memory_schedule_seconds` or alias `schedule_seconds` explicitly set to 60 | Write `memory_schedule_seconds=60` for Memory |
 | Old Topic Memory or Experience scheduling interval explicitly set to a positive number | Preserve the original parameter name and interval for that Family |
 | An interval explicitly set to `null` in a form recognized by the original entry point | Write `null` with `is_explicit=true` and disable automatic scheduling for that Family |
 | Interval unspecified | Write the default `null` with `is_explicit=false`. Automatic scheduling for that Family is off by default |
-| Explicit assignment to the old `profile_schedule_enabled`, `profile_cron`, or `profile_timezone` | Migrate the explicit settings for `profile` only. Leave other Families unaffected |
+| Explicit assignment to `profile_schedule_enabled`, `profile_cron`, or `profile_timezone` | Apply only to `profile`. Leave other Families unaffected |
 | `profile_max_concurrency` explicitly set to 4, equal to the old default | Write 4 to `max_workers` for `profile` with `is_explicit=true` |
-| `recall_vector_weight` comes under management for the first time and was unset. Assume the default changed from 1.0 to 1.5 | Write the current release's default of 1.5 with `is_explicit=false` |
-| The original deployment specifies only the Generation model | Import the full `generation_model` identifier. Keep `rerank_model` and `decision_model` at their default of `null`. Exclude endpoints and credentials from the import |
-| Existing managed vector database | Retain the existing Profile compatibility checks. Stop the upgrade on incompatibility and never overwrite the declaration with deployment inputs |
-| The API and background processes are known to set Memory concurrency explicitly to 8 and 3 respectively | The assignments conflict on one record. Neither can be chosen arbitrarily. See this section's TODO on verification across processes |
-| Old and new names in the same source have conflicting values | Follow the old version's parameter validation and require the ambiguity to be resolved first |
+| After initialization, a release introduces a product parameter with a default of 1.5 | Write 1.5 with `is_explicit=false` |
+| Startup settings specify only the Generation model | Write the full `generation_model` identifier and the default `null` for `rerank_model` and `decision_model`. Exclude endpoints and credentials |
+| Existing managed vector database | Retain the existing Profile compatibility checks. Refuse to start on incompatibility and never overwrite the declaration with deployment inputs |
+| Two background replicas attempt initial setup concurrently with Memory concurrency limits of 8 and 3 | If the replica specifying 3 commits the full set of initial values first, both replicas read 3 |
+| Old and new names in the same source have conflicting values during initial setup | Follow the startup entry point's validation rules and require the ambiguity to be resolved first |
 
 For the existing precedence rules, see [Server startup](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/server/cli.py#L848-L868), [Server configuration loading](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/server/configuration.py#L166-L217), [Database maintenance interface](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/server/database_migration.py#L185), [Configure the Server environment](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/docs/get-started/configure-server-environment.md), and [Runtime aliases](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/config.py#L125-L151).
 
 ### 12.3 Routine restarts
 
-A routine restart reads only the settings still managed by deployment operators from the deployment environment. It silently ignores old environment variables, file assignments, and aliases for managed parameters without validation, warnings, or reimport.
+After initialization, a routine restart reads only the settings still managed by deployment operators from the deployment environment. Server silently ignores old environment variables, file assignments, and aliases for managed writable parameters without validation or warnings. It fills gaps only with the current release's defaults.
 
-For example, Memory concurrency has changed to 3 in the database, but the environment still contains `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=0`. A routine restart uses 3. A value of 0 during initial import or through the management API still raises a validation error.
+For example, the environment still contains `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=0`. During initial setup, 0 fails validation. After initialization, Server ignores the variable. It keeps a stored value of 3 or inserts the current release's default if the record is missing.
 
 Startup retains existing checks for storage readiness, vector space compatibility, and processing ownership. Processes read static parameters from the table to initialize resources. The API reads dynamic parameters per request, long-running background processes load and refresh settings under Section 8.3, and Workers receive dynamic business parameters at dispatch under Section 9.3.
 
@@ -1001,7 +1022,8 @@ The initial scope covers only failures that explicit rules can identify and that
 | Resulting values or combinations violate existing constraints | Report the parameter, visible scope, and rule directly and reject the batch. For example, the two recall weights cannot both be zero |
 | Transaction failure during a save | Roll back the parameter records and configuration revision together |
 | Indeterminate commit result | Query the specified records again and check the current values before deciding whether to retry |
-| Missing required record or failed read for a managed parameter | Report an error without substituting defaults. Requests that depend on the read fail. The rules below apply to background refresh failures |
+| Failed query, initialization, or backfill at startup | Report the error and keep Server from becoming ready. Recheck the revision and parameter records on the next startup |
+| Required record missing or read failed during normal operation | Report an error without substituting defaults. Requests that depend on the read fail. The rules below apply to background refresh failures |
 | Invalid combination discovered at runtime | Fail dependent operations explicitly without silently switching to defaults |
 | Scheduling refresh failure | If the affected Supervisor still holds its Lease, it keeps the last usable rules and retries independently. If initial load or takeover fails, it pauses new work |
 | Failed business parameter read before Worker dispatch | Preserve the task and wait for a retry. Never dispatch a Worker without required settings |
@@ -1033,7 +1055,7 @@ This proposal adds no separate emergency diagnostic mode. A future design can ad
 
 ## 14. Rollout plan
 
-The proposed rollout has four milestones ordered by dependency. Management transfers only when a parameter's read, write, upgrade, and application paths are ready. Parameters that have yet to pass live update acceptance checks stay static or keep their original behavior.
+The four milestones follow development dependencies and can ship together. **The first release of unified configuration management must initialize all writable parameters covered by this RFC that need to retain their existing deployment values, including model selection.** Management transfers only when a parameter's read, write, upgrade, and application paths are ready. Live updates can ship in stages. Managed parameters remain `static` until they pass live update acceptance checks.
 
 ### Milestone 1 — Common parameter definitions and runtime queries
 
@@ -1064,20 +1086,22 @@ Provide complete support for persisting and changing parameters.
 - Configuration queries and batch changes.
 - Scope validation and independent reads and writes for each object.
 - Dry runs, batch transactions, and configuration revision updates.
-- One procedure shared by initialization and upgrades to identify initial values, run prechecks, and write all newly managed parameters once.
-- Loading settings on a routine restart.
+- At startup, Server checks the revision record and the records for managed writable parameters. It reads explicit startup settings for managed parameters only during initial setup.
+- Concurrent initialization and backfills across replicas preserve existing records and advance the configuration revision only for actual writes.
 - Pending restart information for static parameters.
 - A configuration recovery interface for startup failures.
 
 **Acceptance criteria**
 
-Verify exact lookups, batch writes, isolation between Families, and routine restarts on persistent SQLite, embedded SeekDB, and OceanBase. Verify that invalid combinations reject the entire batch, the last successful commit wins for the same record, and settings remain readable after Server identity rotation.
+Verify exact lookups, batch writes, isolation between Families, and routine restarts on persistent SQLite, embedded SeekDB, and OceanBase. Verify that invalid combinations reject the entire batch, the last successful commit wins when administrators edit the same record, and settings remain readable after Server identity rotation.
 
 - Verify direct use of a wizard-generated `.env` and the native service's protected file, leaving the original files unchanged. Without an environment file, verify explicit settings injected by the deployment environment.
-- Check parameter names, scopes, and sources in the first initialization result and the upgrade plan. Both explicit inputs and default assignments must have records, with flags matching their sources. Credentials must stay out of the parameter table and migration plan.
+- Verify that database migration does not write the initial values of managed writable parameters. On new installations and upgrades from releases without unified management, verify that Server commits all initial parameters together with the revision record. Even without explicit inputs, Server must write all defaults. Check parameter names, scopes, and assignment sources. Credentials must stay out of the parameter table, migration plan, and startup result.
+- Verify that Server refuses to start when managed writable parameter records exist without a revision record. It must neither reinitialize the configuration nor modify existing records.
 - Verify the concurrency example in Section 5.3. Changing Memory concurrency or timeout must leave other Families unchanged. Attempts to set either at the Server level must reject the whole batch. Aliases affect only the corresponding Family.
 - Verify the equal-value assignment example in Section 5.4. The first explicit assignment of the default value must advance the revision. A repeated submission must leave it unchanged. Default and explicit assignments remain distinguishable after restart. Upgrades preserve existing explicit assignments.
-- Verify complete initialization without explicit assignments and retries after failure. Repeating the procedure must never overwrite existing settings. Missing required records must raise errors. Routine restarts must silently ignore old keys and aliases even when their values are now invalid.
+- Verify that after initialization Server fills records for new parameters and other gaps only with the current release's defaults. It must silently ignore environment variables, file assignments, and aliases for managed writable parameters even when their values are invalid. Existing records, including those with `null` values, must remain unchanged. The revision must stay unchanged when all records are present.
+- Verify that concurrent replicas commit only one complete set of initial values. Concurrent backfills of the same missing record must insert it only once and advance the revision only once. A failed transaction must leave no partial writes and allow a retry on the next startup. A missing record during normal operation must raise an error without automatic backfill.
 - Verify that concurrent updates cannot leave both recall weights at zero. Requests and tasks must always read a complete committed pair. Verify that save responses and the runtime queries in Section 8.4 are independent.
 
 ### Milestone 3 — Live updates for core parameters
@@ -1108,13 +1132,14 @@ Dynamic parameters take effect without a restart. Focus verification on the foll
 
 - ~~Gateway retrieves managed shared static parameters from Core at startup.~~
 - Desktop and Dashboard share configuration query and modification capabilities. Keep the existing local Ops management path.
-- Bring Generation, Rerank, and Decision model selection under unified management. Support read-only queries for the Embedding Profile and reuse the existing declaration on routine startup.
+- Bring Generation, Rerank, and Decision model selection under unified management before the first release. Support read-only queries for the Embedding Profile and reuse the existing declaration on routine startup.
 - Bring independent inference timeouts, batch sizes, and budgets under management individually. This proposal excludes management of model service endpoints and credentials, vector space migration, and replacement of model resources at runtime.
 
 **Acceptance criteria**
 
 - Use a real Core and the corresponding host to verify that each replica adopts the new model after restart and that Workers use the model loaded by the dispatching process. Cover both independent model selection and reuse of Generation for Rerank and Decision.
 - Verify that Server loads model settings from the database and validates the combined configuration when the deployment environment supplies only connection details for those models. Local Ops preflight checks and configuration changes must leave managed parameters unchanged.
+- When upgrading from a release without unified configuration management, verify that initial setup preserves model identifiers explicitly configured in the deployment. If processing capabilities are not declared explicitly, Server must infer them from these model settings and compare them with the stored declaration. Failed validation must leave initial values uncommitted.
 - Verify that the unified interface displays the existing Embedding Profile as read-only. Local Ops must reject incompatible changes before switching. Server must refuse to start if the vector index or an externally supplied model is incompatible with the declaration.
 
 ~~Verify Gateway behavior when required settings are missing and verify the two-phase checks.~~
