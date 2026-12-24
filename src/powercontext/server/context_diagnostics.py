@@ -93,7 +93,10 @@ def _sqlite_query(url) -> dict[str, str]:
 
 
 def _sqlite_uri_mode(url) -> bool:
-    return _sqlite_query(url).get("uri") in {"1", "true", "yes", "on"}
+    # Ask the SQLAlchemy SQLite dialect, which parses all boolean aliases
+    # (true/t/y/yes/on/1) exactly as the driver connection will.
+    _, options = url.get_dialect()().create_connect_args(url)
+    return bool(options.get("uri"))
 
 
 def _sqlite_is_memory_uri(url) -> bool:
