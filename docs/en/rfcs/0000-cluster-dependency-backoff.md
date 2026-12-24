@@ -10,7 +10,9 @@ description: "Scheduling leases and dependency recovery records share a table wi
 
 # Summary
 
-**The Scope scheduler decides when work is due. The cluster only decides whether this model call can proceed.** Core adds a single nullable field, `recovery_state`, to `pc_artifact_processing_leases`. Instances sharing a database use one separate row per failing dependency to combine observations across Scopes and verify recovery with one real call after cooldown. Scheduling leases and dependency recovery records have their own keys, holders, generations and expiry rules. No new table or historical backfill is needed.
+**The Scope scheduler decides when work is due. The cluster only decides whether this model call can proceed.** Pause immediately on confirmed deployment unavailability or a shared rate limit. For ordinary upstream 500, 502 and 503 errors, pause after three consecutive failures, counting each logical call once. The same rules apply with a single Scope.
+
+Core adds one nullable field, `recovery_state`, to `pc_artifact_processing_leases`. Instances sharing a database use one separate row per failing dependency and verify recovery with one real call after cooldown. Scheduling leases and dependency recovery records have their own keys, holders, generations and expiry rules. No new table or historical backfill is needed.
 
 # Motivation
 
@@ -18,21 +20,22 @@ Suppose eight Scopes each have one new record and use the same generation model.
 
 [Existing scheduling](3175-distributed-artifact-processing.md) already records failures for each `(binding_name, scope_id)` in `pc_artifact_processing_intents.last_report`. The leader uses `next_attempt_at` to determine when work is due. Failures use exponential backoff starting at 30 seconds with deterministic jitter and a 30-minute ceiling. Domain blocks normally get a check every five minutes. Leadership changes, restarts and additional ordinary requests preserve the basis for the delay.
 
-When a shared service fails, other Scopes, Workers that have already dequeued work and synchronous flush calls also need to know the deployment is temporarily unavailable. Keeping the pause in the scheduling leader's memory would let a leadership change end the cooldown early. Multiple independent scheduling groups can also share one deployment.
+Even in a single Scope, a delay for Atomic Memory leaves Experience processing and synchronous flushes free to call the same deployment. All callers need to know when that dependency becomes unavailable. Multiple independent scheduling groups can share the deployment. Keeping the pause in the scheduling leader's memory would let a leadership change end the cooldown early.
 
 # Guide-level explanation
 
-Two Servers share a database and generation deployment G. Embedding deployment E is healthy. All times use the database clock.
+The cluster has a single Scope. Two Servers share a database and generation deployment G. Embedding deployment E is healthy. Suppose existing scheduling gives Atomic Memory three attempts at the following database times. The scheduler determines the actual intervals.
 
 | Time | Event | Result |
 | --- | --- | --- |
-| Seconds 0, 2 and 4 | Atomic Memory in A, Experience in B and Topic Memory in C call G. Each receives a final 503 | The three real failures settle under existing rules. G cools down until second 34 |
-| Second 8 | D has work due that needs G | D stays pending with no outbound call and no new failure. Work using only E and reviews requiring no model proceed |
-| Second 20 | The scheduling leader changes | The scheduling lease starts a new term. G's deadline stays at second 34 |
-| Second 34 | D and F on different Servers are ready to call G | Only one can run the trial. If D succeeds at second 35, F can proceed on a later scheduling pass |
-| Second 36 | B's own failure delay ends at second 37 | B still waits until second 37. An exhausted Topic Memory window still requires administrator action |
+| Second 0 | Atomic Memory calls G. The SDK sends three HTTP requests and ends with an ordinary 503 | G records one failure. Atomic Memory backs off as usual |
+| Second 30 | The next logical call ends with a 502 | G has two consecutive failures |
+| Second 90 | Another call ends with a 500 | The third consecutive failure pauses G until second 120. Suppose Atomic Memory is next due at second 210 |
+| Second 100 | Experience work is due and needs G | Defer with no outbound call and no new failure. Work using only E and reviews requiring no model proceed |
+| Second 110 | The scheduling leader changes | G's deadline stays at second 120 |
+| Second 120 | The two Servers have eligible Experience and Profile work that needs G | Only one can run the trial. Success at second 121 restores G. Atomic Memory still waits until second 210 |
 
-If D receives another 503 at second 35, the next opportunity for G is at second 95 or later. If no eligible work exists, the cluster waits without sending a synthetic probe. A trial is one logical model call. It can still include multiple HTTP requests under the existing SDK policy.
+If the trial returns another ordinary 503 at second 121, the next opportunity for G is at second 181 or later. Without eligible work the cluster waits without sending a synthetic probe. If the very first call instead confirms a shared rate limit on G with a valid `Retry-After` of 120 seconds, G pauses at second 0 until second 120.
 
 # Reference-level explanation
 
@@ -69,7 +72,7 @@ Each scheduling group occupies one row. Each dependency that has experienced a f
 
 Encode the SHA-256 digest of the normalized dependency identity using lowercase Base32 without padding. Its 52 characters plus `dep:v1:` total 59, within the existing 64-character key limit. The key excludes Scope, artifact, binding and scheduling group. The same deployment still resolves to the same row after a switch from global to dedicated scheduling.
 
-`recovery_state` stores version `v=1`, the current `phase` and last change time `updated_at`. During observation it also holds the failure class, start time, at most two Scope digests for deduplication and the shared wait deadline. Cooldown, trial and the short period after recovery retain the last delay in `cooldown_seconds`. The table columns are the sole source for holder, generation and lease deadline. Exclude plaintext credentials, raw Scope IDs, inputs, model outputs, cursors and window budgets.
+`recovery_state` stores version `v=1`, the current `phase` and last change time `updated_at`. Only `observing` stores `consecutive_failures`, either 1 or 2. Cooldown and trial retain the last delay in `cooldown_seconds`. After a successful trial, briefly retain that delay and the success time `recovered_at` to detect a relapse. The table columns are the sole source for holder, generation and lease deadline. Exclude Scope identifiers and digests, plaintext credentials, inputs, model outputs, cursors and window budgets.
 
 ### Independent lifecycles
 
@@ -83,34 +86,42 @@ For example, while G's trial holder has a generation 8 token, `global` changes f
 
 ## 3. Detection and recovery
 
-Count the final outcome of one logical call. SDK retries, structured corrections, embedding batches and parent-process telemetry add no duplicate observations. Inference adapters preserve confirmed upstream classifications. A generic domain `model_unavailable` or a 503 returned by Core itself is insufficient evidence.
+The inference adapter classifies **the final outcome of one logical call** in the following order. Only the caller reports it, once. SDK retries, structured corrections, embedding batches and parent-process telemetry add no extra reports. Two 503s followed by a valid result within one call settle as one success.
 
-- **Count** explicit upstream service errors (500, 502, 503) or rate-limit 429 responses known to apply to a shared deployment quota. Evaluate the two classes separately. Only a valid `Retry-After` known to apply to the shared dependency can extend cluster cooldown.
-- **Exclude** individual user limits, authentication and configuration errors, oversized input, invalid JSON, incorrect vector dimensions, evidence conflicts, local concurrency limits, connection failures, timeouts, interrupted streams, cancellation and database errors. Keep their existing failure handling. Unknown outcomes cannot establish recovery.
+| Final outcome | Effect of an ordinary call on this dependency |
+| --- | --- |
+| The upstream explicitly reports deployment unavailability or a rate-limit 429 confirmed to apply to the deployment's shared quota | Enter cooldown immediately, regardless of the current count |
+| An ordinary upstream 500, 502 or 503 with no confirmation of deployment-wide impact | Count these codes together. Enter cooldown on the third consecutive failure |
+| A model result that satisfies the contract | Reset the consecutive failure count |
+| A per-user or unattributed 429, authentication or configuration error, oversized input, invalid JSON, incorrect vector dimensions, connection failure, timeout, interrupted stream or cancellation | Preserve existing error handling and leave the count unchanged |
 
-In normal operation the first qualifying failure report starts a 60-second observation period. Failures of the same class across **three distinct Scopes** during that period trigger a pause. Repeated failures and different artifacts in one Scope contribute only one identity and cannot extend the period. A different class or an expired period starts a fresh observation with the current failure. Store only digests of the first two Scopes for deduplication. Clear them on pause or confirmed recovery. No per-Scope cooldown records are needed.
+An immediate pause requires trusted provider error codes or quota metadata identifying the affected deployment or shared limit. A 503, a 429 or a `Retry-After` header alone cannot establish that scope. The adapter must preserve the necessary upstream classification before normalizing errors. A generic `PROVIDER_UNAVAILABLE`, a domain `model_unavailable` or a 503 from Core itself cannot be counted on its own. Work without an outbound call, evidence conflicts, local limits and database errors generate no dependency reports.
+
+**Consecutive outcomes follow the database settlement order of valid reports for the same dependency.** Later calls scheduled for the same Scope and artifact count, as do independent calls by other artifacts. There is no short aggregation window or active Scope count lookup. For example, 500, success, 502 and 503 leave a count of two. Each dependency is independent. To discard stale evidence after prolonged inactivity, the count expires 24 hours after its last increment, even if cleanup has not run.
 
 ### State transitions
 
 | Phase | Admission and transition |
 | --- | --- |
-| Absent or `healthy` | Admit. The first qualifying failure creates or enters `observing`. Healthy calls create no row |
-| `observing` | Continue admitting. At the cross-Scope threshold, clear samples and enter `cooldown` for an initial 30 seconds. Confirmed success restores `healthy` |
+| Absent or `healthy` | Admit. A confirmed shared fault goes directly to `cooldown`. The first ordinary upstream error enters `observing` with a count of one. Healthy calls create no row |
+| `observing` | Continue admitting. Success restores `healthy`. A confirmed shared fault or the third consecutive ordinary upstream error enters `cooldown`. Clear the count on leaving this phase |
 | `cooldown` | Defer until the deadline. One eligible operation then changes the row to `trial` in a short transaction and obtains the exclusive trial token |
-| `trial` | Defer other calls. Valid success restores `healthy` and normal concurrency. A confirmed shared fault doubles the delay and restarts cooldown. After expiry one new holder can take over |
-| Inconclusive trial | Return to `cooldown`. If nothing was sent, set the deadline to the current time for immediate competition. For an unattributable outcome after dispatch, wait 30 seconds without doubling. If the process disappears without reporting, wait for token expiry |
+| `trial` | Defer other calls. Valid success restores `healthy` and normal concurrency. A confirmed shared fault or one ordinary upstream 500, 502 or 503 restarts cooldown with twice the delay. After expiry one new holder can take over |
+| Inconclusive trial | If nothing was sent, return to `cooldown` with the current time as the deadline for immediate competition. For an unattributable outcome after dispatch, wait 30 seconds without doubling. If the process disappears without reporting, wait for token expiry |
 
-On a confirmed shared failure, take the longer of the cooldown and the remaining shared `Retry-After`, capped at 1,800 seconds. Another confirmed shared failure within 10 seconds of trial success immediately pauses the dependency for twice the previous effective cooldown. After a quiet period, use normal thresholds again. Use common built-in constants without adding deployment settings or a global policy lease.
+Initial cooldown lasts 30 seconds. During the 10 seconds after trial success, ordinary calls still follow the classification and thresholds above. If they trigger another pause, double the previous effective delay. Measure the interval from `recovered_at`. Changes to the count cannot extend it. Later pauses start at 30 seconds.
+
+When starting or doubling cooldown, take the longer of the calculated delay and the remaining time in a valid shared `Retry-After` on that outcome, capped at 1,800 seconds. Only a hint confirmed to apply to the shared dependency can extend cooldown. Use common built-in constants without adding deployment settings or a global policy lease.
 
 ### Concurrency and late reports
 
-1. The healthy path looks up the primary key and obtains database time. Ordinary calls remember the row identity, generation, observation state and time at admission. Only a success that saw the current observation at admission can clear it. Discard ordinary reports over 60 seconds from admission or from another generation. When concurrent failures saw no row at admission, merge them into the first inserter's generation 1 observation period to avoid counting only the first writer.
-2. SQLite acquires a write lock first. MySQL-compatible backends use `FOR UPDATE`. On a concurrent first-insert conflict, reread under lock. Read database UTC time after taking the lock and round deadlines up to the column's precision. Keep the generation and UUID when moving from `healthy` to `observing` and merging samples in that period so concurrent failures count together. Replacing or ending the period, pausing, acquiring, releasing, taking over or settling a trial increments the generation and replaces the UUID. Hold no transaction or row lock during network I/O.
-3. The trial lease covers the execution deadline through the call plus 60 seconds for reporting. In the settlement transaction verify the full key, `trial` phase, holder, generation and unexpired deadline. Reject old tokens after takeover and accept a repeated report at most once. Takeover cannot retract an in-flight request. Never replay a call with an indeterminate outcome. The three-Scope threshold cannot limit the initial burst of concurrent calls already admitted.
+1. At admission, look up the row identity, generation and database time by primary key. Recheck the current row at settlement. For an existing row require the same UUID and generation. Concurrent calls admitted without a row may increment the count or reset it on success in the first generation 1 `observing` row. Even a success admitted before the first failure must check the current count at settlement. Ordinary reports cannot clear a pause once cooldown starts.
+2. SQLite acquires a write lock first. MySQL-compatible backends use `FOR UPDATE`. On a concurrent first-insert conflict, reread under lock. Read database UTC time after taking the lock and round deadlines up to the column's precision. Keep the generation and UUID when starting or incrementing a failure count. Resetting the count on success, pausing, acquiring, releasing, taking over or settling a trial increments the generation and replaces the UUID. Discard reports from earlier generations. Hold no transaction or row lock during network I/O.
+3. Ordinary report validity and trial leases cover the call's execution deadline plus 60 seconds for reporting. This allowance applies only to an individual report. Discard expired reports and never replay a report whose commit outcome is unknown. In the trial settlement transaction verify the full key, `trial` phase, holder, generation and unexpired deadline. Reject old tokens after takeover and accept a repeated report at most once. Pausing and takeover cannot retract in-flight requests. Never replay a call with an indeterminate outcome.
 
 ## 4. Existing Scope scheduling
 
-The leader discovers work at its existing scan interval using `last_report` and `next_attempt_at`. Execution nodes retain the order of request-generation, claim, domain block and authorization checks. For a known required dependency, a read-only check before Worker startup may avoid a launch without taking a trial slot. Recheck shared state at the actual call to cover old messages, reused Workers and synchronous entry points. Add no per-Scope delay, retry counter, queue message or scheduling cache.
+The leader discovers work at its existing scan interval using `last_report` and `next_attempt_at`. Only final outcomes of real calls feed the dependency count. It never reads or aggregates Scope failure reports. Execution nodes retain the order of request-generation, claim, domain block and authorization checks. For a known required dependency, a read-only check before Worker startup may avoid a launch without taking a trial slot. Recheck shared state at the actual call to cover old messages, reused Workers and synchronous entry points. Add no per-Scope delay, retry counter, queue message or scheduling cache.
 
 | Execution result | Scope handling |
 | --- | --- |
@@ -142,7 +153,7 @@ Scheduling mode changes, Atomic Memory maintenance and Topic Memory maintenance 
 | Existing database upgrade | Register the DDL in cumulative Server revision `000` together with SQLite and MySQL-compatible snapshots, native recovery layouts and all sources and profiles. Existing scheduling rows read `NULL`. Adding the column leaves holders, terms and deadlines intact and requires no business data transfer or backfill |
 | Historical migrations and standalone maintenance | Register the exact four-column and five-column layouts. Historical steps run on the old layout without referencing a missing column or changing frozen scripts. Standalone Topic maintenance must recognize `leases_v0` and the extended layout and select the appropriate revocation statement. Reject unknown layouts and reserved-key conflicts before writing |
 | Deployment | Follow the [migration guide](../docs/operate/database-migrations.md) to stop writers, back up, plan, apply, verify and start compatible instances together. Older nodes can bypass admission and old maintenance tools can overwrite recovery records. Mixed versions and direct downgrade are unsupported |
-| Cleanup | Scan by recovery key prefix in batches. Consider only rows unchanged for more than 24 hours. Delete only `healthy` rows or `observing` rows whose observation periods have ended. Recheck key, phase, generation, holder and time under lock. Expired cooldowns and trials permit competition or takeover only. Keep scheduling rows untouched and table scans off the call path |
+| Cleanup | Scan by recovery key prefix in batches. Delete only `healthy` rows unchanged for at least 24 hours or `observing` rows with expired counts. Recheck key, phase, generation, holder and time under lock. Expired cooldowns and trials permit competition or takeover only. Keep scheduling rows untouched and table scans off the call path |
 
 If coordination reads fail, defer the managed call and recheck at the existing scheduling cadence. Report failures after dispatch leave the business result intact without replay. Follow the [observability guide](../development/observability.md) to distinguish pauses, trials, recovery and coordination failures by dependency type, reason and wait duration. Keep Scopes and dependency fingerprints out of metric labels. Queue protocols, OpenAPI, public SDK signatures and CLI remain unchanged.
 
@@ -152,9 +163,11 @@ If coordination reads fail, defer the managed call and recheck at the existing s
 | --- | --- |
 | Column addition, repeated upgrade, leader change, renewal, shutdown, mode switch and both memory maintenance paths | Adding the column preserves all prior scheduling values. Revocation during cooldown and trial leaves recovery rows byte-for-byte unchanged. Recovery and cleanup leave scheduling terms and deadlines intact |
 | Mismatched key and field, unknown version, incorrect nulls, recreation after cleanup, late reports | Invalid rows cannot be taken over, overwritten or deleted. Old tokens cannot affect new rows. Other groups and dependencies remain unaffected |
-| Eight sequential synchronous Scope flushes, three HTTP requests per final 503 | Nine outbound requests during the outage, no cursor movement. On recovery, retry through another instance, advance each cursor once and verify zero outbound calls on repeat |
-| Multiple artifacts in one Scope, intervening success, alternating failure classes, invalid output, different models or accounts | Healthy dependencies stay available. One shared wait hint cannot make a single Scope reach the threshold |
-| Concurrent first failures, trial contention, process loss, late reports and leader change during cooldown | One row per dependency, one valid token at a time, successful takeover and no stale success clearing a newer pause. Verify doubling, ceiling and relapse |
+| One Scope and artifact receive ordinary 503, 502 and 500 responses at seconds 0, 30 and 90, with three HTTP requests in the first call | Counts of one and two, then cooldown until second 120. Verify the same result across artifacts sharing the deployment in one Scope. Preserve the artifact's own delay |
+| First result is confirmed deployment unavailability, a shared rate-limit 429 or an unattributed 429 | The first two pause immediately. Check shared `Retry-After`, invalid hints and the cap. An unattributed or per-user 429 leaves the count unchanged |
+| Two ordinary failures followed separately by success, invalid output, success on another dependency or 24 hours of inactivity | Success resets the count. Invalid results and other dependencies leave it unchanged. After expiry the next failure starts at one. Include final SDK retry success and a successful call admitted concurrently that breaks the streak |
+| Eight sequential synchronous Scope flushes, three HTTP requests per ordinary final 503 | Nine outbound requests during the outage, no cursor movement. On recovery, retry through another instance, advance each cursor once and verify zero outbound calls on repeat |
+| Concurrent first failures, trial contention, process loss, late reports and leader change during cooldown | One row per dependency, one valid token at a time, successful takeover and no stale success clearing a newer pause. One ordinary 503 fails a trial. After trial success one ordinary 503 counts once, while three consecutive failures within 10 seconds double the delay |
 | Background queues and synchronous entry points, including lost or duplicate messages and stale claims | Cover memory, database and Redis queues. Avoid repeated Worker startup when a required dependency is known to be paused. Compare request counts, raw reports, generations, cursors and next attempt times across deferral. Waits survive restart and eligible work resumes automatically |
 | Two Topic Memory windows each have one attempt left and compete for a known required embedding trial | Only the winner begins generation. The other window retains its attempt, request and token counts. Verify mode changes, administrator retries, repeated receipts and commits without model calls |
 | Upgrade from released versions, healthy traffic and concentrated failures | Verify upgrades and repeated checks on all three backends. Measure database round trips, writes, lock waits, idle Worker churn, outbound requests, recovery time and duplicate publications separately |
@@ -165,13 +178,17 @@ On the [master baseline](https://github.com/oceanbase/powercontext/commit/018351
 
 Separate SQL experiments ran on SQLite and OceanBase CE 4.3.5.6. Adding the column preserved the original values of `global` and `artifact:memory` and both new fields read `NULL`. Restricting revocation to scheduling keys and null payloads preserved cooldown and trial rows and two controls with mismatched keys and fields. Of eight concurrent connections on one host, none obtained a token during cooldown, one succeeded at the deadline and one took over after expiry. Expired, superseded and duplicate success reports had no effect.
 
-A separate admission experiment used two Core instances in one process, SQLite and a controlled HTTP model. For eight Scopes calling `POST /v1/memory/flush` sequentially, outbound model requests during the outage fell from 24 to nine. After 31 seconds, manual retries through the other instance advanced all eight cursors from zero to one. With eight initial calls admitted concurrently, that first batch still sent 24 requests. During cooldown the second batch dropped from 24 to zero. This experiment tested admission independently. The full migration chain, automatic background recovery, multi-host throughput and live model services remain unverified.
+In an isolated SQLite example, a single Scope received simulated ordinary 503, 502 and 500 outcomes at seconds 0, 30 and 90. The count went from one to two, then cooldown lasted until second 120. The example also verified accumulation across artifacts, reset on success, immediate pause on a shared rate limit, expiry and dependency isolation. It supplied call outcomes directly without running an SDK or scheduler.
+
+A separate admission experiment used two Core instances in one process, SQLite and a controlled HTTP model. For eight Scopes calling `POST /v1/memory/flush` sequentially, outbound model requests during the outage fell from 24 to nine. After 31 seconds, manual retries through the other instance advanced all eight cursors from zero to one. With eight initial calls admitted concurrently, that first batch still sent 24 requests. During cooldown the second batch dropped from 24 to zero. This experiment tested only call suppression and recovery across multiple Scopes. The full migration chain, automatic background recovery, multi-host throughput and live model services remain unverified.
 
 # Drawbacks
 
-Sharing the table requires every maintenance path to recognize both row types. Retired deployments that never recover can leave records behind. Each managed logical call adds a database read. Simultaneous failures contend on the same row. Deployments with fewer than three active Scopes may rely entirely on existing scheduling. Endpoint aliases and credential rotation split observations. Restoring concurrency immediately after trial success can overload the upstream again under a large backlog.
+Sharing the table requires every maintenance path to recognize both row types. Retired deployments that never recover can leave records behind. Managed calls read dependency state at admission and check for concurrent failures when settling a success. Simultaneous failures contend on the same row. If a provider repeatedly returns an ordinary 500 for one particular input, three independent failures from one caller could pause a healthy shared deployment. Endpoint aliases and credential rotation split observations. Restoring concurrency immediately after trial success can overload the upstream again under a large backlog.
 
 # Rationale and alternatives
+
+An outage affects calls to a deployment. The number of Scopes using it depends on the workload. Counting independent calls per dependency detects sustained failures even in a single Scope. Requiring three consecutive ordinary upstream failures protects other callers from an isolated error. Pausing immediately on a confirmed shared fault avoids calls already expected to fail.
 
 The lease table already has a unique key, holder, generation and deadline for coordinating a single trial. One nullable field lets instances combine distributed failure evidence and retain cooldown progress. A dedicated table simplifies maintenance isolation but requires another schema to manage. In-process counts miss distributed failures, state attached to a scheduling group depends on leadership or mode changes, and Scope failure reports clear on successful acknowledgement. A separate dependency key lets each kind of state follow its own lifecycle.
 
@@ -181,7 +198,7 @@ The lease table already has a unique key, holder, generation and deadline for co
 
 # Unresolved questions
 
-How often do the three-Scope threshold and the 10-second observation period after recovery lead to false pauses, missed incidents or repeated pauses under heavy backlog and low traffic?
+Under low traffic and heavy concurrent backlog, how often do the three-failure threshold, 24-hour idle expiry and doubled delay for a relapse within 10 seconds cause false pauses, missed incidents or repeated pauses?
 
 # Future possibilities
 
