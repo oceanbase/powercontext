@@ -26,8 +26,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
+from powercontext.limits import DEFAULT_RECALL_QUERY_MAX_CHARS
 from powercontext_integration_lifecycle import prepared_context
 from tests.inprocess_adapter_turns import ADAPTERS, ENTRIES, run_turn
 
@@ -45,11 +45,8 @@ def _expand(segments: list[dict[str, Any]]) -> str:
     return "".join(segment["text"] * segment.get("repeat", 1) for segment in segments)
 
 
-def test_fixture_character_bound_is_the_prepare_contract_limit() -> None:
-    contract = yaml.safe_load((ROOT / "openapi/powercontext.yaml").read_text(encoding="utf-8"))
-    query = contract["components"]["schemas"]["PrepareContextRequest"]["properties"]["query"]
-
-    assert FIXTURE["max_characters"] == query["maxLength"]
+def test_fixture_character_bound_matches_the_server_default() -> None:
+    assert FIXTURE["max_characters"] == DEFAULT_RECALL_QUERY_MAX_CHARS
 
 
 @pytest.mark.parametrize("case", FIXTURE["cases"], ids=[case["id"] for case in FIXTURE["cases"]])
