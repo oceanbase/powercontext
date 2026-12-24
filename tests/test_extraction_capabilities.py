@@ -242,13 +242,16 @@ def test_capabilities_reports_background_worker_failures_within_the_public_stage
             response = client.get("/v1/capabilities")
             assert response.status_code == 200, response.text
             extraction = response.json()["extraction"]
-            if extraction["observation"]["last_failure"] is not None or time.monotonic() > deadline:
+            last_failure = extraction["observation"]["last_failure"]
+            # A discovery timeout can remain visible until the worker reports its own failure.
+            if last_failure is not None and last_failure["stage"] != "scope_discovery":
                 break
+            assert time.monotonic() < deadline, extraction
             time.sleep(0.02)
         assert extraction["background"]["location"] == "local"
         assert extraction["observation"]["status"] == "observed"
-        assert extraction["observation"]["last_failure"]["code"] == category
-        assert extraction["observation"]["last_failure"]["stage"] == "worker"
+        assert last_failure["code"] == category
+        assert last_failure["stage"] == "worker"
         assert extraction["observation"]["last_success_at"] is None
 
 
