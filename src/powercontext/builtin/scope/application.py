@@ -141,7 +141,8 @@ class ScopeApplication:
         external_reference: ScopeExternalReference | None = None,
         exclude_external_reference_kind: str | None = None,
     ) -> tuple[ScopeDescriptor, ...]:
-        async with self._database.transaction() as connection:
+        batched = scope_ids is not None and len(scope_ids) > SELECTION_BATCH_SIZE
+        async with self._database.transaction(consistent_snapshot=batched) as connection:
             if scope_ids is not None:
                 return await self._repository.get_many(connection, tuple(scope_ids))
             if external_reference is not None:
@@ -297,7 +298,8 @@ class ScopeApplication:
             return await self._binding_target(connection, default_scope_id)
 
     async def resolve_selection(self, selection: ScopeSelection, /) -> tuple[ScopeDescriptor, ...]:
-        async with self._database.transaction(consistent_snapshot=selection.mode == "subtree") as connection:
+        snapshot = selection.mode == "subtree" or len(selection.scope_ids) > SELECTION_BATCH_SIZE
+        async with self._database.transaction(consistent_snapshot=snapshot) as connection:
             if selection.mode == "all":
                 return await self._repository.list(connection)
             if selection.mode == "exact":

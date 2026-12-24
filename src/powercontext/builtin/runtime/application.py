@@ -532,6 +532,7 @@ class _RecallRoundOutcome:
 
     memory: tuple[PreparedMemoryCandidates, ...] = ()
     experience: tuple[PreparedExperienceCandidates, ...] = ()
+    profiles: tuple[PreparedProfileCandidate, ...] = ()
     topic_memory: TopicMemoryRecallOutcome = TopicMemoryRecallOutcome()
     admissions: tuple[AdmissionCounts, ...] = ()
     embedding_calls: int = 0
@@ -556,6 +557,34 @@ RecallTokenOffer = Callable[[str, PreparedContextBuild, date], None]
 RecallEffortSink = Callable[[RecallEffort], Awaitable[None]]
 Clock = Callable[[], datetime]
 _MEMORY_SEARCH_ATTEMPTS = 3
+
+
+async def _concurrent_reads(
+    first: Callable[[], Awaitable[Any]],
+    *others: Callable[[], Awaitable[Any]],
+    inline: bool = False,
+) -> list[Any]:
+    """Keep the primary Scope lease on its owning task and drain siblings before returning or raising."""
+    if not others:
+        return [await first()]
+    if inline:
+        # Keep reads on the task that already owns a shared-connection transaction;
+        # child tasks would block on _shared_connection_lock held by the awaiting parent.
+        return [await operation() for operation in (first, *others)]
+    slots = asyncio.Semaphore(2)
+
+    async def read(operation: Callable[[], Awaitable[Any]]) -> Any:
+        async with slots:
+            return await operation()
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(read(operation)) for operation in others]
+            primary = await first()
+    except ExceptionGroup as errors:
+        # The public boundaries handle domain exceptions, not task groups.
+        raise errors.exceptions[0] from None
+    return [primary, *(task.result() for task in tasks)]
 
 
 class _RuntimeConfigurationError(ValueError):
@@ -1159,6 +1188,9 @@ class StatisticsApplication:
 _PREPARE_ATOMIC_CONTEXT: ContextVar[ArtifactSearchExecutionContext | None] = ContextVar(
     "prepare_atomic_context", default=None
 )
+_ADMITTED_OPERATIONS: ContextVar[tuple[tuple[BuiltinRuntime, asyncio.Task[Any]], ...]] = ContextVar(
+    "runtime_admitted_operations", default=()
+)
 
 
 # Atomic and topic recall can already use two connections per request. Bound
@@ -1523,10 +1555,10 @@ class ScopedContextApplication:
         if request.bootstrap_receipt_id is not None and self._runtime._bootstrap_receipts is not None:
             receipts = self._runtime._bootstrap_receipts
             cutoff = self._runtime._clock().astimezone(UTC) - _BOOTSTRAP_RECEIPT_RETENTION
-            await receipts.delete_before(cutoff)
             injected_memory_keys = await receipts.injected_memory_keys(
                 self.scope_id,
                 request.bootstrap_receipt_id,
+                cutoff=cutoff,
             )
 
         # One budget covers every query embedding this preparation waits for. Each search gets what the earlier ones
@@ -1548,7 +1580,7 @@ class ScopedContextApplication:
         memory_candidates = list(round_zero.memory)
         experience_candidates = list(round_zero.experience)
         topic_memory_hits = round_zero.topic_memory.hits
-        profile_candidates = await self._prepare_profiles(scope_ids, families, evidence)
+        profile_candidates = list(round_zero.profiles)
 
         policy = self._runtime.recall_sufficiency_policy
         recall_effort: RecallEffort | None = None
@@ -1576,8 +1608,15 @@ class ScopedContextApplication:
             )
         if evidence is not None:
             evidence.round = 0
-        memory_candidates = await self._available_atomic_candidates(memory_candidates)
-        code = await self._code_candidates(request) if request.include_code else ()
+        if request.include_code:
+            code, memory_candidates = await _concurrent_reads(
+                partial(self._code_candidates, request),
+                partial(self._available_atomic_candidates, memory_candidates),
+                inline=self._owns_shared_transaction(),
+            )
+        else:
+            memory_candidates = await self._available_atomic_candidates(memory_candidates)
+            code = ()
         self._record_unretrieved(
             evidence,
             families,
@@ -1754,48 +1793,49 @@ class ScopedContextApplication:
         )
 
     async def _prepare_profiles(
-        self, scope_ids: Sequence[str], families: set[str], evidence: ReceiptEvidence | None
+        self, scope_ids: Sequence[str], evidence: ReceiptEvidence | None, *, parallel: bool = False
     ) -> list[PreparedProfileCandidate]:
         candidates: list[PreparedProfileCandidate] = []
         profiles = self._runtime.profiles
-        if "profile" in families and profiles is not None:
-            async with profiles.database.transaction() as connection:
-                for scope_id in scope_ids:
-                    started = perf_counter()
-                    if evidence is not None:
-                        evidence.active_stage = "profile.read"
-                    try:
-                        profile = await profiles.latest(connection, scope_id)
-                    except Exception:
-                        if evidence is not None:
-                            evidence.search(
-                                "profile",
-                                "snapshot",
-                                "failed",
-                                scope_id=scope_id,
-                                configured=True,
-                                duration_ms=(perf_counter() - started) * 1000,
-                            )
-                        raise
-                    if evidence is not None:
-                        evidence.search(
-                            "profile",
-                            "snapshot",
-                            "completed",
-                            scope_id=scope_id,
-                            result_count=int(profile is not None),
-                            configured=True,
-                            duration_ms=(perf_counter() - started) * 1000,
-                        )
-                        evidence.text_snapshot(
-                            "search",
-                            "profile",
-                            scope_id,
-                            lambda profile=profile: () if profile is None else (profile_text(profile),),
-                        )
-                    if profile is not None:
-                        candidates.append(PreparedProfileCandidate(scope_id=scope_id, profile=profile))
-        elif "profile" in families and evidence is not None:
+        if profiles is not None:
+            started = perf_counter()
+            if evidence is not None and not parallel:
+                evidence.active_stage = "profile.read"
+            try:
+                snapshots = await profiles.context_profiles(scope_ids)
+            except Exception:
+                if evidence is not None:
+                    evidence.search(
+                        "profile",
+                        "snapshot",
+                        "failed",
+                        scope_id=scope_ids[0],
+                        configured=True,
+                        duration_ms=(perf_counter() - started) * 1000,
+                    )
+                raise
+            elapsed = (perf_counter() - started) * 1000
+            for scope_id in scope_ids:
+                profile = snapshots.get(scope_id)
+                if evidence is not None:
+                    evidence.search(
+                        "profile",
+                        "snapshot",
+                        "completed",
+                        scope_id=scope_id,
+                        result_count=int(profile is not None),
+                        configured=True,
+                        duration_ms=elapsed,
+                    )
+                    evidence.text_snapshot(
+                        "search",
+                        "profile",
+                        scope_id,
+                        lambda profile=profile: () if profile is None else (profile_text(profile),),
+                    )
+                if profile is not None:
+                    candidates.append(PreparedProfileCandidate(scope_id=scope_id, profile=profile))
+        elif evidence is not None:
             for scope_id in scope_ids:
                 evidence.search("profile", None, "not_run", scope_id=scope_id, configured=False)
         return candidates
@@ -1868,19 +1908,11 @@ class ScopedContextApplication:
         atomic = self._runtime.atomic_memory
         if atomic is None or (self._pooled_recall() and not any(group.hits for group in candidates)):
             return candidates
-
-        async def check(group: PreparedMemoryCandidates) -> PreparedMemoryCandidates:
-            hits = await atomic.for_scope(group.scope_id)._filter_current_candidates(
-                group.hits, context=_PREPARE_ATOMIC_CONTEXT.get()
-            )
-            return replace(group, hits=hits)
-
-        if len(candidates) < 2 or not self._pooled_recall():
-            return [await check(group) for group in candidates]
-        references = {group.scope_id: group for group in candidates[1:]}
-        async with _RecallTasks() as tasks:
-            others = tasks.start(self._read_references(tuple(references), lambda key: check(references[key])))
-            return [await check(candidates[0]), *await others]
+        # Expansion, other families and external rerankers can all yield to mutations after search.
+        current = await atomic._application.current_candidates(
+            {group.scope_id: group.hits for group in candidates}, context=_PREPARE_ATOMIC_CONTEXT.get()
+        )
+        return [replace(group, hits=current[group.scope_id]) for group in candidates]
 
     async def _code_candidates(self, request: PrepareContextRequest) -> tuple[PreparedCodeCandidate, ...]:
         evidence = current_receipt_evidence()
@@ -2263,48 +2295,110 @@ class ScopedContextApplication:
                 context=parent_context,
             )
 
-        async with _RecallTasks() as tasks:
-            if parallel and (cached := topic_reuse.get(self.scope_id)) is not None:
-                start_topic(cached)
-            outcomes = await self._read_scope_candidates(
-                request,
-                scope_ids,
-                families,
-                builder,
-                admission=admission,
-                reuse=reuse,
-                embedding_budget=embedding_budget,
-                excluded_memory=excluded_memory,
-                on_embedding=start_topic if parallel and self.scope_id not in topic_reuse else None,
-            )
-            recalled = self._merge_scope_candidates(outcomes, builder, reuse, excluded_memory)
-            if TOPIC_MEMORY_FAMILY not in families:
-                return recalled
-            if topic_task is not None:
-                evidence = current_receipt_evidence()
-                if evidence is not None:
-                    evidence.active_stage = "topic-memory.search"
-                topic = await topic_task
-            else:
-                topic_embedding = topic_reuse.get(self.scope_id)
-                if can_share and self.scope_id not in topic_reuse:
-                    topic_embedding = next((item for item in reuse.values() if item is not None), None)
-                topic = await self._topic_memory_hits(
-                    query,
-                    builder.topic_memory_candidate_limit,
+        evidence = current_receipt_evidence()
+        read_profiles = admission is None and "profile" in families
+        profile_task: asyncio.Task[list[PreparedProfileCandidate]] | None = None
+        try:
+            async with _RecallTasks() as tasks:
+                if read_profiles and not self._owns_shared_transaction():
+                    profile_task = tasks.start(
+                        self._prepare_profiles(scope_ids, evidence, parallel=True),
+                        context=copy_context(),
+                    )
+                if parallel and (cached := topic_reuse.get(self.scope_id)) is not None:
+                    start_topic(cached)
+                outcomes = await self._read_scope_candidates(
+                    request,
+                    scope_ids,
+                    families,
+                    builder,
                     admission=admission,
-                    reuse=topic_embedding,
-                    allow_embedding=self.scope_id not in topic_reuse or topic_reuse[self.scope_id] is not None,
+                    reuse=reuse,
                     embedding_budget=embedding_budget,
+                    excluded_memory=excluded_memory,
+                    on_embedding=start_topic if parallel and self.scope_id not in topic_reuse else None,
                 )
+                recalled = self._merge_scope_candidates(outcomes, builder, reuse, excluded_memory)
+                topic = (
+                    await self._finish_topic_recall(
+                        topic_task,
+                        query,
+                        builder.topic_memory_candidate_limit,
+                        admission=admission,
+                        reuse=reuse,
+                        topic_reuse=topic_reuse,
+                        can_share=can_share,
+                        embedding_budget=embedding_budget,
+                        evidence=evidence,
+                    )
+                    if TOPIC_MEMORY_FAMILY in families
+                    else None
+                )
+                profiles = await self._finish_profile_read(profile_task, scope_ids, evidence) if read_profiles else []
+        finally:
+            if evidence is not None and evidence.diagnostics:
+                evidence.order_recall(scope_ids)
+        if topic is None:
+            return replace(recalled, profiles=tuple(profiles))
         topic_reuse[self.scope_id] = topic.query_embedding
         return replace(
             recalled,
+            profiles=tuple(profiles),
             topic_memory=topic,
             admissions=recalled.admissions + (() if topic.admission is None else (topic.admission,)),
             embedding_calls=recalled.embedding_calls + topic.embedding_calls,
             degradation=_degradation(recalled.degradation, topic.embedding_fallback),
         )
+
+    async def _finish_topic_recall(
+        self,
+        topic_task: asyncio.Task[TopicMemoryRecallOutcome] | None,
+        query: str,
+        limit: int,
+        *,
+        admission: AdmissionFloor | None,
+        reuse: Mapping[str, MemoryQueryEmbedding | None],
+        topic_reuse: Mapping[str, MemoryQueryEmbedding | None],
+        can_share: bool,
+        embedding_budget: _EmbeddingBudget,
+        evidence: ReceiptEvidence | None,
+    ) -> TopicMemoryRecallOutcome:
+        if topic_task is not None:
+            if evidence is not None:
+                evidence.active_stage = "topic-memory.search"
+            return await topic_task
+        topic_embedding = topic_reuse.get(self.scope_id)
+        if can_share and self.scope_id not in topic_reuse:
+            topic_embedding = next((item for item in reuse.values() if item is not None), None)
+        return await self._topic_memory_hits(
+            query,
+            limit,
+            admission=admission,
+            reuse=topic_embedding,
+            allow_embedding=self.scope_id not in topic_reuse or topic_reuse[self.scope_id] is not None,
+            embedding_budget=embedding_budget,
+        )
+
+    async def _finish_profile_read(
+        self,
+        profile_task: asyncio.Task[list[PreparedProfileCandidate]] | None,
+        scope_ids: Sequence[str],
+        evidence: ReceiptEvidence | None,
+    ) -> list[PreparedProfileCandidate]:
+        if profile_task is None:
+            return await self._prepare_profiles(scope_ids, evidence)
+        if evidence is not None:
+            evidence.active_stage = "profile.read"
+        try:
+            return await profile_task
+        except (Exception, asyncio.CancelledError):
+            if evidence is not None:
+                evidence.active_stage = "profile.read"
+            raise
+
+    def _owns_shared_transaction(self) -> bool:
+        database = self._runtime._primary_database
+        return database is not None and database.owns_shared_transaction()
 
     @staticmethod
     def _merge_scope_candidates(
@@ -2484,6 +2578,13 @@ class ScopedContextApplication:
 
             # Hide lexical retrieval behind embedding when running alone. With
             # competing requests, a third primary read causes connection churn.
+            will_embed = (
+                reuse is None
+                and allow_embedding
+                and embedding_budget.remaining > 0
+                and self._runtime.atomic_memory is not None
+                and self._runtime.atomic_memory._application.embedding_model is not None
+            )
             experience_task = None
             if (
                 scope_id == self.scope_id
@@ -2491,7 +2592,8 @@ class ScopedContextApplication:
                 and memory_limit
                 and experience_limit
                 and self._runtime._experience_recall is not None
-                and self._pooled_recall()
+                and not self._owns_shared_transaction()
+                and (self._pooled_recall() or will_embed)
             ):
                 experience_task = tasks.start(early_experience())
             if evidence is not None and memory_requested:
@@ -4394,10 +4496,6 @@ class ScopedAtomicMemoryApplication:
         async with self._runtime._scope_operation(self.scope_id):
             return await self._scoped.read_dependency_snapshot(roots, selected=selected, context=context)
 
-    async def _filter_current_candidates(self, candidates, *, context=None):
-        async with self._runtime._scope_operation(self.scope_id):
-            return await self._scoped._filter_current_candidates(candidates, context=context)
-
     async def manifest(self, **kwargs):
         async with self._runtime._scope_operation(self.scope_id):
             return await self._scoped.manifest(**kwargs)
@@ -5113,16 +5211,25 @@ class BuiltinRuntime:
         task = asyncio.current_task()
         if task is None:
             raise RuntimeError("Runtime operations require an asyncio Task")  # noqa: TRY003
+        token = None
         async with self._lifecycle:
             depth = self._operation_depths.get(task, 0)
             if depth == 0:
-                if self._closing or self._closed:
+                admitted = not self._closed and any(
+                    runtime is self and ancestor in self._operation_depths
+                    for runtime, ancestor in _ADMITTED_OPERATIONS.get()
+                )
+                if self._closed or (self._closing and not admitted):
                     raise _RuntimeStateError("closed")
                 self._active_operations += 1
             self._operation_depths[task] = depth + 1
         try:
+            if depth == 0:
+                token = _ADMITTED_OPERATIONS.set((*_ADMITTED_OPERATIONS.get(), (self, task)))
             yield
         finally:
+            if token is not None:
+                _ADMITTED_OPERATIONS.reset(token)
             async with self._lifecycle:
                 depth = self._operation_depths[task] - 1
                 if depth > 0:

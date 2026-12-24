@@ -125,6 +125,10 @@ class AsyncDatabase:
 
         return self._engine
 
+    def owns_shared_transaction(self) -> bool:
+        """Return whether this task can reuse the shared connection for nested transactions."""
+        return self._shared_connection is not None and self._transaction_owner is asyncio.current_task()
+
     @asynccontextmanager
     async def transaction(self, *, consistent_snapshot: bool = False) -> AsyncIterator[AsyncConnection]:
         """Yield an owned transaction, optionally pinning its short read snapshot.
@@ -134,10 +138,10 @@ class AsyncDatabase:
         An already borrowed MySQL transaction cannot be upgraded in place.
         """
 
-        if self._shared_connection is not None and self._transaction_owner is asyncio.current_task():
+        connection = self._shared_connection if self.owns_shared_transaction() else None
+        if connection is not None:
             # Nested lookups join their caller's transaction. Only its owner
             # runs connection cleanup, so nested exits cannot close its cursors.
-            connection = self._shared_connection
             if consistent_snapshot and connection.dialect.name != "sqlite":
                 raise PersistenceError("cannot establish a snapshot inside an existing transaction")  # noqa: TRY003
             async with connection.begin_nested() if consistent_snapshot else nullcontext():
