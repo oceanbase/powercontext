@@ -55,11 +55,20 @@ tests = [
   ".github/workflows/desktop-release.yml", "scripts/desktop_publication_manifest.py",
   "scripts/publish_desktop_release.py", "scripts/prepare_desktop_product.py",
   "scripts/desktop_linux_package.py",
-  # These evaluator suites still live under the root tests/ directory.
-  "evaluation/memory/locomo/**", "evaluation/memory/locomo_plus/**", "evaluation/memory/write_gate/**",
-  "evaluation/performance/input_encoding/**",
+  # Scope restart and write-gate revision acceptance still exercise these modules.
+  "evaluation/memory/locomo/__init__.py", "evaluation/memory/locomo/runner.py",
+  "evaluation/memory/locomo/compare_rerank.py", "evaluation/memory/locomo/metrics.py",
+  "evaluation/memory/locomo/prompts.py", "evaluation/memory/locomo/dataset.py", "evaluation/memory/locomo/dataset/**",
+  "evaluation/memory/write_gate/__init__.py", "evaluation/memory/write_gate/dataset.py",
+  "evaluation/memory/write_gate/runner.py", "evaluation/memory/write_gate/resolver.py",
+  "evaluation/memory/write_gate/prepare_public.py",
 ]
-evaluation = ["evaluation/**"]
+evaluation = [
+  "evaluation/**", "plugins/knowledge-base/**",
+  "scripts/integration_guidance*", "scripts/evaluate_integration_guidance.py", "integrations/agent-plugin/**",
+  "tests/e2e/dream_support.py", "tests/e2e/rfc2086_real_acceptance.py", "tests/e2e/server_startup.py",
+  "tests/e2e/real_experience_skill/harness.py", "tests/e2e/topic_memory_product/**",
+]
 database = [
   "tests/seekdb_support.py", "tests/builtin/test_scope_application.py",
   "tests/builtin/persistence/**", "tests/builtin/*native_code*", "tests/builtin/runtime/*recall*",
@@ -222,11 +231,16 @@ skill_guidance = [
   ".github/workflows/skill-guidance.yml",
 ]
 
+[exclusions]
+# The Gateway workflow runs these checks with its built binary.
+tests = [
+  "tests/evaluation/gateway/benchmark.py", "tests/evaluation/gateway/compare.py",
+  "tests/evaluation/gateway/fixture_contract.py", "tests/evaluation/gateway/test_benchmark.py",
+]
 # Audited SQLite/in-memory tests retain ordinary unit/e2e coverage. Exact paths
 # avoid exempting future native tests matched by the broad database patterns.
 # Exclusions affect direct matches only; shared and full-scope rules take precedence.
 # Remove a file from this list if it gains native database cases.
-[exclusions]
 database = [
   "tests/builtin/runtime/test_recall_sufficiency.py",
   "tests/builtin/runtime/test_statistics.py", "tests/builtin/runtime/test_model_usage_recorder.py",
@@ -238,6 +252,7 @@ database = [
 [shared.guidance]
 patterns = [
   "scripts/integration_guidance*", "scripts/evaluate_integration_guidance.py", "integrations/agent-plugin/**",
+  "evaluation/integration_guidance/handoff.py",
   "tests/test_integration_guidance*", "tests/test_guidance*", "tests/test_setup_rollback.py",
 ]
 suites = ["tests", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode", "kimi"]

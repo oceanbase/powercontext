@@ -323,7 +323,7 @@ include = ["tests/**"]
 missing-override-decorator = "ignore"
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "evaluation/memory/atomic_extraction/tests"]
+testpaths = ["tests"]
 pythonpath = ["integrations/pydantic-ai/src", "scripts"]
 markers = [
     "native_service: mutates a disposable matching-platform current-user service manager",

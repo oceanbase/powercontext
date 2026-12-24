@@ -58,7 +58,7 @@ from powercontext.builtin.runtime import (
 from powercontext.builtin.scope import ScopeNotFoundError
 from powercontext.server.settings import ServerSettings
 
-DATASET = Path(__file__).parents[2] / "evaluation" / "memory" / "locomo" / "dataset" / "locomo10.json"
+DATASET = Path(__file__).parents[1] / "dataset" / "locomo10.json"
 
 
 def test_canonical_locomo_dataset_has_expected_shape_and_scored_selection() -> None:
@@ -527,3 +527,40 @@ def test_evaluation_rejects_a_run_without_a_recorded_scope(tmp_path: Path, monke
 
     # Missing ingestion metadata fails before the database is even opened.
     assert not (tmp_path / "empty.db").exists()
+
+
+@pytest.mark.parametrize("legacy_ingestion", [False, True])
+def test_locomo_requires_registered_ingestion_before_evaluation(tmp_path: Path, legacy_ingestion: bool) -> None:
+    dataset = load_locomo(DATASET)
+    database_path = tmp_path / "unopened.sqlite3"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database_path}"),
+        inference=InferenceConfig(generation_model="openai:unused-test-model"),
+    )
+    parameters: dict[str, Any] = {
+        "dataset": dataset,
+        "settings": settings,
+        "run_id": "missing-ingestion",
+        "output_directory": tmp_path,
+    }
+    message = "run ingestion first"
+    if legacy_ingestion:
+        message = "legacy logical scopes require a new run"
+        ingestion_path = tmp_path / "ingestion.json"
+        ingestion_path.write_text(
+            json.dumps({
+                "run_id": "missing-ingestion",
+                "conversations": {
+                    conversation.sample_id: {"scope_id": runner.scope_id("missing-ingestion", conversation.sample_id)}
+                    for conversation in dataset.conversations
+                },
+            })
+        )
+        frozen_ingestion = ingestion_path.read_bytes()
+        with pytest.raises(ValueError, match=message):
+            asyncio.run(runner.ingest_dataset(**parameters))
+        assert ingestion_path.read_bytes() == frozen_ingestion
+    with pytest.raises(ValueError, match=message):
+        asyncio.run(runner.evaluate_dataset(**parameters, top_k=1))
+    assert not database_path.exists()
+    assert not (tmp_path / "observations.jsonl").exists()

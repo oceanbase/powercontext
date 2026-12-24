@@ -34,6 +34,9 @@ evaluation/
 │       ├── tests/
 │       ├── locks/
 │       └── docs/
+├── harness/tests/                   # Offline cleanup, startup, and evidence checks
+├── integration_guidance/            # Controlled routing and handoff scoring
+├── knowledge_base/                  # Document parsing and retrieval evaluation
 ├── memory/
 │   ├── atomic_extraction/
 │   ├── capture_ownership/
@@ -95,7 +98,27 @@ real-model or external-backend performance.
 
 ## Development and results
 
-Run the installed suite checks together:
+Run the offline suites from the repository root with `make evaluation-unit-test`. The target runs the installed
+evaluators in the evaluation project and the runtime-dependent tests in the root project. Neither requires live
+model credentials. For a focused runtime check, use the root pytest configuration and isolation fixtures:
+
+```bash
+uv run --frozen python -m pytest -c pyproject.toml --import-mode=importlib -p tests.conftest evaluation/memory/locomo/tests
+```
+
+Choose the suite by what a failure means. A wrong score, a stale verdict accepted as a pass, or a broken
+resume manifest belongs with the evaluator. Keep product behavior under `tests/` and cross-component
+acceptance under `tests/e2e/`. For example, LoCoMo validates missing ingestion records in its own suite,
+while [scope recovery](../tests/e2e/test_locomo_scope_resume.py) exercises a runtime restart.
+
+Place offline tests under `evaluation/<suite>/tests/` or `evaluation/<area>/<suite>/tests/`. The Makefile discovers
+these directories automatically in the root environment. For an installed evaluator, register its unit directory
+in `EVALUATION_PROJECT_TESTS`. Reserve `EVALUATION_SPECIAL_TESTS` for suites exercised by a dedicated workflow.
+Run `make evaluation-scope-check` to find misplaced or unowned tests. Changes under `evaluation/` select the
+evaluation job. When an evaluator consumes code or fixtures elsewhere, add those inputs to
+[`ci-paths.toml`](../.github/ci-paths.toml) and verify both implementation-only and test-only changes.
+
+Run additional installed suite checks with:
 
 ```bash
 uv run --directory evaluation pytest -m "not live"
@@ -110,8 +133,8 @@ The `powercontext-eval` distribution contains five packages: `powercontext_eval_
 `powercontext_eval_capture_ownership`. Editable installs and wheels expose the independent `artifact-evolution`,
 `swebench-pro`, `work-continuity`, `longmemeval-v2`, and `capture-ownership` commands and their suite modules.
 Capture ownership requires the `capture-ownership` extra shown above.
-LoCoMo behavior tests remain under [`tests/`](../tests/), including [`tests/evaluation/`](../tests/evaluation/).
-Skill-up, ZCode guidance, and agent tool recovery keep their own validation tests. The [Bub replay harness](../e2e/bub/README.md) and
+The Gateway workflow runs its benchmark with the built binary. Skill-up and ZCode guidance have dedicated checks.
+The [Bub replay harness](../e2e/bub/README.md) and
 [product E2E tests](../tests/e2e/) cover cross-component acceptance.
 
 Keep fixed datasets, locks, configuration examples, and scoring rules with their owning suite. Store local outputs in

@@ -77,8 +77,8 @@ def test_kill_worker_only_signals_spawned_worker_descendant() -> None:
         "print(worker.pid, helper.pid, flush=True); print(worker.wait(), flush=True); helper.wait()"
     )
     with (
-        subprocess.Popen([sys.executable, "-c", launcher], stdout=subprocess.PIPE, start_new_session=True) as parent,
-        subprocess.Popen([sys.executable, "-c", child, "--multiprocessing-fork"], start_new_session=True) as unrelated,
+        subprocess.Popen([sys.executable, "-c", launcher], stdout=subprocess.PIPE, start_new_session=True) as parent,  # noqa: S603
+        subprocess.Popen([sys.executable, "-c", child, "--multiprocessing-fork"], start_new_session=True) as unrelated,  # noqa: S603
     ):
         try:
             assert parent.stdout is not None

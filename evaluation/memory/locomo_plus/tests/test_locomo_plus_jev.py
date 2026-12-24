@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 import pytest
 from pydantic import SecretStr
+from typing_extensions import override
 
 from evaluation.memory.locomo_plus.decision import open_decision_reranker
 from evaluation.memory.locomo_plus.jev import JevConfig, JevDecisionModel
@@ -295,6 +296,7 @@ def test_caller_cancellation_propagates_through_jev_and_runtime() -> None:
 class _TrackedTransport(httpx.MockTransport):
     closed = False
 
+    @override
     async def aclose(self) -> None:
         self.closed = True
         await super().aclose()

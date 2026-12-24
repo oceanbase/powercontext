@@ -21,6 +21,7 @@ from collections.abc import Callable, Coroutine
 
 import httpx
 import pytest
+from typing_extensions import override
 
 from evaluation.memory.locomo_plus.jev_transport import JevClientPool
 
@@ -33,6 +34,7 @@ class TrackedTransport(httpx.MockTransport):
         self.close_release = asyncio.Event()
         self.close_release.set()
 
+    @override
     async def aclose(self) -> None:
         self.close_started.set()
         await self.close_release.wait()
@@ -282,6 +284,7 @@ def test_factory_failure_is_not_retried_and_leaves_capacity_for_next_call() -> N
 
 def test_cleanup_failure_preserves_request_error_and_prevents_further_leases() -> None:
     class FailingCloseTransport(TrackedTransport):
+        @override
         async def aclose(self) -> None:
             raise OSError
 

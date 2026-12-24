@@ -22,6 +22,7 @@ from threading import Thread
 from types import SimpleNamespace
 
 import pytest
+from typing_extensions import override
 
 from evaluation.performance.input_encoding import __main__ as cli
 from evaluation.performance.input_encoding import dataset, runner
@@ -60,7 +61,8 @@ def upstream():
             self.end_headers()
             self.wfile.write(payload)
 
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
+        @override
+        def log_message(self, format: str, *args) -> None:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

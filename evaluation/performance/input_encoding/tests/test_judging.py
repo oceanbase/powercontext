@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
+from typing_extensions import override
 
 from evaluation.performance.input_encoding import judging
 from evaluation.performance.input_encoding.dataset import digest, projection, sources
@@ -306,7 +307,8 @@ def test_judge_uses_configured_streaming_for_real_provider_requests(tmp_path, mo
             self.end_headers()
             self.wfile.write(payload)
 
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
+        @override
+        def log_message(self, format: str, *args) -> None:
             return
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

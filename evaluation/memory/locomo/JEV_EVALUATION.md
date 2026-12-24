@@ -45,7 +45,7 @@ job's broader recall suite passed 307 tests.
 uv run python -m pytest \
   tests/builtin/artifacts/memory/test_jev_reranking.py \
   tests/e2e/test_jev_memory_reranking.py \
-  tests/evaluation/test_jev_rerank_comparison.py
+  evaluation/memory/locomo/tests/test_jev_rerank_comparison.py
 ```
 
 ## Quality and cost decision

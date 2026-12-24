@@ -30,6 +30,7 @@ import httpx
 import pytest
 from httpcore._backends.mock import AsyncMockBackend
 from pydantic import SecretStr
+from typing_extensions import override
 
 from evaluation.memory.locomo_plus.decision import AuditedDecisionModel
 from evaluation.memory.locomo_plus.jev import JevConfig, JevDecisionModel
@@ -308,6 +309,7 @@ def test_queue_only_cancellation_records_no_http_invocation(tmp_path: Path) -> N
         waiting = asyncio.Event()
 
         class WaitingSemaphore(asyncio.Semaphore):
+            @override
             async def acquire(self) -> Literal[True]:
                 waiting.set()
                 return await super().acquire()

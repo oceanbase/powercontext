@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import cast
 
 import pytest
+from typing_extensions import override
 
 from evaluation.memory.locomo_plus.memory_reranking import DecisionMemoryReranker
 from powercontext.artifacts import ArtifactRef
@@ -76,6 +77,7 @@ class _ControlledDecisions(_Decisions):
         self.active = 0
         self.peak_active = 0
 
+    @override
     async def evaluate(self, request: DecisionRequest, /) -> DecisionResult:
         index = len(self.requests)
         result = await super().evaluate(request)
