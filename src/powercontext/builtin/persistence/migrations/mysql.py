@@ -42,6 +42,7 @@ from .connections import BackendIdentity, MaintenanceConnections
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
 from .mysql_schema import MySQLSchema, mysql_inventory, read_revision
 from .server_baselines import recognize_mysql_server_baseline
+from .server_readiness import pending_processing_widening
 from .sources import MigrationSources
 from .sqlite import verify_release_checksums
 from .vector_enablement import EmbeddingEnablement
@@ -225,6 +226,7 @@ class MySQLMigrationRunner:
         self.sources = MigrationSources(bundle, source_bundles)
         self.embedding_factory = embedding_factory
         self._vector_target: MigrationBundle | None = None
+        self._preserved_processing: dict[str, Any] | None = None
         self._compatibility_objects: tuple[str, ...] = ()
         self.evidence_directory = evidence_directory.expanduser().resolve()
         self.configuration = json.loads(json.dumps(configuration or {}))
@@ -247,16 +249,18 @@ class MySQLMigrationRunner:
                 "host": socket.gethostname(),
                 "evidence_directory": str(self.evidence_directory),
             })
+        self._plan_configuration_digest = self.configuration_digest
         self.backup_factory = backup_factory or _fork_provider
         self._load_bundle(bundle)
 
     @property
     def _domain_configuration(self):
-        if self._vector_target is None:
-            return self.configuration
         from .vector_enablement import source_configuration
 
-        return source_configuration(self.configuration)
+        configuration = self.configuration
+        if self._preserved_processing is not None:
+            configuration = {**configuration, "processing_manifest": self._preserved_processing}
+        return source_configuration(configuration) if self._vector_target is not None else configuration
 
     def _release_checksums_for(self, bundle):
         hashes = self._history_hashes
@@ -372,9 +376,7 @@ class MySQLMigrationRunner:
                 raise MigrationError(
                     plan.state, "Inspect and explicitly apply the registered bundle before verification."
                 )
-            return MigrationResult(
-                revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope
-            )
+            return plan.result(changed=False)
 
         self._assert_unchanged()
         return self.connections.run(verify)
@@ -408,9 +410,7 @@ class MySQLMigrationRunner:
         if previous_run is None and acknowledgement is not None:
             raise MigrationError("stale_ack", "There is no pending run matching this acknowledgement.")
         if initial.state == "ready":
-            return MigrationResult(
-                revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope
-            )
+            return initial.result(changed=False)
         self._check_consent(
             initial,
             plan_id=plan_id,
@@ -490,9 +490,7 @@ class MySQLMigrationRunner:
             # interrupted connection close. Acknowledgement still requires
             # the lock and full schema/data reinspection, but no new backup.
             guard()
-            return MigrationResult(
-                revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope
-            )
+            return initial.result(changed=False)
         provider = self.backup_factory(connection, identity, journal.path.parent / "backups")
         evidence = self._prepare_evidence(initial, journal, provider, manual_ref=manual_ref)
         guard()
@@ -567,10 +565,8 @@ class MySQLMigrationRunner:
         journal.write(evidence)
         if evidence.backup_state == "pending":
             raise MigrationError("backup_required", "The backup decision has not completed.")
-        return MigrationResult(
-            revision=self.bundle.head,
+        return initial.result(
             changed=True,
-            readiness_scope=self.bundle.readiness_scope,
             backup_state=evidence.backup_state,
             backup_ref=evidence.backup.location if evidence.backup else evidence.manual_ref,
         )
@@ -684,6 +680,8 @@ class MySQLMigrationRunner:
         )
         selected.assert_unchanged()
         self._vector_target = None
+        self._preserved_processing = None
+        self._plan_configuration_digest = self.configuration_digest
         enablement_ddl = bool(
             evidence
             and evidence.embedding_enablement
@@ -717,6 +715,16 @@ class MySQLMigrationRunner:
                 selected = full_text_bundle(selected)
             else:
                 require_matching_embedding_profile(stored, configured)
+            if configured is not None and current is not None:
+                self._preserved_processing, self._plan_configuration_digest = pending_processing_widening(
+                    connection,
+                    self.configuration.get("processing_manifest"),
+                    self.configuration_digest,
+                    enabling=self._vector_target is not None,
+                    recorded_digest=evidence.configuration_digest
+                    if evidence and evidence.embedding_enablement
+                    else None,
+                )
         if selected is not self.bundle:
             self._load_bundle(selected)
         if (
@@ -848,7 +856,7 @@ class MySQLMigrationRunner:
             "readiness_scope": self.bundle.readiness_scope,
             "schema_fingerprint": fingerprint,
             "bundle_checksum": self.checksum,
-            "configuration_digest": self.configuration_digest,
+            "configuration_digest": self._plan_configuration_digest,
             "state": state,
             "revisions": self.bundle.pending(current),
             "domain_steps": tuple(step.id for step in domain_steps)
@@ -872,6 +880,8 @@ class MySQLMigrationRunner:
             fields["affected_objects"] = tuple(
                 sorted(set(self.bundle.affected_objects) | set(self._compatibility_objects))
             )
+        if self._preserved_processing is not None:
+            fields.update(readiness_scope="registered_bundle", pending_operation="processing_configuration")
         return MigrationPlan.model_validate({"plan_id": digest(fields), **fields})
 
     def _initializing(self, current: str | None, evidence: _Evidence | None) -> bool:
@@ -922,7 +932,8 @@ class MySQLMigrationRunner:
                 raise MigrationError("recovery_required", "Keep the original historical conversion definitions.")
         self._validate_release_history(evidence)
         if evidence.state != "complete" and (
-            evidence.bundle_checksum != self.checksum or evidence.configuration_digest != self.configuration_digest
+            evidence.bundle_checksum != self.checksum
+            or evidence.configuration_digest != self._plan_configuration_digest
         ):
             raise MigrationError("recovery_required", "Keep the original migration resources and configuration.")
         for revision in (evidence.source_revision, evidence.last_revision, evidence.pending_revision):
@@ -1035,7 +1046,7 @@ class MySQLMigrationRunner:
                 source_revision=plan.source_revision,
                 source_fingerprint=plan.schema_fingerprint,
                 bundle_checksum=self.checksum,
-                configuration_digest=self.configuration_digest,
+                configuration_digest=plan.configuration_digest,
                 last_revision=plan.source_revision,
                 maintenance_window_id=uuid4().hex,
                 backup_policy=plan.backup_policy,

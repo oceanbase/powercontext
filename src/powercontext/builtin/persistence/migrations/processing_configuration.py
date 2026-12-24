@@ -29,13 +29,14 @@ from powercontext.builtin.persistence.processing_migration import (
 )
 from powercontext.builtin.runtime.processing_registry import REGISTERED_PROCESSING_FAMILIES
 
-from .bundle import sqlite_inventory
+from .bundle import MigrationBundle, sqlite_inventory
 from .connections import BackendIdentity
 from .maintenance import ManagedMaintenanceRunner
 from .models import MigrationError, digest
 from .mysql_schema import mysql_inventory
 from .pinned import finish, pinned
 from .server_readiness import check_server_schema
+from .vector_enablement import full_text_bundle
 from .vector_profile import read_embedding_profile
 
 
@@ -60,15 +61,19 @@ class ProcessingConfigurationMigrationRunner(ManagedMaintenanceRunner):
         )
 
     @override
-    def _check_vector_profile(self, connection: Connection) -> None:
-        # The switch writes no vectors, but it validates the one layout its bundle was rendered for.
-        configured = self.bundle.vector_profile.profile if self.bundle.vector_profile is not None else None
-        if read_embedding_profile(connection) != configured:
+    def _storage_bundle(self, connection: Connection, target: MigrationBundle) -> MigrationBundle:
+        # Validate the actual layout and its release checksums. Only db-migrate may create vector storage.
+        stored = read_embedding_profile(connection)
+        configured = target.vector_profile.profile if target.vector_profile is not None else None
+        if stored is None and configured is not None:
+            return full_text_bundle(target)
+        if stored != configured:
             raise MigrationError(
                 "embedding_profile_mismatch",
                 "The configured embedding profile differs from the managed database. Every step of the switch must "
                 "load the Embedding settings this database stores.",
             )
+        return target
 
     def _check_registered_families(self) -> None:
         """Refuse a Family this release registers no Worker for, before the switch writes its journal.

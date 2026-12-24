@@ -682,16 +682,152 @@ def test_the_switch_on_vector_storage_refuses_another_or_missing_profile(tmp_pat
     assert _file(database).read_bytes() == before
 
 
-def test_a_configuration_that_reshapes_ownership_keeps_the_plain_refusal(tmp_path):
+@pytest.mark.parametrize("inference", [GENERATION, VECTORS.model_copy(update=_generation(GENERATION))])
+def test_a_configuration_that_reshapes_ownership_keeps_the_plain_refusal(tmp_path, inference):
     database = _storage(tmp_path)
     prepare_server_storage(ServerSettings(database=database))
 
     reshaped = ServerSettings(
         database=database,
         runtime=RuntimeConfig(artifact_processing_supervisor_mode="dedicated"),
-        inference=GENERATION,
+        inference=inference,
     )
     with pytest.raises(MigrationError, match="incompatible_processing_configuration") as refused:
         prepare_server_storage(reshaped)
     assert "differs from the migrated declaration." in str(refused.value)
+    assert _declaration(database) == ("fresh", [])
+
+
+def _migrate_models(environment: Path, operation: str, pending: str | None = None):
+    def step(action, *options):
+        if operation == "processing":
+            return _switch(environment, "--action", action, "--migration-id", "add-generation", *options)
+        result = CliRunner().invoke(
+            create_cli([app]), ["server", "db-migrate", action, "--env-file", str(environment), *options]
+        )
+        assert result.exit_code == 0, result.output
+        return json.loads(result.output)
+
+    plan = step("plan", "--backup", "auto")
+    assert plan["state"] == "migration_required"
+    assert plan["domain_steps"] == ["processing_configuration" if operation == "processing" else "embedding_enablement"]
+    applied = step("apply", "--backup", "auto", "--plan-id", plan["plan_id"], "--maintenance-confirmed", "--yes")
+    assert applied["changed"]
+    for result in (applied, step("verify"), step("apply", "--maintenance-confirmed")):
+        assert result["state"] == "ready"
+        assert result.get("pending_operation") == pending
+        assert result["server_ready"] is (pending is None)
+
+
+@pytest.mark.parametrize("processing_first", [False, True])
+def test_first_embedding_and_generation_share_one_configuration(tmp_path, processing_first):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    with closing(sqlite3.connect(_file(database))) as connection, connection:
+        connection.execute(
+            "INSERT INTO pc_artifact_processing_leases "
+            "(supervisor_group,holder_id,supervisor_generation,lease_expires_at) VALUES ('global','old-worker',7,NULL)"
+        )
+    environment = _environment(tmp_path / "server.env", database, **_embedding(VECTORS), **_generation(GENERATION))
+
+    if processing_first:
+        _migrate_models(environment, "processing", "embedding_enablement")
+        with closing(sqlite3.connect(_file(database))) as connection:
+            assert not connection.execute(
+                "SELECT name FROM sqlite_schema WHERE name IN ('pc_server_storage_profile','pc_vector_backfill_state')"
+            ).fetchall()
+        assert _lease(database)[1] == 8
+        _migrate_models(environment, "database")
+    else:
+        _migrate_models(environment, "database", "processing_configuration")
+        assert _declaration(database) == ("fresh", [])
+        assert _lease(database) == ("old-worker", 7)
+        assert not _journal_files(database)
+        _migrate_models(environment, "processing")
+
+    migration_id, capabilities = _declaration(database)
+    assert migration_id == "add-generation" and "memory" in capabilities
+    assert _lease(database)[1] == 8
+
+
+def test_start_adopts_generation_after_vector_preparation_and_backfills_history(tmp_path):
+    from tests.builtin.persistence.test_portable_storage_migration import apply
+    from tests.builtin.runtime.test_vector_online_backfill import seed_history, wait_ready
+    from tests.test_inference_endpoints import _model_server
+
+    database = _storage(tmp_path)
+    seed_history(_file(database))
+    with _model_server() as (provider, url):
+        inference = InferenceConfig(
+            **_embedding(VECTORS),
+            generation_model=GENERATION.generation_model,
+            generation_base_url=AnyHttpUrl(url),
+            embedding_base_url=AnyHttpUrl(url),
+        )
+        settings = ServerSettings(database=database, inference=inference)
+        with pytest.raises(MigrationError, match="migration_required"):
+            prepare_server_storage(settings)
+        assert not _journal_files(database)
+        runner = deployment_runner(settings)
+        assert apply(runner).pending_operation == "processing_configuration"
+        assert _declaration(database) == ("fresh", [])
+        assert not provider.requests
+        with TestClient(create_server_app(settings=settings)) as client:
+            assert _declaration(database)[0].startswith("startup-")
+            wait_ready(client)
+            for mode in ("fts", "vector"):
+                response = client.post(
+                    "/v1/memory/search", json={"scope_id": "scope", "query": "Historical", "mode": mode}
+                )
+                assert response.status_code == 200, response.text
+                assert len(response.json()["hits"]) == 1
+        assert runner.verify().readiness_scope == "server"
+
+
+def test_schema_upgrade_precedes_the_processing_switch_with_both_models_configured(tmp_path):
+    from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
+    from tests.builtin.persistence.test_portable_storage_migration import apply, configuration, previous_bundle
+
+    database = _storage(tmp_path)
+    previous = previous_bundle(tmp_path / "previous", None, through="v1_6_4")
+    apply(SQLiteMigrationRunner(_file(database), previous, configuration=configuration(None)))
+    configured = ServerSettings(database=database, inference=VECTORS.model_copy(update=_generation(GENERATION)))
+    processing = deployment_runner(configured, bundle="processing", migration_id="add-generation")
+    with pytest.raises(MigrationError, match="migration_required"):
+        processing.plan()
+    runner = deployment_runner(configured)
+    plan = runner.plan()
+    assert plan.revisions and "embedding_enablement" in plan.domain_steps
+    assert (
+        runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True).pending_operation
+        == "processing_configuration"
+    )
+    assert _declaration(database) == ("fresh", [])
+    assert apply(processing).readiness_scope == "server"
+    assert runner.verify().readiness_scope == "server"
+
+    # A later Generation-only addition cannot reuse the completed vector enablement.
+    embedding_only = ServerSettings(database=database, inference=VECTORS)
+    apply(deployment_runner(embedding_only, bundle="processing", migration_id="remove-generation"))
+    with pytest.raises(MigrationError, match="incompatible_processing_configuration"):
+        runner.verify()
+
+
+def test_pending_processing_switch_checks_the_original_text_storage_history(tmp_path):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    configured = ServerSettings(database=database, inference=VECTORS.model_copy(update=_generation(GENERATION)))
+    runner = deployment_runner(configured)
+    plan = runner.plan()
+    runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+    evidence = _file(database).with_name("server.db.pc-migration-state") / "maintenance.json"
+    receipt = json.loads(evidence.read_text())
+    source = receipt["embedding_enablement"]["source_release_checksums"]
+    source[next(iter(source))] = "changed"
+    evidence.write_text(json.dumps(receipt))
+
+    switch = deployment_runner(configured, bundle="processing", migration_id="add-generation")
+    with pytest.raises(MigrationError, match="checksum_conflict"):
+        switch.plan()
+    assert not _journal_files(database)
     assert _declaration(database) == ("fresh", [])

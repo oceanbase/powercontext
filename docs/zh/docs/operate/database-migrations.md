@@ -83,10 +83,10 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 ### 启动检查、向量与兼容命令
 
-- **普通启动与初始化**：普通 Server 启动只做只读就绪检查，不修补已有库。空的本地持久 SQLite/seekDB 可按同一版本链初始化；OceanBase 须先执行显式迁移命令初始化。内存 SQLite 仅作临时运行时存储。
+- **普通启动与初始化**：普通 Server 启动时检查已有库的就绪状态，并可按下文规则[自动扩展 Processing 能力](#processing-配置维护)。空的本地持久 SQLite/seekDB 可按同一版本链初始化；OceanBase 须先执行显式迁移命令初始化。内存 SQLite 仅作临时运行时存储。
 - **Server Identity**：受管库上的 identity 初始化只检查已登记表，不执行 DDL；首次创建与已停止副本的显式轮换沿用原有事务语义。
 - **归档恢复中断**：[可移植归档恢复](portable-archive.md)中断后，请使用同一校验通过的归档重新执行 `powercontext archive restore <bundle> --yes`；普通启动与 worker 会拒绝检索索引不完整的库。
-- **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已受管无向量库不可直接切换启用向量，缺少 Code 表的受管库不可隐式扩展。
+- **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已有受管库首次启用向量需要[离线准备向量存储](vector-backfill.md)，缺少 Code 表的受管库不可隐式扩展。
 - **seekDB 依赖版本**：嵌入式 seekDB 必须固定使用 `pylibseekdb==1.4.0.post2`（含恢复事务锁修复）。
 - **局部原型 Bundle**：`--bundle artifacts`（自 `p0001` 起）与 `--bundle topic-memory-recovery` 仅处理各自登记布局，输出 `server_ready=false`，不得将其版本号标记为完整 Server 版本。
 - **兼容转发命令**：受管库上的 `server processing-migrate` 转发到 `db-migrate --bundle processing`（见[迁移 Artifact 处理状态](artifact-processing-migration.md)）；受管库或完整 1.3.0 基线库上的 `server atomic-memory-migrate` 转发到 `db-migrate --bundle server`（见[迁移到 Atomic Memory](atomic-memory-migration.md)），已就绪时 `apply` 保持只读。部署参考[部署 Server](deploy-server.md)。
@@ -228,7 +228,16 @@ powercontext server db-migrate verify --bundle processing --env-file .env \
 - **单事务与幂等恢复**：所有权声明与租约撤销在同一事务中提交，提交前失败整体回滚。中断后保留原配置、迁移 ID、备份策略与证据目录继续；配置已匹配时只读返回，成功后重试不再撤销租约。
 - **前置证据与向量校验**：接受操作前校验原迁移证据、revision 校验和以及数据库保存的 embedding profile。Atomic Memory 投影维护即使命令行遗漏 embedding 配置，也会在生成计划前拒绝向量存储；Processing 配置维护只接受创建这些向量的 Embedding 设置，profile 缺失或与库中不一致时，在写入任何内容前以 `embedding_profile_mismatch` 停止。
 
-在 SQLite 和嵌入式 seekDB 上，仅新增能力的变更（例如首次配置 Generation 模型）不需要这项离线操作：单个进程独占整库，因此 Server 会在下次启动时以自动生成的 `startup-` 迁移 ID 记录该变更，数据库准入也接受同样的变更。在这次启动之前，`db-migrate status`、`plan` 和 `verify` 仍以 `incompatible_processing_configuration` 报告该变更为 blocked，并在信息中说明下次启动 Server 会记录它。SQLite 上的这次启动会先照常备份；嵌入式 seekDB 这一步没有恢复点。记录该变更之前，这次启动会先组合所配置的运行时并检查 Worker 身份：Server 无法据此启动的配置会被拒绝，声明和日志保持原样。撤回能力、修改模式或绑定，以及 OceanBase 上的任何变更，仍须执行上述操作。
+首次同时配置 Embedding 和 Generation 时，若 Supervisor 模式和绑定保持不变，可以全程使用同一份环境文件。停写并备份后，先运行 `db-migrate` 的 `plan`、`apply` 和 `verify`，再用新的迁移 ID 执行上面的 Processing 切换。每项操作都要重新生成并审阅计划。在嵌入式 seekDB 或 OceanBase 上离线切换 Processing 时，先手动备份，在 `plan` 和 `apply` 中均使用 `--backup manual`，并在 `apply` 中加上 `--backup-confirmed`。Server 启动后才会[在线补算历史向量](vector-backfill.md)。
+
+如果另一项操作仍待执行，当前操作成功时返回 `state=ready`、`readiness_scope=registered_bundle` 和 `server_ready=false`。查看 `pending_operation` 决定下一步。
+
+- `processing_configuration` 表示数据库结构和已配置的向量存储均已就绪。若模式和绑定不变且只新增能力，数据库迁移保留原 Processing 声明和租约，切换时才使旧租约失效。
+- `embedding_enablement` 表示已完成 Processing 切换，但仍须运行 `db-migrate` 准备向量存储。只有受管库已达到当前 revision 时才可以先切换 Processing。切换按实际存储布局校验，不创建向量表，也不计算向量。
+
+SQLite 和嵌入式 seekDB 由单个进程独占整库。数据库迁移完成后，若只新增 Processing 能力，也可以在下次启动时由 Server 以自动生成的 `startup-` 迁移 ID 完成切换。若单独新增 Generation，Embedding 配置保持不变，则在下次启动前，`db-migrate status`、`plan` 和 `verify` 会返回 `blocked` 和 `incompatible_processing_configuration`，退出码为 1，并提示下次启动 Server 会记录这项变更。已有向量存储的数据库也遵循这一规则。
+
+SQLite 会先照常备份。嵌入式 seekDB 这一步没有恢复点。记录变更前，Server 会按配置组装运行时并检查 Worker 身份。任一检查失败时，声明和日志均保持原样。撤回能力、修改模式或绑定，以及 OceanBase 上的任何变更，仍须执行上述离线切换。
 
 ## Atomic Memory 投影维护
 

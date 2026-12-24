@@ -299,7 +299,7 @@ def _interactive() -> bool:
 
 def _write_payload(value: MigrationPlan | MigrationResult, *, indent: int | None = None) -> None:
     payload: dict[str, object] = {}
-    if value.readiness_scope == "server":
+    if value.readiness_scope == "server" or value.pending_operation is not None:
         if isinstance(value, MigrationPlan):
             payload.update(
                 source_migration=describe_revision(value.source_revision),
@@ -309,6 +309,13 @@ def _write_payload(value: MigrationPlan | MigrationResult, *, indent: int | None
         else:
             payload["migration"] = describe_revision(value.revision)
     payload.update(value.model_dump(mode="json"))
+    if value.pending_operation == "processing_configuration":
+        payload["message"] = (
+            "Run processing-migrate after database maintenance. On SQLite and embedded seekDB, "
+            "the next server start can record the added capabilities."
+        )
+    elif value.pending_operation == "embedding_enablement":
+        payload["message"] = "Run db-migrate to prepare vector storage before starting the Server."
     payload["server_ready"] = value.readiness_scope == "server" and value.state == "ready"
     typer.echo(json.dumps(payload, indent=indent))
 

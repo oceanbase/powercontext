@@ -15,6 +15,7 @@
 """Full Server bootstrap and read-only admission for versioned storage."""
 
 import asyncio
+import json
 import os
 from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
@@ -119,6 +120,36 @@ def startup_data_validated(connection, *, embedding_profile, revision=None) -> b
         and validated.embedding_profile == embedding_profile
         and _connection_target(connection) == validated.target
     )
+
+
+def pending_processing_widening(
+    connection, configured, target_digest: str, *, enabling: bool, recorded_digest: str | None
+) -> tuple[dict[str, Any] | None, str]:
+    """Defer a widening only for the vector enablement that reviewed it, including verify and retries."""
+    from powercontext.builtin.persistence.processing_migration import widens_capabilities
+
+    if configured is None or not (enabling or recorded_digest):
+        return None, target_digest
+    if "pc_artifact_processing_schema" not in inspect(connection).get_table_names():
+        return None, target_digest
+    # A later offline switch can restore the same capabilities under a new migration ID.
+    marker = connection.exec_driver_sql(
+        "SELECT config_manifest, migration_id FROM pc_artifact_processing_schema WHERE singleton=1"
+    ).one_or_none()
+    if marker is None:
+        return None, target_digest
+    try:
+        persisted = json.loads(marker.config_manifest)
+        if not widens_capabilities(persisted, configured):
+            return None, target_digest
+    except (TypeError, ValueError):
+        # The registered domain validator diagnoses malformed declarations.
+        return None, target_digest
+
+    combined = digest({"target": target_digest, "processing": persisted, "migration_id": marker.migration_id})
+    if enabling or recorded_digest == combined:
+        return persisted, combined
+    return None, target_digest
 
 
 def check_server_schema(
@@ -294,7 +325,7 @@ def _prepare_server_storage(  # noqa: C901 -- Keep startup admission and bootstr
         return MaintenanceConnections(database).run(verify)
     runner = deployment_runner(settings, embedding_profile=profile)
     try:
-        plan = runner.plan()
+        plan = _startup_plan(runner)
     except MigrationError as error:
         plan = _adopt_capability_widening(error, runner, settings, database, profile, before_adoption)
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
@@ -309,6 +340,14 @@ def _prepare_server_storage(  # noqa: C901 -- Keep startup admission and bootstr
         target = ("seekdb", runner.connections.seekdb_inode, database.database)
         return _record_validated_startup(target, plan.target_revision, profile)
     return None
+
+
+def _startup_plan(runner):
+    """A completed storage operation still needs the target Processing declaration before startup."""
+    plan = runner.plan()
+    if plan.state == "ready" and plan.pending_operation == "processing_configuration":
+        raise MigrationError("incompatible_processing_configuration", "Processing capabilities are still pending.")
+    return plan
 
 
 def _persisted_processing_manifest(database):
@@ -390,6 +429,9 @@ def _adopt_capability_widening(error, runner, settings, database, profile, befor
     # is present to declare one.
     policy: Literal["auto", "skip"] = "auto" if database.kind == "sqlite" else "skip"
     plan = switch.plan(backup_policy=policy)
+    # An offline switch can precede vector preparation. Startup must keep the original admission error.
+    if plan.pending_operation == "embedding_enablement":
+        raise error
     # A pure widening is adopted. An unfinished switch recorded under this ID is this rule's own and is finished;
     # any other refuses the plan, and that refusal stands.
     unfinished = plan.state == "recovery_required"
@@ -407,7 +449,7 @@ def _adopt_capability_widening(error, runner, settings, database, profile, befor
             accept_no_backup=policy == "skip",
         )
     switch.verify()
-    return runner.plan()
+    return _startup_plan(runner)
 
 
 def next_start_adopts(settings) -> bool:

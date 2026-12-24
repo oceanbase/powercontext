@@ -46,10 +46,13 @@ With existing vectors, preserve their model/Profile/dimension relationship rathe
 
 ## Add generation models to an initialized deployment
 
+If you enable both models for the first time, [prepare vector storage](../operate/vector-backfill.md) before startup.
+Keep both models in the same environment file for every step.
+
 A deployment that first started without models keeps its Scopes, Sources, and Memories when you add Generation later.
 Adding models only adds Processing capabilities; nothing the deployment already owns is withdrawn. On SQLite and
 embedded seekDB one process owns the whole database, so the Server records the new capabilities at its next start.
-Start it with the new configuration; no migration command is needed. That start runs the registered Processing
+If you add Generation alone, start the Server directly. That start runs the registered Processing
 configuration switch: it fences the Lease that an earlier process left behind and records the same evidence as the
 offline switch below. SQLite takes its backup first; embedded seekDB has no recovery point for this step. If the start
 is interrupted, the next start with the same configuration resumes the switch. Before it records anything, the start
@@ -74,8 +77,9 @@ powercontext server processing-migrate --action verify --env-file powercontext.e
 ```
 
 `plan` prints the `plan_id` that `apply` accepts. Without `--plan-id`, `--backup` and `--yes`, a non-interactive `apply`
-stops with `confirmation_required`; a migration ID other than the one `plan` used stops with `plan_changed`. Start the
-new configuration only after `verify` reports `"state": "ready"`. For interactive confirmation, other backup choices and
+stops with `confirmation_required`; a migration ID other than the one `plan` used stops with `plan_changed`. After an offline
+switch, wait for `verify` to report `"server_ready": true` before starting the Server with the new configuration.
+For interactive confirmation, other backup choices and
 resuming an interrupted `apply`, see [Artifact processing migration](../operate/artifact-processing-migration.md).
 
 A database that stores vectors takes the same switch. Keep the Embedding settings that created its vectors in the

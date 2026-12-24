@@ -32,9 +32,11 @@ POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:gpt-4.1-mini
 
 ## 向已初始化的部署添加生成模型
 
+如果同时首次启用 Embedding，请先按[在线向量补算](../operate/vector-backfill.md)准备向量存储。两个模型可以写在同一份环境文件里，后续步骤无需修改。
+
 首次启动时未配置模型的部署，在后续添加 Generation 时会保留其 Scope、Source 和 Memory。添加模型只会新增 Processing 能力，
 不会撤回部署已经拥有的任何能力。SQLite 和嵌入式 seekDB 由单个进程独占整库，因此 Server 会在下次启动时记录新能力。
-直接以新配置启动即可，无需执行迁移命令。这次启动会运行已登记的 Processing 配置切换：使先前进程留下的 Lease 失效，
+如果只新增 Generation，可以直接以新配置启动。这次启动会运行已登记的 Processing 配置切换：使先前进程留下的 Lease 失效，
 并像下文的离线切换一样记录证据。SQLite 会先照常备份；嵌入式 seekDB 这一步没有恢复点。如果启动中断，
 下次以相同配置启动会继续完成切换。记录任何内容之前，启动会先组合所配置的运行时，并检查 Worker 所需的身份。
 Server 无法据此启动的配置（例如未登记的 Family 名称，或缺少对应模型的调度）会被拒绝，声明和日志保持原样，
@@ -54,7 +56,7 @@ powercontext server processing-migrate --action verify --env-file powercontext.e
 ```
 
 - **执行校验**：`plan` 输出 `apply` 所需的 `plan_id`。非交互运行 `apply` 缺少 `--plan-id`、`--backup` 或 `--yes` 时返回 `confirmation_required`；migration ID 与 `plan` 不一致时返回 `plan_changed`。
-- **启动时机与限制**：仅在 `verify` 报告 `"state": "ready"` 后再用新配置启动 Server。已存储向量的数据库也走同一套切换：每一步加载的配置中，除了新的 Generation 设置，还要保留创建这些向量的 Embedding 设置；Embedding Profile 缺失或与库中不一致时，切换会以 `embedding_profile_mismatch` 停止，切换前已存储的向量仍可检索。交互式确认与中断恢复见[后台处理状态迁移](../operate/artifact-processing-migration.md)。
+- **启动时机与限制**：离线切换后，等 `verify` 报告 `"server_ready": true` 再用新配置启动 Server。已存储向量的数据库也走同一套切换：每一步加载的配置中，除了新的 Generation 设置，还要保留创建这些向量的 Embedding 设置；Embedding Profile 缺失或与库中不一致时，切换会以 `embedding_profile_mismatch` 停止，切换前已存储的向量仍可检索。交互式确认与中断恢复见[后台处理状态迁移](../operate/artifact-processing-migration.md)。
 
 ## 使用已有订阅
 

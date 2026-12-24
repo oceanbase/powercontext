@@ -1029,6 +1029,35 @@ def _widened(config: SeekDBConfig | OceanBaseConfig) -> ServerSettings:
     )
 
 
+@pytest.mark.parametrize("processing_first", [False, True])
+def test_mysql_first_embedding_and_generation_use_one_configuration(backend: _BackendTarget, processing_first: bool):
+    _apply(_full_server_runner(backend), policy="manual")
+    settings = _widened(backend.config)
+    inference = settings.inference.model_copy(
+        update={"embedding_model": "openai:fixture", "embedding_profile_id": "fixture", "embedding_dimension": 3}
+    )
+    settings = settings.model_copy(update={"inference": inference})
+
+    def runner(bundle):
+        return deployment_runner(
+            settings,
+            bundle=bundle,
+            evidence_dir=backend.evidence_directory,
+            lock_coordination="single-host" if isinstance(backend.config, OceanBaseConfig) else None,
+            migration_id="add-generation",
+        )
+
+    database, processing = runner("server"), runner("processing")
+    first, second = (processing, database) if processing_first else (database, processing)
+    pending = "embedding_enablement" if processing_first else "processing_configuration"
+    assert _apply(first, policy="manual").pending_operation == pending
+    assert first.verify().pending_operation == pending
+    assert bool(_processing_declaration(backend)[1]["capabilities"]) == processing_first
+    assert _apply(second, policy="manual").readiness_scope == "server"
+    assert database.verify().readiness_scope == processing.verify().readiness_scope == "server"
+    assert _processing_declaration(backend)[0] == "add-generation"
+
+
 @pytest.mark.parametrize("backend", ("seekdb",), indirect=True)
 def test_embedded_seekdb_adopts_a_capability_widening_at_startup(backend: _BackendTarget) -> None:
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
