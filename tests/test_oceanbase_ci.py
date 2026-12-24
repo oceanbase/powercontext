@@ -218,12 +218,12 @@ def test_duration_estimates_cannot_exceed_the_per_shard_case_budget(shards):
     assert sorted(node for group in groups for node in group) == sorted(nodes)
 
 
-@pytest.mark.parametrize("corruption", [None, "missing", "duplicate", "incomplete", "collection"])
+@pytest.mark.parametrize("corruption", [None, "missing", "duplicate", "incomplete", "collection", "swapped"])
 @pytest.mark.parametrize("shards", [2, 6])
 def test_balanced_shards_must_cover_every_collected_node_exactly_once(tmp_path, corruption, shards):
     nodes = ["slow", "fast", "new"]
     durations = {"slow": 100.0, "fast": 1.0}
-    paths = []
+    reports = []
     for index in range(shards):
         passed = assigned_nodes(nodes, index, shards, durations)
         report = {
@@ -243,11 +243,18 @@ def test_balanced_shards_must_cover_every_collected_node_exactly_once(tmp_path, 
                 report["complete"] = False
             elif corruption == "collection":
                 report["collected_nodes"] = [*nodes, "unexpected"]
+        reports.append(report)
+    if corruption == "swapped":
+        assert reports[0]["passed_nodes"] != reports[1]["passed_nodes"]
+        reports[0]["passed_nodes"], reports[1]["passed_nodes"] = reports[1]["passed_nodes"], reports[0]["passed_nodes"]
+    paths = []
+    for index, report in enumerate(reports):
         path = tmp_path / f"{index}.json"
         path.write_text(json.dumps(report))
         paths.append(path)
     if corruption:
-        with pytest.raises(ValueError):
+        match = "assigned shard" if corruption == "swapped" else None
+        with pytest.raises(ValueError, match=match):
             verify_group(paths, shards, durations)
     else:
         assert verify_group(paths, shards, durations) == len(nodes)
