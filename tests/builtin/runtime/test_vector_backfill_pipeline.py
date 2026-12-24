@@ -33,6 +33,7 @@ from powercontext.builtin.runtime.composition import open_builtin_contexts
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
 from powercontext.server.factory import create_server_app
 from tests.builtin.runtime.test_vector_online_backfill import (
+    BACKFILL_CAPABILITIES,
     PROFILE,
     AsyncThreadEvent,
     assert_backfill_failed,
@@ -390,7 +391,7 @@ def test_topic_backfill_uses_the_declared_embedding_limits_for_long_inputs(tmp_p
     ) as client:
 
         def status():
-            return client.get("/v1/capabilities").json()["vector_backfill"]["topic-memory"]
+            return client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]["topic-memory"]
 
         wait_for(lambda: status()["status"] == "failed")
         assert status()["last_error_code"] == "inference_budget_exceeded"
@@ -550,7 +551,9 @@ def test_model_retries_obey_rate_budget_and_never_retry_privacy_rejection(tmp_pa
     with TestClient(create_server_app(settings=config, embedding_model=model)) as client:
         if permanent:
             wait_for(
-                lambda: client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]["status"] == "failed"
+                lambda: (
+                    client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]["atomic-memory"]["status"] == "failed"
+                )
             )
             assert len(model.attempts) == 1
             assert read_progress(path)["cursor"] is None

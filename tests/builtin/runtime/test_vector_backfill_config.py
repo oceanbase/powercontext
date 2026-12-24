@@ -295,7 +295,7 @@ def test_complete_store_accepts_online_provider_with_fixed_client(tmp_path):
     from fastapi.testclient import TestClient
 
     from powercontext.server.factory import create_server_app
-    from tests.builtin.runtime.test_vector_online_backfill import migrate, settings
+    from tests.builtin.runtime.test_vector_online_backfill import BACKFILL_CAPABILITIES, migrate, settings
 
     path = tmp_path / "online-only.db"
     profile = EmbeddingProfile(profile_id="test-profile", model="test-model", dimension=2)
@@ -320,7 +320,7 @@ def test_complete_store_accepts_online_provider_with_fixed_client(tmp_path):
             )
             assert response.status_code == 200 and captured
         with TestClient(create_server_app(settings=settings(path), embedding_model=online)) as client:
-            statuses = client.get("/v1/capabilities").json()["vector_backfill"]
+            statuses = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
             assert all(value["status"] == "ready" for value in statuses.values())
     finally:
         asyncio.run(sdk.close())
