@@ -824,7 +824,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   fireEvent.change(address, {
     target: { value: "https://first.example.com/api" },
   });
-  await pasteInto(user, credential, "fixture-credential-for-first-address");
+  await user.type(credential, "fixture-credential-for-first-address");
   await user.click(
     within(dialog).getByRole("button", { name: "Show credential" }),
   );
@@ -846,7 +846,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   expect(desktopApi.save).not.toHaveBeenCalled();
 
   const newCredential = "fixture-credential-for-new-address";
-  await pasteInto(user, credential, newCredential);
+  await user.type(credential, newCredential);
   await user.click(save);
   expect(await screen.findByText(editedProfile.endpoint)).toBeTruthy();
   expect(desktopApi.save).toHaveBeenCalledWith(
