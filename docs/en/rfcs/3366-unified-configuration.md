@@ -379,7 +379,7 @@ See [Existing Runtime parameters and Family defaults](https://github.com/oceanba
 | Table | Responsibility |
 |---|---|
 | `pc_config_parameters` | Stores writable parameter values and assignment flags by scope, plus mirrors of shared read-only settings |
-| `pc_config_head` | Holds one shared revision record and one instance revision record per initialized `config_id`. Server checks initialization status at startup, and background processes detect changes at runtime |
+| `pc_config_head` | Holds one shared revision record and one instance revision record per initialized `config_id`. At startup, Server checks whether it needs to initialize or upgrade the configuration. Background processes detect changes at runtime |
 
 Neither table uses `deployment_id`. Access control uses `access.deployment_id` to identify resources for authorization. The persisted `server_id` identifies the Server. Neither participates in configuration lookups. After a Server identity rotation through the existing maintenance procedure, the configuration in the primary database remains available. Access control always performs its own identity and permission checks.
 
@@ -437,11 +437,11 @@ The type, category, scope, and edit level in the parameter table come from the d
 
 The version table has a composite unique key on `level` and `config_id`. All `global` parameters share one revision record. The `server` parameters for each `config_id` share one revision record. Families need no separate revisions.
 
-| `level` | `config_id` | Example `revision` |
-|---|---|---:|
-| `global` | — | 10 |
-| `server` | `server-a` | 4 |
-| `server` | `server-b` | 7 |
+| `level` | `config_id` | Example `revision` | Example `software_version` |
+|---|---|---:|---|
+| `global` | — | 10 | 1.7.1 |
+| `server` | `server-a` | 4 | — |
+| `server` | `server-b` | 7 | — |
 
 When initializing a configuration for the first time, Server creates its revision record and all its managed writable parameter records in one transaction. The presence of a revision record means that configuration has been initialized.
 
@@ -450,9 +450,10 @@ When initializing a configuration for the first time, Server creates its revisio
 | `level` | `global` or `server`, as in the parameter table |
 | `config_id` | Same meaning and value rules as in Section 6.1 |
 | `revision` | Current committed revision of this configuration. Revision numbers are never compared across configurations |
+| `software_version` | Only the `global` record stores the PC software version that last initialized the shared configuration or completed a configuration upgrade check. This field is empty in `server` records |
 | `updated_at` | Time of the last update |
 
-All Supervisors in a background process share one query that reads the shared revision and the instance revision for the current `config_id`. Each Supervisor independently tracks the revisions it has successfully applied. Administrators need not supply revision numbers when submitting changes. The numbers do not indicate whether all components have applied the changes.
+All Supervisors in a background process share one query that reads the `revision` of both the shared configuration and the instance configuration for the current `config_id`. Each Supervisor independently tracks the revisions it has successfully applied. Administrators need not supply revision numbers when submitting changes. The numbers do not indicate whether all components have applied the changes.
 
 - The same transaction saves parameter values, `is_explicit`, and the configuration revision. Even if the value stays the same, the first explicit assignment switches the flag from `false` to `true` and advances the revision.
 - A batch commits in one transaction. Each configuration that actually changes advances by one revision. For example, changing the deployment's recall weights and two parameters for `server-a` advances the shared revision from 10 to 11 and the revision for `server-a` from 4 to 5. The revision for `server-b` stays at 7. Resubmitting identical values and flags, failed validation, and transaction rollbacks leave revisions unchanged.
@@ -929,16 +930,27 @@ When the existing database requires migration, follow the established procedure 
 - **Sharing an instance configuration.** Use the same identifier or omit it everywhere to use `default`. The first replica to commit successfully determines the initial values for that identifier. **If instance parameters differ in the old deployment, the system cannot automatically preserve those differences unless the Servers use different identifiers.**
 - **Deployment-wide parameters.** Each has just one value even across different identifiers. Choose a common value before upgrading and configure it on every replica that might initialize the shared configuration first. If the first replica to commit leaves the parameter unset, the explicit values on other replicas will never be imported for that parameter.
 
-Subsequent upgrades preserve existing values and assignment flags for every initialized configuration. An upgrade writes defaults only for product parameters introduced in that release and marks them with `is_explicit=false`. Changes to product defaults never rewrite existing records automatically. If a release needs to update existing default assignments, it must explicitly identify the parameters and scopes and update only writable records with `is_explicit=false`, preserving explicit assignments.
+**For a primary database that already uses unified configuration management, the new Server version checks and upgrades the configuration on first startup.** Even if the database schema is unchanged, Server checks the shared configuration and all initialized instance configurations together, without waiting for each instance to start.
+
+Existing records retain their values and assignment flags. Server writes defaults only for managed writable parameters that the product has introduced since the last check. It marks them with `is_explicit=false` and ignores deployment settings for those parameters. Changes to product defaults never rewrite existing records automatically. If a release needs to update existing default assignments, it must explicitly identify the parameters and scopes and update only writable records with `is_explicit=false`, preserving explicit assignments.
+
+When multiple replicas start concurrently, only one replica commits the upgrade for that primary database. The others read the committed result. Server commits the parameter changes, the corresponding `revision` values, and the `software_version` in the `global` record in one transaction. If the check finds no configuration changes, Server updates only `software_version` and leaves every configuration's `revision` unchanged.
 
 **Preserve custom values when taking over existing settings.** The first official release of unified configuration management must onboard all parameters in this RFC whose deployment values need to be preserved. Each parameter initializes when its configuration is first used. Any later release that brings other existing settings under management must define a compatibility policy before taking them over. It must never simply replace custom values with product defaults.
 
 ### 12.3 Server startup and restarts
 
-At each startup, Server determines `config_id` from the deployment environment. Once the primary database is ready, Server uses the composite unique key of `pc_config_head` to look up two revision records, one for the shared `global` configuration and one for the `server` configuration of the current `config_id`. **A revision record indicates that the corresponding configuration has been initialized.** This check requires no scan of the parameter table or individual checks for missing parameters.
+At each startup, Server determines `config_id` from the deployment environment. Once the primary database is ready, Server uses the composite unique key of `pc_config_head` to look up two revision records, one for the shared `global` configuration and one for the `server` configuration of the current `config_id`. **A revision record indicates that the corresponding configuration has been initialized.**
 
-- **Revision record present.** Read stored parameters as needed. Skip initialization and leave the configuration tables unchanged.
-- **No revision record.** Initialize only the corresponding configuration. Using a new `config_id` for the first time leaves the existing shared configuration unchanged.
+When initializing the shared configuration, Server writes its own software version to `software_version` in the `global` record. If the shared configuration already exists, Server compares the versions as follows.
+
+| Current Server software version | Behavior |
+|---|---|
+| Newer than the stored version | Complete the configuration upgrade check in Section 12.2 before using the upgraded configuration |
+| Same as the stored version | Skip the upgrade check. There is no need to scan the parameter table or check for missing parameters individually |
+| Older than the stored version | Never lower `software_version` or initialize a new `config_id` using the older version's parameter definitions |
+
+When restarting with the same software version and an initialized `config_id`, Server reads parameters as needed without writing to the configuration tables. On first use of a new `config_id`, a Server running the version recorded in the database initializes that instance configuration under the rules below.
 
 #### Initial setup
 
@@ -979,7 +991,8 @@ Unless otherwise specified, the examples below describe the first initialization
 | Interval unspecified | Write the default `null` with `is_explicit=false`. Automatic scheduling for that Family is off by default |
 | Explicit assignment to `profile_schedule_enabled`, `profile_cron`, or `profile_timezone` | Apply only to `profile`. Leave other Families unaffected |
 | `profile_max_concurrency` explicitly set to 4, equal to the old default | Write `profile_max_workers=4` for the current `config_id` with `is_explicit=true` |
-| The configuration for this parameter is initialized and a release introduces a new parameter with a product default of 1.5 | Write 1.5 with `is_explicit=false` |
+| Both `server-a` and `server-b` are initialized. Version 1.7.1 introduces a `server` parameter with a default of 1.5. Only the replica using `server-a` starts the new version | Write 1.5 with `is_explicit=false` for both instance configurations. Update `software_version` in the `global` record to 1.7.1 |
+| Upgrade from 1.7.1 to 1.7.2 with no configuration changes | After the first check, update only `software_version` to 1.7.2. Restarts on the same version skip the upgrade check |
 | Startup settings specify only the Generation model | Write the full `generation_model` identifier and the default `null` for `rerank_model` and `decision_model`. Exclude endpoints and credentials |
 | Existing managed vector database | Retain the existing Profile compatibility checks. Refuse to start on incompatibility and never overwrite the declaration with deployment inputs |
 | Two replicas omit `config_id` and specify Memory concurrency of 8 and 3 respectively | Both share `default`. If the replica specifying 3 commits first, both read 3 |
@@ -1028,7 +1041,7 @@ The initial scope covers only failures that explicit rules can identify and that
 | Unmanaged or unwritable parameter, invalid type or range, or incorrect scope | Reject the entire batch and identify the offending item |
 | Proposed values or combinations violate existing constraints | Report the parameter, visible scope, and rule directly and reject the batch. For example, the two recall weights cannot both be zero |
 | Transaction failure during a save | Roll back the parameter records and configuration revision together |
-| Revision lookup or initial setup fails at startup | Report the error and keep Server from becoming ready. A failed lookup does not mean a configuration is uninitialized. On the next startup, follow Section 12.3 to determine whether initialization is needed |
+| Revision lookup, initial setup, or the configuration upgrade check fails at startup | Report the error and keep Server from becoming ready. A failed lookup does not mean a configuration is uninitialized. On the next startup, follow Section 12.3 to determine whether to initialize or upgrade the configuration |
 | Required record missing or read failed during normal operation | Report an error without substituting defaults. Requests that depend on the read fail. The rules below apply to background refresh failures |
 | Invalid combination discovered at runtime | Fail dependent operations explicitly without silently switching to defaults |
 | Failure to load or refresh scheduling rules | See Section 9.5 |
