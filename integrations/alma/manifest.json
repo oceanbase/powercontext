@@ -1,0 +1,79 @@
+{
+  "id": "powercontext",
+  "name": "PowerContext",
+  "version": "0.1.0",
+  "description": "Recall project context and capture selected message types as PowerContext Sources.",
+  "author": {
+    "name": "PowerContext Team"
+  },
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/oceanbase/powercontext",
+  "engines": {
+    "alma": ">=0.4.3029"
+  },
+  "main": "main.mjs",
+  "type": "integration",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "permissions": [
+    "chat:read",
+    "settings:read",
+    "network:localhost",
+    "network:fetch",
+    "notifications"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "PowerContext",
+      "properties": {
+        "serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8000",
+          "description": "PowerContext Server URL. Use HTTPS outside loopback."
+        },
+        "useBearer": {
+          "type": "boolean",
+          "default": false,
+          "description": "Require a token saved with the PowerContext token command for this Server."
+        },
+        "scopeId": {
+          "type": "string",
+          "default": "",
+          "description": "Fixed Scope for all eligible chats. Leave empty for registered thread or project bindings."
+        },
+        "bindingMode": {
+          "type": "string",
+          "enum": [
+            "thread",
+            "project"
+          ],
+          "default": "thread",
+          "description": "Resolve registered bindings by thread or project. Clear the fixed Scope before selecting project."
+        },
+        "recall": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use user text to recall project history before sending."
+        },
+        "capturePrompts": {
+          "type": "boolean",
+          "default": false,
+          "description": "Save original user text as a Source."
+        },
+        "captureReplies": {
+          "type": "boolean",
+          "default": false,
+          "description": "Save assistant text as a Source for eligible turns."
+        },
+        "maxBytes": {
+          "type": "number",
+          "minimum": 512,
+          "maximum": 8192,
+          "default": 4096,
+          "description": "Maximum prepared context size in UTF-8 bytes."
+        }
+      }
+    }
+  }
+}

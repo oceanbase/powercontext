@@ -229,6 +229,17 @@ dsh-runtime-test: ## Test the built plugin in the pinned real DSH runtime with a
 	@$(CI_PNPM) --dir integrations/dsh/plugins/powercontext/tests/runtime install --frozen-lockfile
 	@pnpm --dir integrations/dsh/plugins/powercontext test:e2e:runtime
 
+.PHONY: alma-build
+alma-build: ## Build the standalone Alma plugin in integrations/alma/dist/powercontext.
+	@$(CI_PNPM) --dir integrations/dsh/plugins/powercontext install --frozen-lockfile --config.auto-install-peers=false
+	@pnpm --dir integrations/dsh/plugins/powercontext exec tsdown --config ../../../alma/tsdown.config.ts
+
+.PHONY: alma-test
+alma-test: alma-build ## Type-check and test the packaged Alma hooks and their Server integration.
+	@pnpm --dir integrations/dsh/plugins/powercontext exec tsc --strict --module esnext --moduleResolution bundler --types node --target es2022 --noEmit --skipLibCheck --allowImportingTsExtensions ../../../alma/src/main.ts
+	@node --test integrations/alma/tests/*.test.mjs
+	@uv run pytest tests/e2e/test_alma.py -q
+
 .PHONY: cindy-test
 cindy-test: ## Build and test the standalone Cindy hook adapter; no DSH runtime is packaged.
 	@$(CI_PNPM) --dir integrations/dsh/plugins/powercontext install --frozen-lockfile --config.auto-install-peers=false
