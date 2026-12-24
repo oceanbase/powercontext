@@ -154,6 +154,25 @@ def test_private_epoch_channel_opens_and_resolves_authorized_sessions(tmp_path) 
         current = client.post("/_powercontext/private/gateway-epochs/resolve", headers=headers, json=command)
         assert current.status_code == 200
         assert current.json()["handle"] == opened.json()["handle"]
+
+        long_conversation = f"channel:{'c' * 64}:claude-code:{'s' * 256} {'a' * 256}"
+        assert len(long_conversation) == 598
+        long_command = {**command, "conversation_id": long_conversation}
+        long_opened = client.post(
+            "/_powercontext/private/gateway-epochs/open",
+            headers=headers,
+            json={
+                **long_command,
+                "establishment_reference": "long-establishment",
+                "expires_at": int(time.time()) + 3600,
+                "compatibility": "chat-v1",
+            },
+        )
+        assert long_opened.status_code == 200, long_opened.text
+        long_resolved = client.post("/_powercontext/private/gateway-epochs/resolve", headers=headers, json=long_command)
+        assert long_resolved.status_code == 200, long_resolved.text
+        assert long_resolved.json()["handle"] == long_opened.json()["handle"]
+
         execution_response = client.post(
             "/_powercontext/private/gateway-epochs/acquire",
             headers=headers,

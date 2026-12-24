@@ -17,7 +17,8 @@
 
 //! Required real Python Core acceptance: startup failures fail, never skip.
 use pc_gateway_core::{
-    EpochClient, EpochError, EpochTransition, GateClient, GateError, UdsGateClient,
+    EpochClient, EpochError, EpochTransition, GateClient, GateError, LifecycleStopReason,
+    RequestControl, UdsGateClient,
 };
 use pc_gateway_types::{CaptureContentSource, CaptureContentSourcesRequest, PrepareContextRequest};
 use serde_json::{json, Value};
@@ -422,10 +423,19 @@ async fn real_core_epoch_state_is_persisted_and_coordinates_owner_transitions() 
     guard.sending().await.unwrap();
     guard.before_release().await.unwrap();
     guard.release_authorized().await.unwrap();
-    guard
-        .finish(pc_gateway_types::ModelSendState::ResponseReceived, true)
-        .await
-        .unwrap();
+    let delivery = RequestControl::without_deadline(None).lifecycle();
+    delivery.begin_local_delivery();
+    delivery.retain_epoch_until_delivery(guard);
+    let pending = client.resolve(&session).await.unwrap();
+    assert_eq!(pending.execution_state, "release_authorized");
+    assert!(matches!(
+        client
+            .acquire(session.clone(), &pending, "epoch-before-delivery")
+            .await,
+        Err(EpochError::Conflict)
+    ));
+    delivery.complete_local_delivery();
+    client.drain().await;
     assert_eq!(
         client.resolve(&session).await.unwrap().execution_state,
         "completed"
@@ -444,7 +454,12 @@ async fn real_core_epoch_state_is_persisted_and_coordinates_owner_transitions() 
         .await
         .unwrap();
     interrupted.sending().await.unwrap();
-    drop(interrupted);
+    interrupted.before_release().await.unwrap();
+    interrupted.release_authorized().await.unwrap();
+    let interrupted_delivery = RequestControl::without_deadline(None).lifecycle();
+    interrupted_delivery.begin_local_delivery();
+    interrupted_delivery.retain_epoch_until_delivery(interrupted);
+    interrupted_delivery.interrupt_local_delivery(LifecycleStopReason::RequestCancelled);
     client.drain().await;
     let uncertain = client.resolve(&session).await.unwrap();
     assert_eq!(uncertain.execution_state, "unknown");

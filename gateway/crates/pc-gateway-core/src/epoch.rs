@@ -95,6 +95,15 @@ impl EpochClient {
                     Cleanup::Advance(session, execution, step) => {
                         let _ = transport.advance(&session, &execution, step).await;
                     }
+                    Cleanup::Complete(session, execution) => {
+                        if transport
+                            .advance(&session, &execution, "completed")
+                            .await
+                            .is_err()
+                        {
+                            let _ = transport.advance(&session, &execution, "unknown").await;
+                        }
+                    }
                     Cleanup::Flush(reply) => {
                         let _ = reply.send(());
                     }
@@ -368,6 +377,7 @@ enum EpochStage {
 
 enum Cleanup {
     Advance(EpochSession, EpochExecution, &'static str),
+    Complete(EpochSession, EpochExecution),
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
@@ -426,6 +436,15 @@ impl EpochGuard {
             .await?;
         self.cleanup.take();
         Ok(())
+    }
+
+    pub(crate) fn complete_after_delivery(mut self) {
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup.send(Cleanup::Complete(
+                self.session.clone(),
+                self.execution.clone(),
+            ));
+        }
     }
 }
 

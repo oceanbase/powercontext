@@ -639,9 +639,11 @@ where
                         .release_deadline_ms
                         .is_some_and(|deadline| now_ms() >= deadline)
                 };
-                let _ = epoch.finish(send_state, !expired()).await;
                 if expired() {
+                    let _ = epoch.finish(send_state, false).await;
                     outcome = ManagedOutcome::AdmissionExpired;
+                } else {
+                    lifecycle.retain_epoch_until_delivery(epoch);
                 }
             } else if let Err(error) = epoch.finish(send_state, false).await {
                 outcome = epoch_outcome(error);

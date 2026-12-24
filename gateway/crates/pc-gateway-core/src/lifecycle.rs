@@ -51,6 +51,7 @@ struct Shared {
     call_id: String,
     started: std::time::Instant,
     snapshot: Mutex<ExecutionSnapshot>,
+    delivery_epoch: Mutex<Option<crate::EpochGuard>>,
 }
 
 impl Shared {
@@ -90,6 +91,7 @@ impl RequestControl {
                         stop_reason: None,
                         local_delivery: LocalDeliveryState::NotStarted,
                     }),
+                    delivery_epoch: Mutex::new(None),
                 }),
                 cancellation: RequestCancellation {
                     signal: watch::channel(None).0,
@@ -153,22 +155,59 @@ impl RequestLifecycle {
         }
     }
 
+    /// Retain the epoch owner until local delivery completes or is interrupted.
+    pub fn retain_epoch_until_delivery(&self, epoch: crate::EpochGuard) {
+        self.shared
+            .delivery_epoch
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .replace(epoch);
+    }
+
     /// Call after normal HTTP completion, or after flushing the complete independent protocol terminator to the local socket.
     /// This does not claim the client application read or accepted the response.
     pub fn complete_local_delivery(&self) {
-        let mut snapshot = self.shared.snapshot();
-        if snapshot.local_delivery == LocalDeliveryState::InProgress {
-            snapshot.local_delivery = LocalDeliveryState::Completed;
+        let completed = {
+            let mut snapshot = self.shared.snapshot();
+            if snapshot.local_delivery == LocalDeliveryState::InProgress {
+                snapshot.local_delivery = LocalDeliveryState::Completed;
+                true
+            } else {
+                false
+            }
+        };
+        if completed {
+            if let Some(epoch) = self
+                .shared
+                .delivery_epoch
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+            {
+                epoch.complete_after_delivery();
+            }
         }
     }
 
     /// The delivery owner stopped unfinished output. Execution/send facts are preserved.
     pub fn interrupt_local_delivery(&self, reason: LifecycleStopReason) {
-        let mut snapshot = self.shared.snapshot();
-        if snapshot.local_delivery == LocalDeliveryState::InProgress {
-            snapshot.stop_reason = Some(snapshot.stop_reason.unwrap_or(reason));
-            snapshot.local_delivery =
-                LocalDeliveryState::Interrupted(snapshot.stop_reason.unwrap());
+        let interrupted = {
+            let mut snapshot = self.shared.snapshot();
+            if snapshot.local_delivery == LocalDeliveryState::InProgress {
+                snapshot.stop_reason = Some(snapshot.stop_reason.unwrap_or(reason));
+                snapshot.local_delivery =
+                    LocalDeliveryState::Interrupted(snapshot.stop_reason.unwrap());
+                true
+            } else {
+                false
+            }
+        };
+        if interrupted {
+            self.shared
+                .delivery_epoch
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
         }
     }
 

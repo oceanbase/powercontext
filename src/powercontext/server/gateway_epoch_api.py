@@ -32,7 +32,7 @@ class SessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     scope_id: str = Field(min_length=1, max_length=256)
-    conversation_id: str = Field(min_length=1, max_length=256)
+    conversation_id: str = Field(min_length=1, max_length=600)
     generation: str = Field(min_length=1, max_length=64)
 
 
