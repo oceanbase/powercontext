@@ -375,7 +375,7 @@ class EpochStore:
             columns.owner == execution.owner,
             columns.execution_state.in_(_FROM[step]),
         ]
-        if step not in {"failed", "unknown"}:
+        if not terminal:
             conditions.append(columns.expires_at > now)
         async with self.database.transaction() as connection:
             if step in {"preparing", "before_release"}:

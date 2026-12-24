@@ -354,6 +354,33 @@ def test_acquire_rejects_a_stale_epoch_after_transition(tmp_path) -> None:
     asyncio.run(scenario())
 
 
+def test_authorized_delivery_can_complete_after_epoch_expiry(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'delivery-expiry.db'}")
+
+    async def scenario() -> None:
+        now = 1000
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            store = EpochStore(profile.database, clock=lambda: now)
+            await store.initialize()
+            epoch = await store.open(SESSION, SPEC)
+            lease = await store.acquire(SESSION, epoch.handle, epoch.version, "delivery")
+            await store.advance(SESSION, lease, "sending")
+            await store.advance(SESSION, lease, "release_authorized")
+
+            now = SPEC.expires_at
+            replacement = SPEC.model_copy(update={"establishment_reference": "replacement", "expires_at": now + 1000})
+            with pytest.raises(EpochConflict):
+                await store.open(SESSION, replacement)
+            await store.advance(SESSION, lease, "completed")
+            with pytest.raises(EpochConflict):
+                await store.resolve(SESSION)
+            with pytest.raises(EpochConflict):
+                await store.acquire(SESSION, epoch.handle, lease.version, "retry")
+            assert (await store.open(SESSION, replacement)).handle != epoch.handle
+
+    asyncio.run(scenario())
+
+
 def test_expired_unknown_epoch_requires_explicit_close_before_reopening(tmp_path) -> None:
     config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'unknown-expiry.db'}")
 
@@ -392,6 +419,8 @@ def test_expired_interrupted_send_can_be_invalidated_after_restart(tmp_path) -> 
             lease = await store.acquire(SESSION, epoch.handle, epoch.version, "interrupted")
             await store.advance(SESSION, lease, "sending")
             now = SPEC.expires_at
+            with pytest.raises(EpochConflict):
+                await store.advance(SESSION, lease, "release_authorized")
             with pytest.raises(EpochConflict):
                 await store.resolve(SESSION)
 

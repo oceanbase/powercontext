@@ -15,7 +15,7 @@
 //! UDS 连接池正确性回归：keep-alive 连接上的连续响应必须逐次正确解析。
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
-use pc_gateway_core::{Epoch, EpochClient, GateClient, GateError, UdsGateClient};
+use pc_gateway_core::{Epoch, EpochClient, EpochError, GateClient, GateError, UdsGateClient};
 use pc_gateway_types::{CheckDecision, CheckPhase, ContextCheckRequest, ModelJsonPayload};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -165,21 +165,26 @@ async fn invalid_gateway_state_token_never_reaches_uds_peer() {
 }
 
 #[tokio::test]
-async fn last_epoch_guard_drains_cleanup_and_releases_the_pool() {
+async fn epoch_cleanup_skips_conflicts_and_drains_on_last_guard_drop() {
     let socket = std::env::temp_dir().join(format!("pc-epoch-drop-{}.sock", std::process::id()));
     let listener = UnixListener::bind(&socket).unwrap();
     let server = tokio::spawn(async move {
-        for (path, body) in [
-            ("/process", r#"{"generation":"current"}"#),
-            ("/cleanup", ""),
+        for (path, status, body) in [
+            ("/process", 200, r#"{"generation":"current"}"#),
+            ("/cleanup", 204, ""),
+            ("/acquire", 409, ""),
+            ("/acquire", 503, ""),
+            ("/advance", 204, ""),
             (
                 "/acquire",
+                200,
                 r#"{"handle":"epoch","version":2,"process_generation":"current","owner":"call"}"#,
             ),
         ] {
             let (mut conn, _) = listener.accept().await.unwrap();
-            assert!(read_request_headers(&mut conn).await.contains(path));
-            let status = if body.is_empty() { 204 } else { 200 };
+            let headers = read_request_headers(&mut conn).await;
+            let request = headers.lines().next().unwrap();
+            assert!(request.contains(path), "expected {path}, got {request}");
             conn.write_all(
                 format!(
                     "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -207,10 +212,18 @@ async fn last_epoch_guard_drains_cleanup_and_releases_the_pool() {
         execution_state: "idle".into(),
         compatibility: "chat".into(),
     };
-    let guard = client
-        .acquire(client.session("scope", "chat"), &epoch, "call")
-        .await
-        .unwrap();
+    let session = client.session("scope", "chat");
+    assert!(matches!(
+        client.acquire(session.clone(), &epoch, "busy").await,
+        Err(EpochError::Conflict)
+    ));
+    client.drain().await;
+    assert!(matches!(
+        client.acquire(session.clone(), &epoch, "uncertain").await,
+        Err(EpochError::Unavailable)
+    ));
+    client.drain().await;
+    let guard = client.acquire(session, &epoch, "call").await.unwrap();
     drop(client);
     drop(guard);
     tokio::time::timeout(std::time::Duration::from_secs(2), server)

@@ -23,6 +23,7 @@ use axum::response::{IntoResponse, Response};
 use hyper::Uri as HyperUri;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use std::borrow::Cow;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -106,8 +107,44 @@ impl tower::Service<HyperUri> for UnixConnector {
     }
 }
 
+fn decoded_path(path: &str) -> Option<Cow<'_, str>> {
+    if !path.contains('%') {
+        return Some(Cow::Borrowed(path));
+    }
+    let mut decoded = Vec::with_capacity(path.len());
+    let mut bytes = path.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            decoded.push((high * 16 + low) as u8);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok().map(Cow::Owned)
+}
+
+fn can_forward_to_core(path: &str) -> bool {
+    let Some(path) = decoded_path(path) else {
+        return false;
+    };
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => {
+                segments.pop();
+            }
+            "private" if segments == ["_powercontext"] => return false,
+            _ => segments.push(segment),
+        }
+    }
+    true
+}
+
 pub async fn fallback(State((_, proxy)): State<SharedProxy>, req: Request) -> Response {
-    if req.uri().path().starts_with("/_powercontext/private/") {
+    if !can_forward_to_core(req.uri().path()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(inner) = proxy.inner else {

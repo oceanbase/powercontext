@@ -48,7 +48,7 @@ pub struct Epoch {
     pub compatibility: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EpochExecution {
     pub handle: String,
@@ -209,6 +209,15 @@ impl EpochClient {
         epoch: &Epoch,
         owner: &str,
     ) -> Result<EpochGuard, EpochError> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "scope_id": session.scope_id,
+            "conversation_id": session.conversation_id,
+            "generation": session.generation,
+            "handle": epoch.handle,
+            "version": epoch.version,
+            "owner": owner,
+        }))
+        .map_err(|_| EpochError::Malformed)?;
         let cleanup = self
             .cleanup
             .clone()
@@ -223,46 +232,24 @@ impl EpochClient {
         };
         let mut guard = EpochGuard {
             transport: self.transport.clone(),
-            session: session.clone(),
-            execution: expected.clone(),
+            session,
+            execution: expected,
             cleanup: Some(cleanup),
             stage: EpochStage::Preparing,
         };
-        let execution: Result<EpochExecution, EpochError> = self
+        match self
             .transport
-            .post(
-                "/acquire",
-                Some(
-                    &serde_json::to_vec(&serde_json::json!({
-                        "scope_id": session.scope_id,
-                        "conversation_id": session.conversation_id,
-                        "generation": session.generation,
-                        "handle": epoch.handle,
-                        "version": epoch.version,
-                        "owner": owner,
-                    }))
-                    .map_err(|_| EpochError::Malformed)?,
-                ),
-            )
-            .await;
-        let execution = match execution {
-            Ok(execution)
-                if execution.handle == expected.handle
-                    && execution.version == expected.version
-                    && execution.process_generation == expected.process_generation
-                    && execution.owner == expected.owner =>
-            {
-                execution
+            .post::<EpochExecution>("/acquire", Some(&body))
+            .await
+        {
+            Ok(execution) if execution == guard.execution => Ok(guard),
+            Ok(_) => Err(EpochError::Conflict),
+            Err(EpochError::Conflict) => {
+                guard.cleanup.take();
+                Err(EpochError::Conflict)
             }
-            Ok(_) => {
-                return Err(EpochError::Conflict);
-            }
-            Err(error) => {
-                return Err(error);
-            }
-        };
-        guard.execution = execution;
-        Ok(guard)
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn close(
