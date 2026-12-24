@@ -25,7 +25,7 @@ import pytest
 from powercontext_bub import plugin as plugin_module
 from powercontext_bub import tools as tools_module
 from powercontext_bub.plugin import STATE_KEY, PowerContextPlugin, PowerContextSettings
-from pydantic import ValidationError
+from pydantic import HttpUrl, ValidationError
 
 
 def _plugin_with(settings: PowerContextSettings, monkeypatch, tmp_path: Path) -> PowerContextPlugin:
@@ -35,6 +35,12 @@ def _plugin_with(settings: PowerContextSettings, monkeypatch, tmp_path: Path) ->
 
 def _tool_settings(plugin: PowerContextPlugin) -> tools_module.ToolSettings:
     return plugin.load_state(message=None, session_id="session-1")[STATE_KEY]
+
+
+def test_plugin_resolves_parsed_base_url(monkeypatch, tmp_path: Path) -> None:
+    settings = PowerContextSettings(base_url=HttpUrl("https://SERVICE.example:443/team/"), allow_insecure_http=False)
+    assert settings.resolve_transport() == ("https://service.example/team", False)
+    assert _plugin_with(settings, monkeypatch, tmp_path).base_url == "https://service.example/team"
 
 
 def test_plugin_refuses_a_plaintext_non_loopback_server_by_default(monkeypatch, tmp_path: Path) -> None:
