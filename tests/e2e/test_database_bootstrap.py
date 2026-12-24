@@ -51,11 +51,15 @@ from powercontext.builtin.persistence.bootstrap import (
     MissingDatabaseError,
     mysql_error_code,
 )
+from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+from powercontext.builtin.persistence.migrations.models import MigrationError
+from powercontext.builtin.persistence.migrations.server_readiness import server_startup_storage
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.oceanbase.profile import _register_official_dialect
 from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app as server_app
+from powercontext.server.settings import ServerSettings
 
 _METADATA = MetaData()
 _RECORDS = Table(
@@ -652,7 +656,7 @@ def test_oceanbase_omitted_database_initializes_default() -> None:
     not _OCEANBASE or os.environ.get("POWERCONTEXT_TEST_BOOTSTRAP_PRIVILEGES") != "1",
     reason="privilege test requires disposable-user CREATE USER/GRANT privileges and POWERCONTEXT_TEST_BOOTSTRAP_PRIVILEGES=1",
 )
-def test_oceanbase_reuses_database_without_create_privilege_and_guides_missing_database() -> None:
+def test_oceanbase_reuses_database_without_create_privilege_and_guides_missing_database(tmp_path: Path) -> None:
     async def scenario() -> None:
         assert _OCEANBASE is not None
         async with _oceanbase_instance(_OCEANBASE) as instance:
@@ -675,6 +679,19 @@ def test_oceanbase_reuses_database_without_create_privilege_and_guides_missing_d
             config = OceanBaseConfig(url=SecretStr(user_url.render_as_string(hide_password=False)))
             async with OceanBaseProfile.open(config, tables=(_RECORDS,)) as profile:
                 await assert_record(profile, name)
+
+            # Startup must reach the schema check with DML grants alone. Even a
+            # read-only migration plan still requires the full target identity.
+            settings = ServerSettings(database=config)
+            with pytest.raises(MigrationError) as startup:
+                async with server_startup_storage(settings):
+                    pytest.fail("The bootstrap database has no managed Server schema")
+            assert startup.value.code == "migration_required"
+            runner = deployment_runner(settings, evidence_dir=tmp_path, lock_coordination="single-host")
+            with pytest.raises(MigrationError) as maintenance:
+                await asyncio.to_thread(runner.plan)
+            assert maintenance.value.code == "target_identity_unavailable"
+
             missing_url = user_url.set(database=missing).render_as_string(hide_password=False)
             await instance.reserve_database(missing)
             with pytest.raises((DatabaseCreationError, DatabaseAccessError), match="administrator") as error:

@@ -521,6 +521,9 @@ def test_standalone_seekdb_incomplete_identity_is_unavailable(database: object, 
     with pytest.raises(MigrationError) as error:
         connections._oceanbase_identity(connection)
     assert error.value.code == "target_identity_unavailable"
+    with pytest.raises(MigrationError) as startup:
+        connections._require_startup_target(connection)
+    assert startup.value.code == "target_identity_unavailable"
 
 
 def test_plain_mysql_server_without_seekdb_version_is_unsupported() -> None:
@@ -594,6 +597,20 @@ def test_oceanbase_non_user_tenant_remains_unsupported() -> None:
     )
     with pytest.raises(MigrationError) as error:
         connections._oceanbase_identity(connection)
+    assert error.value.code == "unsupported_target"
+
+
+@pytest.mark.parametrize("tenant_id", [1, 1001])
+def test_oceanbase_startup_rejects_system_and_meta_tenants(tenant_id: int) -> None:
+    connection = _fake_oceanbase_tenant_connection(
+        database="scratch",
+        tenant_id=tenant_id,
+        cluster_id=7,
+        tenant_created=datetime(2026, 1, 1, tzinfo=UTC),
+        tenant_type="SYS" if tenant_id == 1 else "META",
+    )
+    with pytest.raises(MigrationError) as error:
+        connections._require_startup_target(connection)
     assert error.value.code == "unsupported_target"
 
 
@@ -882,16 +899,19 @@ def _statement_snapshot_adapter(target):
     @event.listens_for(engine.sync_engine, "connect")
     def database_name(connection, _record):
         connection.create_function("DATABASE", 0, lambda: "test")
+        connection.create_function("effective_tenant_id", 0, lambda: 1002)
 
     @event.listens_for(engine.sync_engine, "before_cursor_execute", retval=True)
     def ordinary_transaction(_connection, _cursor, statement, parameters, _context, _many):
+        if statement == "SHOW VARIABLES LIKE 'ob_compatibility_mode'":
+            return "SELECT 'ob_compatibility_mode', 'MYSQL'", parameters
         # An ordinary READ COMMITTED transaction does not pin a snapshot.
         return ("SELECT 1" if statement == "START TRANSACTION" else statement), parameters
 
     return SimpleNamespace(connect=NativeReadConnection, dispose=engine.dispose)
 
 
-@pytest.mark.parametrize("entry", ["profile", "oceanbase", "seekdb"])
+@pytest.mark.parametrize("entry", ["profile", "oceanbase", "oceanbase_startup", "seekdb"])
 def test_native_read_admission_keeps_one_snapshot(tmp_path, monkeypatch, entry):
     # A real SQLite WAL file models MySQL READ COMMITTED's statement snapshots.
     # Only the connection/protocol boundary is substituted; the native E2E
@@ -916,13 +936,16 @@ def test_native_read_admission_keeps_one_snapshot(tmp_path, monkeypatch, entry):
             asyncio.run(dream_schema.assert_dream_schema_ready(adapter))
         finally:
             asyncio.run(adapter.dispose())
-    elif entry == "oceanbase":
+    elif entry in {"oceanbase", "oceanbase_startup"}:
         monkeypatch.setattr(connections, "create_async_engine", lambda *_args, **_kwargs: adapter)
-        monkeypatch.setattr(
-            connections, "_oceanbase_identity", lambda _connection: BackendIdentity("oceanbase", "isolated", "test")
-        )
         config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
-        MaintenanceConnections(config).run(read_twice)
+        if entry == "oceanbase_startup":
+            asyncio.run(connections.inspect_oceanbase_startup(config, read_twice))
+        else:
+            monkeypatch.setattr(
+                connections, "_oceanbase_identity", lambda _connection: BackendIdentity("oceanbase", "isolated", "test")
+            )
+            MaintenanceConnections(config).run(read_twice)
     else:
         path = tmp_path / "seekdb"
         path.mkdir()
