@@ -36,6 +36,7 @@ from powercontext.cli.app import create_cli
 from powercontext.cli.authorization import credential_path, write_stored_authorization
 from powercontext.cli.installation import setup as install_plugin
 from powercontext.cli.system import SetupError, doctor_app, setup_app
+from powercontext.client.transport_policy import client_config_file
 
 _HOOK_MODULES = (
     "workbuddy_powercontext_hook.py",
@@ -46,6 +47,7 @@ _HOOK_MODULES = (
     "git_worktree.py",
 )
 _SERVER = "https://memory.example"
+_OTHER_SERVER = "https://other.example"
 _AUTHORIZATION_TEMPLATE = "${POWERCONTEXT_WORKBUDDY_AUTHORIZATION:-}"
 
 
@@ -474,7 +476,7 @@ def run_setup(tmp_path: Path, monkeypatch, server_checks) -> Callable[..., dict[
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
     monkeypatch.chdir(tmp_path)
 
-    def run(*, server_url: str = _SERVER, bearer: str | None = None) -> dict[str, Any]:
+    def run(*, server_url: str = _SERVER, bearer: str | None = None, completes: bool = True) -> dict[str, Any]:
         with monkeypatch.context() as environment:
             if bearer is not None:
                 environment.setenv("POWERCONTEXT_CLIENT_API_TOKEN", bearer)
@@ -484,7 +486,7 @@ def run_setup(tmp_path: Path, monkeypatch, server_checks) -> Callable[..., dict[
             )
         assert bearer is None or bearer not in result.output
         report = json.loads(result.output)["hosts"]["workbuddy"]
-        assert report["setup"] == "complete"
+        assert (report.get("setup") == "complete") is completes
         return report
 
     return run
@@ -504,9 +506,9 @@ def _mcp_connection() -> tuple[str, dict[str, str]]:
     return entry["url"], entry["headers"]
 
 
-def _replace_mcp_headers(headers: dict[str, str]) -> None:
+def _edit_mcp_entry(**values: Any) -> None:
     config = json.loads(_mcp_file().read_text(encoding="utf-8"))
-    config["mcpServers"]["powercontext"]["headers"] = headers
+    config["mcpServers"]["powercontext"].update(values)
     _mcp_file().write_text(json.dumps(config), encoding="utf-8")
 
 
@@ -549,7 +551,7 @@ def test_setup_workbuddy_adds_a_credential_that_was_saved_before(run_setup, head
 
     run_setup()
     write_stored_authorization(credential_path("workbuddy"), server_url=_SERVER, value="saved-token")
-    _replace_mcp_headers({"X-Tenant": "team", **headers})
+    _edit_mcp_entry(headers={"X-Tenant": "team", **headers})
     outdated = _run_doctor()
     assert outdated["ok"] is False
     assert outdated["checks"]["mcp"]["detail"].endswith("run powercontext setup workbuddy again")
@@ -559,9 +561,10 @@ def test_setup_workbuddy_adds_a_credential_that_was_saved_before(run_setup, head
     assert _mcp_connection() == (f"{_SERVER}/mcp", {"X-Tenant": "team", "Authorization": "Bearer saved-token"})
 
 
-def test_setup_workbuddy_replaces_the_users_header_only_with_a_new_token(run_setup) -> None:
+@pytest.mark.parametrize("url", [f"{_SERVER}/mcp", f"{_SERVER}/mcp/", _url_template(_SERVER)])
+def test_setup_workbuddy_replaces_the_users_header_only_with_a_new_token(run_setup, url: str) -> None:
     run_setup(bearer="saved-token")
-    _replace_mcp_headers({"Authorization": "Bearer user-token"})
+    _edit_mcp_entry(url=url, headers={"Authorization": "Bearer user-token"})
 
     kept = run_setup()
 
@@ -570,20 +573,53 @@ def test_setup_workbuddy_replaces_the_users_header_only_with_a_new_token(run_set
     assert "again with the token" in kept["checks"]["mcp"]["detail"]
     assert "user-token" not in json.dumps(kept)
 
-    assert run_setup(bearer="new-token")["ok"]
-    assert _mcp_connection()[1] == {"Authorization": "Bearer new-token"}
+    assert run_setup(server_url=_OTHER_SERVER, bearer="new-token")["ok"]
+    assert _mcp_connection() == (f"{_OTHER_SERVER}/mcp", {"Authorization": "Bearer new-token"})
 
 
 def test_setup_workbuddy_does_not_move_a_credential_to_another_server(run_setup) -> None:
     run_setup(bearer="saved-token")
 
-    moved = run_setup(server_url="https://other.example")
+    moved = run_setup(server_url=_OTHER_SERVER)
 
     assert (moved["ok"], moved["result"]["authorization_state"]) == (True, "url_mismatch")
-    assert _mcp_connection() == (_url_template("https://other.example"), {"Authorization": _AUTHORIZATION_TEMPLATE})
+    assert _mcp_connection() == (_url_template(_OTHER_SERVER), {"Authorization": _AUTHORIZATION_TEMPLATE})
 
     assert run_setup()["result"]["authorization_state"] == "preserved"
     assert _mcp_connection() == (f"{_SERVER}/mcp", {"Authorization": "Bearer saved-token"})
+
+
+@pytest.mark.parametrize(
+    "hide_origin",
+    [
+        pytest.param(lambda: credential_path("workbuddy").unlink(), id="record-missing"),
+        pytest.param(
+            lambda: credential_path("workbuddy").chmod(0o644),
+            id="record-readable-by-others",
+            marks=pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes"),
+        ),
+        pytest.param(lambda: _edit_mcp_entry(headers={"Authorization": "Bearer user-token"}), id="users-own-header"),
+    ],
+)
+def test_setup_workbuddy_keeps_a_header_of_unknown_origin_with_its_server(
+    run_setup, hide_origin: Callable[[], None]
+) -> None:
+    """Without a matching record, the header may be the old credential or one that the user wrote."""
+
+    run_setup(bearer="saved-token")
+    hide_origin()
+    connection = {path: path.read_bytes() for path in (_mcp_file(), client_config_file())}
+
+    refused = run_setup(server_url=_OTHER_SERVER, completes=False)
+
+    assert "Authorization header" in refused["error"]
+    assert "saved-token" not in refused["error"]
+    assert "user-token" not in refused["error"]
+    assert {path: path.read_bytes() for path in connection} == connection
+
+    _edit_mcp_entry(headers={})
+    run_setup(server_url=_OTHER_SERVER)
+    assert _mcp_connection() == (_url_template(_OTHER_SERVER), {"Authorization": _AUTHORIZATION_TEMPLATE})
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")

@@ -323,6 +323,12 @@ Hook and the scope resolver: the MCP tools keep using the plain values in
 `mcp.json`. To connect all of them to another Server, run setup with its
 `--server-url` and token.
 
+Without a token, setup takes the old Server's credential out of `mcp.json`. If the
+entry there has an `Authorization` header that does not match the saved
+credential, setup cannot tell which Server the header belongs to, so it stops and
+leaves the connection unchanged. In that case, supply the new Server's token, or
+remove the header from the entry first.
+
 A manual installation has no saved credential. Start WorkBuddy from an environment
 that contains `POWERCONTEXT_WORKBUDDY_AUTHORIZATION`: the Hook reads the header
 from it, and WorkBuddy expands the template in `mcp.json` from it. Never put a

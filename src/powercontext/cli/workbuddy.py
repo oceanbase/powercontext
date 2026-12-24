@@ -46,7 +46,7 @@ from powercontext.cli.guidance import (
 from powercontext.cli.installation import publish, write_json
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, SetupError
 from powercontext.cli.transport import configure_connection, remove_connection
-from powercontext.client.transport_policy import load_client_settings
+from powercontext.client.transport_policy import load_client_settings, normalize_client_url
 from powercontext.paths import powercontext_data_dir
 
 WORKBUDDY_HOME_ENV = "WORKBUDDY_HOME"
@@ -152,11 +152,11 @@ def _merge_workbuddy_mcp(mcp_file: Path, *, server_url: str) -> None:
 
     existing = servers_dict.get(WORKBUDDY_PLUGIN_NAME)
     entry = _workbuddy_mcp_entry(existing)
+    headers = entry["headers"]
+    authorization = _mcp_authorization(_authorization_values(headers), url=entry["url"], server_url=server_url)
     endpoint = server_url.rstrip("/") + "/mcp"
     if entry["url"] != endpoint:
         entry["url"] = f"${{{WORKBUDDY_SERVER_URL_ENV}:-{server_url}}}/mcp"
-    headers = entry["headers"]
-    authorization = _mcp_authorization(_authorization_values(headers), server_url=server_url)
     if authorization is not None:
         entry["headers"] = {name: value for name, value in headers.items() if name.casefold() != "authorization"}
         entry["headers"]["Authorization"] = authorization
@@ -201,7 +201,17 @@ def _authorization_values(headers: Any) -> list[Any]:
     return [value for name, value in headers.items() if name.casefold() == "authorization"]
 
 
-def _mcp_authorization(current: list[Any], *, server_url: str) -> str | None:
+def _mcp_server(url: str) -> str | None:
+    """Return the Server written in the entry's URL, or None when the URL does not name one."""
+
+    address = url.removeprefix(f"${{{WORKBUDDY_SERVER_URL_ENV}:-").removesuffix("}/mcp")
+    try:
+        return normalize_client_url(address).removesuffix("/mcp").rstrip("/")
+    except ValueError:
+        return None
+
+
+def _mcp_authorization(current: list[Any], *, url: str, server_url: str) -> str | None:
     """Choose the Authorization header for the MCP entry, or None to keep the current one.
 
     The entry cannot refer to the saved credential, so setup copies the credential into it. A token given to this run
@@ -214,6 +224,14 @@ def _mcp_authorization(current: list[Any], *, server_url: str) -> str | None:
     path = credential_path("workbuddy")
     copied = stored_authorization(path)
     if any(value not in ("", WORKBUDDY_MCP_AUTHORIZATION, copied) for value in current):
+        # The user wrote this header, or setup copied it from a record that is now missing or unusable. Setup cannot
+        # tell which, so the header stays with the Server that the entry names.
+        if _mcp_server(url) != _mcp_server(server_url):
+            raise SetupError(  # noqa: TRY003
+                f"Cannot switch WorkBuddy to {server_url}: the Authorization header of the PowerContext entry in "
+                f"{workbuddy_home() / 'mcp.json'} is not the saved credential and may belong to another Server. "
+                f"Try again with the new Server's token in {WORKBUDDY_AUTHORIZATION_ENV}, or remove that header first."
+            )
         return None
     saved = read_stored_authorization(path, server_url=server_url).authorization
     if saved is None and copied in current:

@@ -258,7 +258,7 @@ powercontext setup workbuddy
 
 - **轮换 token**：带新 token 重新运行 `setup`；不带 token 重跑则保留已保存的凭据。你自己写入该条目的请求头会一直保留，直到带 token 运行 `setup`。条目中没有已保存的凭据时，`powercontext doctor workbuddy` 会报错。
 - **临时覆盖**：在启动 WorkBuddy 的环境中设置 `POWERCONTEXT_WORKBUDDY_SERVER_URL` 或 `POWERCONTEXT_WORKBUDDY_AUTHORIZATION`，只覆盖 Hook 与 scope resolver 使用的保存值；MCP 工具仍使用 `mcp.json` 中的明文值。
-- **切换 Server**：带上新 Server 的 `--server-url` 和 token 重新运行 `setup`，Hook、scope resolver 与 MCP 工具会一起切换。
+- **切换 Server**：带上新 Server 的 `--server-url` 和 token 重新运行 `setup`，Hook、scope resolver 与 MCP 工具会一起切换。不带 token 时，`setup` 会从 `mcp.json` 中去掉原 Server 的凭据；如果条目中的 `Authorization` 请求头与已保存的凭据不一致，`setup` 无法判断它属于哪个 Server，会报错停下并保留原连接。此时请提供新 Server 的 token，或先从条目中删除该请求头。
 
 手动安装没有已保存的凭据，需要在启动 WorkBuddy 的环境中设置 `POWERCONTEXT_WORKBUDDY_AUTHORIZATION`：Hook 直接读取该变量，`mcp.json` 中的模板由 WorkBuddy 展开。请勿将 token 写入 Server URL。
 
