@@ -344,3 +344,16 @@ def test_extension_column_collation_survives_rebuild(source, definition, matches
     with closing(sqlite3.connect(runner.database)) as connection:
         assert connection.execute("SELECT extension_value = 'mixed' FROM pc_artifacts").fetchall() == before
     assert not apply(runner).changed
+
+
+def test_legacy_lease_collision_blocks_before_any_maintenance_write(source):
+    with closing(sqlite3.connect(source.database)) as connection, connection:
+        connection.execute(
+            "INSERT INTO pc_artifact_processing_leases VALUES (?, 'legacy', 1, NULL)",
+            ("dep:v1:" + "a" * 52,),
+        )
+    before = dump(source.database)
+    with pytest.raises(MigrationError, match="reserved dependency key"):
+        source.plan()
+    assert dump(source.database) == before
+    assert not source.evidence_path.exists()

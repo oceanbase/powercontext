@@ -330,3 +330,103 @@ def test_nodes_pop_a_backlog_that_the_master_puts_again_and_each_message_goes_to
             assert len(taken) == len(set(taken)) == left
 
     asyncio.run(scenario())
+
+
+def test_dropped_database_connections_defer_and_resume_an_unfinished_claim(oceanbase_url, tmp_path):
+    """Interrupt only this Supervisor's TCP connections, including the Worker's acknowledgement."""
+    from contextlib import suppress
+
+    from powercontext.builtin.persistence.tables import (
+        ARTIFACT_PROCESSING_BINDING_STATES_TABLE,
+        ARTIFACT_PROCESSING_INTENTS_TABLE,
+        ARTIFACT_PROCESSING_LEASES_TABLE,
+        ARTIFACT_PROCESSING_SEQUENCES_TABLE,
+    )
+    from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
+    from tests.e2e.processing_queue_node import _Launcher
+
+    url = make_url(oceanbase_url)
+
+    async def scenario():
+        blocked = False
+        writers = set()
+
+        async def pump(reader, writer):
+            with suppress(ConnectionError):
+                while data := await reader.read(65536):
+                    writer.write(data)
+                    await writer.drain()
+            writer.close()
+
+        async def forward(reader, writer):
+            if blocked:
+                writer.close()
+                return
+            peer, outbound = await asyncio.open_connection(url.host, url.port)
+            writers.update((writer, outbound))
+            try:
+                await asyncio.gather(pump(reader, outbound), pump(peer, writer))
+            finally:
+                writers.difference_update((writer, outbound))
+
+        marker, events = tmp_path / "hold", tmp_path / "events.jsonl"
+        marker.touch()
+        intents = ArtifactProcessingIntentRepository()
+        async with (
+            asyncio.timeout(_TIMEOUT_SECONDS),
+            await asyncio.start_server(forward, "127.0.0.1", 0) as proxy,
+            OceanBaseProfile.open(
+                OceanBaseConfig(url=SecretStr(oceanbase_url)),
+                tables=(
+                    ARTIFACT_PROCESSING_BINDING_STATES_TABLE,
+                    ARTIFACT_PROCESSING_INTENTS_TABLE,
+                    ARTIFACT_PROCESSING_LEASES_TABLE,
+                    ARTIFACT_PROCESSING_SEQUENCES_TABLE,
+                    ARTIFACT_PROCESSING_QUEUE_TABLE,
+                ),
+            ) as direct,
+        ):
+            async with direct.database.transaction() as connection:
+                await intents.request(connection, "interrupted", BINDING)
+            local = url.set(host="127.0.0.1", port=proxy.sockets[0].getsockname()[1])
+            async with (
+                OceanBaseProfile.open_existing(
+                    OceanBaseConfig(url=SecretStr(local.render_as_string(hide_password=False))), tables=()
+                ) as profile,
+                ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(
+                        ArtifactProcessingBinding(
+                            BINDING, "memory", _Launcher(profile.database, "node", events, [("", marker)])
+                        ),
+                    ),
+                    lease_mode="oceanbase",
+                    queue=DatabaseArtifactProcessingQueue(profile.database),
+                    scan_interval_seconds=0.2,
+                    pop_interval_seconds=0.2,
+                ) as supervisor,
+            ):
+                while not events.exists() or not _events(events):  # noqa: ASYNC110 - observe held invocation
+                    await asyncio.sleep(0.05)
+                blocked = True
+                for writer in list(writers):
+                    writer.transport.abort()
+                marker.unlink()
+                while supervisor.family_status["memory"]["used_workers"]:  # noqa: ASYNC110 - observe Worker exit
+                    await asyncio.sleep(0.05)
+                async with direct.database.transaction() as connection:
+                    held = await intents.schedule(connection, "interrupted", BINDING)
+                    assert held is not None
+                    assert held.claim_token and not held.handled_generation and held.report is None
+                blocked = False
+                while supervisor.family_status["memory"]["completed"] != 1:  # noqa: ASYNC110 - observe durable completion
+                    await asyncio.sleep(0.05)
+                assert supervisor.family_status["memory"]["failed"] == 0
+                assert [item["event"] for item in _events(events)] == ["started", "started", "done"]
+                async with direct.database.transaction() as connection:
+                    row = await intents.schedule(connection, "interrupted", BINDING)
+                    assert row is not None
+                    assert row.handled_generation == row.requested_generation == 1
+                    assert row.claim_token is None and row.report is None and row.report_generation == 1
+
+    asyncio.run(scenario())

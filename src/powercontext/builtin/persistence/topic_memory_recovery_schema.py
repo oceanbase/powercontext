@@ -54,6 +54,13 @@ def recovery_resource() -> dict[str, Any]:
 
 
 def recovery_statements(shape: str, dialect: str) -> list[str]:
+    if shape == "leases_v1":
+        # Extend the exact four-column contract without changing historical Topic evidence checksums.
+        column = "recovery_state TEXT"
+        if dialect == "mysql":
+            column += " CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
+        original = recovery_statements("leases_v0", dialect)[0]
+        return [original.replace("PRIMARY KEY (supervisor_group)", f"{column}, PRIMARY KEY (supervisor_group)")]
     return recovery_resource()["schemas"][shape][dialect]
 
 

@@ -25,6 +25,7 @@ import struct
 import sys
 import time
 import traceback as traceback_module
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
@@ -36,12 +37,11 @@ from functools import partial
 from multiprocessing.context import SpawnProcess, get_spawning_popen
 from multiprocessing.process import BaseProcess
 from multiprocessing.reduction import ForkingPickler
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
@@ -57,10 +57,12 @@ from powercontext.builtin.inference.observability import (
     ProviderObservationReport,
     bind_provider_observer,
 )
+from powercontext.builtin.inference.recovery import DependencyInterrupted, bind_child
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
     ArtifactProcessingLeadershipLostError,
+    is_database_interruption,
 )
 from powercontext.builtin.persistence.processing_intents import (
     ArtifactProcessingIntentRepository,
@@ -76,7 +78,6 @@ from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingLeaseRepository,
     database_utc_now,
 )
-from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
 from powercontext.builtin.processing_diagnostics import (
     MIGRATION_FAILURE_CODES,
     ProcessingDiagnostics,
@@ -103,6 +104,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerInitializerPreparation,
     processing_error_code,
 )
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_queue import (
     ArtifactProcessingQueue,
     InMemoryArtifactProcessingQueue,
@@ -122,6 +124,9 @@ from powercontext.builtin.runtime.worker_observability import (
     worker_model_usage_collector,
 )
 from powercontext.builtin.statistics.models import ProcessingObservation
+
+if TYPE_CHECKING:
+    from powercontext.builtin.runtime.recovery import RecoveryController
 
 logger = logging.getLogger(__name__)
 _OCEANBASE_TICK_SECONDS = 1.0
@@ -212,6 +217,10 @@ class ArtifactProcessingBinding:
 
 _RESULT_LENGTH = struct.Struct("!Q")
 _RESULT_READ_SIZE = 64 * 1024
+# The child can exchange bounded control messages before its single terminal report.
+# The high bit distinguishes them from the existing length-prefixed report.
+_CONTROL_REQUEST = 1 << 63
+_MAX_CONTROL_BYTES = 64 * 1024
 # Worker reports carry control metadata, not the durable artifact itself.
 _MAX_RESULT_BYTES = 64 * 1024 * 1024
 _POST_EXIT_RESULT_DRAIN_SECONDS = 1.0
@@ -232,6 +241,7 @@ class _WorkerResultSender:
     def __init__(self, channel: socket.socket) -> None:
         self._channel = channel
         self._channel.setblocking(True)
+        self.control_lost = False
 
     @override
     def __reduce__(self) -> tuple[object, tuple[object, ...]]:
@@ -246,6 +256,7 @@ class _WorkerResultSender:
         return type(self), (self._channel,)
 
     def send(self, result: object) -> None:
+        self.control_lost = isinstance(result, ArtifactProcessingWorkerCompletion) and result.control_lost
         payload = ForkingPickler.dumps(result)
         _check_worker_result_size(len(payload))
         self._channel.sendall(_RESULT_LENGTH.pack(len(payload)))
@@ -261,7 +272,7 @@ if sys.platform == "win32":
         return _WorkerResultSender(socket.fromshare(shared))
 
 
-async def _read_worker_result(channel: socket.socket) -> bytearray:
+async def _read_worker_result(channel: socket.socket, recovery: RecoveryController | None = None) -> bytearray:
     loop = asyncio.get_running_loop()
 
     async def read_exactly(size: int) -> bytearray:
@@ -277,9 +288,27 @@ async def _read_worker_result(channel: socket.socket) -> bytearray:
             data.extend(chunk)
         return data
 
-    (size,) = _RESULT_LENGTH.unpack(await read_exactly(_RESULT_LENGTH.size))
-    _check_worker_result_size(size)
-    return await read_exactly(size)
+    while True:
+        (size,) = _RESULT_LENGTH.unpack(await read_exactly(_RESULT_LENGTH.size))
+        if not size & _CONTROL_REQUEST:
+            _check_worker_result_size(size)
+            return await read_exactly(size)
+        size ^= _CONTROL_REQUEST
+        if recovery is None or not 0 < size <= _MAX_CONTROL_BYTES:
+            raise _InvalidWorkerResultSize
+        request = await read_exactly(size)
+        # A failed control round trip denies admission. Do not send exception text
+        # or lose the child's final report when coordination is unavailable.
+        response = b""
+        with suppress(Exception):
+            async with asyncio.timeout(4):
+                response = await recovery.respond(bytes(request))
+        if len(response) > _MAX_CONTROL_BYTES:
+            response = b""
+        try:
+            await loop.sock_sendall(channel, _RESULT_LENGTH.pack(len(response)) + response)
+        except OSError as error:
+            raise EOFError from error
 
 
 def _decode_worker_result(payload: bytearray) -> object:
@@ -362,7 +391,9 @@ class SpawnArtifactProcessingWorkerLauncher:
         collect_model_usage: bool = False,
         collect_provider_observations: bool = False,
         reuse: bool = False,
+        recovery: RecoveryController | None = None,
     ) -> None:
+        self.recovery = recovery
         self._idle: list[_ReusableHandle] = []
         self._reuse = reuse
         self._entrypoint = entrypoint
@@ -403,6 +434,7 @@ class SpawnArtifactProcessingWorkerLauncher:
                     initializer,
                     self._collect_model_usage,
                     self._collect_provider_observations,
+                    self.recovery is not None,
                 ),
                 name=f"powercontext-artifact-worker-{assignment.worker_id}",
                 daemon=False,
@@ -429,9 +461,9 @@ class SpawnArtifactProcessingWorkerLauncher:
                 await _complete_cleanup(cleanup_task)
                 raise
             handle = (
-                _ReusableHandle(process, receiver, self._idle, assignment, 1, type(wrapper))
+                _ReusableHandle(process, receiver, self._idle, assignment, 1, type(wrapper), self.recovery)
                 if reuse
-                else _SpawnedWorkerHandle(process, receiver)
+                else _SpawnedWorkerHandle(process, receiver, self.recovery)
             )
             sender.close()
             try:
@@ -534,7 +566,10 @@ def _wait_for_spawn_popen_exit(popen: SpawnPopen, timeout_seconds: float) -> Non
 
 
 class _SpawnedWorkerHandle:
-    def __init__(self, process: BaseProcess, receiver: socket.socket) -> None:
+    def __init__(
+        self, process: BaseProcess, receiver: socket.socket, recovery: RecoveryController | None = None
+    ) -> None:
+        self._recovery = recovery
         self._process = process
         self._receiver = receiver
         # Reaping has its own thread so it cannot starve another launch.
@@ -582,7 +617,10 @@ class _SpawnedWorkerHandle:
     async def _receive_result(self, join: asyncio.Future[None] | None) -> bytearray:
         if self._result_future is None:
             self._result_future = asyncio.create_task(
-                _read_worker_result(self._receiver), name=f"{self._process.name}-result"
+                _read_worker_result(self._receiver)
+                if self._recovery is None
+                else _read_worker_result(self._receiver, self._recovery),
+                name=f"{self._process.name}-result",
             )
         receive = self._result_future
         # Drain while the child is alive, since sending a large frame can block.
@@ -663,8 +701,9 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         assignment: ArtifactProcessingWorkAssignment,
         jobs: int,
         wrapper_type: type,
+        recovery: RecoveryController | None = None,
     ) -> None:
-        super().__init__(process, receiver)
+        super().__init__(process, receiver, recovery)
         self._idle = idle
         self._key = (assignment.binding_name, assignment.artifact_family, assignment.supervisor_group)
         self._completion: ArtifactProcessingWorkerCompletion | None = None
@@ -725,6 +764,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
             if (
                 not isinstance(result, ArtifactProcessingWorkerCompletion)
                 or result.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED
+                or result.control_lost
                 or self._jobs >= _MAX_JOBS_PER_CHILD
             ):
                 await _complete_cleanup(asyncio.create_task(self.retire()), propagate_cancellation=True)
@@ -742,7 +782,13 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         if self._closed:
             return
         successor = _ReusableHandle(
-            self._process, self._receiver, self._idle, self._assignment, self._jobs + 1, self._wrapper_type
+            self._process,
+            self._receiver,
+            self._idle,
+            self._assignment,
+            self._jobs + 1,
+            self._wrapper_type,
+            self._recovery,
         )
         self._closed = True
         self._executor.shutdown(wait=False)
@@ -764,6 +810,7 @@ def _worker_loop(
     initializer: Callable[[], None] | None,
     collect_model_usage: bool,
     collect_provider_observations: bool,
+    recovery_enabled: bool = False,
 ) -> None:
     # Each job opens its own domain resources in a fresh context.
     wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
@@ -787,15 +834,19 @@ def _worker_loop(
                     assignment, context = ForkingPickler.loads(read_exact(size))
                     if wrapper is not None:
                         wrapper.worker_context = context
+                report = _WorkerResultSender(channel.dup())
                 Context().run(
                     _run_spawned_worker,
                     entrypoint,
-                    _WorkerResultSender(channel.dup()),
+                    report,
                     assignment,
                     initializer if i == 0 else None,
                     collect_model_usage,
                     collect_provider_observations,
+                    recovery_enabled,
                 )
+                if report.control_lost:
+                    return
     except (EOFError, ConnectionResetError):
         return
     finally:
@@ -836,6 +887,24 @@ class _RunningWorker:
     outcome: BaseException | None = None
     # An orphan that still holds its claim, ended once its exit is confirmed.
     holds_claim: bool = False
+    # A successful child can exit while the parent cannot read the acknowledgement.
+    verify_after_reconnect: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingRelease:
+    assignment: ArtifactProcessingWorkAssignment
+    report: Callable[[datetime], ProcessingReport] | None = None
+    before: Callable[[AsyncConnection], Awaitable[None]] | None = None
+    hold_seconds: float | None = None
+    deferred: ArtifactProcessingWorkerCompletion | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _DependencyHint:
+    generation: int
+    capability: str
+    stage: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -869,9 +938,10 @@ class _FamilyState:
     # Consume side.
     consume_pending: bool = True
     next_pop_at: float = 0.0
-    # Claims that a binding change could not end, by Scope. They are ended with their own token whether or not
-    # the Worker has exited since, so their Scopes do not wait for the claims to expire.
-    unreleased: dict[str, ArtifactProcessingWorkAssignment] = field(default_factory=dict)
+    # Retry the original settlement after reconnect. A successor's token fences out a late retry.
+    unreleased: dict[str, _PendingRelease] = field(default_factory=dict)
+    # Only confirmed interruptions of a particular request establish a dependency.
+    hints: OrderedDict[str, _DependencyHint] = field(default_factory=OrderedDict)
     next_release_at: float = 0.0
     # The last error of a block recheck per Scope, so this node reports a repeated one once. Bounded.
     recheck_errors: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -911,6 +981,11 @@ class _FamilyState:
     discovered_at: float = 0
     pending_since: dict[str, float] = field(default_factory=dict)
 
+    def forget_old_hint(self, scope: str, generation: int | None) -> None:
+        hint = self.hints.get(scope)
+        if hint is not None and hint.generation != generation:
+            self.hints.pop(scope)
+
 
 class ArtifactProcessingSupervisor:
     """One Lease and scheduling loop, with independent capacity for each Family."""
@@ -943,7 +1018,9 @@ class ArtifactProcessingSupervisor:
         admission_probe_timeout_seconds: float = _ADMISSION_PROBE_TIMEOUT_SECONDS,
         tracing: RuntimeTracing | None = None,
         processing_observer: Callable[[str, str, float], None] | None = None,
+        recovery: RecoveryController | None = None,
     ) -> None:
+        self._recovery = recovery
         for attribute in ("binding_name", "artifact_family", "config_prefix"):
             names = [getattr(binding, attribute) for binding in bindings]
             if len(names) != len(set(names)):
@@ -953,6 +1030,8 @@ class ArtifactProcessingSupervisor:
         ):
             raise ValueError("dedicated Supervisor must own exactly its named Family")  # noqa: TRY003
         self._database = database
+        self._backoff = database.processing_backoff
+        self._database_revision = self._backoff.revision
         self._families = {binding.binding_name: _FamilyState(binding) for binding in bindings}
         self._lease_mode = lease_mode
         self._supervisor_group = supervisor_group
@@ -1019,7 +1098,9 @@ class ArtifactProcessingSupervisor:
     def status(self) -> ArtifactProcessingSupervisorStatus:
         if not self._families:
             return ArtifactProcessingSupervisorStatus.DISABLED
-        if self._fence is not None and any(state.degraded for state in self._families.values()):
+        if not self._database_ready or (
+            self._fence is not None and any(state.degraded for state in self._families.values())
+        ):
             return ArtifactProcessingSupervisorStatus.DEGRADED
         return self._status
 
@@ -1031,12 +1112,12 @@ class ArtifactProcessingSupervisor:
     def family_status(self) -> dict[str, dict[str, int | float | str]]:
         return {
             state.binding.artifact_family: {
-                "status": "degraded" if state.degraded else self._status.value,
+                "status": "degraded" if state.degraded or not self._database_ready else self._status.value,
                 "supervisor_running": self._task is not None and not self._task.done(),
                 "supervisor_role": "leader" if self._fence is not None and not self._lease_lost else "standby",
                 "supervisor_alive": int(self._task is not None and not self._task.done()),
                 "leader": int(self._fence is not None and not self._lease_lost),
-                "degraded": int(state.degraded),
+                "degraded": int(state.degraded or not self._database_ready),
                 "discovered_timestamp_seconds": state.discovered_at,
                 "unacknowledged_observed_timestamp_seconds": state.requested_snapshot_timestamp_seconds,
                 "last_success_timestamp_seconds": (
@@ -1146,7 +1227,8 @@ class ArtifactProcessingSupervisor:
             if binding_name is None or binding_name == name:
                 state.discovery_pending = True
                 state.consume_pending = True
-        self._wake.set()
+        if not self._backoff.blocked:
+            self._wake.set()
 
     async def replace_binding(self, name: str, binding: ArtifactProcessingBinding | None) -> None:
         """Change one global binding at a scheduling boundary and reap its old children."""
@@ -1203,20 +1285,19 @@ class ArtifactProcessingSupervisor:
                 self._wake.clear()
                 try:
                     await self._apply_binding_changes()
-                    if self._lease_lost:
-                        await self._lose_leadership()
-                    if self._fence is None:
-                        await self._acquire()
-                    # A node without the term still pops and runs what a shared queue holds.
+                    if await self._backoff.ready(self._database):
+                        await self._prepare_leadership()
+                    # Even while the database is down we must reap workers and retain their results.
                     await self._cycle()
                 except asyncio.CancelledError:
                     raise
                 except ArtifactProcessingLeadershipLostError:
                     await self._lose_leadership()
                 except Exception as error:
-                    await self._lose_leadership()
-                    self._status = ArtifactProcessingSupervisorStatus.DEGRADED
                     self._record_failure(None, error, "supervisor")
+                    if not self._backoff.blocked:
+                        await self._lose_leadership()
+                    self._status = ArtifactProcessingSupervisorStatus.DEGRADED
                     self._log_failure(None, None, error, "supervisor")
                 finally:
                     self._started.set()
@@ -1232,6 +1313,44 @@ class ArtifactProcessingSupervisor:
                 self._shutdown(), name=f"artifact-supervisor-cleanup-{self._supervisor_group}"
             )
             await _complete_cleanup(cleanup)
+
+    @property
+    def _database_ready(self) -> bool:
+        return not self._backoff.blocked and self._database_revision == self._backoff.revision
+
+    @property
+    def _can_dispatch(self) -> bool:
+        return self._database_ready and not self._lease_lost and (self._fence is not None or self._queue.shared)
+
+    async def _prepare_leadership(self) -> None:
+        if self._database_revision != self._backoff.revision:
+            await self._reconnect()
+        if self._lease_lost:
+            await self._lose_leadership()
+        if self._fence is None and self._database_ready:
+            await self._acquire()
+
+    async def _reconnect(self) -> None:
+        # A common ping admits one check per scheduling group. A successful ping
+        # alone cannot restore a term that expired or changed during the outage.
+        revision = self._backoff.revision
+        fence = self._fence
+        if fence is not None:
+            resume_renewal = self._lease_lost and self._lease_mode == "oceanbase"
+            async with self._database.transaction() as connection:
+                if resume_renewal:
+                    await self._leases.renew(connection, fence, self._lease_seconds)
+                else:
+                    await self._leases.require_fence(connection, fence)
+            if resume_renewal:
+                self._lease_lost = False
+                self._renew_task = asyncio.create_task(self._renew(), name=f"artifact-lease-{self._supervisor_group}")
+            self._status = ArtifactProcessingSupervisorStatus.LEADER
+        self._database_revision = revision
+        for state in self._families.values():
+            state.next_release_at = 0
+            state.discovery_pending = True
+            state.consume_pending = True
 
     async def _shutdown(self) -> None:
         await self._lose_leadership()
@@ -1303,18 +1422,19 @@ class ArtifactProcessingSupervisor:
             return
         ordered = states[self._rotation :] + states[: self._rotation]
         self._rotation = (self._rotation + 1) % len(states)
-        leading = self._fence is not None and not self._lease_lost
         for state in ordered:
             await self._reap(state)
+            if not self._database_ready:
+                continue
             now = asyncio.get_running_loop().time()
             if state.unreleased and now >= state.next_release_at:
                 await self._release_unreleased(state)
-            if leading:
+            if self._fence is not None and self._can_dispatch:
                 if state.discovery_pending or now >= state.next_discovery_at:
                     await self._produce_with_health(state, now)
                 await self._observe_pending_requests(state)
-            if self._lease_lost:
-                raise ArtifactProcessingLeadershipLostError(self._supervisor_group, self.holder_id, 0)
+            if not self._can_dispatch:
+                continue
             try:
                 await self._consume(state)
             except asyncio.CancelledError:
@@ -1370,7 +1490,7 @@ class ArtifactProcessingSupervisor:
         # Independent of worker capacity: a stalled worker must not freeze the
         # pending snapshot. Rate-limit aggregate reads, including after failures.
         now = asyncio.get_running_loop().time()
-        if now < state.next_pending_observation_at:
+        if not self._can_dispatch or now < state.next_pending_observation_at:
             return
         state.next_pending_observation_at = now + self._pending_observation_interval
         try:
@@ -1380,6 +1500,8 @@ class ArtifactProcessingSupervisor:
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            if is_database_interruption(error):
+                self._backoff.fail()
             state.pending_observation_failures += 1
             self._log_failure(state, None, error, "pending_observation")
             return
@@ -1410,12 +1532,34 @@ class ArtifactProcessingSupervisor:
         # After a failed pass the requested Scopes go first, so an automatic scan that keeps failing or timing out
         # does not hold them up. Otherwise the Scopes the scan admits are put in the same pass.
         requested_first = state.discovery_consecutive_failures > 0
-        if requested_first:
+        if requested_first and self._can_dispatch:
             await self._put_requested(state)
-        if automatic:
+        if automatic and self._can_dispatch:
             await self._discover_automatic(state)
-        if not requested_first:
+        if not requested_first and self._can_dispatch:
             await self._put_requested(state)
+
+    def _blocked(self, state: _FamilyState, scope: str, *, local: bool) -> bool:
+        if self._recovery is None:
+            return False
+        hint = state.hints.get(scope)
+        return self._recovery.blocked(
+            state.binding.artifact_family,
+            local=local,
+            capability=None if hint is None else hint.capability,
+            stage=None if hint is None else hint.stage,
+        )
+
+    def _due(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime) -> bool:
+        if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
+            state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
+            return False
+        if row.report is not None and self._next_attempt_at(row) > now:
+            category = "blocked" if row.report.category == "blocked" else "retry_wait"
+            state.round_counts[category] = state.round_counts.get(category, 0) + 1
+            return False
+        state.forget_old_hint(row.scope_id, row.requested_generation)
+        return not self._blocked(state, row.scope_id, local=not self._queue.shared)
 
     async def _put_requested(self, state: _FamilyState) -> None:
         """Put the next page of requested Scopes that may run now."""
@@ -1423,8 +1567,8 @@ class ArtifactProcessingSupervisor:
         binding = state.binding
         loop = asyncio.get_running_loop()
         state.queue_size = await self._queue.size(binding.binding_name)
-        limit = min(self._queue_limit - state.queue_size, self._discovery_page_size)
-        if limit <= 0:
+        capacity = self._queue_limit - state.queue_size
+        if capacity <= 0 or not self._can_dispatch:
             return
         # A plain read: a stale row only produces a message that the claim rejects.
         async with self._database.transaction() as connection:
@@ -1438,28 +1582,26 @@ class ArtifactProcessingSupervisor:
                 connection,
                 binding.binding_name,
                 after_sequence=state.requested_after,
-                limit=limit,
+                limit=self._discovery_page_size,
                 upper_sequence=upper,
             )
         ready: list[QueuedScope] = []
+        examined = 0
         for row in rows:
+            if len(ready) >= capacity:
+                break
+            examined += 1
             state.requested_after = row.pending_sequence
             self._observe_pending(state, row.scope_id, row.requested_generation)
-            if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
-                state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
-                continue
-            if row.report is not None and self._next_attempt_at(row) > now:
-                category = "blocked" if row.report.category == "blocked" else "retry_wait"
-                state.round_counts[category] = state.round_counts.get(category, 0) + 1
-                continue
-            ready.append(QueuedScope(row.scope_id, row.report_generation))
-        if ready:
+            if self._due(state, row, now):
+                ready.append(QueuedScope(row.scope_id, row.report_generation))
+        if ready and self._can_dispatch:
             await self._queue.put(binding.binding_name, ready, now)
             # A Scope already queued keeps its one message, so count the queue rather than the Scopes offered.
             state.queue_size = await self._queue.size(binding.binding_name)
             state.consume_pending = True
             self._log_queued(binding, ready)
-        if len(rows) < limit or state.requested_after >= upper:
+        if (examined == len(rows) and examined < self._discovery_page_size) or state.requested_after >= upper:
             # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
             # ended while this pass was beyond its Scope.
             state.requested_after = 0
@@ -1595,6 +1737,10 @@ class ArtifactProcessingSupervisor:
         state.pending_since.setdefault(scope, time.time())
         state.pending_round[scope] = state.scan_round
 
+    def _yield_to_peer(self, state: _FamilyState, scope: str, generation: int | None) -> bool:
+        state.forget_old_hint(scope, generation)
+        return self._blocked(state, scope, local=True) and not self._blocked(state, scope, local=False)
+
     async def _consume(self, state: _FamilyState) -> None:
         """Pop pending Scopes, claim each on its intent row, and start a Worker for the claimed ones."""
 
@@ -1605,42 +1751,60 @@ class ArtifactProcessingSupervisor:
             return
         state.consume_pending = False
         state.next_pop_at = loop.time() + self._pop_interval
-        items = await self._queue.pop(binding.binding_name, free)
+        if state.hints and self._recovery is not None and isinstance(self._queue, DatabaseArtifactProcessingQueue):
+            items = await self._queue.pop(
+                binding.binding_name,
+                free,
+                yield_to_peer=partial(self._yield_to_peer, state),
+                grace_seconds=self._pop_interval,
+            )
+        else:
+            items = await self._queue.pop(binding.binding_name, free)
         # The room they leave lets the next scan page follow its short delay.
         state.queue_size = max(0, state.queue_size - len(items))
         # Claims and block checks of one pass share this allowance, so slow checks yield to the other
         # Families. It only decides whether the next message is started; each check keeps its own timeout.
         deadline = loop.time() + self._discovery_timeout_seconds
         for item in items:
-            if loop.time() >= deadline:
+            if loop.time() >= deadline or not self._can_dispatch:
                 # The remaining messages are dropped; the next scan puts their Scopes again. A Scope whose check
                 # found a block is not put again before its recheck time, so it cannot keep the rest waiting.
                 break
+            if self._blocked(state, item.scope_id, local=True):
+                continue
             if self._runs_locally(state, item.scope_id):
                 # A Worker of this node has not exited yet, even if it already ended its claim. Drop the message;
                 # the scan that its exit wakes puts the Scope again.
                 continue
-            running = await self._claim(state, item)
-            if running is None:
-                continue
-            if binding.work_block is not None and not await self._pass_block_check(state, running):
-                continue
-            running.task = asyncio.create_task(
-                self._execute(binding, running), name=f"artifact-worker-{running.assignment.worker_id}"
-            )
-            running.task.add_done_callback(lambda _: self._wake.set())
-            state.running[item.scope_id] = running
+            await self._dispatch(state, item)
         if len(items) == free:
             # The queue may hold more than this node had room for or could claim.
             state.consume_pending = True
             if self._used_workers(state) < binding.max_workers:
                 self._wake.set()
 
+    async def _dispatch(self, state: _FamilyState, item: QueuedScope) -> None:
+        running = await self._claim(state, item)
+        if running is None:
+            return
+        binding = state.binding
+        if self._can_dispatch and binding.work_block is not None and not await self._pass_block_check(state, running):
+            return
+        if not self._can_dispatch or self._blocked(state, item.scope_id, local=True):
+            await self._release(state, _PendingRelease(running.assignment))
+            return
+        running.task = asyncio.create_task(
+            self._execute(binding, running), name=f"artifact-worker-{running.assignment.worker_id}"
+        )
+        running.task.add_done_callback(lambda _: self._wake.set())
+        state.running[item.scope_id] = running
+
     async def _claim(self, state: _FamilyState, item: QueuedScope) -> _RunningWorker | None:
         """Claim the intent row for one message, or drop the message."""
 
         binding = state.binding
         scope = item.scope_id
+        assignment = None
         try:
             async with self._database.transaction() as connection:
                 # Domain rows first, the intent row last, as content writes lock them.
@@ -1659,7 +1823,17 @@ class ArtifactProcessingSupervisor:
                 # The message is valid only while the report it was put under is unchanged.
                 if row.report_generation != item.report_generation:
                     return None
+                if not self._can_dispatch or self._blocked(state, scope, local=True):
+                    return None
                 worker_id = str(uuid4())
+                assignment = ArtifactProcessingWorkAssignment(
+                    binding_name=binding.binding_name,
+                    scope_id=scope,
+                    artifact_family=binding.artifact_family,
+                    claimed_request_generation=row.requested_generation,
+                    worker_id=worker_id,
+                    supervisor_group=self._supervisor_group,
+                )
                 await self._intents.claim(
                     connection,
                     scope,
@@ -1671,20 +1845,13 @@ class ArtifactProcessingSupervisor:
             raise
         except Exception as error:
             self._record_failure(state, error, "work_claim")
+            if assignment is not None and self._backoff.blocked:
+                # The commit response could have been lost. Release only our own token.
+                state.unreleased[scope] = _PendingRelease(assignment)
             self._log_failure(state, None, error, "work_claim")
             return None
         self._observe_pending(state, scope, row.requested_generation)
-        running = _RunningWorker(
-            ArtifactProcessingWorkAssignment(
-                binding_name=binding.binding_name,
-                scope_id=scope,
-                artifact_family=binding.artifact_family,
-                claimed_request_generation=row.requested_generation,
-                worker_id=worker_id,
-                supervisor_group=self._supervisor_group,
-            ),
-            asyncio.get_running_loop().time(),
-        )
+        running = _RunningWorker(assignment, asyncio.get_running_loop().time())
         if item.put_at is not None:
             running.queue_wait_ms = max(0.0, (now - item.put_at).total_seconds()) * 1000
         running.previous = row.report
@@ -1740,6 +1907,9 @@ class ArtifactProcessingSupervisor:
     async def _settle_check_error(self, state: _FamilyState, running: _RunningWorker, error: Exception) -> None:
         """End the claim after the block check itself failed."""
 
+        if (deferred := _deferred(error)) is not None:
+            await self._settle_deferred(state, running.assignment, deferred)
+            return
         previous = running.previous
         if previous is None or previous.category != "blocked":
             await self._settle_failure(state, running, error, "work_admission")
@@ -1769,9 +1939,11 @@ class ArtifactProcessingSupervisor:
             )
         await self._release(
             state,
-            assignment,
-            lambda now: previous.model_copy(
-                update={"blocked_at": now, "request_generation": assignment.claimed_request_generation}
+            _PendingRelease(
+                assignment,
+                lambda now: previous.model_copy(
+                    update={"blocked_at": now, "request_generation": assignment.claimed_request_generation}
+                ),
             ),
         )
         state.retry_counts["blocked"] = state.retry_counts.get("blocked", 0) + 1
@@ -1826,56 +1998,40 @@ class ArtifactProcessingSupervisor:
             },
         )
 
-    async def _release(
-        self,
-        state: _FamilyState,
-        assignment: ArtifactProcessingWorkAssignment,
-        report: Callable[[datetime], ProcessingReport] | None = None,
-        *,
-        before: Callable[[AsyncConnection], Awaitable[None]] | None = None,
-        hold_seconds: float | None = None,
-    ) -> bool:
+    async def _release(self, state: _FamilyState, pending: _PendingRelease) -> bool:
         """End this node's claim, with a report when the attempt failed or was blocked.
 
         With ``hold_seconds`` the claim is kept that much longer instead. ``before`` runs in the same
         transaction ahead of the intent row lock, so its writes are kept only if the claim is still held.
-        Return ``False`` when the claim could not be written: it then stays until it expires or a successor
-        replaces it. A claim that a successor already replaced counts as ended.
+        Retain the original outcome through a database interruption. An acknowledgement
+        or a successor clears or replaces the claim token, making a late repeat harmless.
         """
 
+        assignment = pending.assignment
         error: BaseException | None = None
         for _ in range(2):
+            if self._backoff.blocked:
+                break
             try:
                 async with (
                     asyncio.timeout(self._admission_probe_timeout_seconds),
                     self._database.transaction() as connection,
                 ):
-                    if before is not None:
-                        await before(connection)
-                    if hold_seconds is not None:
-                        await self._intents.defer_claim(
-                            connection,
-                            assignment.scope_id,
-                            assignment.binding_name,
-                            assignment.worker_id,
-                            await database_utc_now(connection) + timedelta(seconds=hold_seconds),
-                        )
-                    else:
-                        await self._intents.release(
-                            connection,
-                            assignment.scope_id,
-                            assignment.binding_name,
-                            assignment.worker_id,
-                            report=None if report is None else report(await database_utc_now(connection)),
-                        )
+                    await self._commit_release(connection, pending)
             except asyncio.CancelledError:
                 raise
             except ArtifactProcessingClaimLostError:
                 return True
             except Exception as failed:
                 error = failed
+                if is_database_interruption(failed):
+                    self._backoff.fail()
+                    break
             else:
                 return True
+        if self._backoff.blocked:
+            state.unreleased[assignment.scope_id] = pending
+            return False
         log_safely(
             logger,
             logging.WARNING,
@@ -1890,6 +2046,57 @@ class ArtifactProcessingSupervisor:
             },
         )
         return False
+
+    async def _commit_release(self, connection: AsyncConnection, pending: _PendingRelease) -> None:
+        assignment = pending.assignment
+        deferred = pending.deferred
+        if pending.before is not None:
+            await pending.before(connection)
+        if deferred is not None and deferred.attempt_id is not None and assignment.artifact_family == "topic-memory":
+            from powercontext.builtin.persistence.topic_memory_budget import record_topic_memory_interruption
+
+            await record_topic_memory_interruption(
+                connection,
+                assignment.scope_id,
+                assignment.binding_name,
+                claim_token=assignment.worker_id,
+                attempt_id=deferred.attempt_id,
+                stage=deferred.stage,
+            )
+        if pending.hold_seconds is not None:
+            await self._intents.defer_claim(
+                connection,
+                assignment.scope_id,
+                assignment.binding_name,
+                assignment.worker_id,
+                await database_utc_now(connection) + timedelta(seconds=pending.hold_seconds),
+            )
+        else:
+            await self._intents.release(
+                connection,
+                assignment.scope_id,
+                assignment.binding_name,
+                assignment.worker_id,
+                report=None if pending.report is None else pending.report(await database_utc_now(connection)),
+            )
+
+    async def _settle_deferred(
+        self,
+        state: _FamilyState,
+        assignment: ArtifactProcessingWorkAssignment,
+        completion: ArtifactProcessingWorkerCompletion,
+    ) -> None:
+        if completion.reason == "database":
+            self._backoff.fail()
+        elif completion.capability:
+            hints = state.hints
+            hints[assignment.scope_id] = _DependencyHint(
+                assignment.claimed_request_generation, completion.capability, completion.stage
+            )
+            hints.move_to_end(assignment.scope_id)
+            if len(hints) > _PENDING_OBSERVATION_LIMIT:
+                hints.popitem(last=False)
+        await self._release(state, _PendingRelease(assignment, deferred=completion))
 
     async def _settle_failure(
         self, state: _FamilyState, running: _RunningWorker, error: BaseException, stage: str
@@ -1907,24 +2114,28 @@ class ArtifactProcessingSupervisor:
         )
         code, failure_stage = _processing_failure(error, stage)
         work_failure = state.binding.work_failure if stage == "worker" else None
+        worker_code = _worker_error_code(error)
+        trace_id = running.trace_id
 
         async def record(connection: AsyncConnection) -> None:
             if work_failure is not None:
-                await work_failure(connection, assignment.scope_id, assignment.binding_name, _worker_error_code(error))
+                await work_failure(connection, assignment.scope_id, assignment.binding_name, worker_code)
 
         await self._release(
             state,
-            assignment,
-            lambda now: FailureReport(
-                failures=failures,
-                failed_at=now,
-                request_generation=assignment.claimed_request_generation,
-                error_code=code,
-                stage=failure_stage,
-                worker_id=assignment.worker_id,
-                trace_id=running.trace_id,
+            _PendingRelease(
+                assignment,
+                lambda now: FailureReport(
+                    failures=failures,
+                    failed_at=now,
+                    request_generation=assignment.claimed_request_generation,
+                    error_code=code,
+                    stage=failure_stage,
+                    worker_id=assignment.worker_id,
+                    trace_id=trace_id,
+                ),
+                before=record,
             ),
-            before=record,
         )
         state.retry_counts["failure"] = state.retry_counts.get("failure", 0) + 1
         self._log_failure(state, assignment, error, stage, failures, delay)
@@ -1934,6 +2145,8 @@ class ArtifactProcessingSupervisor:
     ) -> ArtifactProcessingWorkerCompletion:
         assignment = running.assignment
         state = self._families[binding.binding_name]
+        if not self._can_dispatch or self._blocked(state, assignment.scope_id, local=True):
+            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.DEFERRED, reason="paused")
         started_at = time.perf_counter()
         attempt_outcome = "failure"
         attributes = {
@@ -2012,9 +2225,18 @@ class ArtifactProcessingSupervisor:
                             ) as acknowledgement_span,
                             _observe_worker_error(acknowledgement_span),
                         ):
-                            await self._verify_acknowledgement(assignment)
+                            try:
+                                await self._verify_acknowledgement(assignment)
+                            except Exception as error:
+                                if not is_database_interruption(error):
+                                    raise
+                                self._backoff.fail()
+                                running.verify_after_reconnect = True
                         if isinstance(handle, _ReusableHandle):
                             handle.release()
+                        if running.verify_after_reconnect:
+                            attempt_outcome = "deferred"
+                            return completion
                         log_safely(
                             logger,
                             logging.INFO,
@@ -2037,6 +2259,12 @@ class ArtifactProcessingSupervisor:
                         span.set_outcome(attempt_outcome)
                     return completion
             except BaseException as error:
+                deferred = _deferred(error)
+                if deferred is not None:
+                    if handle is not None:
+                        await self._terminate_after_error(handle, error)
+                    attempt_outcome = "deferred"
+                    return deferred
                 attempt_outcome, category = _attempt_failure_observation(error)
                 if category:
                     state.error_counts[category] = state.error_counts.get(category, 0) + 1
@@ -2063,12 +2291,7 @@ class ArtifactProcessingSupervisor:
                 if span is not None:
                     span.set_attributes({"powercontext.artifact_processing.failure": _worker_failure_category(error)})
                 if handle is not None:
-                    cleanup = asyncio.create_task(self._terminate_worker(handle))
-                    try:
-                        await _complete_cleanup(cleanup)
-                    except _WorkerTerminationError as termination:
-                        termination.outcome = error
-                        raise
+                    await self._terminate_after_error(handle, error)
                 raise
             finally:
                 with suppress(Exception):
@@ -2109,6 +2332,13 @@ class ArtifactProcessingSupervisor:
                 ArtifactProcessingWorkerFailure("completion", "missing_durable_acknowledgement", "RuntimeError", "")
             )
 
+    async def _terminate_after_error(self, handle: ArtifactProcessingWorkerHandle, error: BaseException) -> None:
+        try:
+            await _complete_cleanup(asyncio.create_task(self._terminate_worker(handle)))
+        except _WorkerTerminationError as termination:
+            termination.outcome = error
+            raise
+
     async def _terminate_worker(self, handle: ArtifactProcessingWorkerHandle) -> None:
         try:
             async with asyncio.timeout(_WORKER_SHUTDOWN_TIMEOUT_SECONDS):
@@ -2138,8 +2368,29 @@ class ArtifactProcessingSupervisor:
             try:
                 if running.outcome is not None:
                     # The exit is confirmed now. Settle what the attempt itself ended with, once.
-                    raise running.outcome  # noqa: TRY301
-                completion = running.task.result()
+                    completion = _deferred(running.outcome)
+                    if completion is None:
+                        raise running.outcome  # noqa: TRY301
+                else:
+                    completion = running.task.result()
+                if running.verify_after_reconnect:
+                    if not self._database_ready:
+                        retain_slot = True
+                        continue
+                    try:
+                        await self._verify_acknowledgement(assignment)
+                    except Exception as error:
+                        if not is_database_interruption(error):
+                            raise
+                        self._backoff.fail()
+                        retain_slot = True
+                        continue
+                if completion.outcome is ArtifactProcessingWorkerOutcome.DEFERRED:
+                    observed_outcome = "deferred"
+                    diagnostic_code = completion.reason
+                    await self._settle_deferred(state, assignment, completion)
+                    continue
+                state.hints.pop(scope, None)
                 if completion.outcome in {
                     ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT,
                     ArtifactProcessingWorkerOutcome.HEAD_CONFLICT,
@@ -2149,7 +2400,9 @@ class ArtifactProcessingSupervisor:
                     observed_outcome = "conflict"
                     diagnostic_code = completion.outcome.value
                     state.retry_counts["conflict"] = state.retry_counts.get("conflict", 0) + 1
-                    await self._release(state, assignment, hold_seconds=_CONTROL_CONFLICT_RETRY_SECONDS)
+                    await self._release(
+                        state, _PendingRelease(assignment, hold_seconds=_CONTROL_CONFLICT_RETRY_SECONDS)
+                    )
                     continue
                 state.completed += 1
                 observed_outcome = "success"
@@ -2176,7 +2429,7 @@ class ArtifactProcessingSupervisor:
                 if self._stop.is_set():
                     # Shutdown wins over whatever the Worker returned: a restart is not a failure of the Scope.
                     observed_outcome = "cancelled"
-                    await self._release(state, assignment)
+                    await self._release(state, _PendingRelease(assignment))
                     continue
                 block = (
                     error.failure.block
@@ -2193,7 +2446,7 @@ class ArtifactProcessingSupervisor:
                         if isinstance(error, _WorkerExecutionError)
                         else safe_classify_processing_error(error)
                     )
-                    await self._release(state, assignment, partial(_blocked_report, running, block))
+                    await self._release(state, _PendingRelease(assignment, partial(_blocked_report, running, block)))
                     state.retry_counts["blocked"] = state.retry_counts.get("blocked", 0) + 1
                     self._log_block(
                         state, assignment, block, running.previous, trace_id=running.trace_id, diagnostics=diagnostics
@@ -2243,7 +2496,7 @@ class ArtifactProcessingSupervisor:
                         state.conflict_holds.append(held_until)
                         state.next_discovery_at = min(state.next_discovery_at, held_until)
                         self._wake.set()
-                    else:
+                    elif observed_outcome != "deferred":
                         self.wake(state.binding.binding_name)
 
     async def _lose_leadership(self) -> None:
@@ -2257,24 +2510,17 @@ class ArtifactProcessingSupervisor:
             with suppress(asyncio.CancelledError):
                 await self._renew_task
             self._renew_task = None
-        if fence is not None:
+        if fence is not None and not self._backoff.blocked:
             revoked = (str(uuid4()), fence.supervisor_generation + 1)
             # Whether or not the revocation commits, the Lease row then holds one of these two terms
             # until another node acquires it.
             self._own_terms = {(fence.holder_id, fence.supervisor_generation), revoked}
             try:
                 async with self._database.transaction() as connection:
-                    await self._leases.require_fence(connection, fence)
-                    await connection.execute(
-                        update(ARTIFACT_PROCESSING_LEASES_TABLE)
-                        .where(ARTIFACT_PROCESSING_LEASES_TABLE.c.supervisor_group == fence.supervisor_group)
-                        .values(
-                            holder_id=revoked[0],
-                            supervisor_generation=revoked[1],
-                            lease_expires_at=datetime(1970, 1, 1, tzinfo=UTC).replace(tzinfo=None),
-                        )
-                    )
+                    await self._leases.revoke(connection, fence, revoked[0])
             except Exception as error:
+                if is_database_interruption(error):
+                    self._backoff.fail()
                 self._log_failure(None, None, error, "term_revocation")
         for state in self._families.values():
             await _drain_idle(state.binding)
@@ -2329,18 +2575,19 @@ class ArtifactProcessingSupervisor:
                     running.outcome = failed.outcome
                 if running.unreaped is not None:
                     # The process may still be running.
-                    if revoke_unconfirmed and not await self._release(state, running.assignment):
+                    if revoke_unconfirmed and not await self._release(state, _PendingRelease(running.assignment)):
                         # The Worker could still commit. Its slot stays until its exit is confirmed.
-                        state.unreleased[scope] = running.assignment
+                        state.unreleased.setdefault(scope, _PendingRelease(running.assignment))
                         continue
                     running.holds_claim = not revoke_unconfirmed
                     self._orphans.append(state.running.pop(scope))
                     continue
-                released = isinstance(failed, ArtifactProcessingClaimLostError) or await self._release(
-                    state, running.assignment
-                )
+                ended = task.result() if not task.cancelled() and failed is None else None
+                deferred = ended if ended and ended.outcome is ArtifactProcessingWorkerOutcome.DEFERRED else None
+                pending = _PendingRelease(running.assignment, deferred=deferred)
+                released = isinstance(failed, ArtifactProcessingClaimLostError) or await self._release(state, pending)
                 if not released and revoke_unconfirmed:
-                    state.unreleased[scope] = running.assignment
+                    state.unreleased.setdefault(scope, pending)
                 state.running.pop(scope)
             await _drain_idle(state.binding)
         await self._reap_orphans()
@@ -2348,12 +2595,15 @@ class ArtifactProcessingSupervisor:
             raise RuntimeError("binding change is incomplete: a claim of its Workers could not be ended")  # noqa: TRY003
 
     async def _release_unreleased(self, state: _FamilyState) -> None:
-        """Retry the claims that a binding change could not end; a successor's claim is left alone."""
+        """Settle stopped work under its original token before admitting new work."""
 
-        for scope, assignment in tuple(state.unreleased.items()):
-            if await self._release(state, assignment):
+        for scope, pending in tuple(state.unreleased.items()):
+            if self._backoff.blocked:
+                break
+            if await self._release(state, pending):
                 del state.unreleased[scope]
-                self.wake(state.binding.binding_name)
+                if pending.deferred is None:
+                    self.wake(state.binding.binding_name)
         state.next_release_at = asyncio.get_running_loop().time() + self._scan_interval
 
     async def _reap_orphans(self) -> None:
@@ -2370,7 +2620,7 @@ class ArtifactProcessingSupervisor:
             if orphan.holds_claim and state is not None:
                 # Its exit is confirmed, so another node may take the Scope at once. Without a report: the
                 # attempt was stopped, not failed. A successor's claim is left alone.
-                await self._release(state, orphan.assignment)
+                await self._release(state, _PendingRelease(orphan.assignment))
             log_safely(
                 logger,
                 logging.INFO,
@@ -2395,9 +2645,13 @@ class ArtifactProcessingSupervisor:
 
     def _runs_locally(self, state: _FamilyState, scope: str) -> bool:
         binding = state.binding.binding_name
-        return scope in state.running or any(
-            orphan.assignment.binding_name == binding and orphan.assignment.scope_id == scope
-            for orphan in self._orphans
+        return (
+            scope in state.running
+            or scope in state.unreleased
+            or any(
+                orphan.assignment.binding_name == binding and orphan.assignment.scope_id == scope
+                for orphan in self._orphans
+            )
         )
 
     def _unconfirmed(self) -> list[ArtifactProcessingWorkerHandle]:
@@ -2413,6 +2667,9 @@ class ArtifactProcessingSupervisor:
 
     def _next_wake_seconds(self) -> float:
         # Backoff, claim expiry and block rechecks are found by the next scan; other nodes' puts by the next pop.
+        if self._backoff.blocked:
+            wait = self._backoff.remaining
+            return min(wait, self._tick) if self._unconfirmed() else wait
         wait = min(self._tick, self._scan_interval, self._pop_interval)
         now = asyncio.get_running_loop().time()
         for state in self._families.values():
@@ -2431,6 +2688,8 @@ class ArtifactProcessingSupervisor:
     def _record_failure(
         self, state: _FamilyState | None, error: BaseException, stage: str, *, count_error: bool = True
     ) -> None:
+        if is_database_interruption(error):
+            self._backoff.fail()
         error_code, stage = _processing_failure(error, stage)
         occurred_at = datetime.now(UTC).isoformat()
         _, category = _attempt_failure_observation(error)
@@ -2588,6 +2847,37 @@ class ArtifactProcessingSupervisors:
         await asyncio.gather(*(item.close() for item in self.supervisors))
 
 
+def _deferred(error: BaseException) -> ArtifactProcessingWorkerCompletion | None:
+    if isinstance(error, DependencyInterrupted):
+        return ArtifactProcessingWorkerCompletion(
+            ArtifactProcessingWorkerOutcome.DEFERRED,
+            reason=error.reason,
+            capability=error.capability,
+            stage=error.stage,
+            attempt_id=error.attempt_id,
+        )
+    if is_database_interruption(error):
+        return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.DEFERRED, reason="database")
+    return None
+
+
+def _invoke_worker(
+    entrypoint: WorkerEntrypoint, assignment: ArtifactProcessingWorkAssignment, channel: socket.socket | None
+) -> ArtifactProcessingWorkerCompletion | None:
+    with bind_child(channel) if channel is not None else nullcontext() as control:
+        try:
+            completion = entrypoint(assignment)
+        except Exception as error:
+            completion = _deferred(error)
+            if completion is None:
+                raise
+        if control is not None and control.closed:
+            # A cancelled exchange can leave an unread response on the socket.
+            # Never let a reusable child decode that response as its next assignment.
+            return replace(completion or ArtifactProcessingWorkerCompletion(), control_lost=True)
+        return completion
+
+
 def _run_spawned_worker(
     entrypoint: WorkerEntrypoint,
     sender: _WorkerResultSender,
@@ -2595,6 +2885,7 @@ def _run_spawned_worker(
     initializer: Callable[[], None] | None = None,
     collect_model_usage: bool = False,
     collect_provider_observations: bool = False,
+    recovery_enabled: bool = False,
 ) -> None:
     # The built-in entrypoints load their backend after this point. Do not change
     # the launching application's environment or assume it owns BLAS settings.
@@ -2627,7 +2918,7 @@ def _run_spawned_worker(
             with (
                 bind_provider_observer(provider_collector.observe) if provider_collector is not None else nullcontext()
             ):
-                completion = entrypoint(assignment)
+                completion = _invoke_worker(entrypoint, assignment, sender._channel if recovery_enabled else None)
             completed = ArtifactProcessingWorkerCompletion() if completion is None else completion
             if collector is not None and isinstance(completed, ArtifactProcessingWorkerCompletion):
                 completed = replace(completed, model_usage=collector.snapshot())

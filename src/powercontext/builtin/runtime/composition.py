@@ -729,6 +729,12 @@ async def open_builtin_runtime(  # noqa: C901
                 handoff_verification_keys=handoff_verification_keys,
             )
         )
+        from powercontext.builtin.runtime.recovery import RecoveryController
+
+        if not _archive_recovery:
+            contexts.database.processing_recovery = await resources.enter_async_context(
+                RecoveryController(contexts.database, config)
+            )
         contexts.experience_auto_approve_scopes = config.runtime.experience_auto_approve_scopes
         contexts.skill_auto_approve_scopes = config.runtime.skill_auto_approve_scopes
         contexts.approval_security = auto_approval_security
@@ -1108,6 +1114,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                     entrypoint,
                     initializer=worker_initializer,
                     reuse=config.runtime.worker_reuse,
+                    recovery=getattr(contexts.database, "processing_recovery", None),
                     entrypoint_wrapper=worker_entrypoint_wrapper,
                     collect_model_usage=worker_model_usage_observer is not None,
                     collect_provider_observations=worker_provider_observer is not None,
@@ -1232,6 +1239,7 @@ async def _open_artifact_processing_supervisor(
                 ArtifactProcessingSupervisor(
                     database=contexts.database,
                     bindings=group,
+                    recovery=contexts.database.processing_recovery,
                     supervisor_group=name,
                     lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
                     leases=contexts.repositories.processing_leases,

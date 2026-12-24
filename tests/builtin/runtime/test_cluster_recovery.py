@@ -1,0 +1,420 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Cluster observations and single-flight recovery on a real Lease table."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+from contextlib import asynccontextmanager
+from datetime import timedelta
+
+import pytest
+from pydantic import AnyHttpUrl, SecretStr
+from sqlalchemy import event, select, update
+
+from powercontext.builtin.inference.recovery import (
+    DependencyInterrupted,
+    classify,
+    model_call,
+    processing_calls,
+    topic_stage,
+    topic_window,
+)
+from powercontext.builtin.persistence.dependency_recovery import claim_trial, clean_healthy, read_states, report
+from powercontext.builtin.persistence.errors import is_database_interruption
+from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.supervision import database_utc_now
+from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE as leases
+from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
+from powercontext.builtin.runtime.recovery import RecoveryController
+
+KEY = "dep:v1:" + "a" * 52
+
+
+@asynccontextmanager
+async def _database(tmp_path):
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'recovery.db'}")
+    async with SQLiteProfile.open(config, tables=(leases,)) as profile:
+        yield profile.database
+
+
+def _controller(db):
+    return RecoveryController(
+        db,
+        BuiltinConfig(
+            inference=InferenceConfig(
+                generation_model="openai-chat:fixture",
+                generation_base_url=AnyHttpUrl("https://shared.test/v1"),
+                generation_headers={"authorization": SecretStr("credential-for-fixture")},
+            )
+        ),
+    )
+
+
+async def _expire(db, key, *, seconds=90):
+    async with db.transaction() as conn:
+        payload = json.loads(await conn.scalar(select(leases.c.recovery_state).where(leases.c.supervisor_group == key)))
+        now = await database_utc_now(conn)
+        payload["updated_at"] = (now - timedelta(seconds=seconds)).isoformat()
+        await conn.execute(
+            update(leases)
+            .where(leases.c.supervisor_group == key)
+            .values(
+                lease_expires_at=now - timedelta(seconds=1) if payload["phase"] != "healthy" else None,
+                recovery_state=json.dumps(payload),
+            )
+        )
+
+
+def test_observation_only_accepts_independent_evidence_from_the_same_round(tmp_path):
+    async def scenario():
+        async with _database(tmp_path) as db:
+            async with db.transaction() as conn:
+
+                async def send(kind, node, **kwargs):
+                    row, _ = await report(conn, KEY, identity="absent", result=kind, node=node * 64, **kwargs)
+                    return row
+
+                first = await send("5xx", "a")
+                assert first.state.phase == "observing"
+                assert first == await send("5xx", "a")
+                assert first == await send("429", "b")
+                assert first == await send("success", "c")
+                confirmed = await send("5xx", "b")
+                assert confirmed.state.second_node and confirmed.expires < first.expires
+                assert confirmed == await send("5xx", "c")
+                assert confirmed == await send("success", "c", observation="stale")
+                healthy = await send("success", "c", observation=str(first.state.observation_id))
+                assert healthy.state.phase == "healthy"
+                assert healthy == await send("5xx", "b")
+            await _expire(db, KEY, seconds=86401)
+            async with db.transaction() as conn:
+                await clean_healthy(conn)
+                assert not (await conn.execute(select(leases))).all()
+
+    asyncio.run(scenario())
+
+
+def test_expired_trials_are_fenced_and_ordinary_failure_preserves_full_cooldown(tmp_path):
+    async def scenario():
+        async with _database(tmp_path) as db:
+            async with db.transaction() as conn:
+                state, _ = await report(conn, KEY, identity="absent", result="shared", retry_after=42)
+            await _expire(db, KEY)
+
+            async def compete():
+                async with db.transaction() as conn:
+                    return await claim_trial(conn, KEY, state.identity, 5)
+
+            winners = [r for r, _, won in await asyncio.gather(*(compete() for _ in range(5))) if won]
+            assert len(winners) == 1
+            old = winners[0]
+            await _expire(db, KEY)
+            async with db.transaction() as conn:
+                new, _, won = await claim_trial(conn, KEY, old.identity, 5)
+                assert won
+                assert (await report(conn, KEY, identity=old.identity, result="success"))[0] == new
+                cooldown, now = await report(conn, KEY, identity=new.identity, result="5xx")
+                assert cooldown.state.cooldown_seconds == 42
+                assert cooldown.expires == now + timedelta(seconds=3)
+            await _expire(db, KEY)
+            async with db.transaction() as conn:
+                next_trial, _, won = await claim_trial(conn, KEY, cooldown.identity, 5)
+                assert won
+                cooldown, _ = await report(conn, KEY, identity=next_trial.identity, result="shared")
+                assert cooldown.state.cooldown_seconds == 84
+
+    asyncio.run(scenario())
+
+
+def test_idle_synchronous_caller_waits_for_regular_refresh_and_one_trial(tmp_path, monkeypatch):
+    async def scenario():
+        async with _database(tmp_path) as db:
+            control = _controller(db)
+            db.processing_recovery = control
+            key = control.targets["generation"].key
+            assert key and len(key) == 59
+            async with db.transaction() as conn:
+                await report(conn, key, identity="absent", result="shared")
+            await _expire(db, key)
+            async with processing_calls(db):
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        pytest.fail("cold read cannot award a trial")
+                await control.refresh()
+                async with model_call("generation"):
+                    async with db.transaction() as conn:
+                        rows, _ = await read_states(conn, (key,))
+                        assert rows[key].state.phase == "trial"
+                    with pytest.raises(DependencyInterrupted):
+                        async with model_call("generation"):
+                            pytest.fail("another concurrent trial")
+                async with db.transaction() as conn:
+                    rows, _ = await read_states(conn, (key,))
+                    assert rows[key].state.phase == "healthy"
+                with monkeypatch.context() as patch:
+                    patch.setattr(control.targets["generation"], "active_until", 0)
+                    statements = []
+                    event.listen(
+                        db.engine.sync_engine, "before_cursor_execute", lambda *args: statements.append(args[2])
+                    )
+                    await control.refresh()
+                    assert not statements
+
+    asyncio.run(scenario())
+
+
+def test_cached_success_and_subthreshold_failures_do_not_touch_leases(tmp_path, caplog):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+
+    async def scenario():
+        async with _database(tmp_path) as db:
+            db.processing_recovery = _controller(db)
+            async with processing_calls(db):
+                async with model_call("generation"):
+                    pass
+                statements = []
+                event.listen(db.engine.sync_engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+
+                async def fail():
+                    with pytest.raises(DependencyInterrupted) as error:
+                        async with model_call("generation"):
+                            raise exc.ModelHTTPError(503, "fixture")
+                    assert error.value.reason == "5xx"
+
+                for _ in range(3):
+                    await fail()
+                    await fail()
+                    async with model_call("generation"):
+                        pass
+                assert not statements
+                for _ in range(3):
+                    await fail()
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        pytest.fail("fourth call must be locally paused")
+                async with db.transaction() as conn:
+                    row = (await conn.execute(select(leases))).one()
+                    assert json.loads(row.recovery_state)["phase"] == "observing"
+                    assert "credential-for-fixture" not in str(row)
+
+    asyncio.run(scenario())
+    from powercontext.server.logging import JsonFormatter, _HumanContextFilter
+
+    record = next(r for r in reversed(caplog.records) if getattr(r, "event", "") == "processing.dependency.interrupted")
+    assert _HumanContextFilter().filter(record)
+    payload = JsonFormatter().format(record)
+    for rendered in (record.processing_context, payload):
+        assert "generation" in rendered and "retry_delay_seconds" in rendered and "5xx" in rendered
+        assert "credential-for-fixture" not in rendered and "shared.test" not in rendered and "dep:v1:" not in rendered
+    assert json.loads(payload)["retry_delay_seconds"] >= 30
+
+
+def test_malformed_record_neither_allows_sends_nor_overwrites_other_rows(tmp_path):
+    async def scenario():
+        async with _database(tmp_path) as db:
+            db.processing_recovery = control = _controller(db)
+            key = control.targets["generation"].key
+            async with db.transaction() as conn:
+                await report(conn, key, identity="absent", result="shared")
+                await conn.execute(update(leases).values(recovery_state='{"v":2}'))
+                rows, _ = await read_states(conn, (key, KEY))
+                assert key not in rows and rows[KEY].state.phase == "healthy"
+            async with processing_calls(db):
+                statements = []
+                event.listen(db.engine.sync_engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+                for _ in range(20):
+                    with pytest.raises(DependencyInterrupted):
+                        async with model_call("generation"):
+                            pytest.fail("corrupt state cannot admit work")
+                assert sum("pc_artifact_processing_leases" in sql for sql in statements) == 1
+            async with db.transaction() as conn:
+                assert await conn.scalar(select(leases.c.recovery_state)) == '{"v":2}'
+
+    asyncio.run(scenario())
+
+
+def test_only_attributable_provider_failures_are_deferred():
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+    httpx2 = pytest.importorskip("httpx2")
+    assert classify(exc.ModelHTTPError(429, "fixture", retry_after=float("inf"))) == ("429", 0)
+    assert classify(exc.ModelHTTPError(429, "fixture", retry_after=4000)) == ("429", 1800)
+    assert classify(exc.ModelHTTPError(429, "fixture", body={"code": "insufficient_quota"}))[0] == "http"
+    assert classify(exc.ModelHTTPError(504, "fixture"))[0] == "http"
+    assert classify(exc.ModelHTTPError(503, "fixture", body={"code": "model_unavailable"}))[0] == "5xx"
+    assert (
+        classify(exc.ModelHTTPError(503, "fixture", body={"code": "deployment_unavailable", "scope": "deployment"}))[0]
+        == "shared"
+    )
+    assert classify(TimeoutError())[0] == "other"
+    assert classify(httpx2.ReadTimeout("read"))[0] == "other"
+    assert classify(socket.gaierror(socket.EAI_AGAIN, "temporary"))[0] == "transport"
+    assert classify(httpx2.ConnectTimeout("connect"))[0] == "transport"
+
+
+def test_business_failures_with_cyclic_causes_are_not_connection_failures():
+    failure = ValueError("invalid plan")
+    failure.__cause__ = failure
+    assert not is_database_interruption(failure)
+
+
+def test_topic_needs_every_batch_to_succeed_before_clearing_a_stage(tmp_path):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+
+    async def scenario():
+        async with _database(tmp_path) as db:
+            db.processing_recovery = control = _controller(db)
+            async with processing_calls(db):
+                for _ in range(2):
+                    async with topic_window():
+                        with pytest.raises(DependencyInterrupted):
+                            async with topic_stage("planner"), model_call("generation"):
+                                raise exc.ModelHTTPError(503, "fixture")
+                async with topic_window():
+                    async with topic_stage("planner"), model_call("generation"):
+                        pass
+                    with pytest.raises(DependencyInterrupted):
+                        async with model_call("generation"):
+                            raise exc.ModelHTTPError(429, "fixture", retry_after=120)
+                    with pytest.raises(DependencyInterrupted):
+                        async with topic_stage("planner"):
+                            pytest.fail("Retry-After applies from the first 429")
+                assert control.targets["generation"].stages["planner"].count == 2
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        pytest.fail("ordinary synchronous calls also observe Retry-After")
+
+    asyncio.run(scenario())
+
+
+def test_failed_trial_settlement_keeps_business_result_and_blocks_replay(tmp_path):
+    async def scenario():
+        async with _database(tmp_path) as db:
+            db.processing_recovery = control = _controller(db)
+            key = control.targets["generation"].key
+            async with db.transaction() as conn:
+                await report(conn, key, identity="absent", result="shared")
+            await _expire(db, key)
+            async with processing_calls(db):
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        pytest.fail("cold read must not compete")
+                await control.refresh()
+                async with model_call("generation"):
+                    async with db.transaction() as conn:
+                        await conn.exec_driver_sql(
+                            "CREATE TRIGGER reject_settlement BEFORE UPDATE ON pc_artifact_processing_leases "
+                            "BEGIN SELECT RAISE(ABORT, 'unavailable'); END"
+                        )
+                    result = "generated"
+                assert result == "generated"
+                await control.refresh()
+                async with db.transaction() as conn:
+                    rows, _ = await read_states(conn, (key,))
+                    assert rows[key].state.phase == "trial"
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        pytest.fail("failure to settle cannot authorize another send")
+
+    asyncio.run(scenario())
+
+
+def test_inflight_reservation_rechecks_the_stage_before_sending(tmp_path):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+
+    async def scenario():
+        async with _database(tmp_path) as db:
+            db.processing_recovery = _controller(db)
+            async with processing_calls(db), topic_window(), topic_stage("global"):
+                for _ in range(3):
+                    async with topic_window():
+                        async with topic_stage("probe"), model_call("generation"):
+                            pass
+                        with pytest.raises(DependencyInterrupted):
+                            async with topic_stage("global"), model_call("generation"):
+                                raise exc.ModelHTTPError(503, "fixture")
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        pytest.fail("the global stage closed while the reservation was in flight")
+
+    asyncio.run(scenario())
+
+
+def test_shared_outage_without_an_account_still_limits_the_local_model(tmp_path, monkeypatch):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def scenario():
+        async with _database(tmp_path) as db:
+            inference = InferenceConfig(
+                generation_model="openai:fixture", generation_base_url=AnyHttpUrl("https://shared.test")
+            )
+            db.processing_recovery = RecoveryController(db, BuiltinConfig(inference=inference))
+            async with processing_calls(db):
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        raise exc.ModelHTTPError(
+                            503, "fixture", body={"code": "deployment_unavailable", "scope": "deployment"}
+                        )
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        pytest.fail("the anonymous endpoint still needs local backoff")
+            async with db.transaction() as conn:
+                assert not (await conn.execute(select(leases))).all()
+
+    asyncio.run(scenario())
+
+
+def test_only_new_admissions_can_disprove_a_cluster_observation(tmp_path, monkeypatch):
+    exc = pytest.importorskip("pydantic_ai.exceptions")
+
+    async def scenario():
+        async with _database(tmp_path) as db:
+
+            def instance(name):
+                monkeypatch.setattr(socket, "gethostname", lambda: name)
+                return _controller(db)
+
+            a, b, c = instance("a"), instance("b"), instance("c")
+            key = a.targets["generation"].key
+
+            async def phase():
+                async with db.transaction() as conn:
+                    rows, _ = await read_states(conn, (key,))
+                    return rows[key].state
+
+            db.processing_recovery = c
+            async with processing_calls(db), model_call("generation"):
+                for reporter in (a, b):
+                    db.processing_recovery = reporter
+                    async with processing_calls(db):
+                        for _ in range(3):
+                            with pytest.raises(DependencyInterrupted):
+                                async with model_call("generation"):
+                                    raise exc.ModelHTTPError(503, "fixture")
+                await c.refresh()
+                assert (await phase()).second_node
+            assert (await phase()).phase == "observing"
+            db.processing_recovery = c
+            async with processing_calls(db), model_call("generation"):
+                pass
+            assert (await phase()).phase == "healthy"
+            for reporter in (a, b):
+                await reporter.refresh()
+                assert reporter.blocked("memory", local=True, capability="generation")
+
+    asyncio.run(scenario())

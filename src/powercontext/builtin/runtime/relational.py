@@ -121,6 +121,7 @@ from powercontext.builtin.inference import (
     InvalidInferenceOutputError,
     TokenEstimator,
 )
+from powercontext.builtin.inference.recovery import processing_calls
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTargetRepository
 from powercontext.builtin.persistence.artifact_governance import (
     ArtifactGovernance,
@@ -1963,7 +1964,7 @@ class _RelationalTriggers:
         processing: ScopeInvocation | None = None,
         atomic_context: ArtifactSearchExecutionContext | None = None,
     ) -> MemoryFlushResult:
-        async with self._lock:
+        async with self._lock, processing_calls(self._services.database):
             return await self._services.atomic_memory_processor.flush(
                 self._services.scope_id,
                 limit,
@@ -2008,7 +2009,7 @@ class _RelationalExperienceIncubator:
         commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
         commit_lock = nullcontext() if commit_lock is None else commit_lock
-        async with self._lock:
+        async with self._lock, processing_calls(self._services.database):
             async with self._services.database.transaction() as connection:
                 if processing is not None:
                     await processing.start(connection)

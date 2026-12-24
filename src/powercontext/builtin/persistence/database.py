@@ -29,7 +29,7 @@ from sqlite3 import (
     SQLITE_READONLY_DBMOVED,
     SQLITE_READONLY_ROLLBACK,
 )
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiosqlite import Connection as SQLiteConnection
 from aiosqlite import Cursor as SQLiteCursor
@@ -38,6 +38,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.errors import DatabaseClosedError, PersistenceError
+from powercontext.builtin.persistence.processing_backoff import ProcessingDatabaseBackoff
+
+if TYPE_CHECKING:
+    from powercontext.builtin.runtime.recovery import RecoveryController
 
 # Repositories that read a whole Scope selection in one statement chunk it to stay
 # below the lowest bind-parameter ceiling across the supported backends.
@@ -95,6 +99,8 @@ class AsyncDatabase:
 
     def __init__(self, engine: AsyncEngine, *, owns_engine: bool, shared_connection: bool = False) -> None:
         self._engine = engine
+        self.processing_backoff = ProcessingDatabaseBackoff()
+        self.processing_recovery: RecoveryController | None = None
         self._owns_engine = owns_engine
         self._closed = False
         self._closing = False

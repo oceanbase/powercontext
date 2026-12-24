@@ -128,8 +128,9 @@ If a worker encounters a durable processing block, `artifact_processing.worker.b
 with outcome and error category `blocked`, preserving the block's diagnostic code and stage.
 Topic block `source_after` and known `source_through` are Source journal positions. When the exact selected end is
 unknown, block logs omit `source_through`; attempt/request/token counters remain available.
-Worker control results can also be `cursor_conflict`,
-`head_conflict`, or `leadership_lost`. A `artifact_processing.worker.returned` event describes the child's result;
+Worker control results can also be `deferred`, `cursor_conflict`, `head_conflict` or `leadership_lost`.
+A `deferred` result leaves the request pending without adding a Scope failure or consuming a business attempt.
+An `artifact_processing.worker.returned` event describes the child's result.
 `artifact_processing.worker.acknowledged` indicates that the supervisor verified durable acknowledgement. A child
 return does not by itself prove business completion. Forced process termination can prevent a child terminal event;
 the supervisor records interruption or failure instead.
@@ -139,9 +140,9 @@ The supervisor emits `artifact_processing.queued` when it puts a Scope into the 
 `artifact_processing.attempt.completed` when it finalizes that attempt.
 The outcome `leadership_lost` means that the attempt no longer held its claim on the Scope when it tried to commit:
 another attempt owns the Scope, and this one changed nothing.
-If the failure report that ends a claim cannot be written, the supervisor emits
-`artifact_processing.claim_release_failed` at `WARNING`. The claim then stays until it expires, and the Scope is not
-tried again before that.
+On a temporary database interruption the supervisor retains the original outcome and retries settlement
+after reconnecting, using the same claim token. Other claim release failures emit
+`artifact_processing.claim_release_failed` at `WARNING` and can leave the claim in place until expiry.
 An attempt that ends in a control conflict finalizes with outcome `conflict`; its `error_code` is `cursor_conflict` or
 `head_conflict`.
 `queue_wait_ms` is measured on the database clock, from the put to the claim, and excludes earlier policy waits and retry backoff before the put.
@@ -368,7 +369,7 @@ this local history. A local age of `0` does not prove an empty durable backlog, 
 a stall: processing may still be making verified acknowledgement progress. Use pending evidence, snapshot freshness,
 verified acknowledgement progress, and startup grace together.
 
-Attempt outcomes are `success`, `hold`, `noop`, `failure`, `cancelled`, `blocked`, `cursor_conflict`, `head_conflict`,
+Attempt outcomes are `success`, `hold`, `noop`, `failure`, `cancelled`, `blocked`, `deferred`, `cursor_conflict`, `head_conflict`,
 and `leadership_lost`. Discovery outcomes are `success`, `failure`, `cancelled`, and `leadership_lost`. The duration
 histograms expose `_bucket`, `_count`, and `_sum`; bucket boundaries are 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1,
 2.5, 5, 10, 30, 60, and `+Inf` seconds. `_count` counts attempts/passes, not unique requests or business successes.
@@ -464,6 +465,12 @@ the business-rejection counter. Provider messages, content, credentials and URLs
 Events `provider.http.completed`, `provider.operation.completed` and `provider.business.completed` use unit `dependency`,
 the same bounded outcome/error vocabulary, duration in milliseconds, and the existing bound log/trace identities.
 Recorded spans receive matching content-free events; sampling and storage are separate from having correlation IDs.
+
+When Source processing stops for a model dependency, `processing.dependency.interrupted` reports
+`model_capability`, `stage`, `reason` (`transport`, `429`, `5xx` or `shared`) and the remaining local wait in
+`retry_delay_seconds`. `processing.recovery.failed` identifies a coordination failure by exception type.
+Neither event includes model content, addresses, credentials or the dependency key. A dependency interruption
+preserves the pending Scope request and any committed request and token charges.
 
 Native workers collect at most 128 aggregate keys per attempt and return fixed histogram buckets on completion or
 failure. The parent merges each report once; repeated scrapes do not re-count it. Worker metric timestamps/rates show
@@ -627,12 +634,12 @@ this timestamp does not bypass or describe the age of an individual cached probe
 | `readiness_state{state}` | One-hot `ready`, `degraded`, `not_ready`; it follows the same merged aggregate as `/health/ready`, including access and authentication provider failures. The compatible `runtime_ready` still means able to accept operations |
 | `dependency_state{dependency,state}` | One-hot bounded results merged with detailed Runtime observations described above. Aggregate-only checks include runtime, supervisor, access and authentication providers; config echo such as `access_mode` stays absent. Detailed disabled/unobserved dependencies retain their explicit states |
 | `readiness_evaluated_timestamp_seconds` | Unix seconds of the latest aggregate evaluation, which may use cached probes |
-| `artifact_processing_supervisor_alive`, `artifact_processing_leader`, `artifact_processing_degraded` | Local supervisor task, held fence, and discovery health, by registered family. `artifact_processing_degraded` switches to `1` after 3 consecutive discovery failures and clears after 2 consecutive tick-spaced successes (or immediately after a successful pass that fills the family's discovery capacity). The first 2 failures still appear in `errors_total`, the `failure` outcome of `discovery_duration_seconds`, `observation.last_failure`, and `artifact_processing.failed` logs, but not in `artifact_processing_degraded` or `/health/ready` |
+| `artifact_processing_supervisor_alive`, `artifact_processing_leader`, `artifact_processing_degraded` | Local supervisor task, held fence, and discovery health, by registered family. `artifact_processing_degraded` is `1` during database backoff and until the supervisor checks its term after reconnecting. For other discovery errors it switches to `1` after 3 consecutive discovery failures and clears after 2 consecutive tick-spaced successes (or immediately after a successful pass that fills the family's discovery capacity). The first 2 failures still appear in `errors_total`, the `failure` outcome of `discovery_duration_seconds`, `observation.last_failure`, and `artifact_processing.failed` logs, but not in `artifact_processing_degraded` or `/health/ready` |
 | `artifact_processing_blocked` | Number of policy-blocked Scopes that the Leader's latest scan found waiting for a recheck; not worker failures |
 | `artifact_processing_discovered_timestamp_seconds`, `artifact_processing_unacknowledged_observed_timestamp_seconds` | Unix time of the last successful discovery pass and last unacknowledged-count query, respectively; they are different observations |
 | `artifact_processing_last_success_timestamp_seconds` | Latest supervisor-verified acknowledgement, not merely child return |
 | `artifact_processing_oldest_observed_pending_timestamp_seconds` | Earliest time at which this Leader's scans first saw a request that is still pending; zero means none observed |
-| `artifact_processing_invocation_duration_seconds{family,outcome}` | Histogram of finalized invocation attempts including launch, execution and acknowledgement; each retry is another sample |
+| `artifact_processing_invocation_duration_seconds{family,outcome}` | Histogram of finalized invocation attempts including launch, execution and acknowledgement. A `deferred` outcome and its later retry are separate samples |
 | `model_usage_queue_depth`, `model_usage_queue_capacity` | Parent-process recorder queue and capacity in original records; excludes the in-flight batch (up to 32 records) and child queues |
 | `model_usage_dropped_records_total`, `model_usage_write_failures_total` | Original records dropped or whose writes failed/have indeterminate outcomes, including received child counters; a failed batch counts every original record, not one transaction; best-effort statistics, not billing |
 | `model_usage_worker_reports_total{outcome}` | Invocation attempts with `received` recorder counters or `missing` observations; missing does not mean zero losses |

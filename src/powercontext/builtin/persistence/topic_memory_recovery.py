@@ -48,6 +48,7 @@ from powercontext.builtin.persistence.tables import (
 from powercontext.builtin.persistence.topic_memory_budget import (
     exhausted_reason,
     load_topic_memory_work_budget,
+    spent_attempts,
 )
 
 
@@ -97,8 +98,11 @@ async def read_topic_memory_processing_status(connection: AsyncConnection, scope
         "budget": None
         if budget is None
         else {
-            name: budget[name]
-            for name in ("source_after", "source_through", "attempt_source_through", "attempts", "requests", "tokens")
+            "attempts": spent_attempts(budget),
+            **{
+                name: budget[name]
+                for name in ("source_after", "source_through", "attempt_source_through", "requests", "tokens")
+            },
         },
     }
 

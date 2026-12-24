@@ -44,6 +44,7 @@ from powercontext.builtin.artifacts.profile.models import (
     SourceWindow,
     normalize_profile_markdown,
 )
+from powercontext.builtin.inference.recovery import processing_calls
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -240,7 +241,7 @@ class RelationalProfileService:
         processing: ScopeInvocation | None = None,
         authorize_commit: Callable[[AsyncConnection, Profile | None], Awaitable[None]] | None = None,
     ) -> ProfileFlushResult:
-        async with self.operation_context():
+        async with self.operation_context(), processing_calls(self.database):
             if self._prompt_service is None:
                 return await self._flush(
                     scope_id,
