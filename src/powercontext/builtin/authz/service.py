@@ -1872,7 +1872,16 @@ class AccessControlService:
             raise AccessInvalidRequestError("group-subjects-unavailable")
         if request.expires_at is not None and request.expires_at <= self._clock():
             raise AccessInvalidRequestError("binding-expired")
-        await self._require_binding_management(actor, current.subject, current.resource, current.role, context)
+        # Only managed Scopes distinguish who may lose a grant from who may receive it.
+        if (
+            policy is not None
+            and current.subject != request.subject
+            and await policy.manages(current.resource.scope_id)
+        ):
+            await self._require_binding_management(
+                actor, current.subject, current.resource, current.role, context, operation="revoke"
+            )
+        await self._require_binding_management(actor, request.subject, current.resource, current.role, context)
         changed = await _access_call(
             self._relationship_writer().replace_binding(
                 request,

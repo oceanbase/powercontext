@@ -1363,6 +1363,44 @@ async def test_managed_scope_archive_requires_same_organization_and_owner(tmp_pa
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("manager", ["owner", "admin"])
+async def test_personal_service_grant_can_be_replaced_after_rotation(tmp_path, manager):
+    setting = "POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID"
+    async with running_server(tmp_path, extra_env={setting: "former"}) as client:
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        owner, _ = await _join_organization(client, admin)
+        peer, _ = await _join_organization(client, admin, "peer@example.test")
+        scope = (await client.get("/v1/my/org-session", headers=owner)).json()["personal_scope_id"]
+
+    async with running_server(tmp_path, extra_env={setting: "current"}) as client:
+        (old,) = (await _bindings(client, admin, scope)).json()["items"]
+        assert old["subject"]["id"] == "former"
+        actor = owner if manager == "owner" else admin
+        path = "/v1/access/bindings/replace"
+        current = {"type": "service", "id": "current"}
+        request = {
+            "binding_id": old["binding_id"],
+            "expected_version": old["version"],
+            "replacement": {"subject": current},
+            "idempotency_key": "rotate-service",
+        }
+        assert (await client.post(path, headers=peer, json=request)).status_code == 403
+        unrelated = {"subject": {"type": "service", "id": "unconfigured"}}
+        denied = await client.post(
+            path, headers=actor, json={**request, "replacement": unrelated, "idempotency_key": "wrong-service"}
+        )
+        assert denied.status_code == 403
+
+        rotated = await client.post(path, headers=actor, json=request)
+        assert rotated.status_code == 200, rotated.text
+        assert rotated.json()["previous"]["state"] == "revoked"
+        (active,) = (await _bindings(client, admin, scope)).json()["items"]
+        assert active["binding_id"] == rotated.json()["current"]["binding_id"]
+        assert active["subject"]["id"] == "current" and active["role"] == "scope.contributor"
+        assert (await client.get(f"/v1/scopes/{scope}", headers=admin)).status_code == 403
+
+
+@pytest.mark.anyio
 async def test_personal_service_grants_can_be_retired_after_rotation(tmp_path):
     async with dream_server(tmp_path, worker="former", schedule=True) as (client, _):
         admin, own_scope = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
