@@ -26,14 +26,26 @@ a build step, so the generator removes the types, and refuses TypeScript it cann
 from __future__ import annotations
 
 import ast
+import io
+import json
 import re
 import subprocess
 import sys
+from email.message import Message
 from pathlib import Path
+from time import monotonic
+from types import ModuleType
+from unittest.mock import Mock
+from urllib.error import HTTPError
+from urllib.response import addinfourl
 
 import pytest
 from generate_integration_lifecycle import COPIES, javascript
 
+from powercontext_integration_lifecycle import scope_binding, session_start, user_prompt_submit
+from powercontext_integration_lifecycle.bootstrap_state import BootstrapState
+from powercontext_integration_lifecycle.diagnostics import DiagnosticThrottle
+from powercontext_integration_lifecycle.host_profile import HostProfile
 from powercontext_integration_lifecycle.user_prompt_submit import UserPromptEvent
 
 ROOT = Path(__file__).parents[1]
@@ -204,6 +216,111 @@ def test_javascript_copies_leave_comments_and_literals_unchanged(typescript: str
     converted = javascript(TYPESCRIPT_SOURCE / "prompt-privacy.ts", f"{typescript}\n")
     assert converted.count("] as const") == typescript.count("] as const")
     assert converted.count("(text: string): string {") == typescript.count("(text: string): string {")
+
+
+@pytest.fixture
+def hook_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HostProfile:
+    monkeypatch.setenv("POWERCONTEXT_DIAGNOSTIC_STATE_FILE", str(tmp_path / "diagnostics.json"))
+    monkeypatch.setenv("POWERCONTEXT_BOOTSTRAP_STATE_DIR", str(tmp_path))
+    return HostProfile(
+        integration="codex",
+        user_agent="test",
+        component="test",
+        prompt_id_field="turn_id",
+        diagnostics=DiagnosticThrottle("diagnostics.json"),
+        bootstrap_state=BootstrapState("POWERCONTEXT_BOOTSTRAP_STATE_DIR", "PLUGIN_DATA"),
+    )
+
+
+def _fail_response_decoding(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, status: int, error: type[Exception]
+) -> Mock:
+    # Model deeply nested JSON and overlong integers without exhausting the test worker's stack or relying on its
+    # integer digit limit. Only the client under test sees the failing decoder.
+    decoder = Mock(wraps=json)
+    decoder.loads.side_effect = error
+    monkeypatch.setattr(module, "json", decoder)
+    body = io.BytesIO(b"{}")
+    if status == 200:
+        response = Mock(return_value=addinfourl(body, Message(), "http://localhost", status))
+    else:
+        response = Mock(side_effect=HTTPError("http://localhost", status, "error", Message(), body))
+    monkeypatch.setattr(module, "open_bounded", response)
+    # An empty object could also fail schema validation. Check that the decoder fault was reached.
+    return decoder.loads
+
+
+@pytest.mark.parametrize(
+    ("module", "status", "outcome"),
+    [
+        pytest.param(scope_binding, 404, "version_mismatch", id="resolution-error"),
+        pytest.param(scope_binding, 200, "invalid_response", id="resolution"),
+        pytest.param(session_start, 200, "invalid_response", id="bootstrap"),
+    ],
+)
+@pytest.mark.parametrize("error", [RecursionError, ValueError])
+def test_session_start_reports_decoder_limits(
+    hook_host: HostProfile,
+    module: ModuleType,
+    status: int,
+    outcome: str,
+    error: type[Exception],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failing_decode = _fail_response_decoding(monkeypatch, module, status, error)
+    hook_host.bootstrap_state.save_receipt("session", "scope:test", "bcr_previous")
+
+    def resolve(deadline: float) -> str:
+        if module is session_start:
+            return "scope:test"
+        settings = scope_binding.ScopeBindingSettings("http://localhost", None, None, 5)
+        return scope_binding.resolve_scope_id(
+            hook_host, str(tmp_path), session_id="session", settings=settings, deadline=deadline
+        )
+
+    connection = session_start.BootstrapConnection(
+        server_url="http://localhost",
+        authorization=None,
+        request_timeout_seconds=5,
+        http_budget_seconds=5,
+        enabled=True,
+        max_bytes=8192,
+        handoff=None,
+        resolve_scope_id=resolve,
+        read_error_code=scope_binding.read_error_code,
+    )
+    event = session_start.SessionStartEvent("session", str(tmp_path), "compact", None)
+    session_start.run_session_start(hook_host, event, connect=lambda: connection, emit=pytest.fail)
+    assert failing_decode.called
+    assert json.loads(capsys.readouterr().err)["outcome"] == outcome
+    assert hook_host.bootstrap_state.load_receipt_state("session") is None
+
+
+@pytest.mark.parametrize("status", [200, 422])
+@pytest.mark.parametrize("error", [RecursionError, ValueError])
+def test_prompt_reports_decoder_limits(
+    hook_host: HostProfile, status: int, error: type[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failing_decode = _fail_response_decoding(monkeypatch, user_prompt_submit, status, error)
+    monkeypatch.setattr(user_prompt_submit, "resolve_scope_id", lambda *args, **kwargs: "scope:test")
+    settings = user_prompt_submit.PromptSettings(
+        scope_binding=scope_binding.ScopeBindingSettings("http://localhost", None, None, 5),
+        include_code=False,
+        context_assembly=None,
+        prompt_recall=True,
+        capture_prompts=False,
+        flush_on_capture=False,
+        flush_max_calls=0,
+    )
+    event = UserPromptEvent("Recall context", "/workspace", None, None)
+    result = user_prompt_submit.run_user_prompt_submit(hook_host, event, settings, deadline=monotonic() + 5)
+    assert failing_decode.called
+    assert result is not None and result.context is None
+    (diagnostic,) = result.diagnostics
+    assert diagnostic["outcome"] == "invalid_response"
+    assert diagnostic.get("http_status") == (422 if status == 422 else None)
 
 
 def test_prompt_event_repr_leaves_out_the_prompt_and_the_working_directory() -> None:
