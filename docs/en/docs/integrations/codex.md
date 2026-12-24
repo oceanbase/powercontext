@@ -26,11 +26,15 @@ The command adds the repository as a Codex marketplace, installs the PowerContex
 environment, and creates the user data directory. It is safe to run again. Pass the same `--ref` used to install the
 PowerContext tool.
 
-With `--source /path/to/powercontext` and the repository's standard single-plugin marketplace, setup registers a
-private copy of the manifest and plugin under `$CODEX_HOME/powercontext/marketplace`. Rerun setup with the same
-source to migrate an existing registration or pick up checkout changes. When Codex rebuilds its cache from this
-copy, the MCP URL and credential helper survive, including a custom port. The checkout stays unchanged and the
-credential stays in its separate file. Git marketplaces and shared marketplaces keep their existing behavior.
+On a fresh install with `--source /path/to/powercontext` and the standard single-plugin marketplace, setup registers
+a private copy under `$CODEX_HOME/powercontext/marketplace`. It writes the MCP URL and credential helper to both
+the copy and the plugin cache. Rebuilding the cache from this copy preserves both settings. Rerun setup with the
+same source to pick up checkout changes. The credential stays in its separate file.
+
+If Codex already has the checkout registered directly, setup keeps that registration and updates only the cache.
+Setup leaves the checkout unchanged. Rebuilding from the checkout or installing from another source can reset
+the settings. Rerun setup with the desired `--server-url` to restore them. Git and shared marketplaces keep their
+existing behavior.
 
 The plugin's hooks and its MCP credential helper run through `uv` from `PATH`, so setup needs `uv` and, on a first
 install, access to the package index. Building the environment at setup keeps the first session from building it

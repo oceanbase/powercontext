@@ -1289,25 +1289,6 @@ def _codex_marketplace_dir() -> Path:
     return _codex_home().resolve() / "powercontext" / "marketplace"
 
 
-def _register_codex_copy(source: Path, target: Path) -> None:
-    """Migrate a registration of this checkout only. Codex rejects a second root with the same name."""
-    marketplaces = _run_codex_json("plugin", "marketplace", "list")["marketplaces"]
-    migrate = source != target and any(
-        item["name"] == PLUGIN_NAME
-        and (item.get("marketplaceSource") or {}).get("sourceType") == "local"
-        and Path(item["root"]).resolve() == source
-        for item in marketplaces
-    )
-    if migrate:
-        _run_codex_json("plugin", "marketplace", "remove", PLUGIN_NAME)
-    try:
-        _run_codex_json("plugin", "marketplace", "add", str(target))
-    except SetupError:
-        if migrate:
-            _run_codex_json("plugin", "marketplace", "add", str(source))
-        raise
-
-
 def _add_codex_marketplace(location: str, ref: str) -> str:
     """Keep the bundled local marketplace private so cache rebuilds can reuse this installation's MCP settings."""
     normalized, local = _normalize_marketplace_source(location)
@@ -1334,6 +1315,15 @@ def _add_codex_marketplace(location: str, ref: str) -> str:
 def _stage_codex_marketplace(source: Path) -> str:
     from powercontext.cli.installation import publish
 
+    # Reuse a registered checkout. Unregistering it can delete Codex's entire marketplace snapshot.
+    for item in _run_codex_json("plugin", "marketplace", "list")["marketplaces"]:
+        if (
+            item["name"] == PLUGIN_NAME
+            and (item.get("marketplaceSource") or {}).get("sourceType") == "local"
+            and Path(item["root"]).resolve() == source
+        ):
+            return PLUGIN_NAME
+
     target = _codex_marketplace_dir()
     if target.is_relative_to(source / _CODEX_PACKAGE) or (source != target and source.is_relative_to(target)):
         raise SetupError("The managed Codex marketplace and plugin source cannot contain each other")  # noqa: TRY003
@@ -1355,7 +1345,10 @@ def _stage_codex_marketplace(source: Path) -> str:
         if any(path.is_symlink() for path in (staged / _CODEX_PACKAGE).rglob("*")):
             raise SetupError("The local PowerContext plugin must not contain symlinks")  # noqa: TRY003
         (staged / _CODEX_MARKER).touch()
-        publish(replacements=[(staged, target)], action=lambda: _register_codex_copy(source, target))
+        publish(
+            replacements=[(staged, target)],
+            action=lambda: _run_codex_json("plugin", "marketplace", "add", str(target)),
+        )
     return PLUGIN_NAME
 
 

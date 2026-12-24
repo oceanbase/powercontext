@@ -1487,7 +1487,7 @@ def local_codex_marketplace(tmp_path: Path, monkeypatch):
     (checkout / package / ".mcp.json").write_bytes(original)
     (checkout / package / ".env").write_text("ignored")
     cache = tmp_path / "codex/plugins/cache/powercontext/powercontext/0.1.0"
-    registry = {"powercontext": checkout}
+    registry: dict[str, Path] = {}
     record = {
         "name": "powercontext",
         "installed": True,
@@ -1506,6 +1506,8 @@ def local_codex_marketplace(tmp_path: Path, monkeypatch):
                     ]
                 }
             case ("plugin", "marketplace", "remove", name):
+                # Codex deletes the snapshot directory even for a local registration.
+                shutil.rmtree(tmp_path / "codex/.tmp/marketplaces" / name, ignore_errors=True)
                 del registry[name]
                 return {}
             case ("plugin", "marketplace", "add", directory):
@@ -1528,19 +1530,37 @@ def local_codex_marketplace(tmp_path: Path, monkeypatch):
     return checkout, registry, native, cache
 
 
-def test_codex_local_setup_restores_registration_on_failure(local_codex_marketplace, monkeypatch) -> None:
-    checkout, registry, native, _ = local_codex_marketplace
+def test_codex_local_setup_keeps_existing_checkout(local_codex_marketplace, tmp_path) -> None:
+    original, registry, _, cache = local_codex_marketplace
+    snapshot = tmp_path / "codex/.tmp/marketplaces/powercontext"
+    snapshot.mkdir(parents=True)
+    checkout = original.rename(snapshot / "checkout")
+    registry["powercontext"] = checkout
+    source = checkout / "integrations/codex/plugins/powercontext/.mcp.json"
+    before = source.read_bytes()
+    other = snapshot / "unrelated.txt"
+    other.write_text("keep")
 
-    def fail_migration(*args):
-        if args[:3] == ("plugin", "marketplace", "add") and Path(args[3]) != checkout:
-            message = "registration failed"
-            raise SetupError(message)
-        return native(*args)
-
-    monkeypatch.setattr(system_cli, "_run_codex_json", fail_migration)
-    with pytest.raises(SetupError, match="registration failed"):
-        install_plugin("codex", source=str(checkout), server_url="http://127.0.0.1:17429")
+    install_plugin("codex", source=str(checkout), server_url="http://127.0.0.1:17429")
+    assert source.read_bytes() == before
+    assert other.read_text() == "keep"
     assert registry == {"powercontext": checkout}
+    assert not (tmp_path / "codex/powercontext/marketplace").exists()
+    entry = json.loads((cache / ".mcp.json").read_bytes())["mcpServers"]["powercontext"]
+    assert entry["url"] == "http://127.0.0.1:17429/mcp/"
+    assert "mcp_headers.py" in entry["http_headers_helper"]
+
+
+def test_codex_local_setup_leaves_unmanaged_directory_intact(local_codex_marketplace, tmp_path) -> None:
+    checkout, registry, _, _ = local_codex_marketplace
+    directory = tmp_path / "codex/powercontext/marketplace"
+    directory.mkdir(parents=True)
+    other = directory / "unrelated.txt"
+    other.write_text("keep")
+    with pytest.raises(SetupError, match="unmanaged"):
+        install_plugin("codex", source=str(checkout), server_url="http://127.0.0.1:17429")
+    assert other.read_text() == "keep"
+    assert not registry
 
 
 def test_codex_local_setup_survives_cache_rebuild(local_codex_marketplace) -> None:
