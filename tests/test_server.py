@@ -130,14 +130,14 @@ class _SequencedEmbeddingModel:
         return EmbeddingResult(vectors=tuple((1.0, 0.0, 0.0) for _ in texts))
 
 
-@pytest.mark.parametrize("limit", [1, 65_536])
-def test_recall_query_limit_accepts_both_bounds(monkeypatch, limit):
+@pytest.mark.parametrize("limit", [1, 1_000_000])
+def test_recall_query_limit_accepts_positive_values(monkeypatch, limit):
     monkeypatch.setenv("POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS", str(limit))
     assert ServerSettings().recall_query_max_chars == limit
 
 
-@pytest.mark.parametrize("limit", [0, 65_537])
-def test_recall_query_limit_rejects_out_of_range_values(monkeypatch, limit):
+@pytest.mark.parametrize("limit", [0, -1])
+def test_recall_query_limit_rejects_nonpositive_values(monkeypatch, limit):
     monkeypatch.setenv("POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS", str(limit))
     with pytest.raises(ValidationError, match="recall_query_max_chars"):
         ServerSettings()

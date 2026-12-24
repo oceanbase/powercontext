@@ -57,7 +57,6 @@ from powercontext.builtin.review.generation import SkillGenerationOrigin
 from powercontext.builtin.runtime.receipt import PreparedContextReceipt
 from powercontext.builtin.sources import ExternalSkillImportMode
 from powercontext.builtin.tags import TagFilter
-from powercontext.limits import MAX_RECALL_QUERY_CHARS_CEILING
 from powercontext.sources import ConnectorBinding, SourceObservation, SourceRef
 
 PreparedContextSchema: TypeAlias = Literal["powercontext.prepared-context.v1"]
@@ -370,7 +369,7 @@ class ContextAssembly(_PreparedContextModel):
 class PrepareContextRequest(_PreparedContextModel):
     """Prepare bounded context for one Agent turn."""
 
-    query: Annotated[str, Field(min_length=1, max_length=MAX_RECALL_QUERY_CHARS_CEILING)]
+    query: Annotated[str, Field(min_length=1)]
     max_bytes: Annotated[int, Field(ge=512, le=32768)] = 8000
     assembly: ContextAssembly | None = None
     bootstrap_receipt_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None

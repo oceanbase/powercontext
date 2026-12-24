@@ -18,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
 
 from powercontext._code_validation import relative_path, validate_code_operation, validate_code_query
 from powercontext.builtin.code.languages import SUPPORTED_LANGUAGES
-from powercontext.limits import MAX_RECALL_QUERY_CHARS_CEILING
 
 Fingerprint = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
@@ -105,10 +104,10 @@ class SearchOperation(PathOperation):
 
 
 class ContextExploreOperation(SearchOperation):
-    """Use the prepare query ceiling for internal exploration only."""
+    """Explore an admitted context query without applying the standalone Code limit."""
 
     kind: Literal["explore"] = "explore"
-    query: str = Field(min_length=1, max_length=MAX_RECALL_QUERY_CHARS_CEILING, strict=True)
+    query: str = Field(min_length=1, strict=True)
 
 
 class RelationOperation(PathOperation):

@@ -6172,8 +6172,7 @@ class SearchMemoryRequest(BaseModel):
     query: Annotated[
         StrictStr,
         Field(
-            description="Unicode characters counted before trimming. The Server enforces a configurable limit (8192 by default) within this ceiling.",
-            max_length=65536,
+            description="The Server limits query length to the configured number of Unicode code points (8192 by default), including leading and trailing whitespace.",
             min_length=1,
         ),
     ]
@@ -6524,8 +6523,7 @@ class PrepareContextRequest(BaseModel):
     query: Annotated[
         StrictStr,
         Field(
-            description="Unicode characters counted before trimming. The Server enforces a configurable limit (8192 by default) within this ceiling.",
-            max_length=65536,
+            description="The Server limits query length to the configured number of Unicode code points (8192 by default), including leading and trailing whitespace.",
             min_length=1,
             pattern=".*\\S.*",
         ),

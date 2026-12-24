@@ -132,7 +132,7 @@ def test_prepared_code_finds_a_symbol_beyond_the_standalone_code_query_limit(tmp
     async def scenario():
         async with _code_runtime(tmp_path) as (scoped, _, _):
             request = PrepareContextRequest(
-                query=" prepare".rjust(65_536, "A"),
+                query=" prepare".rjust(200_000, "A"),
                 include_code=True,
                 assembly=ContextAssembly(sections=()),
             )

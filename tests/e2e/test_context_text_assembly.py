@@ -157,7 +157,7 @@ def test_multibyte_query_stays_within_the_contract_bound_for_search_and_prepared
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("limit", [8192, 16_384])
+@pytest.mark.parametrize("limit", [8192, 200_000])
 def test_search_and_prepare_enforce_the_server_recall_query_limit_in_characters(tmp_path, monkeypatch, limit):
     if limit == 8192:
         monkeypatch.delenv("POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS", raising=False)
@@ -182,12 +182,27 @@ def test_search_and_prepare_enforce_the_server_recall_query_limit_in_characters(
             assert prepared.content is not None and text in prepared.content
 
             for path in ("/v1/memory/search", "/v1/context/prepare"):
-                for oversized in (query + " ", "x" * 65_537):
-                    rejected = await transport.post(path, json={"scope_id": scope.scope_id, "query": oversized})
-                    assert rejected.status_code == 422, rejected.text
-                    error = rejected.json()["error"]["details"]["errors"][0]
-                    assert error["loc"] == ["body", "query"]
-                    assert str(limit) in error["msg"]
+                rejected = await transport.post(path, json={"scope_id": scope.scope_id, "query": query + " "})
+                assert rejected.status_code == 422, rejected.text
+                error = rejected.json()["error"]["details"]["errors"][0]
+                assert error["loc"] == ["body", "query"]
+                assert str(limit) in error["msg"]
+
+    asyncio.run(scenario())
+
+
+def test_prepare_accepts_long_queries_with_whitespace_at_the_topic_cutoff(tmp_path, monkeypatch):
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS", "200000")
+
+    async def scenario():
+        async with _server(tmp_path) as (_, _, client):
+            scope = await client.create_scope(
+                CreateScopeRequest(title="Recall", summary="Topic cutoff", idempotency_key="topic-cutoff")
+            )
+            # A single oversized term and a punctuation-only query both use the Topic fallback.
+            for query in ("z" * 8191 + " the", "!" * 8191 + " " + "!" * (200_000 - 8192)):
+                prepared = await client.prepare_context(PrepareContextRequest(scope_id=scope.scope_id, query=query))
+                assert prepared.content is None
 
     asyncio.run(scenario())
 

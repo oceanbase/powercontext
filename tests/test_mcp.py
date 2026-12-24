@@ -90,7 +90,7 @@ def run_async(operation: Callable[[], Coroutine[Any, Any, ResultT]]) -> ResultT:
 def test_tools_report_the_effective_content_and_recall_limits() -> None:
     app = create_server_app(
         settings=ServerSettings(
-            mcp=McpConfig(enabled=False), source_content_max_chars=64, recall_query_max_chars=16_384
+            mcp=McpConfig(enabled=False), source_content_max_chars=64, recall_query_max_chars=200_000
         )
     )
 
@@ -99,8 +99,10 @@ def test_tools_report_the_effective_content_and_recall_limits() -> None:
             return {tool.name: tool.inputSchema for tool in await client.list_tools()}
 
     schemas = asyncio.run(inspect())
-    assert schemas["search_memory"]["properties"]["query"]["maxLength"] == 16_384
-    assert app.openapi()["components"]["schemas"]["SearchMemoryRequest"]["properties"]["query"]["maxLength"] == 65_536
+    assert schemas["search_memory"]["properties"]["query"]["maxLength"] == 200_000
+    http_schemas = app.openapi()["components"]["schemas"]
+    for name in ("SearchMemoryRequest", "PrepareContextRequest"):
+        assert "maxLength" not in http_schemas[name]["properties"]["query"]
     assert schemas["capture_content_source"]["properties"]["content"]["maxLength"] == 64
     assert schemas["capture_working_note"]["properties"]["content"]["maxLength"] == 64
 

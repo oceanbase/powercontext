@@ -964,8 +964,8 @@ from powercontext.http._generated.operations import (
 )
 from powercontext.http._generated.schema import OPENAPI_SCHEMA
 from powercontext.limits import (
+    DEFAULT_RECALL_QUERY_MAX_CHARS,
     MAX_QUERY_TAG_LABELS_CEILING,
-    MAX_RECALL_QUERY_CHARS,
     MAX_SOURCE_CONTENT_CHARS,
     MAX_SOURCE_CONTENT_CHARS_CEILING,
     TagLimits,
@@ -1547,7 +1547,7 @@ def create_app(
     app.state.plugin_manager = None
     app.state.plugin_api_max_body_bytes = 32 * 1024 * 1024
     app.state.source_content_max_chars = MAX_SOURCE_CONTENT_CHARS
-    app.state.recall_query_max_chars = MAX_RECALL_QUERY_CHARS
+    app.state.recall_query_max_chars = DEFAULT_RECALL_QUERY_MAX_CHARS
     app.state.tag_limits = tag_limits or TagLimits()
     app.state.application = application
     app.state.capability_provider = capability_provider
@@ -1590,7 +1590,7 @@ def create_app(
         errors = (
             [{"type": "context_check_invalid", "loc": ["body"], "msg": "Invalid context check request."}]
             if request.url.path == CHECK_CONTEXT.path
-            else _validation_error_details(request, error)
+            else _validation_error_details(error)
         )
         scoped_resource_syntax_error = request.url.path.startswith("/v1/scopes/") and any(
             isinstance(item, dict)
@@ -4732,18 +4732,16 @@ async def remember_memory(
     return mapping.mutation_response(result)
 
 
-def _recall_query_length_error(request: Request) -> dict[str, Any]:
-    limit = request.app.state.recall_query_max_chars
-    return {
-        "type": "string_too_long",
-        "loc": ("body", "query"),
-        "msg": f"Query must not exceed the deployment's {limit}-character limit.",
-    }
-
-
 def _require_recall_query_length(request: Request, query: str) -> None:
-    if len(query) > request.app.state.recall_query_max_chars:
-        raise RequestValidationError([_recall_query_length_error(request)])
+    limit = request.app.state.recall_query_max_chars
+    if len(query) > limit:
+        raise RequestValidationError([
+            {
+                "type": "string_too_long",
+                "loc": ("body", "query"),
+                "msg": f"Query must not exceed the deployment's {limit}-character limit.",
+            }
+        ])
 
 
 async def search_memory(
@@ -7549,18 +7547,10 @@ def _error_response(
     return JSONResponse(status_code=response_status, content=error.model_dump(mode="json"), headers=headers)
 
 
-def _validation_error_details(request: Request, error: RequestValidationError | PydanticValidationError) -> list[Any]:
+def _validation_error_details(error: RequestValidationError | PydanticValidationError) -> list[Any]:
     details: list[Any] = []
     for item in error.errors():
         if isinstance(item, dict):
-            # The generated model can reject a query before the endpoint checks the deployment limit.
-            if (
-                item.get("type") == "string_too_long"
-                and item.get("loc") == ("body", "query")
-                and request.url.path in (SEARCH_MEMORY.path, PREPARE_CONTEXT.path)
-            ):
-                details.append(_recall_query_length_error(request))
-                continue
             details.append({key: value for key, value in item.items() if key not in {"ctx", "input", "url"}})
         else:
             details.append(item)

@@ -5587,7 +5587,7 @@ export interface components {
         CodeQueryResponse: components["schemas"]["CodeQueryResult"] | components["schemas"]["CodeStatus"];
         PrepareContextRequest: {
             scope_id: string;
-            /** @description Unicode characters counted before trimming. The Server enforces a configurable limit (8192 by default) within this ceiling. */
+            /** @description The Server limits query length to the configured number of Unicode code points (8192 by default), including leading and trailing whitespace. */
             query: string;
             /** @default 8000 */
             max_bytes: number;
@@ -5877,7 +5877,7 @@ export interface components {
         SearchMemoryRequest: {
             tag_filter?: components["schemas"]["TagFilter"];
             scope_id: string;
-            /** @description Unicode characters counted before trimming. The Server enforces a configurable limit (8192 by default) within this ceiling. */
+            /** @description The Server limits query length to the configured number of Unicode code points (8192 by default), including leading and trailing whitespace. */
             query: string;
             /** @default 10 */
             limit: number;

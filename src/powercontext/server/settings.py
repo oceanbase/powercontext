@@ -41,8 +41,7 @@ from powercontext.builtin.runtime.config import (
     RuntimeConfig,
 )
 from powercontext.limits import (
-    MAX_RECALL_QUERY_CHARS,
-    MAX_RECALL_QUERY_CHARS_CEILING,
+    DEFAULT_RECALL_QUERY_MAX_CHARS,
     MAX_SOURCE_CONTENT_CHARS,
     MAX_SOURCE_CONTENT_CHARS_CEILING,
 )
@@ -273,7 +272,7 @@ class ServerSettings(BaseSettings):
     handoff_report: HandoffReportConfig = Field(default_factory=HandoffReportConfig)
     # Effective maximum characters accepted in one Content Source capture on this deployment.
     source_content_max_chars: int = Field(default=MAX_SOURCE_CONTENT_CHARS, ge=1, le=MAX_SOURCE_CONTENT_CHARS_CEILING)
-    recall_query_max_chars: int = Field(default=MAX_RECALL_QUERY_CHARS, ge=1, le=MAX_RECALL_QUERY_CHARS_CEILING)
+    recall_query_max_chars: int = Field(default=DEFAULT_RECALL_QUERY_MAX_CHARS, ge=1)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
     external_skills: ExternalSkillsConfig = Field(default_factory=ExternalSkillsConfig)
 

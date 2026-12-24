@@ -83,7 +83,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES` | `33554432` | 插件转发接口（`/v1/plugins/{name}/api/...` 及 Dashboard 插件页）的请求体与响应体上限 |
 | `POWERCONTEXT_SERVER_PLUGIN_HOST_PROCESSES` | `{}` | 按插件名覆盖宿主进程上限的 JSON 对象，例如 `{"knowledge-base": 4}` |
 | `POWERCONTEXT_SERVER_PLUGIN_TOTAL_HOST_PROCESSES` | 未设置 | 每 Server 进程内所有插件宿主进程总数上限（每插件首个常驻进程不计入） |
-| `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS` | `8192` | `POST /v1/memory/search` 和 `POST /v1/context/prepare` 的 `query` 长度上限，按 Unicode 码点计数（`1` 至 `65536`）。重启 Server 后生效。MCP 工具 `search_memory` 的输入 Schema 显示实际生效的上限。 |
+| `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS` | `8192` | `POST /v1/memory/search` 和 `POST /v1/context/prepare` 的 `query` 长度上限，按 Unicode 码点计数。设为正整数（例如 `200000`）并重启 Server 后生效。MCP 工具 `search_memory` 的输入 Schema 显示实际生效的上限。 |
 | `POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS` | `200000` | 单条 Content Source 写入字符上限（`1`–`1000000`），通过 `GET /v1/source-limits` 返回；调低后不影响已存读取，但可能拒绝按 20 万准备的内置集成写入 |
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server 启动目录 | 本机项目级 Agent Skill 目录的解析根目录 |
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | 启用 Streamable HTTP MCP |
