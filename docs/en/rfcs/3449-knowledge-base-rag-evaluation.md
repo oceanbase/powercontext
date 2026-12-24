@@ -1,6 +1,6 @@
 ---
 title: "RFC 3449: Knowledge Base RAG Evaluation Built on Ragas and Public Datasets"
-description: "Add a reproducible, Ragas-based public dataset RAG evaluation suite driven through the production Knowledge Base HTTP API while keeping the existing offline parser script intact until the new suite stabilizes."
+description: "Establish a reproducible, Ragas-based public dataset RAG benchmark driven through the production Knowledge Base HTTP API, concluding Phase 1 by retiring the legacy offline script and migrating parser regressions into tests."
 ---
 
 - Proposal Name: `knowledge_base_rag_evaluation`
@@ -10,12 +10,12 @@ description: "Add a reproducible, Ragas-based public dataset RAG evaluation suit
 
 # Summary
 
-Building on the public dataset survey and community consensus in [Discussion #3320](https://github.com/oceanbase/powercontext/discussions/3320), this RFC proposes a reproducible, low-maintenance RAG evaluation suite for the PowerContext Knowledge Base plugin ([RFC 2570](2570-knowledge-base.md)):
+Building on the public dataset survey and review consensus around [Discussion #3320](https://github.com/oceanbase/powercontext/discussions/3320), this RFC proposes a reproducible, low-maintenance RAG evaluation suite for the PowerContext Knowledge Base plugin ([RFC 2570](2570-knowledge-base.md)):
 
-1. **Build the new suite alongside the existing script first.** Implement the public-dataset RAG suite in a separate `evaluation/knowledge_base_rag/` directory while leaving the existing `evaluation/knowledge_base/` files, dependent parser unit tests, and CI job untouched in Phase 1. Once the new suite stabilizes and produces repeatable baselines, migrate the needed parser regression fixtures into `tests/knowledge_base/` and retire the legacy script in a dedicated follow-up PR.
-2. **Build a thin adapter layer on top of Ragas.** Reuse [Ragas](https://docs.ragas.io/) (`SingleTurnSample`, `EvaluationDataset`, `evaluate`) and its built-in metrics instead of building a custom end-to-end evaluation framework or inventing a bespoke scoring taxonomy. PowerContext-owned code stays limited to dataset adapters, a production HTTP driver, and reproducible run manifests.
+1. **Deliver Phase 1 in two sequential steps and finish with a single evaluation suite.** In **Phase 1A**, implement the new suite in `evaluation/knowledge_base_rag/` alongside the existing `evaluation/knowledge_base/` without modifying legacy files, parser unit tests, or CI until baselines stabilize. As the **final step of Phase 1 (Phase 1B)**, open a dedicated cleanup PR to move the required parser regression fixtures and assertions into `tests/knowledge_base/` and remove the legacy offline cosine CLI and `dry-run` CI job, leaving one knowledge-base evaluation suite to maintain.
+2. **Build a thin adapter layer on top of Ragas.** Reuse [Ragas](https://docs.ragas.io/) (`SingleTurnSample`, `EvaluationDataset`, `evaluate`) and its built-in metrics instead of building a custom end-to-end evaluation framework or inventing a bespoke scoring taxonomy. PowerContext-owned code stays limited to dataset adapters, a production HTTP driver, and reproducible run manifests, with minimal-config YAML defaults and standard Ragas provider/environment-variable credential handling for optional LLM metrics.
 3. **Exercise ingestion, parsing, chunking, retrieval, and context assembly end to end, scoring recall at the retrieval output with Ragas.** Because the Knowledge Base plugin does not yet ship generative QA, Phase 1 runs the full production HTTP pipeline (`/v1/plugins/knowledge-base/api`) with zero production code changes and does not invent separate scoring systems for parsing or chunking (recording only ingestion failure counts). Quantitative scoring focuses on the retrieval and context assembly output returned by `/retrieve` across `fts`, `vector`, and `hybrid` modes and context expansion options, directly reusing Ragas retrieval metrics (`IDBasedContextPrecision`, `IDBasedContextRecall`, `NonLLMContextPrecisionWithReference`, `NonLLMContextRecall`, plus optional LLM-judged `LLMContextPrecisionWithReference` and `LLMContextRecall`).
-4. **Roll out datasets and generation in phases.** Phase 1 starts with 1–2 representative public datasets that work directly with currently registered parsers (English **Qasper** and Chinese **CRUD-RAG**, plus optional **watsonxDocsQA** for fast internal smoke checks and **MultiHop-RAG** / **DuReader_retrieval** as optional supplements). Phase 2 adds **FinanceBench** and **InduOCRBench** once PDF/OCR parser services are merged and registered, and enables Ragas `Faithfulness`, `AnswerAccuracy`, and `ResponseRelevancy` when answer generation is attached.
+4. **Focus Phase 1 on two corpus-wide public datasets, then expand to original PDF/Office files and generation in Phase 2.** Phase 1 selects **MultiHop-RAG** (English multi-document corpus-wide retrieval, ODC-BY) and **CRUD-RAG** (Chinese corpus-wide news retrieval, Apache-2.0); smoke runs reuse small fixed-seed subsets of those exact two datasets rather than maintaining an extra adapter. Phase 2 ingests original unmodified PDF and Office files for **FinanceBench** and **InduOCRBench** once those parsers are registered, and enables Ragas `Faithfulness`, `AnswerAccuracy`, and `ResponseRelevancy` when answer generation is attached.
 
 # Motivation
 
@@ -45,18 +45,18 @@ RAG evaluation tooling is already well-established in the ecosystem. Rather than
 
 **Goals:**
 
-- Keep the existing `evaluation/knowledge_base/` script and parser unit tests untouched in Phase 1 while adding the new Ragas-based suite in an independent directory, deferring legacy retirement until the new suite stabilizes.
 - Drive knowledge-base creation, settings, uploads, ingestion, retrieval, and context assembly solely through the production HTTP API with zero production code changes.
-- Establish an offline-rescorable, reproducible Ragas baseline across representative English and Chinese public datasets and `fts` / `vector` / `hybrid` modes.
-- Keep the architecture cleanly extensible for Phase 2 PDF/OCR datasets and generative QA metrics.
+- Establish an offline-rescorable, reproducible Ragas baseline across two representative English and Chinese public datasets designed for corpus-wide retrieval, comparing `fts`, `vector`, and `hybrid` modes.
+- Bring up and stabilize the new suite alongside the existing script first, then retire `evaluation/knowledge_base/` and migrate parser regression tests into `tests/knowledge_base/` as the final cleanup PR of Phase 1 so only one evaluation suite remains.
+- Keep the architecture cleanly extensible for Phase 2 original-file PDF/Office benchmarks and generative QA metrics.
 
 **Non-goals:**
 
-- Do not delete or modify `evaluation/knowledge_base/`, existing parser unit test imports, or `.github/workflows/master.yml` in Phase 1.
 - Do not modify `plugins/knowledge-base/` production behavior or add evaluation-only backdoor endpoints.
 - Do not invent a private scoring taxonomy or collapse multiple metrics into a single composite score.
 - Do not use LLM-generated synthetic datasets or hand-authored private datasets as the primary benchmark.
 - Do not mix cross-session memory or long-context benchmarks (`LoCoMo`, `LongMemEval`, `AA-LCR`, `LongBench v2`) into Knowledge Base RAG evaluation; memory benchmarks remain under `evaluation/memory/`.
+- Do not run single-document-scoped QA benchmarks (such as Qasper paper-relative questions without per-document isolation) as corpus-wide retrieval tasks.
 - Do not build cross-product comparison tables by copying third-party blog numbers produced under different splits, models, or judges; valid cross-product comparisons require re-running all systems through the same harness, split, context budget, and Ragas setup.
 
 # Guide-level explanation
@@ -67,7 +67,7 @@ The new suite lives under `evaluation/` as a standalone `powercontext-eval` subp
 
 ```mermaid
 flowchart LR
-  D["Public Datasets<br/>Qasper / CRUD-RAG"] --> P["prepare<br/>Download, verify, convert to Markdown"]
+  D["Public Datasets<br/>MultiHop-RAG / CRUD-RAG"] --> P["prepare<br/>Download, verify, prepare corpus files"]
   P --> R["run<br/>Production HTTP ingest and /retrieve"]
   R --> T["retrieval_trace.jsonl<br/>Raw hits and run manifest"]
   T --> S["score<br/>Map to Ragas SingleTurnSample"]
@@ -77,40 +77,47 @@ flowchart LR
 
 Persisting `retrieval_trace.jsonl` lets contributors iterate on Ragas metric combinations, string-matching thresholds, or judge models offline without re-uploading corpora or restarting the server.
 
-## Configuration and CLI example
+## Minimal configuration, defaults, and CLI example
 
-Each public dataset is configured via a declarative YAML file that pins the dataset split, sampling seed, Knowledge Base chunking parameters, retrieval matrix, and enabled Ragas metrics:
+Configuration separates **required fields** from **sensible built-in defaults**. Running a basic evaluation requires only a minimal YAML file; retrieval modes, `top_k`, server chunking defaults, context expansion, and deterministic Ragas metrics all default automatically:
 
 ```yaml
-schema: powercontext.kb-rag-eval/v1
+# Minimal runnable config (for example configs/multihop_rag_smoke.yaml)
 dataset:
-  adapter: qasper
-  split: validation
-  sample_docs: 100
+  adapter: multihop_rag
+  sample_docs: 30
   seed: 42
-  license: CC-BY-4.0
 server:
   base_url: http://127.0.0.1:8123
-  api_prefix: /v1/plugins/knowledge-base/api
+```
+
+Additional overrides and optional LLM-based metrics are specified only when needed:
+
+```yaml
+# Optional overrides (omit any field to keep its default)
+dataset:
+  adapter: multihop_rag
+  sample_docs: 200
+  seed: 42
+server:
+  base_url: http://127.0.0.1:8123
 knowledge_base:
   chunking:
     max_chars: 360
     overlap: 40
-    table_row_mode: packed
 retrieval:
   modes: [fts, vector, hybrid]
   top_k: [3, 5, 10]
   expand_document: true
-  expand_section: false
-  expand_links: 0
   context_max_chars: 6000
 ragas:
-  metrics:
-    - id_based_context_precision
-    - id_based_context_recall
-    - non_llm_context_precision
-    - non_llm_context_recall
-  llm_metrics_enabled: false
+  llm_metrics_enabled: true
+  evaluator_llm:
+    provider: openai-compatible   # Wired through Ragas llm_factory with standard SDK clients
+    model: gpt-4o-mini
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY   # Credentials come only from env vars, never YAML or reports
+    temperature: 0
 ```
 
 Typical local execution flow:
@@ -119,48 +126,55 @@ Typical local execution flow:
 # 1. Sync the evaluation environment with the optional knowledge-base-rag extra
 uv sync --project evaluation --extra knowledge-base-rag --locked
 
-# 2. Download, verify, and convert the public dataset to upload-ready files
+# 2. Download, verify, and prepare the public dataset files
 uv run --project evaluation kb-rag-eval prepare \
-  --config evaluation/knowledge_base_rag/configs/qasper.yaml \
-  --work-dir .artifacts/kb-eval/qasper
+  --config evaluation/knowledge_base_rag/configs/multihop_rag.yaml \
+  --work-dir .artifacts/kb-eval/multihop_rag
 
 # 3. Drive a running PowerContext server for ingestion and retrieval, saving traces
 uv run --project evaluation kb-rag-eval run \
-  --config evaluation/knowledge_base_rag/configs/qasper.yaml \
-  --work-dir .artifacts/kb-eval/qasper
+  --config evaluation/knowledge_base_rag/configs/multihop_rag.yaml \
+  --work-dir .artifacts/kb-eval/multihop_rag
 
 # 4. Score saved retrieval traces offline with Ragas and render JSON + Markdown reports
 uv run --project evaluation kb-rag-eval score \
-  --work-dir .artifacts/kb-eval/qasper
+  --work-dir .artifacts/kb-eval/multihop_rag
 ```
+
+Smoke tests reuse small, reproducible fixed-seed subsets of the exact same two datasets (`configs/multihop_rag_smoke.yaml`, `configs/crud_rag_smoke.yaml`) without maintaining a separate smoke dataset adapter.
 
 ## Dataset selection and phasing
 
-Datasets are selected against five criteria: complete direct download of corpus and labels, alignment with local document RAG, authoritative public ground truth, compatibility with currently registered parsers in Phase 1, and clear licensing with strong industry adoption.
+Datasets are selected against six criteria:
 
-### Phase 1 datasets (retrieval and assembly baseline, no PDF blocker)
+1. **Alignment with original task assumptions.** Corpus-wide retrieval queries must be **self-contained** so target documents are uniquely identifiable across the full corpus; single-document-only questions (such as paper-relative *"What datasets are used?"*) are not repurposed for corpus-wide retrieval.
+2. **Minimal preprocessing and reusable original annotations.** Source corpora should map cleanly to registered parsers without structural rewriting so upstream document IDs and evidence text remain directly reusable.
+3. **Complete direct download.** Corpus and ground-truth labels must be directly downloadable without mock external search APIs.
+4. **Authoritative public ground truth.** No LLM-generated synthetic datasets as primary benchmarks.
+5. **Parser stage fit.** Phase 1 aligns with currently registered parsers; Phase 2 PDF/Office benchmarks ingest original unmodified files.
+6. **Clear licensing and strong industry adoption.**
 
-| Role | Dataset | Language & scale | Ground-truth annotations | License | Phase 1 role |
+### Phase 1 datasets (two representative corpus-wide retrieval datasets)
+
+| Role | Dataset | Language & scale | Ground-truth annotations & task fit | License | Phase 1 role |
 | --- | --- | --- | --- | --- | --- |
-| **English primary** | [Qasper](https://huggingface.co/datasets/allenai/qasper) (AI2) | English; 1,585 NLP papers / 5,049 questions | Structured sections and paragraphs, paragraph-level `evidence`, sentence-level `highlighted_evidence`, gold answers, `unanswerable` flags | CC BY-4.0 | Primary English benchmark: high adoption (25k+ HF 30-day downloads, 630 citations), clean Markdown conversion with no PDF blocker, supports both ID-based and evidence-text Ragas metrics |
-| **Chinese primary** | [CRUD-RAG](https://github.com/IAAR-Shanghai/CRUD_RAG) | Chinese; 80,000+ news documents / 4 task types including QA | Chinese retrieval and QA ground truth suited to Chinese chunking and retrieval | Apache-2.0 | Primary Chinese benchmark: exercises jieba tokenization, Chinese full-text search, and `BAAI/bge-small-zh-v1.5` vector recall |
-| **Internal smoke (optional)** | [watsonxDocsQA](https://huggingface.co/datasets/ibm-research/watsonxDocsQA) (IBM) | English; 1,144 product docs / 75 questions (45 dev + 30 test) | Native `md_document` / `html_document`, gold doc IDs, evidence text | Apache-2.0 | Fast internal engineering smoke check only: **not for external or cross-product comparisons** (only 30 test questions at 3.33% weight each, 50/75 model-synthesized, minimal industry adoption) |
-| **Optional Phase 1 supplements** | [MultiHop-RAG](https://github.com/yixuantt/MultiHop-RAG) / [DuReader_retrieval](https://arxiv.org/abs/2203.10232) | English 609 news docs, 2,556 queries / Chinese 90K query qrels | MultiHop-RAG tests 2–4 doc multi-hop recall and unanswerable queries; DuReader_retrieval provides standard Chinese IR qrels | ODC-BY / Public | Add as needed after the primary English and Chinese baselines stabilize |
+| **English primary** | [MultiHop-RAG](https://github.com/yixuantt/MultiHop-RAG) (COLM 2024) | English; 609 news articles (`corpus.json`) / 2,556 queries (`MultiHopRAG.json`) | Natively designed for **corpus-wide multi-document retrieval** across 2–4 articles with self-contained queries; carries `evidence_list` (`url`, `title`, `source`, `published_at`, exact `fact` excerpts) across `inference_query`, `comparison_query`, `temporal_query`, and 301 `null_query` unanswerable items | ODC-BY | Primary English benchmark: strong adoption (12k+ HF 30-day downloads, 480 citations), directly feeds both `IDBased*` and `NonLLM*` Ragas metrics; small fixed-seed subset serves as English smoke test |
+| **Chinese primary** | [CRUD-RAG](https://github.com/IAAR-Shanghai/CRUD_RAG) | Chinese; 80,000+ news articles (`80000_docs`) / QA and related tasks | Natively designed for corpus-wide Chinese news retrieval and QA (single- and multi-document QA), matching Chinese chunking and retrieval workloads | Apache-2.0 | Primary Chinese benchmark: exercises jieba tokenization, Chinese full-text search, and `BAAI/bge-small-zh-v1.5` vector recall; small fixed-seed subset serves as Chinese smoke test |
 
-### Phase 2 datasets (after PDF / OCR parsers and generation land)
+### Phase 2 datasets (after PDF / Office / OCR parsers and generation land)
 
-| Dataset | Domain & scale | License & publication boundary | Prerequisite |
+| Dataset | Domain & scale | License & publication boundary | Prerequisite & original-file rule |
 | --- | --- | --- | --- |
-| [FinanceBench](https://github.com/patronus-ai/financebench) | English SEC filing PDFs; 150 expert-verified open-source questions (10,231 total) | Paper carries CC BY-NC-ND restrictions; verify license before any external publication | PDF parser merged and registered in `PARSERS` |
-| [InduOCRBench](https://huggingface.co/datasets/qihoo360/InduOCRBench) | Industrial OCR + RAG; 570 PDFs / 3,402 pages / 2,071 RAG QA across 11 layout challenge types | Academic and non-commercial research only; internal evaluation only | PDF parser and OCR pipeline ready; quantifies RAG recall drop caused by OCR degradation |
-| [LegalBench-RAG](https://github.com/zeroentropy-ai/legalbenchrag) / [DuReader-vis](https://github.com/baidu/DuReader) | English contract character-span retrieval / Chinese 158K document image QA | Public | Optional extensions for precise span retrieval and Chinese image OCR retrieval |
+| [FinanceBench](https://github.com/patronus-ai/financebench) | English SEC filing PDFs; 150 expert-verified open-source questions (10,231 total) | Paper carries CC BY-NC-ND restrictions; verify license before any external publication | PDF parser merged and registered in `PARSERS`; **must ingest original PDF files directly** |
+| [InduOCRBench](https://huggingface.co/datasets/qihoo360/InduOCRBench) | Industrial OCR + RAG; 570 PDFs / 3,402 pages / 2,071 RAG QA across 11 layout challenge types | Academic and non-commercial research only; internal evaluation only | PDF parser and OCR pipeline ready; **must ingest original PDF files directly** to capture real parser/OCR impact |
+| [LegalBench-RAG](https://github.com/zeroentropy-ai/legalbenchrag) / [DuReader-vis](https://github.com/baidu/DuReader) / Office suites | English contract span retrieval / Chinese 158K document image QA / real DOCX, XLSX, PPTX corpora | Public | Register corresponding format parsers first; ingest PDF and Office files unmodified |
 
-### Explicitly excluded datasets
+### Explicitly excluded from corpus-wide primary benchmarks
 
-- **CRAG** (Meta KDD Cup 2024): Relies on mock web and mock KG APIs rather than local document ingestion.
-- **BrowseComp-Plus**: Targets multi-turn deep-research web agents rather than document RAG.
-- **AA-LCR / LongBench v2**: Evaluate long-context reasoning rather than retrieval augmentation; track separately if needed.
-- **LoCoMo / LongMemEval**: Target cross-session agent memory, already covered under `evaluation/memory/`.
+- **Qasper** (AI2): Originally a **single-paper QA** dataset containing paper-relative questions (such as *"What datasets are used?"* or *"What is the baseline?"*) that become ambiguous and misleading when evaluated across a multi-paper corpus. If used later for intra-document chunk retrieval, it must be scoped strictly per paper via `path_prefix` rather than run corpus-wide.
+- **watsonxDocsQA**: Only 30 test queries (3.33% weight each), 2/3 model-synthesized, and minimal industry adoption; smoke runs reuse fixed-seed subsets of the two Phase 1 datasets instead of maintaining a separate adapter.
+- **CRAG / BrowseComp-Plus**: Rely on mock web/KG search APIs or multi-turn open-web research rather than local document ingestion.
+- **AA-LCR / LongBench v2 / LoCoMo / LongMemEval**: Target long-context reasoning or cross-session agent memory (covered under `evaluation/memory/`), not document knowledge-base retrieval.
 
 ## Metrics and reading reports
 
@@ -170,43 +184,41 @@ Phase 1 directly reuses built-in Ragas retrieval metrics without inventing a cus
 | --- | --- | --- | --- |
 | **Phase 1 default (zero LLM cost)** | `IDBasedContextPrecision`, `IDBasedContextRecall` | Document-ID level (set/rank comparison) | Whether gold documents are retrieved and ranked near the top of top-K |
 | **Phase 1 default (zero LLM cost)** | `NonLLMContextPrecisionWithReference`, `NonLLMContextRecall` | Evidence-text level (`rapidfuzz` string similarity) | Whether the passages carrying the actual evidence appear in the returned chunks |
-| **Phase 1 optional (LLM judge enabled)** | `LLMContextPrecisionWithReference`, `LLMContextRecall` | Semantic level (LLM judge against gold answer) | Whether retrieved context supports the reference answer when verbatim evidence spans are absent or paraphrased (such as CRUD-RAG) |
+| **Phase 1 optional (LLM judge enabled)** | `LLMContextPrecisionWithReference`, `LLMContextRecall` | Semantic level (LLM judge against gold answer) | Whether retrieved context supports the reference answer when verbatim evidence spans are absent or paraphrased |
 | **Phase 2 (generation attached)** | `Faithfulness`, `AnswerAccuracy`, `ResponseRelevancy` | End-to-end answer level | Groundedness against retrieved context, factual correctness, and answer relevance |
 
 Reports present document-level and evidence-level metrics side by side in a `mode × top_k` table without collapsing them into a single composite score. Every report includes a run manifest header (dataset version, license, seed, chunking settings, expansion flags, pinned embedding model revision, and Ragas version) plus ingestion-failure summaries and lowest-scoring queries for debugging.
 
-## Impact on existing contributors and parallel coexistence
+## Impact on existing contributors and Phase 1 cleanup
 
-- **Zero breaking changes in Phase 1.** The existing `evaluation/knowledge_base/` commands (`python -m evaluation.knowledge_base dry-run / parse / retrieve`), the six parser unit test files that import from it, and the CI `knowledge-base-evaluation` job remain completely unchanged during Phase 1.
-- **Clear separation of duties.** During coexistence, `evaluation/knowledge_base/` remains limited to the existing synthetic parser-contract baseline, while `evaluation/knowledge_base_rag/` owns the Ragas-based public-dataset RAG benchmark against a live server (run manually or on scheduled baselines, with offline suite unit tests in the `evaluation` pytest suite).
-- **Smooth deferred retirement.** Once `evaluation/knowledge_base_rag/` stabilizes and produces repeatable Phase 1 baselines, a dedicated follow-up PR will move the parser regression fixtures and `score_parse` into `tests/knowledge_base/` and retire the legacy `evaluation/knowledge_base/` script.
+- **Zero disruption during Phase 1A.** The new suite is developed in `evaluation/knowledge_base_rag/`, leaving `evaluation/knowledge_base/`, its six dependent parser unit tests, and the CI `knowledge-base-evaluation` job completely untouched while baselines stabilize.
+- **Single suite by the end of Phase 1 (Phase 1B).** Once the new suite stabilizes, the final cleanup PR of Phase 1 migrates the required parser regression fixtures and `score_parse` into `tests/knowledge_base/` and retires the legacy `evaluation/knowledge_base/` script and `dry-run` CI job. Parser contracts remain protected via `uv run pytest tests/knowledge_base`, and the repository maintains only one knowledge-base RAG evaluation suite.
 
 # Reference-level explanation
 
-## 1. Coexistence with `evaluation/knowledge_base/` and deferred retirement
+## 1. Two-step Phase 1 delivery and legacy `evaluation/knowledge_base/` retirement
 
-Six unit test files under `tests/knowledge_base/` (`test_docx.py`, `test_docx_renderer.py`, `test_evaluation.py`, `test_pptx.py`, `test_text_csv_parsers.py`, `test_xlsx.py`) currently import fixtures or `score_parse` from `evaluation/knowledge_base/`, and `.github/workflows/master.yml` invokes `dry-run` in `knowledge-base-evaluation`. This RFC follows a two-step **parallel bring-up, then deferred retirement** path:
+Six unit test files under `tests/knowledge_base/` (`test_docx.py`, `test_docx_renderer.py`, `test_evaluation.py`, `test_pptx.py`, `test_text_csv_parsers.py`, `test_xlsx.py`) currently import fixtures or `score_parse` from `evaluation/knowledge_base/`, and `.github/workflows/master.yml` invokes `dry-run` in `knowledge-base-evaluation`. Phase 1 executes in two ordered PR milestones so initial bring-up stays isolated while Phase 1 finishes with a single suite:
 
-### Step 1: Parallel coexistence in Phase 1 (initial implementation scope)
+### Phase 1A: New suite bring-up and baseline stabilization
 
 - Leave all files under `evaluation/knowledge_base/`, the six dependent unit test imports, and the `knowledge-base-evaluation` job in `.github/workflows/master.yml` **untouched**.
-- Place the new suite in an independent `evaluation/knowledge_base_rag/` directory and document the boundary clearly in `evaluation/README.md` and both suite READMEs.
-- Add `evaluation/knowledge_base_rag/**` to the `knowledge_base` path group in `.github/ci-paths.toml` and `.github/CODEOWNERS` as needed.
+- Land the complete Ragas suite under `evaluation/knowledge_base_rag/`, pass offline unit tests, and establish repeatable live-server baselines on MultiHop-RAG and CRUD-RAG. Add `evaluation/knowledge_base_rag/**` to `.github/ci-paths.toml` and `.github/CODEOWNERS`.
 
-### Step 2: Deferred legacy retirement (separate follow-up PR after stabilization)
+### Phase 1B: Final Phase 1 cleanup PR (retiring the legacy script)
 
-Once the new suite produces repeatable baselines on Qasper and CRUD-RAG, retire the legacy offline script in a dedicated follow-up PR:
+Once Phase 1A stabilizes on repeatable baselines, conclude Phase 1 with a dedicated cleanup PR:
 
-| Existing file / workflow | Follow-up retirement action | Rationale |
+| Existing file / workflow | Phase 1B action | Rationale |
 | --- | --- | --- |
 | `evaluation/knowledge_base/fixtures.py` | Move to `tests/knowledge_base/parser_fixtures.py` | Preserves deterministic synthetic fixtures and expected annotations for parser unit tests |
 | `evaluation/knowledge_base/raster_assets.json` | Move to `tests/knowledge_base/fixtures/raster_assets.json` | Supports OCR and raster image fixture generation |
 | `score_parse`, `text_similarity`, `matches_locator` in `evaluation/knowledge_base/__main__.py` | Move to `tests/knowledge_base/parser_scoring.py` | Keeps block-level contract assertions in `test_docx.py`, `test_xlsx.py`, `test_text_csv_parsers.py`, and `test_evaluation.py` working |
 | `score_retrieval`, `dry-run` CLI, `manifest.json`, `dependencies.json` in `evaluation/knowledge_base/` | Remove | Offline file-level cosine scoring and provisional thresholds are superseded by the stabilized Ragas suite; dependency pins live in root `uv.lock` |
-| `evaluation/knowledge_base/legacy.py`, `legacy-baseline.json` | Confirm disposition before retirement (see Unresolved questions) | Used only for legacy parser output hash comparison |
+| `evaluation/knowledge_base/legacy.py`, `legacy-baseline.json` | Confirm disposition before cleanup (see Unresolved questions) | Used only for legacy parser output hash comparison |
 | `knowledge-base-evaluation` job in `.github/workflows/master.yml` | Remove (keep `knowledge-base` unit and E2E job) | Previously executed only legacy `dry-run` |
 
-## 2. Package layout and dependency isolation
+## 2. Package layout, configuration defaults, and LLM provider contract
 
 Following `evaluation/README.md`, the new suite is packaged as a standalone `powercontext-eval` subpackage under `evaluation/knowledge_base_rag/`:
 
@@ -214,22 +226,22 @@ Following `evaluation/README.md`, the new suite is packaged as a standalone `pow
 evaluation/knowledge_base_rag/
 ├── README.md
 ├── configs/
-│   ├── qasper.yaml
+│   ├── multihop_rag.yaml
+│   ├── multihop_rag_smoke.yaml
 │   ├── crud_rag.yaml
-│   └── watsonx_smoke.yaml
+│   └── crud_rag_smoke.yaml
 ├── src/powercontext_eval_knowledge_base_rag/
 │   ├── __init__.py
 │   ├── cli.py                # kb-rag-eval: prepare / run / score
-│   ├── config.py             # Pydantic config contract
+│   ├── config.py             # Pydantic config contract and defaults
 │   ├── models.py             # CorpusDocument / EvalQuestion / RetrievalTrace / RunManifest
 │   ├── adapters/
 │   │   ├── base.py           # DatasetAdapter protocol and deterministic sampling helpers
-│   │   ├── qasper.py
-│   │   ├── crud_rag.py
-│   │   └── watsonx.py
+│   │   ├── multihop_rag.py
+│   │   └── crud_rag.py
 │   ├── client.py             # Production Knowledge Base HTTP client
 │   ├── pipeline.py           # prepare / ingest / retrieve orchestration
-│   ├── ragas_eval.py         # SingleTurnSample mapping and Ragas evaluate wrapper
+│   ├── ragas_eval.py         # SingleTurnSample mapping, llm_factory, and Ragas evaluate wrapper
 │   └── reporting.py          # JSON + Markdown report rendering
 └── tests/
     ├── test_adapters.py
@@ -237,6 +249,25 @@ evaluation/knowledge_base_rag/
     ├── test_ragas_eval.py
     └── test_reporting.py
 ```
+
+### Configuration surface and defaults
+
+| Config section | Required fields | Optional fields & defaults |
+| --- | --- | --- |
+| `dataset` | `adapter` (`multihop_rag` \| `crud_rag`) | `split` (adapter default), `sample_docs` (full split unless set), `seed` (`42`), `cache_dir` |
+| `server` | `base_url` | `api_prefix` (`/v1/plugins/knowledge-base/api`), `api_key_env` (optional, no auth header by default), `timeout_seconds` (`120`) |
+| `knowledge_base` | none | `chunking` (uses KB server defaults unless explicitly set, in which case `PATCH /settings` is called) |
+| `retrieval` | none | `modes` (`[fts, vector, hybrid]`), `top_k` (`[3, 5, 10]`), `expand_document` (`true`), `expand_section` (`false`), `expand_links` (`0`), `context_max_chars` (`null`, unbounded) |
+| `ragas` | none | `metrics` (auto-enables `IDBased*` + `NonLLM*` based on available annotations), `llm_metrics_enabled` (`false`), `evaluator_llm` (below) |
+
+### Optional LLM judge provider and credential handling
+
+When `ragas.llm_metrics_enabled: true` (or when Phase 2 generation metrics are enabled), model selection, provider setup, and credentials follow Ragas and existing `evaluation/` conventions (such as `evaluation/memory/longmemeval_v2/`):
+
+- **Use Ragas `llm_factory` with standard provider SDK clients.** `evaluator_llm` accepts `provider` (default `openai-compatible`), `model`, optional `base_url` (falling back to standard env vars such as `OPENAI_BASE_URL`), `temperature` (default `0`), and `timeout_seconds`. The harness constructs the standard provider SDK client and passes it to `ragas.llms.llm_factory(model, client=...)` instead of building custom HTTP LLM wrappers.
+- **Credentials live strictly in environment variables.** API keys are resolved from standard provider environment variables (such as `OPENAI_API_KEY`) or an optional `api_key_env` variable name. Config validation rejects inline plaintext `api_key` values in YAML, and secret values are never written to `retrieval_trace.jsonl`, `report.json`, or logs.
+
+### Dependency isolation
 
 Updates to `evaluation/pyproject.toml`:
 
@@ -252,9 +283,9 @@ All datasets normalize into typed Pydantic models through a shared `DatasetAdapt
 
 ```python
 class CorpusDocument(BaseModel):
-    doc_id: str                 # Stable logical document ID within the dataset
-    relative_path: str          # Normalized relative path (e.g. "papers/1909.00694.md") accepted by plugin upload validation
-    content_bytes: bytes        # Raw or converted document bytes
+    doc_id: str                 # Stable logical document ID (e.g. MultiHop-RAG canonical URL hash or CRUD-RAG file ID)
+    relative_path: str          # Normalized relative path (e.g. "news/doc_0001.md") accepted by plugin upload validation
+    content_bytes: bytes        # Original or minimally adapted document bytes
     title: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -269,26 +300,28 @@ class EvalQuestion(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 ```
 
-### Format conversion and parser registry compatibility
+### Dataset adaptation, annotation reuse, and format fidelity
 
-`plugins/knowledge-base/pc_knowledge_base/content.py` currently registers `.md`/`.markdown`, `.html`/`.htm`, and `.jpg`/`.jpeg`/`.png`/`.webp` in `PARSERS`. Phase 1 adapters write compatible files without distorting source text:
+`plugins/knowledge-base/pc_knowledge_base/content.py` currently registers `.md`/`.markdown`, `.html`/`.htm`, and `.jpg`/`.jpeg`/`.png`/`.webp` in `PARSERS`. Dataset adaptation follows three fidelity rules so preprocessing does not distort evaluation results:
 
-| Dataset | Upstream format | `prepare` output format | Conversion rule |
+1. **Minimize preprocessing and preserve original annotations.** Select datasets whose corpus maps cleanly to registered parsers without rewriting query text or gold evidence; reuse upstream document IDs and evidence passages verbatim.
+2. **Document any format-conversion impact.** Where a lightweight wrapper is needed to satisfy the current upload allowlist, preserve original paragraph and sentence boundaries and document any effect on chunking.
+3. **Require original unmodified files for Phase 2 PDF / Office evaluation.** Phase 2 benchmarks (`FinanceBench`, `InduOCRBench`, and DOCX/XLSX/PPTX suites) **must upload the original unmodified files** directly through `/uploads` to exercise the real parser, table extraction, and OCR pipeline—never pre-converting PDF or Office files to Markdown outside PowerContext.
+
+| Dataset | Upstream format & annotation fields | Ingested file format | Adaptation & fidelity notes |
 | --- | --- | --- | --- |
-| **Qasper** | JSON (`title`, `abstract`, `full_text.section_name` + `paragraphs`) | `.md` | Render sections and paragraphs as standard Markdown while preserving paragraph boundaries |
-| **CRUD-RAG** | 80,000+ `.txt` Chinese news articles | `.md` | Preserve article body verbatim with a `.md` extension (switchable to `.txt` once `TXT_ADAPTER` is registered) |
-| **watsonxDocsQA** | JSON/Parquet with `md_document` / `html_document` | `.md` (or `.html`) | Write `md_document` directly (optional `.html` comparison) |
-| **MultiHop-RAG** (supplement) | JSON news corpus with title, timestamp, body | `.md` | Render title and body as Markdown; retain metadata in `metadata` |
-| **FinanceBench / InduOCRBench** (Phase 2) | Raw PDFs | `.pdf` | Requires PDF parser registration in `PARSERS` |
+| **MultiHop-RAG** (Phase 1 EN) | `corpus.json` (`title`, `body`, `url`, `source`, `published_at`) + `MultiHopRAG.json` (`query`, `answer`, `question_type`, `evidence_list[].url` & `fact`) | `.md` | Render `title` as an H1 heading and keep `body` verbatim without altering paragraph splits; map `url` to `doc_id` and reuse `evidence_list[].fact` directly as `reference_contexts` |
+| **CRUD-RAG** (Phase 1 ZH) | `80000_docs` plain-text `.txt` Chinese news articles + QA splits (single- and multi-doc QA) | `.md` (switch back to `.txt` once `TXT_ADAPTER` is registered) | Keep article bytes verbatim with a `.md` extension without inserting synthetic headings; reuse original doc IDs and reference passages/answers directly |
+| **FinanceBench / InduOCRBench / Office** (Phase 2) | Original `.pdf` / `.docx` / `.xlsx` / `.pptx` | **Original unmodified files** | Requires registering the corresponding format parsers in `PARSERS`; no external format pre-conversion |
 
 ### Deterministic sampling and unanswerable questions
 
-- **Document-grouped sampling.** Large corpora (such as Qasper's 1,585 papers or CRUD-RAG's 80k+ articles) support configurable `sample_docs` with a fixed `seed`. Sampling selects documents first (or guarantees that every `reference_doc_id` for sampled questions plus distractor documents is included) so evaluation never drops gold documents from the indexed pool.
-- **Unanswerable question isolation.** Questions with `has_answer == False` (such as Qasper `unanswerable` or MultiHop-RAG `null_query`) have empty `reference_doc_ids` and `reference_contexts`. During retrieval scoring, they are isolated into an `unanswerable_slice` summary (reporting hit counts and score distribution) rather than polluting positive Precision / Recall averages.
+- **Document-grouped sampling.** Large corpora (such as CRUD-RAG's 80k+ articles) and smoke configs support `sample_docs` with a fixed `seed`. Sampling guarantees that **every `reference_doc_id`** of every selected query—plus a deterministic pool of distractor documents—is ingested, preventing missing-gold artifacts.
+- **Unanswerable question isolation.** Questions with `has_answer == False` (such as MultiHop-RAG `null_query`) have empty `reference_doc_ids` and `reference_contexts`. During retrieval scoring, they are isolated into an `unanswerable_slice` summary (reporting hit counts and score distribution) rather than polluting positive Precision / Recall averages.
 
 ## 4. Production HTTP execution and context assembly mapping
 
-The client interacts exclusively with the public Knowledge Base HTTP routes under `/v1/plugins/knowledge-base/api` (supporting configured auth headers such as Bearer tokens or API keys), without importing plugin internals or touching plugin storage directly.
+The client interacts exclusively with the public Knowledge Base HTTP routes under `/v1/plugins/knowledge-base/api` (with optional auth headers loaded from environment variables), without importing plugin internals or touching plugin storage directly.
 
 ### HTTP execution contract
 
@@ -296,7 +329,7 @@ The client interacts exclusively with the public Knowledge Base HTTP routes unde
 | --- | --- | --- |
 | 1. Space setup | `GET /me/default-space` or `POST /spaces` | Resolve or create an isolated evaluation space |
 | 2. KB creation | `POST /knowledge-bases` | Create an isolated `scope_id` per run (or reuse by config fingerprint) bound to `space_scope_id` |
-| 3. Chunking settings | `PATCH /scopes/{scope_id}/settings` | Apply configured `chunking` (`max_chars`, `overlap`, `table_row_mode`, `max_chunks_per_doc`) and record the returned settings `version` |
+| 3. Chunking settings | `PATCH /scopes/{scope_id}/settings` | Called only when `chunking` is overridden in config; otherwise read active server defaults via `GET /settings` and record `version` in the manifest |
 | 4. Document upload | `POST /scopes/{scope_id}/uploads` | Binary upload per file (validated ≤ 16 MB) with deterministic `idempotency_key` derived from `(dataset_fingerprint, doc_id)` and `relative_path`; persist `doc_id ↔ (relative_path, document_id, request_id)` map |
 | 5. Import completion | `GET /scopes/{scope_id}/imports/{request_id}` | Poll until terminal state (`completed` or failure); record `published_revision` and any failures in `ingest_failures` without silently dropping affected queries |
 | 6. Retrieval sweep | `POST /scopes/{scope_id}/retrieve` | Sweep `modes × top_k` with configured `expand_document`, `expand_section`, `expand_links`, and `include_outline`; record raw `hits`, latency, and assembled context |
@@ -326,76 +359,73 @@ The trace converter deterministically transforms each `/retrieve` response into 
 ### Metric activation and degradation rules
 
 1. **Document-level retrieval (default on):** Enabled whenever `has_answer == True` and `reference_context_ids` is non-empty, running `IDBasedContextPrecision` and `IDBasedContextRecall`.
-2. **Evidence-text retrieval (auto-enabled when annotated):** Enabled when the dataset provides `reference_contexts` (such as Qasper `evidence` / `highlighted_evidence` or watsonxDocsQA `ground_truths_contexts`), running `NonLLMContextPrecisionWithReference` and `NonLLMContextRecall` via `rapidfuzz` with the configured similarity threshold recorded in the manifest. Datasets lacking verbatim evidence passages skip this group and report `evidence_coverage = 0%`.
-3. **LLM-judged semantic retrieval (explicit opt-in):** Enabled only when `llm_metrics_enabled: true`, judge model credentials are configured, and `reference` is present, running `LLMContextPrecisionWithReference` and `LLMContextRecall`. Judge temperature is pinned to `0`, judge model/version and Ragas version are logged in the manifest, and `--repeats 2` is supported to measure judge variance.
+2. **Evidence-text retrieval (auto-enabled when annotated):** Enabled when the dataset provides `reference_contexts` (such as MultiHop-RAG `evidence_list[].fact` or CRUD-RAG reference passages), running `NonLLMContextPrecisionWithReference` and `NonLLMContextRecall` via `rapidfuzz` with the configured similarity threshold recorded in the manifest. Splits lacking reference passages skip this group and report `evidence_coverage = 0%`.
+3. **LLM-judged semantic retrieval (explicit opt-in):** Enabled only when `llm_metrics_enabled: true`, provider credentials are available via environment variables, and `reference` is present, running `LLMContextPrecisionWithReference` and `LLMContextRecall` via Ragas `llm_factory`. Temperature defaults to `0`, provider/model identity and Ragas version are logged in the manifest, and `--repeats 2` is supported to observe judge variance.
 4. **Transparent ingestion-failure accounting:** Queries whose gold document failed ingestion remain in the primary aggregate as zero-recall misses (reflecting true end-to-end failure) while reports also break out `ingest_failed_queries` and a retrieval-only score over successfully ingested gold documents.
 
 ## 6. Report formats, reproducibility manifest, licensing, and validation plan
 
 Every `kb-rag-eval score` run produces both a machine-readable `report.json` and a human-readable `report.md`:
 
-- **Machine-readable report (`report.json`):** Contains top-level `schema` (`powercontext.kb-rag-eval-report/v1`), `manifest` (full run manifest), `ingest_summary` (total documents, succeeded count, `ingest_failures` list, and affected `query_id`s), `metrics_by_config` (per-`(mode, top_k)` Ragas metric means, sample counts, and `evidence_coverage`), `unanswerable_slice` (hit count and score distribution on unanswerable queries), and `per_query` (per-query scores, latency, and `gold_docs_ingested` flag).
+- **Machine-readable report (`report.json`):** Contains top-level `schema` (`powercontext.kb-rag-eval-report/v1`), `manifest` (full run manifest with zero secret values), `ingest_summary` (total documents, succeeded count, `ingest_failures` list, and affected `query_id`s), `metrics_by_config` (per-`(mode, top_k)` Ragas metric means, sample counts, and `evidence_coverage`), `unanswerable_slice` (hit count and score distribution on unanswerable queries), and `per_query` (per-query scores, latency, and `gold_docs_ingested` flag).
 - **Human-readable report (`report.md`):** Displays the run manifest and dataset license notice at the top, presents document-level and evidence-level Ragas metrics side by side in a `mode × top_k` table (no composite score), and appends ingestion failure summaries and lowest-scoring examples for debugging.
 
 `manifest` records the full reproducibility context:
 
 - **System identity:** git commit, database backend (SQLite / SeekDB / OceanBase), Knowledge Base plugin version, pinned embedding model and revision (`BAAI/bge-small-zh-v1.5`, `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59`).
-- **Experiment config:** `chunking` settings, `retrieval` sweep (`modes`, `top_k`, `expand_*`, `context_max_chars`), recorded `published_revision`s.
-- **Dataset and evaluator identity:** dataset name, upstream version/commit, SHA-256 checksums, license tag, sampling seed and counts, Ragas version, `rapidfuzz` threshold, and optional LLM judge model and temperature.
+- **Experiment config:** effective `chunking` settings, `retrieval` sweep (`modes`, `top_k`, `expand_*`, `context_max_chars`), recorded `published_revision`s.
+- **Dataset and evaluator identity:** dataset name, upstream version/commit, SHA-256 checksums, license tag, sampling seed and counts, Ragas version, `rapidfuzz` threshold, and optional LLM judge provider/model/temperature (never secret values).
 
 **License governance:**
 
-- `Apache-2.0` (CRUD-RAG, watsonxDocsQA), `CC BY-4.0` (Qasper), and `ODC-BY` (MultiHop-RAG) may be used for internal baselines and public reports with attribution.
+- `ODC-BY` (MultiHop-RAG) and `Apache-2.0` (CRUD-RAG) may be used for internal baselines and public reports with attribution.
 - Datasets carrying non-commercial or no-derivatives terms (such as Phase 2 FinanceBench paper restrictions and InduOCRBench) are restricted to internal evaluation; verify upstream license terms before any external publication.
 
 **Validation plan and CI boundaries (distinguishing fixtures/mocks from live runs):**
 
 | Validation tier | Execution & dependencies | What it verifies | In PR CI? |
 | --- | --- | --- | --- |
-| **Offline unit tests & local fixtures** | `uv run --directory evaluation pytest -m "not live"`; static miniature dataset fixtures and a local mock HTTP server | Dataset adapter conversion, deterministic document-grouped sampling, HTTP request/retry/error handling, `retrieval_trace.jsonl` → `SingleTurnSample` mapping, metric activation/degradation, and report rendering | Yes (no network, live models, or paid APIs) |
-| **Live local server smoke** | Real PowerContext Server + Knowledge Base plugin (SQLite/SeekDB/OceanBase) on a small sampled config (such as `watsonx_smoke.yaml` or a small Qasper subset) | Real `/uploads`, async import polling, `/retrieve` response mapping, and end-to-end Ragas scoring | No (`@pytest.mark.live` / manual or scheduled acceptance) |
-| **Public dataset baseline runs** | Real PowerContext Server + full or fixed-seed sampled Qasper / CRUD-RAG, optionally with an LLM judge | Produces reproducible retrieval baselines to guide Knowledge Base optimization | No (manual or dedicated baseline runs, avoiding external network flakiness and compute/model cost in PR CI) |
+| **Offline unit tests & local fixtures** | `uv run --directory evaluation pytest -m "not live"`; static miniature dataset fixtures and a local mock HTTP server | Dataset adapter conversion, deterministic document-grouped sampling, minimal YAML defaults and secret rejection, HTTP request/retry/error handling, `retrieval_trace.jsonl` → `SingleTurnSample` mapping, metric activation/degradation, and report rendering | Yes (no network, live models, or paid APIs) |
+| **Live local server smoke** | Real PowerContext Server + Knowledge Base plugin (SQLite/SeekDB/OceanBase) on small fixed-seed configs (`multihop_rag_smoke.yaml`, `crud_rag_smoke.yaml`) | Real `/uploads`, async import polling, `/retrieve` response mapping, and end-to-end Ragas scoring | No (`@pytest.mark.live` / manual or scheduled acceptance) |
+| **Public dataset baseline runs** | Real PowerContext Server + full or fixed-seed sampled MultiHop-RAG / CRUD-RAG, optionally with an LLM judge | Produces reproducible retrieval baselines to guide Knowledge Base optimization | No (manual or dedicated baseline runs, avoiding external network flakiness and compute/model cost in PR CI) |
 
 # Drawbacks
 
 1. **Ragas dependency footprint and API churn.** Ragas pulls in third-party dependencies (`rapidfuzz`, `datasets`, `langchain-core`, etc.) and has changed metric class APIs across minor releases. Isolating it in the optional `knowledge-base-rag` extra of `evaluation/pyproject.toml` with pinned bounds protects the core package and other evaluation suites.
-2. **Temporary coexistence of two directories.** Keeping `evaluation/knowledge_base/` and `evaluation/knowledge_base_rag/` side by side during Phase 1 can momentarily confuse new contributors. Clear README boundaries and a defined post-stabilization retirement follow-up keep the transition window bounded.
-3. **Sensitivity of non-LLM string metrics to chunk boundaries.** `NonLLMContextPrecisionWithReference` and `NonLLMContextRecall` rely on `rapidfuzz` string distance; when an evidence span straddles two chunks or Markdown conversion alters whitespace, scores can under-report true recall. Pairing them with `IDBased*` document metrics and optional `LLMContextRecall` mitigates blind spots.
-4. **Phase 1 omits PDF/OCR and generative QA.** Because PDF parsing is not yet registered and the plugin has no built-in generator, Phase 1 baselines do not measure scanned PDFs, complex tables, or answer hallucination; those are deferred to Phase 2.
-5. **Single pinned embedding model impacts English recall.** Because `plugins/knowledge-base/` currently pins `BAAI/bge-small-zh-v1.5` (a Chinese-oriented embedding model), English vector recall on Qasper will reflect that product limitation. This is a genuine signal worth surfacing (and highlights the contribution of FTS in hybrid mode), but English and Chinese scores must be interpreted with this constraint noted explicitly.
+2. **Short-lived directory coexistence during Phase 1A.** Between Phase 1A bring-up and Phase 1B cleanup, both `evaluation/knowledge_base/` and `evaluation/knowledge_base_rag/` exist in the repository; clear README boundaries and completing cleanup as Phase 1B keep this transition window short.
+3. **Sensitivity of non-LLM string metrics to chunk boundaries.** `NonLLMContextPrecisionWithReference` and `NonLLMContextRecall` rely on `rapidfuzz` string distance; when an evidence span straddles two chunks or lightweight text wrapping alters whitespace, scores can under-report true recall. Pairing them with `IDBased*` document metrics and optional `LLMContextRecall` mitigates blind spots.
+4. **Phase 1 omits PDF/OCR and generative QA.** Because PDF parsing is not yet registered and the plugin has no built-in generator, Phase 1 baselines do not measure scanned PDFs, complex tables, or answer hallucination; those are deferred to Phase 2 using original files.
+5. **Single pinned embedding model impacts English recall.** Because `plugins/knowledge-base/` currently pins `BAAI/bge-small-zh-v1.5` (a Chinese-oriented embedding model), English vector recall on MultiHop-RAG will reflect that product limitation. This is a genuine signal worth surfacing (and highlights the contribution of FTS in hybrid mode), but English and Chinese scores must be interpreted with this constraint noted explicitly.
 
 # Rationale and alternatives
 
 | Decision | Chosen approach | Alternatives considered | Why alternatives were rejected |
 | --- | --- | --- | --- |
-| **Evaluation framework** | Thin adapter layer on Ragas reusing built-in metrics | Build a bespoke L1–L4 scoring engine with custom evidence aligner, ALCE NLI, and custom failure taxonomy | Mature RAG evaluation tooling already exists; building and maintaining a private scoring framework duplicates effort and slows Phase 1 delivery. Targeted diagnostics can be added later only if Ragas proves insufficient |
-| **Legacy `evaluation/knowledge_base/`** | Keep the legacy script untouched in Phase 1 while building `evaluation/knowledge_base_rag/`; migrate parser fixtures to `tests/knowledge_base/` and retire the old CLI in a follow-up PR once the new suite stabilizes | Delete `evaluation/knowledge_base/` and refactor 6 parser unit tests + CI in the initial Phase 1 PR | Coupling new benchmark bring-up with legacy test and CI migration increases Phase 1 review and regression risk; an additive Phase 1 lets the new suite prove itself before retiring the old baseline |
-| **Phase 1 English primary dataset** | Qasper (paired with CRUD-RAG for Chinese; watsonxDocsQA optional internal smoke only) | Use watsonxDocsQA as the primary English benchmark | As measured in [Discussion #3320](https://github.com/oceanbase/powercontext/discussions/3320), `watsonxDocsQA` has only 75 questions (30 test questions at 3.33% weight each), 2/3 model-synthesized, and ~397 30-day HF downloads with no cross-product adoption. Qasper offers high adoption (25k+ downloads, 630 citations), CC BY-4.0 licensing, and rich paragraph/sentence evidence annotations |
-| **Phase 1 pipeline scope** | Ingestion, parsing, chunking, retrieval, and context assembly first | Wire end-to-end LLM answer generation and judging in Phase 1 | The Knowledge Base plugin does not yet ship generative QA; decoupling retrieval first yields faster, lower-variance baselines while keeping the Ragas schema ready for Phase 2 generation |
-| **Execution boundary** | Drive production HTTP `/uploads` and `/retrieve` | Call internal Python modules or compute offline cosine similarity | Only the production HTTP path exercises upload validation, async ingestion, chunking settings, jieba/FTS, RRF fusion, and `expand_*` context assembly |
+| **Evaluation framework** | Thin adapter layer on Ragas reusing built-in metrics and `llm_factory` | Build a bespoke L1–L4 scoring engine, custom evidence aligner, and custom LLM client | Mature RAG evaluation tooling already exists; building and maintaining a private scoring framework duplicates effort and slows Phase 1 delivery. Targeted diagnostics can be added later only if Ragas proves insufficient |
+| **Legacy `evaluation/knowledge_base/`** | Execute Phase 1 in two steps: parallel bring-up in Phase 1A, followed by a dedicated Phase 1B cleanup PR moving parser fixtures to `tests/knowledge_base/` and retiring the old script | (1) Delete `evaluation/knowledge_base/` and refactor 6 unit tests + CI in the initial PR; (2) Defer retirement indefinitely beyond Phase 1 | Option (1) couples new benchmark bring-up with legacy test/CI churn; option (2) leaves two evaluation suites to maintain long-term. Two ordered Phase 1 PRs keep risk low while finishing Phase 1 with a single suite |
+| **Phase 1 dataset selection** | **MultiHop-RAG** (EN) + **CRUD-RAG** (ZH), reusing small fixed-seed subsets for smoke tests | (1) Use **Qasper** directly for corpus-wide retrieval; (2) Maintain a third **watsonxDocsQA** adapter for smoke tests | Qasper is natively a single-paper QA dataset with paper-relative questions (e.g., *"What datasets are used?"*) that produce misleading corpus-wide results; `watsonxDocsQA` has only 30 test queries (2/3 synthetic), and reusing subsets of the two primary datasets avoids maintaining an extra adapter |
+| **Phase 2 PDF / Office inputs** | Upload original unmodified `.pdf` / `.docx` / `.xlsx` / `.pptx` files | Pre-convert PDFs to Markdown inside the evaluation adapter | Pre-conversion bypasses the Knowledge Base parser and OCR pipeline and hides real ingestion failures |
+| **Phase 1 pipeline scope** | Run the full production HTTP pipeline and score retrieval/assembly with Ragas at `/retrieve`, deferring generation | Wire end-to-end LLM answer generation in Phase 1, or compute offline cosine similarity | The Knowledge Base plugin does not yet ship generative QA, while offline cosine misses uploads, chunking, jieba/FTS, RRF fusion, and `expand_*` context expansion |
 
 **Impact of not doing this:** Improvements to Knowledge Base chunking, tokenization, RRF fusion, link/section expansion, future multilingual embeddings, or rerankers would continue without reproducible public-dataset evidence, relying only on small synthetic unit tests.
 
 # Prior art
 
-- **[Discussion #3320](https://github.com/oceanbase/powercontext/discussions/3320):** Surveyed public enterprise-document, multi-hop, Chinese, and OCR RAG datasets along with industry adoption metrics, converging on reusing Ragas for a lean Phase 1 retrieval baseline and gradually superseding the legacy offline script.
-- **PowerContext internals:** [RFC 2570](2570-knowledge-base.md) defines the Knowledge Base plugin architecture and APIs; `evaluation/memory/longmemeval_v2/`, `evaluation/coding/swebench_pro/`, and `evaluation/artifact_evolution/` establish the `powercontext-eval` subpackage layout, optional-dependency isolation, and offline-rescorable trace pattern.
-- **[Ragas](https://docs.ragas.io/)** ([arXiv:2309.15217](https://arxiv.org/abs/2309.15217)): Widely adopted RAG evaluation library providing both deterministic retrieval metrics (`IDBasedContextPrecision`, `IDBasedContextRecall`, `NonLLMContextPrecisionWithReference`, `NonLLMContextRecall`) and LLM-based metrics (`LLMContextPrecisionWithReference`, `LLMContextRecall`, `Faithfulness`, `AnswerAccuracy`, `ResponseRelevancy`).
-- **[OpenViking `benchmark/RAG`](https://github.com/volcengine/OpenViking/tree/main/benchmark/RAG):** Reference pattern for lightweight dataset adapters, YAML-driven run configs, and document-grouped sampling over public datasets including Qasper and FinanceBench.
+- **[Discussion #3320](https://github.com/oceanbase/powercontext/discussions/3320):** Surveyed public enterprise-document, multi-hop, Chinese, and OCR RAG datasets along with industry adoption metrics, establishing the direction of reusing Ragas for a lean Phase 1 retrieval baseline on representative public datasets.
+- **PowerContext internals:** [RFC 2570](2570-knowledge-base.md) defines the Knowledge Base plugin architecture and APIs; `evaluation/memory/longmemeval_v2/`, `evaluation/coding/swebench_pro/`, and `evaluation/artifact_evolution/` establish the `powercontext-eval` subpackage layout, environment-variable credential handling, optional-dependency isolation, and offline-rescorable trace pattern.
+- **[Ragas](https://docs.ragas.io/)** ([arXiv:2309.15217](https://arxiv.org/abs/2309.15217)): Widely adopted RAG evaluation library providing deterministic retrieval metrics (`IDBasedContextPrecision`, `IDBasedContextRecall`, `NonLLMContextPrecisionWithReference`, `NonLLMContextRecall`), LLM-based metrics (`LLMContextPrecisionWithReference`, `LLMContextRecall`, `Faithfulness`, `AnswerAccuracy`, `ResponseRelevancy`), and standard `llm_factory` model wiring.
+- **[OpenViking `benchmark/RAG`](https://github.com/volcengine/OpenViking/tree/main/benchmark/RAG):** Reference pattern for lightweight dataset adapters, YAML-driven run configs, and document-grouped sampling.
 - **[KnowEval](https://github.com/knowflow-ai/KnowEval)**, [ALCE](https://arxiv.org/abs/2305.14627), and **[InduOCRBench](https://arxiv.org/abs/2605.00911):** Reference methodologies for Phase 2 extensions covering abstention calibration, sentence-level citation verification, and linking OCR fidelity to RAG recall degradation.
 
 # Unresolved questions
 
-Four points should be confirmed before or during implementation:
+Three implementation details should be confirmed during review or task breakdown in [Issue #3423](https://github.com/oceanbase/powercontext/issues/3423):
 
-1. **Phase 1 default dataset set and sample sizes.** Confirm launching with **Qasper** (English) and **CRUD-RAG** (Chinese) as the primary pair (with `watsonxDocsQA` retained only as an optional fast smoke config), and agree on default sampled sizes (for example 100–200 documents / 200–300 queries with a fixed seed) for routine baselines versus full-split runs.
-2. **CRUD-RAG default Phase 1 metric set.** Because CRUD-RAG focuses on Chinese QA rather than verbatim span annotations, confirm how the adapter extracts `reference_context_ids` / `reference_contexts` and whether Phase 1 defaults to non-LLM metrics only or enables `LLMContextRecall` / `LLMContextPrecisionWithReference` for CRUD-RAG.
-3. **Context assembly sweep and budget.** Confirm which `/retrieve` expansion combinations (`expand_document=false` vs `true`, `expand_section`, `expand_links`) and `context_max_chars` cap are included in the default Phase 1 sweep.
-4. **Exit criteria for retiring the legacy script.** Confirm what stability milestone triggers the follow-up PR to retire `evaluation/knowledge_base/` (for example repeatable Phase 1 baselines on both Qasper and CRUD-RAG) and whether `legacy.py` and `legacy-baseline.json` should be migrated into `tests/knowledge_base/` or deleted at that time.
+1. **CRUD-RAG Phase 1 metric set and sampling sizes.** Confirm which CRUD-RAG QA subset(s) (single- and multi-doc QA), `reference_context_ids` / `reference_contexts` extraction rules, default smoke/baseline sample sizes (for example 20–30 docs for smoke and 200 docs for routine baselines with a fixed seed), and whether non-LLM metrics are the default without requiring an LLM judge.
+2. **Default context assembly sweep.** Confirm whether the default Phase 1 run compares `expand_document=false` vs `true` (and `expand_section` / `expand_links`) out of the box or runs one default setting while leaving ablation sweeps to override configs.
+3. **Legacy parser hash baseline disposition.** When executing Phase 1B cleanup of `evaluation/knowledge_base/`, confirm whether `legacy.py` and `legacy-baseline.json` still provide regression value worth moving into `tests/knowledge_base/` or can be removed with the old CLI.
 
 **Intentionally out of scope for Phase 1 (tracked separately):**
-
-- Retiring `evaluation/knowledge_base/`, migrating its parser fixtures into `tests/knowledge_base/`, and removing the `knowledge-base-evaluation` CI job (deferred to a dedicated follow-up PR after `evaluation/knowledge_base_rag/` stabilizes).
 
 - Registering existing TXT / CSV / DOCX / PPTX / XLSX parser modules in `content.py` and implementing a PDF parser (product capability work, independent of Phase 1 evaluation).
 - Adding generative QA capabilities inside the Knowledge Base plugin.
@@ -403,8 +433,8 @@ Four points should be confirmed before or during implementation:
 
 # Future possibilities
 
-- **Deferred retirement of the legacy offline script.** Once `evaluation/knowledge_base_rag/` stabilizes, open a dedicated follow-up PR to move the parser regression fixtures and `score_parse` from `evaluation/knowledge_base/` into `tests/knowledge_base/` and remove the legacy offline cosine script and CI `dry-run` job.
-- **Phase 2 PDF and OCR benchmarks.** Once PDF and additional office parsers are registered, integrate **FinanceBench** (enterprise annual reports and tables) and **InduOCRBench** (11 industrial OCR challenge categories) to measure OCR-to-RAG recall degradation, plus optional **LegalBench-RAG** and **DuReader-vis**.
-- **Phase 2 generative QA and citation evaluation.** Once answer generation is attached, enable Ragas `Faithfulness`, `AnswerAccuracy`, and `ResponseRelevancy` on the same `SingleTurnSample` pipeline and add abstention tracking on unanswerable splits (`Qasper`, `MultiHop-RAG`).
+- **Phase 2 original-file PDF, Office, and OCR benchmarks.** Once PDF and additional office parsers are registered, ingest original unmodified files for **FinanceBench** (enterprise annual reports and tables) and **InduOCRBench** (11 industrial OCR challenge categories) to measure parser/OCR-to-RAG recall degradation, plus optional **LegalBench-RAG** and **DuReader-vis**.
+- **Intra-document long-paper chunk retrieval.** If dedicated single-document chunk retrieval evaluation is needed later, **Qasper** can be introduced under its original task assumptions by scoping retrieval strictly to a single paper via `path_prefix`, separate from corpus-wide retrieval benchmarks.
+- **Phase 2 generative QA and citation evaluation.** Once answer generation is attached, enable Ragas `Faithfulness`, `AnswerAccuracy`, and `ResponseRelevancy` on the same `SingleTurnSample` pipeline and add abstention tracking on MultiHop-RAG `null_query` items.
 - **Multilingual embeddings and reranking experiments.** When the Knowledge Base plugin lifts the single-model `BAAI/bge-small-zh-v1.5` constraint or adds reranking, reuse the exact same datasets and traces to measure cross-lingual and reranking gains.
 - **Cross-product comparisons.** Reuse the dataset adapters, fixed splits, context budgets, and Ragas scoring stage with thin HTTP adapters for peer knowledge-base systems to produce fair side-by-side comparisons.
