@@ -2262,7 +2262,10 @@ function resolveConfig(env = process.env) {
 
 //#endregion
 //#region src/memory-compatibility.ts
-const MEMORY_PROTOCOL_RECOVERY = "Update the PowerContext CLI/SDK and plugin to a release compatible with the Server; run powercontext setup opencode for the affected profile, then fully restart the host and rerun Doctor. Search again for an Atomic Memory artifact reference before retrying. Do not drop collection CAS preconditions or automatically replay writes.";
+/** Build the host-specific recovery instruction for an incompatible Memory protocol. */
+function memoryProtocolRecovery(setupCommand) {
+	return `Update the PowerContext CLI/SDK and plugin to a release compatible with the Server; run powercontext setup ${setupCommand} for the affected profile, then fully restart the host and rerun Doctor. Search again for an Atomic Memory artifact reference before retrying. Do not drop collection CAS preconditions or automatically replay writes.`;
+}
 
 //#endregion
 //#region src/memory-operations.ts
@@ -2274,6 +2277,10 @@ var MemoryOperationError = class extends Error {
 		this.code = code;
 	}
 };
+const DEFAULT_HINTS = {
+	revision: "Use the content ETag returned by pc_memory_get for this exact current revision.",
+	stateVersion: "Supply the current state_version from search, list or pc_memory_state."
+};
 function atomicReference(value) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new MemoryOperationError("invalid_request", "Supply the exact Atomic Memory artifact reference.");
 	const ref = value;
@@ -2284,8 +2291,8 @@ function atomicReference(value) {
 		revision: ref.revision
 	};
 }
-/** Translate the maintained Memory tool names at their identity and write boundary. */
-async function requestMemoryOperation(client, operationId, payload, scopeId, signal) {
+/** Translate maintained Memory operations at their identity and write boundary. */
+async function requestMemoryOperation(client, operationId, payload, scopeId, signal, hints = DEFAULT_HINTS) {
 	const body = payload ?? {};
 	if (operationId === "list_memory_entries") return client.request("list_atomic_memories", {
 		scope_id: scopeId,
@@ -2319,7 +2326,7 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 		}, signal);
 	}
 	if (operationId === "revise_memory_entry") {
-		if (typeof body.if_match !== "string" || body.if_match !== `"revision:${ref.revision}"`) throw new MemoryOperationError("invalid_request", "Use the content ETag returned by pc_memory_get for this exact current revision.");
+		if (typeof body.if_match !== "string" || body.if_match !== `"revision:${ref.revision}"`) throw new MemoryOperationError("invalid_request", hints.revision);
 		return client.request("replace_artifact", {
 			...identity,
 			if_match: body.if_match,
@@ -2329,7 +2336,7 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 			}
 		}, signal);
 	}
-	if (typeof body.state_version !== "number" || !Number.isSafeInteger(body.state_version) || body.state_version < 0) throw new MemoryOperationError("invalid_request", "Supply the current state_version from search, list or pc_memory_state.");
+	if (typeof body.state_version !== "number" || !Number.isSafeInteger(body.state_version) || body.state_version < 0) throw new MemoryOperationError("invalid_request", hints.stateVersion);
 	return client.request("change_atomic_memory_lifecycle", {
 		scope_id: scopeId,
 		target: {
@@ -2395,7 +2402,7 @@ function errorResult(error) {
 			ok: false,
 			code: error.code,
 			message: "This request uses the unsupported legacy Memory collection protocol.",
-			recovery: MEMORY_PROTOCOL_RECOVERY,
+			recovery: memoryProtocolRecovery("opencode"),
 			status: 422,
 			request_id: error.requestId
 		};
