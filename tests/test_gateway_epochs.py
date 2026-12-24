@@ -361,6 +361,39 @@ def test_expired_unknown_epoch_requires_explicit_close_before_reopening(tmp_path
     asyncio.run(scenario())
 
 
+def test_expired_interrupted_send_can_be_invalidated_after_restart(tmp_path) -> None:
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'expired-send.db'}")
+
+    async def scenario() -> None:
+        now = 1000
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            store = EpochStore(profile.database, clock=lambda: now)
+            await store.initialize()
+            epoch = await store.open(SESSION, SPEC)
+            lease = await store.acquire(SESSION, epoch.handle, epoch.version, "interrupted")
+            await store.advance(SESSION, lease, "sending")
+            now = SPEC.expires_at
+            with pytest.raises(EpochConflict):
+                await store.resolve(SESSION)
+
+            session = replace(SESSION, generation=await store.start_generation())
+            recovered = await store.resolve(session)
+            assert recovered.execution_state == "unknown"
+            assert recovered.version == lease.version + 1
+            assert await store.resolve(session, handle=epoch.handle) == recovered
+            assert await store.resolve(session, establishment_reference=SPEC.establishment_reference) == recovered
+            with pytest.raises(EpochConflict):
+                await store.acquire(session, recovered.handle, recovered.version, "retry")
+            with pytest.raises(EpochConflict):
+                await store.close(session, epoch.handle, lease.version, "invalidated")
+
+            await store.close(session, recovered.handle, recovered.version, "invalidated")
+            replacement = SPEC.model_copy(update={"establishment_reference": "replacement", "expires_at": now + 1000})
+            assert (await store.open(session, replacement)).handle != epoch.handle
+
+    asyncio.run(scenario())
+
+
 def test_old_store_cannot_reacquire_after_restart(tmp_path) -> None:
     config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'generation-fence.db'}")
 

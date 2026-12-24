@@ -322,7 +322,8 @@ class EpochStore:
         self._check_generation(session)
         columns = EPOCHS.c
         statement = select(columns.handle, columns.version, columns.execution_state, columns.compatibility).where(
-            columns.active_key == session.key, columns.expires_at > int(self.clock())
+            columns.active_key == session.key,
+            (columns.expires_at > int(self.clock())) | (columns.execution_state == "unknown"),
         )
         if handle is not None:
             statement = statement.where(columns.handle == handle)
