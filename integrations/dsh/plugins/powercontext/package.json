@@ -119,7 +119,7 @@
     "cross-spawn": "^7.1.2",
     "tsdown": "^0.16.2",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=20"

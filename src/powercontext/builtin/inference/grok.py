@@ -30,7 +30,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 import httpx2
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.httpx_client import AsyncOAuth2Client
@@ -162,7 +161,7 @@ class GrokCliAuth(httpx2.Auth):
                 "refresh_token": token["refresh_token"],
                 "expires_at": datetime.fromtimestamp(self._clock() + lifetime, UTC).isoformat(),
             }
-        except (OAuthError, httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        except (OAuthError, httpx2.HTTPError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
             message = "Cannot refresh the Grok token; run grok login"
             raise UserError(message) from None
 

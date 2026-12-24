@@ -14,8 +14,11 @@
 
 from __future__ import annotations
 
-import httpx
+from functools import partialmethod
+
+import httpx2
 import pytest
+from authlib.integrations.httpx_client import AsyncOAuth2Client
 
 from powercontext.builtin.inference.kimi import KimiOAuthAuth, login_kimi
 from powercontext.builtin.inference.qwen import QwenOAuthAuth, login_qwen
@@ -36,13 +39,18 @@ def coding_subscription(request):
 @pytest.fixture
 def oauth_http(monkeypatch):
     """Control the OAuth SDK's public HTTP boundary across provider rewrites."""
-    original = httpx.AsyncClient.__init__
 
-    def configure(handler):
-        def initialize(client, *args, **kwargs):
-            kwargs["transport"] = httpx.MockTransport(handler)
-            original(client, *args, **kwargs)
-
-        monkeypatch.setattr(httpx.AsyncClient, "__init__", initialize)
+    def configure(handler, resource_handler=None):
+        if resource_handler is not None:
+            monkeypatch.setattr(
+                httpx2.AsyncClient,
+                "__init__",
+                partialmethod(httpx2.AsyncClient.__init__, transport=httpx2.MockTransport(resource_handler)),
+            )
+        monkeypatch.setattr(
+            AsyncOAuth2Client,
+            "__init__",
+            partialmethod(AsyncOAuth2Client.__init__, transport=httpx2.MockTransport(handler)),
+        )
 
     return configure
