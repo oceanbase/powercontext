@@ -31,6 +31,8 @@ import {
   Eye,
   EyeOff,
   Info,
+  Monitor,
+  Server,
 } from "lucide-react";
 import type {
   DesktopState,
@@ -197,11 +199,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Language } from "./messages";
+import { AgentConnections } from "./AgentConnections";
 import { ConnectAgentDialog } from "./Overview";
 import { useConfirmation } from "./useConfirmation";
 import { LocalServiceDeploymentDialog } from "./LocalServiceDeploymentDialog";
 import { AgentConnectionMenu } from "./AgentConnectionMenu";
-import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
 import {
   connectionCheckReport,
   connectionVerified,
@@ -298,7 +300,9 @@ async function validateModelName(modelName: string) {
 const copy = {
   zh: {
     title: "服务与 Agent",
-    firstRunTitle: "暂无可用的服务与 Agent",
+    firstRunTitle: "尚未添加服务",
+    setup: "安装或连接 PowerContext 服务后，即可保存和查找记忆。",
+    connect: "连接服务",
     installLocalTitle: "在本机安装服务",
     installLocalDescription: "适合首次使用，将服务和数据保存在当前电脑。",
     connectExistingTitle: "连接已有服务",
@@ -409,7 +413,10 @@ const copy = {
   },
   en: {
     title: "Services & Agents",
-    firstRunTitle: "No available Services & Agents",
+    firstRunTitle: "No service added",
+    setup:
+      "Install or connect a PowerContext service to save and find memories.",
+    connect: "Connect service",
     installLocalTitle: "Install on this computer",
     installLocalDescription:
       "Best for first-time use. Keep the service and its data on this computer.",
@@ -889,13 +896,9 @@ export function ServiceAgentWorkspace({
     model.simulated || !opsReferences || opsReferences.loginStartChoice;
   const displayedStartOnLogin =
     !model.simulated && loginStartKnownUnsupported ? true : startOnLogin;
-  const agentDialogProfiles = model.simulated
-    ? localServicePresent
-      ? [localProfile, ...profiles]
-      : profiles
-    : matchedLocalService
-      ? [matchedLocalService.profile, ...profiles]
-      : profiles;
+  const agentDialogProfiles = localServicePresent
+    ? [localProfile, ...profiles]
+    : profiles;
   const [hiddenRemoteServiceIds, setHiddenRemoteServiceIds] = useState<
     string[]
   >([]);
@@ -1136,29 +1139,77 @@ export function ServiceAgentWorkspace({
   return (
     <div className="service-agent-workspace">
       {state && !hasAnyService ? (
-        <ConnectionRequiredGuide
-          title={t.firstRunTitle}
-          language={language}
-          onDeploy={() => {
-            if (!activationPending) setDeployOpen(true);
-          }}
-          onConnect={onOpenExistingServer}
-        />
+        <>
+          <header className="service-agent-heading">
+            <h1>{t.title}</h1>
+          </header>
+          <section
+            className="service-strip"
+            aria-labelledby="setup-service-title"
+          >
+            <Monitor aria-hidden="true" className="service-mark" />
+            <div className="grow">
+              <h2 id="setup-service-title">{t.firstRunTitle}</h2>
+              <p>{t.setup}</p>
+            </div>
+            <div className="service-header-actions">
+              <Button
+                size="sm"
+                disabled={activationPending}
+                onClick={() => setDeployOpen(true)}
+              >
+                {t.deployLocal}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onOpenExistingServer}
+              >
+                {t.connect}
+              </Button>
+            </div>
+          </section>
+        </>
       ) : (
         <>
           <header className="service-agent-heading">
-            <div>
-              <h1>{t.title}</h1>
-            </div>
+            <h1>{t.title}</h1>
             <PageActionButton onClick={onOpenExistingServer}>
               {t.connectExisting}
             </PageActionButton>
           </header>
-
           <div className="service-accordion">
             {showLocalService && (
               <section className="service-connection">
                 <ServiceHeader
+                  local
+                  metadata={
+                    displayedLocalPresent && (
+                      <ServiceMetadataCard
+                        type={t.localType}
+                        status={
+                          localRestarting
+                            ? t.restarting
+                            : displayedLocalRunning
+                              ? t.running
+                              : t.stopped
+                        }
+                        address={localProfile.endpoint}
+                        statusTone={
+                          localRestarting
+                            ? "neutral"
+                            : displayedLocalRunning
+                              ? "success"
+                              : "neutral"
+                        }
+                        labels={{
+                          type: t.serviceType,
+                          status: t.serviceStatus,
+                          address: t.serviceAddressLabel,
+                        }}
+                      />
+                    )
+                  }
                   name={localProfile.name}
                   actions={
                     displayedLocalPresent ? (
@@ -1292,139 +1343,120 @@ export function ServiceAgentWorkspace({
                         <AlertDescription>{localServiceError}</AlertDescription>
                       </Alert>
                     )}
-                    <ServiceMetadataCard
-                      type={t.localType}
-                      status={
-                        localRestarting
-                          ? t.restarting
-                          : displayedLocalRunning
-                            ? t.running
-                            : t.stopped
-                      }
-                      address={localProfile.endpoint}
-                      statusTone={
-                        localRestarting
-                          ? "neutral"
-                          : displayedLocalRunning
-                            ? "success"
-                            : "neutral"
-                      }
-                      labels={{
-                        type: t.serviceType,
-                        status: t.serviceStatus,
-                        address: t.serviceAddressLabel,
-                      }}
-                    />
-                    <section className="service-accordion-panel local-agent-panel">
-                      <header className="service-agent-list-heading">
-                        <p className="service-agent-list-description">
-                          {t.agentListDescription}
-                        </p>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={localRestarting}
-                          title={
-                            localRestarting
-                              ? t.restartingUnavailable
-                              : undefined
-                          }
-                          onClick={() => {
-                            if (model.simulated || matchedLocalService) {
+
+                    {model.simulated && (
+                      <section className="service-accordion-panel local-agent-panel">
+                        <header className="service-agent-list-heading">
+                          <p className="service-agent-list-description">
+                            {t.agentListDescription}
+                          </p>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={localRestarting}
+                            title={
+                              localRestarting
+                                ? t.restartingUnavailable
+                                : undefined
+                            }
+                            onClick={() =>
                               setAgentDialog({
                                 profileId: localProfile.id,
                                 mode: "connect",
-                              });
-                            } else {
-                              onOpenExistingServer();
+                              })
                             }
-                          }}
-                        >
-                          {t.connectLocalAgent}
-                        </Button>
-                      </header>
-                      {displayedLocalAgents.length > 0 ? (
-                        <ul className="connected-agent-list service-connected-agent-list">
-                          {displayedLocalAgents.map((agent) => (
-                            <li key={agent.name}>
-                              <span className="connected-agent-identity">
-                                <span className="connected-agent-name">
-                                  <span className="connected-agent-name-line">
-                                    <strong>{agent.name}</strong>
-                                    <span className="connected-agent-status connected-agent-detail">
-                                      <span className="status-dot success" />
-                                      {language === "zh"
-                                        ? "已连接"
-                                        : "Connected"}
-                                      {localAgentsNotCapturing.includes(
-                                        agent.name,
-                                      ) &&
-                                        (language === "zh"
-                                          ? " | 未采集消息"
-                                          : " | Messages not captured")}
+                          >
+                            {t.connectLocalAgent}
+                          </Button>
+                        </header>
+                        {displayedLocalAgents.length > 0 ? (
+                          <ul className="connected-agent-list service-connected-agent-list">
+                            {displayedLocalAgents.map((agent) => (
+                              <li key={agent.name}>
+                                <span className="connected-agent-identity">
+                                  <span className="connected-agent-name">
+                                    <span className="connected-agent-name-line">
+                                      <strong>{agent.name}</strong>
+                                      <span className="connected-agent-status connected-agent-detail">
+                                        <span className="status-dot success" />
+                                        {language === "zh"
+                                          ? "已连接"
+                                          : "Connected"}
+                                        {localAgentsNotCapturing.includes(
+                                          agent.name,
+                                        ) &&
+                                          (language === "zh"
+                                            ? " | 未采集消息"
+                                            : " | Messages not captured")}
+                                      </span>
+                                    </span>
+                                    <span className="connected-agent-project connected-agent-detail">
+                                      {language === "zh" ? "项目" : "Project"}：
+                                      {agent.project}
                                     </span>
                                   </span>
-                                  <span className="connected-agent-project connected-agent-detail">
-                                    {language === "zh" ? "项目" : "Project"}：
-                                    {agent.project}
+                                </span>
+                                <span className="connected-agent-basic-info">
+                                  <span className="connected-agent-space connected-agent-detail">
+                                    {agent.space}
+                                  </span>
+                                  <span className="connected-agent-time connected-agent-detail">
+                                    {agent.lastWrite}
                                   </span>
                                 </span>
-                              </span>
-                              <span className="connected-agent-basic-info">
-                                <span className="connected-agent-space connected-agent-detail">
-                                  {agent.space}
-                                </span>
-                                <span className="connected-agent-time connected-agent-detail">
-                                  {agent.lastWrite}
-                                </span>
-                              </span>
-                              <AgentConnectionMenu
-                                agent={agent.name}
-                                language={language}
-                                disabled={localRestarting}
-                                disabledReason={t.restartingUnavailable}
-                                onChangeBinding={() =>
-                                  setAgentDialog({
-                                    profileId: localProfile.id,
-                                    mode: "change",
-                                  })
-                                }
-                                onDelete={() =>
-                                  setHiddenLocalAgents((current) => [
-                                    ...current,
-                                    agent.id,
-                                  ])
-                                }
-                                onDeleted={() =>
-                                  notifySuccess("agentConnectionDeleted")
-                                }
-                                onCaptureChange={(enabled) =>
-                                  setLocalAgentsNotCapturing((current) =>
-                                    enabled
-                                      ? current.filter(
-                                          (name) => name !== agent.name,
-                                        )
-                                      : [...new Set([...current, agent.name])],
-                                  )
-                                }
-                                onCaptureSaved={(enabled) =>
-                                  notifySuccess(
-                                    "captureSettingsSaved",
-                                    localConnectionName,
-                                    agent.name,
-                                    enabled,
-                                  )
-                                }
-                              />
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <div className="service-agent-list-empty">
-                          {t.noLocalAgents}
-                        </div>
-                      )}
-                    </section>
+                                <AgentConnectionMenu
+                                  agent={agent.name}
+                                  language={language}
+                                  disabled={localRestarting}
+                                  disabledReason={t.restartingUnavailable}
+                                  onChangeBinding={() =>
+                                    setAgentDialog({
+                                      profileId: localProfile.id,
+                                      mode: "change",
+                                    })
+                                  }
+                                  onDelete={() =>
+                                    setHiddenLocalAgents((current) => [
+                                      ...current,
+                                      agent.id,
+                                    ])
+                                  }
+                                  onDeleted={() =>
+                                    notifySuccess("agentConnectionDeleted")
+                                  }
+                                  onCaptureChange={(enabled) =>
+                                    setLocalAgentsNotCapturing((current) =>
+                                      enabled
+                                        ? current.filter(
+                                            (name) => name !== agent.name,
+                                          )
+                                        : [
+                                            ...new Set([
+                                              ...current,
+                                              agent.name,
+                                            ]),
+                                          ],
+                                    )
+                                  }
+                                  onCaptureSaved={(enabled) =>
+                                    notifySuccess(
+                                      "captureSettingsSaved",
+                                      localConnectionName,
+                                      agent.name,
+                                      enabled,
+                                    )
+                                  }
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <div className="service-agent-list-empty">
+                            {t.noLocalAgents}
+                          </div>
+                        )}
+                      </section>
+                    )}
                     <section className="service-accordion-panel local-settings-panel">
                       <div className="local-setting-row">
                         <div>
@@ -1647,6 +1679,14 @@ export function ServiceAgentWorkspace({
           </div>
         </>
       )}
+      <AgentConnections
+        language={language}
+        endpoint={
+          state?.profiles.find(
+            (profile) => profile.id === state.active?.connectionId,
+          )?.endpoint
+        }
+      />
       {deployOpen && (
         <LocalServiceDeploymentDialog
           language={language}
@@ -1675,7 +1715,7 @@ export function ServiceAgentWorkspace({
           }}
         />
       )}
-      {(model.simulated || Boolean(matchedLocalService)) && agentDialog && (
+      {model.simulated && agentDialog && (
         <ConnectAgentDialog
           state={state}
           language={language}
@@ -1808,18 +1848,23 @@ export function ServiceAgentWorkspace({
 
 function ServiceHeader({
   name,
+  local,
+  metadata,
   actions,
 }: {
   name: string;
+  local: boolean;
+  metadata: ReactNode;
   actions?: ReactNode;
 }) {
+  const Mark = local ? Monitor : Server;
   return (
-    <div className="service-accordion-header">
-      <span className="service-header-copy">
-        <span className="service-header-title-row">
-          <strong>{name}</strong>
-        </span>
-      </span>
+    <div className="service-accordion-header service-strip">
+      <Mark aria-hidden="true" className="service-mark" />
+      <div className="service-header-copy">
+        <h2>{name}</h2>
+        {metadata}
+      </div>
       {actions}
     </div>
   );
@@ -1839,28 +1884,26 @@ function ServiceMetadataCard({
   labels: { type: string; status: string; address: string };
 }) {
   return (
-    <section className="service-metadata-card" aria-label={type}>
-      <dl>
-        <div>
-          <dt>{labels.type}</dt>
-          <dd>{type}</dd>
-        </div>
-        <div>
-          <dt>{labels.status}</dt>
-          <dd className="service-status-indicator">
-            <span
-              className={`service-status-dot service-status-dot-${statusTone}`}
-              aria-hidden="true"
-            />
-            {status}
-          </dd>
-        </div>
-        <div>
-          <dt>{labels.address}</dt>
-          <dd title={address}>{address}</dd>
-        </div>
-      </dl>
-    </section>
+    <dl className="service-metadata-card">
+      <div>
+        <dt className="sr-only">{labels.type}</dt>
+        <dd>{type}</dd>
+      </div>
+      <div>
+        <dt className="sr-only">{labels.status}</dt>
+        <dd className="service-status-indicator">
+          <span
+            className={`service-status-dot service-status-dot-${statusTone}`}
+            aria-hidden="true"
+          />
+          {status}
+        </dd>
+      </div>
+      <div>
+        <dt className="sr-only">{labels.address}</dt>
+        <dd title={address}>{address}</dd>
+      </div>
+    </dl>
   );
 }
 
@@ -1973,6 +2016,20 @@ function SavedService({
       {confirmation}
       <section className="service-connection remote-service-item">
         <ServiceHeader
+          local={kind === "local"}
+          metadata={
+            <ServiceMetadataCard
+              type={kind === "local" ? t.localType : t.remote}
+              status={status}
+              address={displayProfile.endpoint}
+              statusTone={statusTone}
+              labels={{
+                type: t.serviceType,
+                status: t.serviceStatus,
+                address: t.serviceAddressLabel,
+              }}
+            />
+          }
           name={displayProfile.name}
           actions={
             <div className="service-header-actions">
@@ -2035,17 +2092,7 @@ function SavedService({
             </div>
           }
         />
-        <ServiceMetadataCard
-          type={kind === "local" ? t.localType : t.remote}
-          status={status}
-          address={displayProfile.endpoint}
-          statusTone={statusTone}
-          labels={{
-            type: t.serviceType,
-            status: t.serviceStatus,
-            address: t.serviceAddressLabel,
-          }}
-        />
+
         {actionError != null && (
           <ErrorFeedback error={actionError} language={language} />
         )}
