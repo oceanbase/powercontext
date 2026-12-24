@@ -225,11 +225,11 @@ wheels = [
 
 [[package]]
 name = "certifi"
-version = "2026.7.22"
+version = "2026.10.19"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a3/c2/24167ea9858356b47a87a50d39908bfdb72ceeefe0041586e704e5376b3a/certifi-2026.7.22.tar.gz", hash = "sha256:741e2c3b351ddf169a738da9f2c048608ff7f2c5cc02f1ebc6b118bb090d5d55", size = 138112, upload-time = "2026-07-22T03:35:12.644Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a6/bd/1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2/certifi-2026.10.19.tar.gz", hash = "sha256:035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae", size = 137598, upload-time = "2026-10-20T02:24:16.604Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/a7/71ac2cff56fec219ed242bb11b8efb69fcc4bec75db06fb7bfe35de520e6/certifi-2026.7.22-py3-none-any.whl", hash = "sha256:62f22742b58a1a33014a2b6b706588a8d7e2a88ae7bd1a6ebe8c992928483775", size = 136983, upload-time = "2026-07-22T03:35:11.276Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl", hash = "sha256:42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b", size = 136464, upload-time = "2026-10-20T02:24:15.072Z" },
 ]
 
 [[package]]
@@ -715,11 +715,11 @@ server = [
 
 [[package]]
 name = "filelock"
-version = "3.32.7"
+version = "4.7.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0f/59/e19834834cb01a32febfbb0f8a23a9088088f5d45991824ff2bc3b5e8acb/filelock-3.32.7.tar.gz", hash = "sha256:37b8a3d9811b0f9aef7e5ec5c71bb320de52df51e6ca9bcd6f5ad81187660da7", size = 225154, upload-time = "2026-09-16T00:24:20.907Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fd/31/6a97257d2f6c287adae314ac5cdaf20fd89d700497daacbb16b9fa415b73/filelock-4.7.0.tar.gz", hash = "sha256:e8bd243a446fc6d5b72beaf66ea9c8fe861b9c9282cd22866c41e9899182c076", size = 776112, upload-time = "2026-12-18T23:46:05.467Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/df/31098c5aeb4d966b553641472bd55fcf5fdfac953549894b8a765ba44e91/filelock-3.32.7-py3-none-any.whl", hash = "sha256:65ff0d0190ea42038b32bda4b77834fb05be2cad4c5b9b01aa4dfb3614536e52", size = 100157, upload-time = "2026-09-16T00:24:19.543Z" },
+    { url = "https://files.pythonhosted.org/packages/98/67/9a25620cfe8714d1cbc824dfa137726f51c3f96907d03481d59dc4b9a826/filelock-4.7.0-py3-none-any.whl", hash = "sha256:4683ff145006a0a568ae9ebcacedab5b7c36974ff1852beb8d24eb543b68769b", size = 250968, upload-time = "2026-12-18T23:46:03.958Z" },
 ]
 
 [[package]]
@@ -1855,12 +1855,12 @@ requires-dist = [
     { name = "fastembed", marker = "extra == 'knowledge-base'", specifier = ">=0.7,<1" },
     { name = "fastmcp", marker = "extra == 'ops'", specifier = ">=3.4,<4" },
     { name = "fastmcp", marker = "extra == 'server'", specifier = ">=3.4,<4" },
-    { name = "filelock", marker = "extra == 'builtin'", specifier = ">=3.16,<4" },
-    { name = "filelock", marker = "extra == 'cli'", specifier = ">=3.16,<4" },
-    { name = "filelock", marker = "extra == 'ops'", specifier = ">=3.16,<4" },
-    { name = "filelock", marker = "extra == 'redis'", specifier = ">=3.16,<4" },
-    { name = "filelock", marker = "extra == 'seekdb'", specifier = ">=3.16,<4" },
-    { name = "filelock", marker = "extra == 'server'", specifier = ">=3.16,<4" },
+    { name = "filelock", marker = "extra == 'builtin'", specifier = ">=4.3,<5" },
+    { name = "filelock", marker = "extra == 'cli'", specifier = ">=4.3,<5" },
+    { name = "filelock", marker = "extra == 'ops'", specifier = ">=4.3,<5" },
+    { name = "filelock", marker = "extra == 'redis'", specifier = ">=4.3,<5" },
+    { name = "filelock", marker = "extra == 'seekdb'", specifier = ">=4.3,<5" },
+    { name = "filelock", marker = "extra == 'server'", specifier = ">=4.3,<5" },
     { name = "httpx", marker = "extra == 'builtin'", specifier = ">=0.28,<1" },
     { name = "httpx", marker = "extra == 'cli'", specifier = ">=0.28,<1" },
     { name = "httpx", marker = "extra == 'ops'", specifier = ">=0.28,<1" },
@@ -1917,7 +1917,7 @@ requires-dist = [
     { name = "packaging", marker = "extra == 'redis'", specifier = ">=24,<27" },
     { name = "packaging", marker = "extra == 'seekdb'", specifier = ">=24,<27" },
     { name = "packaging", marker = "extra == 'server'", specifier = ">=24,<27" },
-    { name = "pillow", marker = "extra == 'source-images'", specifier = ">=11,<13" },
+    { name = "pillow", marker = "extra == 'source-images'", specifier = ">=13,<14" },
     { name = "platformdirs", marker = "extra == 'cli'", specifier = ">=4,<5" },
     { name = "platformdirs", marker = "extra == 'ops'", specifier = ">=4,<5" },
     { name = "platformdirs", marker = "extra == 'server'", specifier = ">=4,<5" },
@@ -2061,7 +2061,7 @@ resource-build = [
     { name = "anyio", specifier = ">=4,<5" },
     { name = "apscheduler", specifier = ">=3.11,<4" },
     { name = "click", specifier = ">=8.1,<9" },
-    { name = "filelock", specifier = ">=3.16,<4" },
+    { name = "filelock", specifier = ">=4.3,<5" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "httpx2", specifier = ">=2.7,<3" },
     { name = "jsonschema", specifier = ">=4.23,<5" },

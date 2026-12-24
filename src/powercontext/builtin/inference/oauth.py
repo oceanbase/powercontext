@@ -35,7 +35,7 @@ import httpx
 import httpx2
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.httpx_client import AsyncOAuth2Client, OAuth2Auth
-from filelock import AsyncFileLock, AsyncSoftFileLock
+from filelock import AsyncFileLock, AsyncSoftFileLock, BaseAsyncFileLock
 from pydantic import BaseModel, Field, field_validator
 from pydantic_ai.exceptions import UserError
 
@@ -123,6 +123,11 @@ class OAuthCredentialsFile:
         self._subscription = subscription
         self._clock = clock
 
+    def _lock(self) -> BaseAsyncFileLock:
+        return AsyncFileLock(
+            self.path.with_suffix(".lock"), timeout=30, mode=0o600, run_in_executor=False, fallback_to_soft=False
+        )
+
     def _read(self) -> dict[str, Any]:
         data = json.loads(self.path.read_text(encoding="utf-8"))
         if data["schema"] != _SCHEMA or data["subscription"] != self._subscription:
@@ -141,7 +146,7 @@ class OAuthCredentialsFile:
         try:
             data = self._read()
             if data["expires_at"] <= self._clock() + 60:
-                async with AsyncFileLock(self.path.with_suffix(".lock"), timeout=30, mode=0o600, run_in_executor=False):
+                async with self._lock():
                     data = self._read()
                     if data["expires_at"] <= self._clock() + 60:
                         token = _TokenResponse.model_validate(await refresh(data)).model_dump()
@@ -164,7 +169,7 @@ class OAuthCredentialsFile:
                 "expires_at": self._clock() + float(token["expires_in"]),
             }
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            async with AsyncFileLock(self.path.with_suffix(".lock"), timeout=30, mode=0o600, run_in_executor=False):
+            async with self._lock():
                 self.require_new()
                 atomic_save_json(self.path, data)
         except (OSError, TimeoutError, ValueError, KeyError, TypeError):
