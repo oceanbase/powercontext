@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import {
   useCallback,
   useEffect,
@@ -28,13 +27,14 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { resolvePreviewMode } from "./preview-mode";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Brain, CircleCheck, Home, Server, Settings } from "lucide-react";
-import { messages, type Language } from "./messages";
+import { messages } from "./messages";
 import { desktopApi } from "../shared/ipc";
 import { opsApi } from "../shared/ops";
 import type {
   DesktopState,
   OpsLocalModelStatusReply,
   ProfileView,
+  ScopeDescriptor,
 } from "../generated/ipc";
 import logo from "../../../src-tauri/icons/brand.png";
 
@@ -72,15 +72,6 @@ import { ErrorFeedback } from "./ErrorFeedback";
 import { PageFeedback } from "@/components/ui/feedback";
 import { ActionNotification } from "@/components/ui/action-notification";
 import {
-  Dialog,
-  DialogBody,
-  DialogCloseButton,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   activeCheckReport,
   checkReportFailure,
   classifyStartupCheck,
@@ -105,12 +96,17 @@ import {
   previewEmptyScopeId,
   previewLocalConnectionId,
   previewRemoteConnectionId,
-  previewScopes,
   previewServiceAgents,
 } from "./preview-data";
 import { buildServiceAgentWorkspaceModel } from "./service-agent-model";
-import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import {
+  CreateSpaceDialog,
+  RenameSpaceDialog,
+  type PendingCreations,
+  type PendingRenames,
+} from "./SpaceDialogs";
+export { CreateSpaceDialog, RenameSpaceDialog };
 import {
   canShowStartupGuide,
   getProgressiveGuideStep,
@@ -260,33 +256,37 @@ export function App() {
   const [previewScopeId, setPreviewScopeId] = useState(
     browserPreviewConnected ? previewDataScopeId : previewEmptyScopeId,
   );
-  const displayedDesktop = useMemo(
-    () =>
-      previewMode
-        ? previewConnected
-          ? previewDesktopState(
-              desktop,
-              language,
-              previewConnectionId,
-              previewScopeId,
-              browserPreviewState === "remote-only"
-                ? [previewRemoteConnectionId]
-                : browserPreviewState === "local-only"
-                  ? [previewLocalConnectionId]
-                  : undefined,
-            )
-          : previewDisconnectedState(desktop)
-        : desktop,
-    [
+  const [previewCustomScopes, setPreviewCustomScopes] = useState<
+    Record<string, ScopeDescriptor>
+  >({});
+  const displayedDesktop = useMemo(() => {
+    if (!previewMode) return desktop;
+    if (!previewConnected) return previewDisconnectedState(desktop);
+    const base = previewDesktopState(
       desktop,
       language,
-      previewConnected,
       previewConnectionId,
-      previewMode,
       previewScopeId,
-      browserPreviewState,
-    ],
-  );
+      browserPreviewState === "remote-only"
+        ? [previewRemoteConnectionId]
+        : browserPreviewState === "local-only"
+          ? [previewLocalConnectionId]
+          : undefined,
+    );
+    const customScope = previewCustomScopes[previewScopeId];
+    return customScope && base.active
+      ? { ...base, active: { ...base.active, scope: customScope } }
+      : base;
+  }, [
+    desktop,
+    language,
+    previewConnected,
+    previewConnectionId,
+    previewCustomScopes,
+    previewMode,
+    previewScopeId,
+    browserPreviewState,
+  ]);
   const currentState = useRef<DesktopState | null>(null);
   const [nativeError, setNativeError] = useState<unknown>(null);
   const [stateError, setStateError] = useState<unknown>(null);
@@ -296,7 +296,12 @@ export function App() {
     useState<StartupConnectionNotice | null>(null);
   const stateRequest = useRef(0);
   const [dirty, setDirty] = useState(false);
+  // Only unresolved creates survive closing a dialog. Never persist form data to disk.
+  const [pendingCreations] = useState<PendingCreations>(() => new Map());
+  const [pendingRenames] = useState<PendingRenames>(() => new Map());
+  const [scopeOutcomeUnknown, setScopeOutcomeUnknown] = useState(false);
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
+  const [renameScopeOpen, setRenameScopeOpen] = useState(false);
   const [deploymentOpen, setDeploymentOpen] = useState(false);
   const [quickConnect, setQuickConnect] = useState<{
     dialog: { fromServices: boolean; open: boolean; pending: boolean } | null;
@@ -383,7 +388,10 @@ export function App() {
           ? current
           : { ...current, retryProfile: latest };
       });
-      if (next.active && !previous?.active) setNativeError(null);
+      if (next.active && !previous?.active) {
+        setNativeError(null);
+        setScopeOutcomeUnknown(false);
+      }
       if (!previewMode) {
         if (next.active?.scope) {
           const binding = startupContextFromState(next);
@@ -471,6 +479,15 @@ export function App() {
     },
     [receiveState, supersedeStartupLoad],
   );
+  const receiveSpaceState = useCallback(
+    (next: DesktopState, uncertain = false) => {
+      if (!receiveUserState(next) || next.active) return;
+      setCreateScopeOpen(false);
+      setRenameScopeOpen(false);
+      setScopeOutcomeUnknown(uncertain);
+    },
+    [receiveUserState],
+  );
   const memorySubmissions = useMemorySubmissions();
   const { confirm, confirmation } = useConfirmation(language);
   async function confirmSwitch() {
@@ -483,6 +500,12 @@ export function App() {
     (p) => p.id === active?.connectionId,
   );
   const activeReport = activeCheckReport(displayedDesktop);
+  const canCreateSpace =
+    previewMode ||
+    canAttemptOperation(displayedDesktop?.active?.report, "create_scope");
+  const canUpdateSpace =
+    previewMode ||
+    canAttemptOperation(displayedDesktop?.active?.report, "update_scope");
   const activeCheckFailed =
     !!active && !active.scope && !isActiveReportVerified(active.report);
   const activeWithoutSpace =
@@ -1181,9 +1204,25 @@ export function App() {
           }}
           fallbackFocus={() => heading.current}
           onCreateScope={async (trigger) => {
-            if (contextSwitchPending || !(await confirmSwitch())) return;
+            if (
+              !canCreateSpace ||
+              contextSwitchPending ||
+              !(await confirmSwitch())
+            )
+              return;
             scopeReturnFocus.current = trigger;
             setCreateScopeOpen(true);
+          }}
+          onRenameScope={async (_scope, trigger) => {
+            if (
+              !canUpdateSpace ||
+              !displayedDesktop?.active?.scope ||
+              contextSwitchPending ||
+              !(await confirmSwitch())
+            )
+              return;
+            scopeReturnFocus.current = trigger;
+            setRenameScopeOpen(true);
           }}
         />
         <main id="main">
@@ -1242,6 +1281,16 @@ export function App() {
                 <Button variant="outline" onClick={() => void loadState()}>
                   {t.retryState}
                 </Button>
+              }
+            />
+          )}
+          {scopeOutcomeUnknown && (
+            <PageFeedback
+              kind="warning"
+              title={
+                language === "zh"
+                  ? "空间更改可能已保存。请重新连接原服务，核对空间后再重试。"
+                  : "The space change may have been saved. Reconnect to the original service and check the space before retrying."
               }
             />
           )}
@@ -1469,10 +1518,20 @@ export function App() {
                 setMenu(false);
               }}
               onCreateSpace={
-                previewMode
+                canCreateSpace
                   ? (trigger) => {
+                      if (contextSwitchPending) return;
                       scopeReturnFocus.current = trigger;
                       setCreateScopeOpen(true);
+                    }
+                  : undefined
+              }
+              onRenameSpace={
+                canUpdateSpace && displayedDesktop?.active?.scope
+                  ? (trigger) => {
+                      if (contextSwitchPending) return;
+                      scopeReturnFocus.current = trigger;
+                      setRenameScopeOpen(true);
                     }
                   : undefined
               }
@@ -1491,18 +1550,63 @@ export function App() {
       </div>
       {createScopeOpen && (
         <CreateSpaceDialog
+          key={displayedDesktop?.active?.generation}
+          pendingCreations={pendingCreations}
           language={language}
-          state={desktop}
+          state={displayedDesktop}
+          preview={previewMode}
           onClose={() => setCreateScopeOpen(false)}
-          onCreated={(scope) => {
-            if (!desktop?.active) return;
-            const generation = desktop.generation + 1;
-            receiveUserState({
-              ...desktop,
-              generation,
-              active: { ...desktop.active, generation, scope },
-            });
+          onState={receiveSpaceState}
+          onCreated={(scope, nextState) => {
+            if (nextState) {
+              receiveUserState(nextState);
+            } else if (previewMode) {
+              setPreviewCustomScopes((current) => ({
+                ...current,
+                [scope.scope_id]: scope,
+              }));
+              setPreviewScopeId(scope.scope_id);
+            } else if (desktop?.active) {
+              const generation = desktop.generation + 1;
+              receiveUserState({
+                ...desktop,
+                generation,
+                active: { ...desktop.active, generation, scope },
+              });
+            }
             setCreateScopeOpen(false);
+          }}
+          returnFocus={() => scopeReturnFocus.current}
+        />
+      )}
+      {renameScopeOpen && displayedDesktop?.active?.scope && (
+        <RenameSpaceDialog
+          key={`${displayedDesktop.active.connectionId}:${displayedDesktop.active.scope.scope_id}`}
+          language={language}
+          state={displayedDesktop}
+          scope={displayedDesktop.active.scope}
+          preview={previewMode}
+          onClose={() => setRenameScopeOpen(false)}
+          onState={receiveSpaceState}
+          pendingRenames={pendingRenames}
+          onUpdated={(scope, nextState) => {
+            if (nextState) {
+              receiveUserState(nextState);
+            } else if (previewMode) {
+              setPreviewCustomScopes((current) => ({
+                ...current,
+                [scope.scope_id]: scope,
+              }));
+              setPreviewScopeId(scope.scope_id);
+            } else if (desktop?.active) {
+              const generation = desktop.generation + 1;
+              receiveUserState({
+                ...desktop,
+                generation,
+                active: { ...desktop.active, generation, scope },
+              });
+            }
+            setRenameScopeOpen(false);
           }}
           returnFocus={() => scopeReturnFocus.current}
         />
@@ -1645,143 +1749,5 @@ export function App() {
       ) : null}
       {confirmation}
     </div>
-  );
-}
-
-export function CreateSpaceDialog({
-  language,
-  state,
-  onClose,
-  onCreated,
-  returnFocus,
-}: {
-  language: Language;
-  state: DesktopState | null;
-  onClose: () => void;
-  onCreated: (scope: import("../generated/ipc").ScopeDescriptor) => void;
-  returnFocus: () => HTMLElement | null;
-}) {
-  const zh = language === "zh";
-  const [title, setTitle] = useState("");
-  const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const previewScope = state?.active?.scope?.scope_id.startsWith("preview-");
-  const normalizedTitle = title.trim();
-  const existingScopes = previewScope
-    ? [
-        ...previewScopes(language),
-        ...(state?.active?.scope ? [state.active.scope] : []),
-      ]
-    : state?.active?.scope
-      ? [state.active.scope]
-      : [];
-  const duplicateTitle = existingScopes.some(
-    (scope) => scope.title.trim() === normalizedTitle,
-  );
-  const titleError = submitted
-    ? !normalizedTitle
-      ? zh
-        ? "请输入空间名称"
-        : "Enter a space name"
-      : duplicateTitle
-        ? zh
-          ? "当前连接下已存在同名空间"
-          : "A space with this name already exists in this connection"
-        : null
-    : null;
-
-  async function create() {
-    if (busy) return;
-    if (!normalizedTitle || duplicateTitle) {
-      setSubmitted(true);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      if (!previewScope) {
-        setError(
-          zh
-            ? "当前服务尚未提供创建记忆空间的能力"
-            : "This service does not provide memory-space creation yet",
-        );
-        return;
-      }
-      await new Promise((resolve) => globalThis.setTimeout(resolve, 180));
-      const id = `preview-created-${Date.now()}`;
-      onCreated({
-        scope_id: id,
-        title: normalizedTitle,
-        summary: "",
-        parent_scope_id: null,
-        context_references: [],
-        external_references: [],
-        version: 1,
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent returnFocus={returnFocus}>
-        <form
-          className="quick-connect-form create-space-form contents"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void create();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {zh ? "创建记忆空间" : "Create memory space"}
-            </DialogTitle>
-            <DialogCloseButton label={zh ? "关闭弹窗" : "Close dialog"} />
-          </DialogHeader>
-          <DialogBody>
-            {error && <PageFeedback compact kind="error" title={error} />}
-            <fieldset disabled={busy} className="form-fields">
-              <Field>
-                <FieldLabel>
-                  {zh ? "空间名称" : "Space name"}
-                  <Input
-                    autoFocus
-                    value={title}
-                    maxLength={128}
-                    aria-invalid={titleError ? true : undefined}
-                    aria-describedby={
-                      titleError ? "space-title-error" : undefined
-                    }
-                    onChange={(event) => {
-                      setTitle(event.target.value);
-                      setError(null);
-                    }}
-                  />
-                </FieldLabel>
-                {titleError && (
-                  <FieldError id="space-title-error">{titleError}</FieldError>
-                )}
-              </Field>
-            </fieldset>
-          </DialogBody>
-          <DialogFooter>
-            <Button type="button" variant="outline" size="sm" onClick={onClose}>
-              {zh ? "取消" : "Cancel"}
-            </Button>
-            <Button type="submit" size="sm" disabled={busy}>
-              {busy
-                ? zh
-                  ? "正在创建…"
-                  : "Creating…"
-                : zh
-                  ? "创建空间"
-                  : "Create space"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }
