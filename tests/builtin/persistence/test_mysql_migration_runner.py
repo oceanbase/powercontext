@@ -1230,11 +1230,12 @@ def _capture_portable_schema(backend: _BackendTarget) -> None:
 
 def test_mysql_full_server_resumes_interrupted_initialization_before_manifest_seed(backend: _BackendTarget) -> None:
     runner = _full_server_runner(backend)
-    _interrupt_after_ddl(runner, "CREATE TABLE `pc_artifact_candidate_versions`", policy="auto")
+    _interrupt_after_ddl(runner, "CREATE TABLE `pc_candidate_versions`", policy="auto")
     (journal,) = backend.evidence_directory.rglob("maintenance.json")
     interrupted = json.loads(journal.read_text())
     assert interrupted["last_revision"] is None
-    assert interrupted["pending_revision"] == "s1300"
+    assert interrupted["pending_revision"] == runner.bundle.head
+    assert interrupted["native"]["initializing"] is True
     recovery = _full_server_runner(backend).plan()
     assert recovery.state == "recovery_required" and recovery.source_revision is None
     token = (recovery.coordination or {}).get("pending_run_id")
@@ -1532,9 +1533,9 @@ def test_mysql_committed_revision_recovers_before_evidence_advance(backend: _Bac
     upgrade = replacement._upgrade
     recovered_p0003 = False
 
-    def observe_recovery(connection, config, source, target, guard) -> None:
+    def observe_recovery(connection, config, source, target, guard, journal, evidence) -> None:
         nonlocal recovered_p0003
-        upgrade(connection, config, source, target, guard)
+        upgrade(connection, config, source, target, guard, journal, evidence)
         if target == "p0003":
             assert connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == "p0003"
             recovered_p0003 = True
@@ -1624,3 +1625,96 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
     # A recovery acknowledgement belongs to the interrupted operation only.
     # A later invocation must not resend its already-consumed token.
     assert not _apply(_full_server_runner(backend), policy="manual").changed
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["physical", "logical"])
+def test_mysql_managed_logical_references(backend: _BackendTarget, managed: bool) -> None:
+    from sqlalchemy import delete, insert, inspect, select, update
+    from sqlalchemy.exc import IntegrityError
+
+    from powercontext.builtin.persistence.oceanbase import OceanBaseProfile
+    from powercontext.builtin.persistence.seekdb import SeekDBProfile
+    from powercontext.builtin.persistence.tables import SCOPE_CONTEXT_REFERENCES_TABLE, SCOPES_TABLE
+
+    if managed:
+        _apply(_full_server_runner(backend), policy="manual")
+
+        def extend(connection, _identity, _guard):
+            # Profile startup must not reapply the unmanaged Topic schema's
+            # exact column comparison after Server admission accepted this.
+            connection.exec_driver_sql(
+                "ALTER TABLE pc_topic_memory_work_budgets ADD COLUMN audit_time DATETIME(3) NULL COMMENT 'Audit time'"
+            )
+            connection.commit()
+
+        backend.connections().run(extend, writable=True)
+    scopes, links = tables = (SCOPES_TABLE, SCOPE_CONTEXT_REFERENCES_TABLE)
+
+    def scope(name: str):
+        return {
+            "scope_id": name,
+            "title": name,
+            "summary": "",
+            "scope_id_search": name,
+            "title_search": name,
+            "summary_search": "",
+            "version": 1,
+        }
+
+    async def scenario():
+        opened = (
+            OceanBaseProfile.open(backend.config, tables=tables)
+            if isinstance(backend.config, OceanBaseConfig)
+            else SeekDBProfile.open(backend.config, tables=tables)
+        )
+        async with opened as profile:
+            database = profile.database
+            async with database.transaction() as connection:
+                physical = await connection.run_sync(lambda conn: inspect(conn).get_foreign_keys(links.name))
+                assert len(physical) == (0 if managed else 2)
+                await connection.execute(insert(scopes), [scope("owner"), scope("target")])
+
+            started = asyncio.Event()
+            remove_target = delete(scopes).where(scopes.c.scope_id == "target")
+
+            async def remove():
+                async with database.transaction() as connection:
+                    # Establish a snapshot before the child commits. RESTRICT must
+                    # use the latest locked references, even in this transaction.
+                    assert await connection.scalar(select(links.c.scope_id)) is None
+                    started.set()
+                    await connection.execute(remove_target)
+
+            async with database.transaction() as connection:
+                await connection.execute(insert(links).values(scope_id="owner", referenced_scope_id="target"))
+                removing = asyncio.create_task(remove())
+                await asyncio.wait_for(started.wait(), timeout=10)
+            with pytest.raises(IntegrityError):
+                await removing
+
+            with pytest.raises(IntegrityError):
+                async with database.transaction() as connection:
+                    await connection.execute(update(scopes).where(scopes.c.scope_id == "target").values(scope_id="new"))
+            # Reverse the order. A child writer must not use the snapshot of
+            # a parent whose deletion is waiting to commit.
+            started.clear()
+
+            async def add_child():
+                async with database.transaction() as connection:
+                    target = select(scopes.c.scope_id).where(scopes.c.scope_id == "target")
+                    assert await connection.scalar(target) == "target"
+                    started.set()
+                    await connection.execute(insert(scopes).values(**scope("orphan"), parent_scope_id="target"))
+
+            async with database.transaction() as connection:
+                await connection.execute(delete(scopes).where(scopes.c.scope_id == "owner"))
+                assert await connection.scalar(select(links.c.scope_id)) is None
+                assert (await connection.execute(remove_target)).rowcount == 1
+                inserting = asyncio.create_task(add_child())
+                await asyncio.wait_for(started.wait(), timeout=10)
+            with pytest.raises(IntegrityError):
+                await inserting
+
+    asyncio.run(scenario())
+    if managed:
+        assert _full_server_runner(backend).verify().state == "ready"

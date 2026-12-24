@@ -94,6 +94,7 @@ class AsyncDatabase:
     """
 
     def __init__(self, engine: AsyncEngine, *, owns_engine: bool, shared_connection: bool = False) -> None:
+        self._protect_references = False
         self._engine = engine
         self._owns_engine = owns_engine
         self._closed = False
@@ -118,6 +119,10 @@ class AsyncDatabase:
         """Take disposal ownership of an already configured async engine."""
 
         return cls(engine, owns_engine=True, shared_connection=shared_connection)
+
+    def protect_references(self) -> None:
+        """Enable native logical references after managed Server admission."""
+        self._protect_references = True
 
     @property
     def engine(self) -> AsyncEngine:
@@ -200,6 +205,10 @@ class AsyncDatabase:
                         await begin_mysql_read_snapshot(connection)
                     else:
                         await connection.exec_driver_sql("START TRANSACTION")
+                    if self._protect_references:
+                        from powercontext.builtin.persistence.logical_references import protect_references
+
+                        await connection.run_sync(protect_references)
                 snapshot = nullcontext()
                 if consistent_snapshot and connection.dialect.name == "sqlite":
                     # SQLAlchemy's logical begin does not start a native SQLite
