@@ -15,6 +15,8 @@
 import asyncio
 import json
 import os
+import shlex
+import subprocess
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
@@ -32,10 +34,9 @@ from powercontext.builtin.persistence.seekdb import LegacySeekDBDatabaseError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.cli.app import create_cli
 from powercontext.cli.code import app as code_app
-from powercontext.client import ServerResponseError
-from powercontext.client.receiver_service import ReceiverServiceInstallation
+from powercontext.client import ServerResponseError, receiver_service
 from powercontext.client.settings import ClientSettings
-from powercontext.client.skill_receiver import ReceiverSyncResult, RemoteSkillReceiverConfig
+from powercontext.client.skill_receiver import ReceiverSyncResult
 from powercontext.http import (
     ArtifactPage,
     ArtifactReference,
@@ -224,34 +225,6 @@ def test_skill_cli_exposes_complete_remote_distribution_commands() -> None:
     assert "--allow-insecure-http" in unstyle(enrollment_help.output)
 
 
-def test_remote_service_install_uses_enrolled_receiver_config(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    config_file = tmp_path / "remote-skill-target.json"
-    config = Mock(target_id="codex-a")
-    unit = ReceiverServiceInstallation(
-        unit_name="powercontext-skill-receiver-codex-a.service",
-        unit_path=tmp_path / "powercontext-skill-receiver-codex-a.service",
-    )
-    received: list[tuple[Path, object, float]] = []
-    monkeypatch.setattr(client_cli, "_read_receiver_config", lambda path: config if path == config_file else None)
-    monkeypatch.setattr(
-        client_cli,
-        "install_systemd_user_service",
-        lambda path, value, *, interval_seconds: received.append((path, value, interval_seconds)) or unit,
-    )
-
-    result = CliRunner().invoke(
-        create_cli([]),
-        ["skill", "remote-service-install", "--config-file", str(config_file), "--interval", "3"],
-    )
-
-    assert result.exit_code == 0
-    assert received == [(config_file, config, 3)]
-    assert unit.unit_name in result.output
-
-
 def test_remote_enroll_can_install_automatic_service_in_one_command(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -262,11 +235,20 @@ def test_remote_enroll_can_install_automatic_service_in_one_command(
         agent_kind=RemoteAgentKind.CODEX,
         credential="pct_target.super-secret-target-value",
     )
-    unit = ReceiverServiceInstallation(
-        unit_name="powercontext-skill-receiver-codex-a.service",
-        unit_path=tmp_path / "powercontext-skill-receiver-codex-a.service",
-    )
-    installed: list[tuple[Path, RemoteSkillReceiverConfig, float]] = []
+    # Keep both installation paths on disk, with no access to a live user manager.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(receiver_service, "sys", SimpleNamespace(platform="linux", argv=["cli"]))
+    for executable in ("powercontext", "systemctl"):
+        (tmp_path / executable).touch()
+    monkeypatch.setattr(receiver_service, "shutil", SimpleNamespace(which=lambda name: str(tmp_path / name)))
+    actions = []
+
+    def systemctl(argv, **kwargs):
+        assert argv[:2] == [str((tmp_path / "systemctl").resolve()), "--user"]
+        actions.append(argv[2:])
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(receiver_service, "subprocess", SimpleNamespace(run=systemctl))
     enrollment_requests: list[EnrollRemoteSkillTargetRequest] = []
 
     class EnrollmentClient:
@@ -285,11 +267,6 @@ def test_remote_enroll_can_install_automatic_service_in_one_command(
 
     monkeypatch.setattr(client_cli, "PowerContextClient", lambda *_args, **_kwargs: EnrollmentClient())
     monkeypatch.setattr(client_cli.socket, "gethostname", lambda: "build-host-01")
-    monkeypatch.setattr(
-        client_cli,
-        "install_systemd_user_service",
-        lambda path, config, *, interval_seconds: installed.append((path, config, interval_seconds)) or unit,
-    )
     workspace = tmp_path / "project"
 
     result = CliRunner().invoke(
@@ -314,14 +291,31 @@ def test_remote_enroll_can_install_automatic_service_in_one_command(
     assert config_file.is_file()
     if os.name != "nt":
         assert config_file.stat().st_mode & 0o777 == 0o600
-    assert len(installed) == 1
-    assert installed[0][0] == config_file
-    assert installed[0][1].target_id == enrolled.target_id
-    assert installed[0][2] == 3
+    unit = tmp_path / "systemd/user/powercontext-skill-receiver-codex-a.service"
+    assert unit.name in result.output
+    contents = unit.read_text(encoding="utf-8")
+    command = next(line.removeprefix("ExecStart=") for line in contents.splitlines() if line.startswith("ExecStart="))
+    assert shlex.split(command)[1:] == [
+        "skill",
+        "remote-watch",
+        "--config-file",
+        str(config_file.resolve()),
+        "--interval",
+        "3",
+    ]
+    assert ["enable", "--now", unit.name] in actions
+    assert enrolled.credential not in contents + result.output
     assert len(enrollment_requests) == 1
     assert enrollment_requests[0].machine_hostname == "build-host-01"
     assert enrollment_requests[0].workspace_name == "project"
-    assert unit.unit_name in result.output
+    updated = CliRunner().invoke(
+        create_cli([]), ["skill", "remote-service-install", "--config-file", str(config_file), "--interval", "7"]
+    )
+    assert updated.exit_code == 0, updated.output
+    assert unit.name in updated.output
+    updated_contents = unit.read_text(encoding="utf-8")
+    assert '"--interval" "7"' in updated_contents
+    assert enrolled.credential not in updated_contents + updated.output
 
 
 def test_remote_enroll_requires_and_persists_explicit_cleartext_http_permission(
@@ -446,6 +440,7 @@ def test_remote_enroll_does_not_consume_code_when_credential_destination_exists(
     ),
 )
 def test_remote_sync_exits_nonzero_when_convergence_is_incomplete(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     arguments: list[str],
     sync_result: ReceiverSyncResult,
@@ -464,10 +459,22 @@ def test_remote_sync_exits_nonzero_when_convergence_is_incomplete(
         async def sync(self) -> ReceiverSyncResult:
             return sync_result
 
-    monkeypatch.setattr(client_cli, "_read_receiver_config", lambda _path: Mock())
+    config = tmp_path / "receiver.json"
+    config.write_text(
+        json.dumps({
+            "schema": "powercontext.remote-skill-receiver-config.v1",
+            "server_url": "https://example.test",
+            "target_id": "codex-a",
+            "agent_kind": "codex",
+            "workspace": str(tmp_path),
+            "credential": "receiver-test-token",
+        }),
+        encoding="utf-8",
+    )
+    config.chmod(0o600)
     monkeypatch.setattr(client_cli, "RemoteSkillReceiver", IncompleteReceiver)
 
-    result = CliRunner().invoke(create_cli([]), arguments)
+    result = CliRunner().invoke(create_cli([]), [*arguments, "--config-file", str(config)])
 
     assert result.exit_code == 1
     assert expected_output in result.output
@@ -838,6 +845,27 @@ def test_client_settings_reject_invalid_values(monkeypatch: pytest.MonkeyPatch) 
         ClientSettings()
 
 
+@pytest.fixture
+def server_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in tuple(os.environ):
+        if name.startswith("POWERCONTEXT_SERVER_") or name == "OPENAI_API_KEY":
+            monkeypatch.delenv(name)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda *_args, **_kwargs: None)
+
+
+@pytest.fixture
+def server_bindings(server_environment, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str | None]]:
+    """Run CLI validation and app construction up to the network listener."""
+    bindings: list[tuple[str, int, str | None]] = []
+
+    def listen(application, *, host: str, port: int, **kwargs) -> None:
+        bindings.append((host, port, os.environ.get("OPENAI_API_KEY")))
+
+    monkeypatch.setattr("uvicorn.run", listen)
+    return bindings
+
+
 @pytest.mark.parametrize(
     ("environment", "arguments", "expected_host", "expected_port"),
     [
@@ -856,16 +884,14 @@ def test_client_settings_reject_invalid_values(monkeypatch: pytest.MonkeyPatch) 
     ],
 )
 def test_server_command_layers_partial_cli_overrides_over_environment_settings(
+    server_bindings,
     monkeypatch: pytest.MonkeyPatch,
     environment: dict[str, str],
     arguments: list[str],
     expected_host: str,
     expected_port: int,
 ) -> None:
-    run_server = Mock()
     tracing = Mock()
-    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
     monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
     monkeypatch.setenv("POWERCONTEXT_SERVER_ALLOW_UNAUTHENTICATED_NON_LOOPBACK", "true")
     for name, value in environment.items():
@@ -877,13 +903,12 @@ def test_server_command_layers_partial_cli_overrides_over_environment_settings(
     )
 
     assert result.exit_code == 0
-    run_server.assert_called_once()
-    assert run_server.call_args.kwargs["host"] == expected_host
-    assert run_server.call_args.kwargs["port"] == expected_port
+    assert server_bindings == [(expected_host, expected_port, None)]
     tracing.shutdown.assert_called_once_with()
 
 
 def test_server_command_layers_process_environment_over_env_file(
+    server_bindings,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -896,81 +921,56 @@ def test_server_command_layers_process_environment_over_env_file(
     monkeypatch.setenv("POWERCONTEXT_SERVER_ALLOW_UNAUTHENTICATED_NON_LOOPBACK", "true")
     monkeypatch.delenv("POWERCONTEXT_SERVER_HTTP_PORT", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "shell-secret")
-    received_provider_keys: list[str | None] = []
-    received_bindings: list[tuple[str, int]] = []
-
-    def run_server(_application, *, host: str, port: int) -> None:
-        received_provider_keys.append(os.environ.get("OPENAI_API_KEY"))
-        received_bindings.append((host, port))
-
-    tracing = Mock()
-    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
-
     result = CliRunner().invoke(
         create_cli([server_app]),
         ["server", "run", "--env-file", str(environment)],
     )
 
     assert result.exit_code == 0
-    assert received_provider_keys == ["shell-secret"]
-    assert received_bindings == [("192.0.2.20", 8125)]
+    assert server_bindings == [("192.0.2.20", 8125, "shell-secret")]
     assert os.environ["OPENAI_API_KEY"] == "shell-secret"
     assert "POWERCONTEXT_SERVER_HTTP_PORT" not in os.environ
 
 
-def test_server_command_treats_server_environment_names_case_insensitively(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("arguments", "process_port", "expected_port", "expected_key", "loaded"),
+    [
+        ([], None, 8126, "file-secret", ".env"),
+        (["--env-file", "selected.env"], None, 8128, None, "selected.env"),
+        (["--env-file", "selected.env"], "8123", 8123, None, "selected.env"),
+        (["--no-env-file"], None, 8000, None, None),
+    ],
+    ids=["discover", "explicit-replaces-default", "case-insensitive-process-override", "no-env-file"],
+)
+def test_server_command_selects_one_environment_file(
+    server_bindings,
     tmp_path: Path,
-) -> None:
-    environment = tmp_path / "server.env"
-    environment.write_text("powercontext_server_http_port=8999\n", encoding="utf-8")
-    monkeypatch.setenv("POWERCONTEXT_SERVER_HTTP_PORT", "8123")
-    received_ports: list[int] = []
-    monkeypatch.setattr(
-        "powercontext.server.cli._run_configured_server",
-        lambda settings: received_ports.append(settings.http.port),
-    )
-
-    result = CliRunner().invoke(
-        create_cli([server_app]),
-        ["server", "run", "--env-file", str(environment)],
-    )
-
-    assert result.exit_code == 0
-    assert received_ports == [8123]
-
-
-def test_server_command_discovers_dotenv_in_current_directory(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    arguments,
+    process_port,
+    expected_port,
+    expected_key,
+    loaded,
 ) -> None:
-    environment = tmp_path / ".env"
-    environment.write_text(
-        "POWERCONTEXT_SERVER_HTTP_PORT=8126\nOPENAI_API_KEY=file-secret\n",
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("POWERCONTEXT_SERVER_HTTP_PORT", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    received: list[tuple[int, str | None]] = []
+    (tmp_path / ".env").write_text("POWERCONTEXT_SERVER_HTTP_PORT=8126\nOPENAI_API_KEY=file-secret\n", encoding="utf-8")
+    (tmp_path / "selected.env").write_text("powercontext_server_http_port=8128\n", encoding="utf-8")
+    if process_port:
+        monkeypatch.setenv("POWERCONTEXT_SERVER_HTTP_PORT", process_port)
+    result = CliRunner().invoke(create_cli([server_app]), ["server", "run", *arguments])
 
-    def run_server(settings) -> None:
-        received.append((settings.http.port, os.environ.get("OPENAI_API_KEY")))
-
-    monkeypatch.setattr("powercontext.server.cli._run_configured_server", run_server)
-
-    result = CliRunner().invoke(create_cli([server_app]), ["server", "run"])
-
-    assert result.exit_code == 0
-    assert f"Loaded environment file: {environment}" in result.output
-    assert received == [(8126, "file-secret")]
+    assert result.exit_code == 0, result.output
+    assert server_bindings == [("127.0.0.1", expected_port, expected_key)]
+    if loaded:
+        assert f"Loaded environment file: {tmp_path / loaded}" in result.output
+    else:
+        assert "Loaded environment file:" not in result.output
+    assert "file-secret" not in result.output
     assert "OPENAI_API_KEY" not in os.environ
+    assert os.environ.get("POWERCONTEXT_SERVER_HTTP_PORT") == process_port
 
 
 def test_server_command_uses_discovered_models_for_inference_notice(
-    monkeypatch: pytest.MonkeyPatch,
+    server_bindings,
     tmp_path: Path,
 ) -> None:
     environment = tmp_path / ".env"
@@ -985,74 +985,13 @@ def test_server_command_uses_discovered_models_for_inference_notice(
         )),
         encoding="utf-8",
     )
-    monkeypatch.chdir(tmp_path)
-    for name in (
-        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL",
-        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL",
-        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID",
-        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION",
-        "OPENAI_API_KEY",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    tracing = Mock()
-    monkeypatch.setattr("powercontext.server.cli._run_server", Mock())
-    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
-
     result = CliRunner().invoke(create_cli([server_app]), ["server", "run"])
 
     assert result.exit_code == 0
     assert f"Loaded environment file: {environment}" in result.output
+    assert server_bindings == [("127.0.0.1", 8000, "test-key")]
     assert "Inference capability notice" not in result.output
     assert "OPENAI_API_KEY" not in os.environ
-
-
-def test_server_command_explicit_env_file_replaces_default_discovery(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    (tmp_path / ".env").write_text("POWERCONTEXT_SERVER_HTTP_PORT=8127\n", encoding="utf-8")
-    selected = tmp_path / "selected.env"
-    selected.write_text("POWERCONTEXT_SERVER_HTTP_PORT=8128\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("POWERCONTEXT_SERVER_HTTP_PORT", raising=False)
-    received_ports: list[int] = []
-    monkeypatch.setattr(
-        "powercontext.server.cli._run_configured_server",
-        lambda settings: received_ports.append(settings.http.port),
-    )
-
-    result = CliRunner().invoke(
-        create_cli([server_app]),
-        ["server", "run", "--env-file", str(selected)],
-    )
-
-    assert result.exit_code == 0
-    assert f"Loaded environment file: {selected}" in result.output
-    assert received_ports == [8128]
-
-
-def test_server_command_can_disable_default_dotenv_discovery(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    environment = tmp_path / ".env"
-    environment.write_text("POWERCONTEXT_SERVER_HTTP_PORT=8129\nOPENAI_API_KEY=file-secret\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("POWERCONTEXT_SERVER_HTTP_PORT", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    received: list[tuple[int, str | None]] = []
-
-    def run_server(settings) -> None:
-        received.append((settings.http.port, os.environ.get("OPENAI_API_KEY")))
-
-    monkeypatch.setattr("powercontext.server.cli._run_configured_server", run_server)
-
-    result = CliRunner().invoke(create_cli([server_app]), ["server", "run", "--no-env-file"])
-
-    assert result.exit_code == 0
-    assert "Loaded environment file:" not in result.output
-    assert received == [(8000, None)]
 
 
 def test_server_command_rejects_env_file_with_no_env_file(tmp_path: Path, _wide_error_panel: None) -> None:
@@ -1092,12 +1031,9 @@ def test_server_command_keeps_process_values_missing_from_env_file(
 
 
 def test_server_command_reports_a_missing_env_file_without_starting(
-    monkeypatch: pytest.MonkeyPatch,
+    server_bindings,
     tmp_path: Path,
 ) -> None:
-    run_server = Mock()
-    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-
     result = CliRunner().invoke(
         create_cli([server_app]),
         ["server", "run", "--env-file", str(tmp_path / "missing.env")],
@@ -1105,23 +1041,11 @@ def test_server_command_reports_a_missing_env_file_without_starting(
 
     assert result.exit_code == 2
     assert "Invalid value for --env-file" in (result.output + result.stderr)
-    run_server.assert_not_called()
-
-
-def test_server_command_does_not_relabel_runtime_oserror_as_env_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "powercontext.server.cli._run_configured_server",
-        Mock(side_effect=OSError("simulated runtime startup failure")),
-    )
-
-    result = CliRunner().invoke(create_cli([server_app]), ["server", "run"])
-
-    assert result.exit_code == 1
-    assert isinstance(result.exception, OSError)
-    assert "Invalid value for --env-file" not in (result.output + result.stderr)
+    assert not server_bindings
 
 
 def test_server_command_restores_environment_after_runtime_failure(
+    server_environment,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1132,12 +1056,12 @@ def test_server_command_restores_environment_after_runtime_failure(
 
     received_ports: list[int] = []
 
-    def fail_after_configuration(settings) -> None:
-        received_ports.append(settings.http.port)
+    def fail_after_configuration(application, *, port, **kwargs) -> None:
+        received_ports.append(port)
         assert os.environ["OPENAI_API_KEY"] == "file-secret"
         raise OSError("simulated runtime startup failure")  # noqa: TRY003
 
-    monkeypatch.setattr("powercontext.server.cli._run_configured_server", fail_after_configuration)
+    monkeypatch.setattr("uvicorn.run", fail_after_configuration)
 
     result = CliRunner().invoke(
         create_cli([server_app]),
@@ -1145,6 +1069,8 @@ def test_server_command_restores_environment_after_runtime_failure(
     )
 
     assert result.exit_code == 1
+    assert isinstance(result.exception, OSError)
+    assert "Invalid value for --env-file" not in result.output
     assert received_ports == [9000]
     assert os.environ["POWERCONTEXT_SERVER_HTTP_PORT"] == "9000"
     assert "OPENAI_API_KEY" not in os.environ
@@ -1166,14 +1092,10 @@ def _wide_error_panel(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_server_command_rejects_an_unauthenticated_non_loopback_host_override(
+    server_bindings,
     monkeypatch: pytest.MonkeyPatch,
     _wide_error_panel: None,
 ) -> None:
-    run_server = Mock()
-    tracing = Mock()
-    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
     monkeypatch.delenv("POWERCONTEXT_SERVER_AUTH_ENABLED", raising=False)
     monkeypatch.delenv("POWERCONTEXT_SERVER_AUTH_TOKEN", raising=False)
 
@@ -1184,7 +1106,7 @@ def test_server_command_rejects_an_unauthenticated_non_loopback_host_override(
     )
 
     assert result.exit_code == 2  # typer.BadParameter, not an unhandled traceback.
-    run_server.assert_not_called()
+    assert not server_bindings
     # The operator gets the actionable opt-in lever (the full env var), not pydantic's internal dump.
     assert "--host" in result.output
     assert "POWERCONTEXT_SERVER_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=true" in result.output
@@ -1192,14 +1114,10 @@ def test_server_command_rejects_an_unauthenticated_non_loopback_host_override(
 
 
 def test_server_command_reports_a_friendly_error_when_auth_lacks_a_token(
+    server_bindings,
     monkeypatch: pytest.MonkeyPatch,
     _wide_error_panel: None,
 ) -> None:
-    run_server = Mock()
-    tracing = Mock()
-    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
     monkeypatch.setenv("POWERCONTEXT_SERVER_ACCESS_MODE", "enforced")
     monkeypatch.delenv("POWERCONTEXT_SERVER_AUTH_TOKEN", raising=False)
 
@@ -1207,7 +1125,7 @@ def test_server_command_reports_a_friendly_error_when_auth_lacks_a_token(
     result = CliRunner().invoke(create_cli([server_app]), ["server", "run", "--no-env-file"])
 
     assert result.exit_code == 2  # typer.BadParameter, not an unhandled traceback.
-    run_server.assert_not_called()
+    assert not server_bindings
     # The operator gets the concrete token / disable levers, not pydantic's internal dump.
     assert "POWERCONTEXT_SERVER_AUTH_TOKEN" in result.output
     assert "POWERCONTEXT_SERVER_ACCESS_MODE=disabled" in result.output
@@ -1215,15 +1133,11 @@ def test_server_command_reports_a_friendly_error_when_auth_lacks_a_token(
 
 
 def test_server_command_lets_a_loopback_override_repair_an_unsafe_environment_host(
+    server_bindings,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The bind policy must validate the address we actually bind, not the environment value alone: a
     # safe ``--host 127.0.0.1`` has to repair an unsafe POWERCONTEXT_SERVER_HTTP_HOST=0.0.0.0.
-    run_server = Mock()
-    tracing = Mock()
-    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
     monkeypatch.setenv("POWERCONTEXT_SERVER_HTTP_HOST", "0.0.0.0")  # noqa: S104 - unsafe env value the CLI repairs.
 
     result = CliRunner().invoke(
@@ -1232,22 +1146,17 @@ def test_server_command_lets_a_loopback_override_repair_an_unsafe_environment_ho
     )
 
     assert result.exit_code == 0
-    run_server.assert_called_once()
-    assert run_server.call_args.kwargs["host"] == "127.0.0.1"
+    assert server_bindings == [("127.0.0.1", 8000, None)]
 
 
-def test_server_command_does_not_load_client_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    run_server = Mock()
-    tracing = Mock()
+def test_server_command_does_not_load_client_settings(server_bindings, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "not-a-url")
     monkeypatch.setenv("POWERCONTEXT_SERVER_ACCESS_MODE", "disabled")
-    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
 
     result = CliRunner().invoke(create_cli([server_app]), ["server", "run", "--no-env-file"])
 
     assert result.exit_code == 0
+    assert server_bindings == [("127.0.0.1", 8000, None)]
     assert "Inference capability notice" in result.stdout
     assert "可能影响部分制品功能" in result.stdout
     assert "https://powercontext.oceanbase.io/en/docs/reference/configuration/" in result.stdout
@@ -1262,13 +1171,12 @@ def test_server_command_does_not_load_client_settings(monkeypatch: pytest.Monkey
     ],
 )
 def test_server_run_applies_openblas_default_after_loading_env_file(
+    server_environment,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     env_file_body: str,
     expected: str,
 ) -> None:
-    import os
-
     for name in ("OPENBLAS_NUM_THREADS", "OPENBLAS_DEFAULT_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name, raising=False)
@@ -1279,10 +1187,7 @@ def test_server_run_applies_openblas_default_after_loading_env_file(
     def run_server(*_args, **_kwargs) -> None:
         observed.append(os.environ.get("OPENBLAS_NUM_THREADS", "unset"))
 
-    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: Mock())
-
+    monkeypatch.setattr("uvicorn.run", run_server)
     result = CliRunner().invoke(create_cli([server_app]), ["server", "run", "--env-file", str(env_file)])
 
     assert result.exit_code == 0, result.output
