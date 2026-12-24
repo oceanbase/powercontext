@@ -323,6 +323,11 @@ def test_sqlite_lock_path_resolves_uri_and_memory_urls(tmp_path: Path) -> None:
     assert _sqlite_lock_path(make_url(f"sqlite+aiosqlite:///{literal.as_posix()}")) == literal
     uri = make_url(f"sqlite+aiosqlite:///file:{literal.as_posix()}?uri=true")
     assert _sqlite_lock_path(uri) == (tmp_path / "100" / "data.db").resolve()
+    for alias in ("true", "t", "y", "yes", "on", "1"):
+        alias_url = make_url(f"sqlite+aiosqlite:///file:/name?mode=memory&cache=shared&uri={alias}")
+        assert _sqlite_memory_identity(alias_url) == _sqlite_memory_identity(slash_name)
+        file_alias = make_url(f"sqlite+aiosqlite:///file:{file_path.as_posix()}?uri={alias}")
+        assert _sqlite_lock_path(file_alias) == file_path
 
 
 def test_sweep_counters_pass_the_logging_allowlist() -> None:
