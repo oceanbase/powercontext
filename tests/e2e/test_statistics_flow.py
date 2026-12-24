@@ -76,7 +76,12 @@ def _settings(database_kind: str, database: Path) -> ServerSettings:
         inference=InferenceConfig(generation_model="test"),
         # This flow verifies persisted accounting and restart recovery. Allow
         # slow CI writes to settle; bounded-loss deadlines have dedicated tests.
-        runtime=RuntimeConfig(model_usage_write_timeout_seconds=5.0, model_usage_flush_timeout_seconds=10.0),
+        runtime=RuntimeConfig(
+            model_usage_write_timeout_seconds=5.0,
+            model_usage_flush_timeout_seconds=10.0,
+            recall_token_write_timeout_seconds=5.0,
+            recall_token_flush_timeout_seconds=10.0,
+        ),
         mcp=McpConfig(enabled=False),
     )
 
