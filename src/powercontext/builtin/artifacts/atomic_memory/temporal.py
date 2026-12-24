@@ -108,6 +108,9 @@ def source_effective_at(content: JsonValue, text: str, literal: str) -> str | No
     if value is None or not isinstance(effective := value.get("effective_at"), str):
         return None
     effective = effective.strip()
+    # fromisoformat normalizes offsets like +00:60 to +01:00, but we display the original literal.
+    if re.search(r"[+-]\d{2}:?[6-9]\d$", effective):
+        return None
     key = _time_key(effective)
     if key is None or key != _time_key(literal) or text.count(literal) != 1:
         return None

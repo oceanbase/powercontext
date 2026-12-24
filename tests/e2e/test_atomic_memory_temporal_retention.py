@@ -155,6 +155,50 @@ def test_extraction_corrects_an_omitted_effective_date_before_publication(monkey
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(("offset", "valid"), [("+00:60", False), ("+01:00", True)])
+@pytest.mark.parametrize("markdown", [False, True], ids=["json", "markdown"])
+def test_prepared_effective_time_requires_valid_offset_minutes(
+    monkeypatch, tmp_path: Path, offset: str, valid: bool, markdown: bool
+) -> None:
+    provider = _Provider()
+    monkeypatch.setattr("pydantic_ai.models.infer_model", lambda _name, **_kwargs: FunctionModel(provider.respond))
+    monkeypatch.setattr(
+        "pydantic_ai.embeddings.infer_embedding_model", lambda *_args, **_kwargs: TestEmbeddingModel(dimensions=3)
+    )
+
+    async def scenario() -> None:
+        async with open_builtin_runtime(_config(tmp_path)) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = await runtime.scopes.create(
+                ScopeDraft(title="Port policy", summary="Effective database port", idempotency_key="policy")
+            )
+            source = _source("05", 6432, "2026-05-02T09:00:00Z")
+            source["effective_at"] = f"2026-05-01T01:00:00{offset}"
+            await runtime.records.for_scope(scope.scope_id).create_source("content", source)
+            await runtime.atomic_memory.for_scope(scope.scope_id).flush()
+            request = PrepareContextRequest.model_validate({
+                "query": _DESCRIPTION,
+                **({"assembly": {}} if markdown else {}),
+            })
+            prepared = await runtime.context.for_scope(scope.scope_id).prepare(request)
+            assert isinstance(prepared, PreparedContext) and prepared.content and _MAY in prepared.content
+            if markdown:
+                assert "Revision created at:" in prepared.content
+                if valid:
+                    assert f"Source effective at: {source['effective_at']}\n" in prepared.content
+                else:
+                    assert "Source effective at:" not in prepared.content
+            else:
+                (item,) = json.loads(prepared.content.splitlines()[-2])["items"]
+                assert item["revision_created_at"]
+                if valid:
+                    assert item["source_effective_at"] == source["effective_at"]
+                else:
+                    assert "source_effective_at" not in item
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("literal", ["2026-05-01", "2026-05-01T09:00:00.1234567+08:00"])
 def test_flush_accepts_effective_times_adjacent_to_chinese_words(monkeypatch, tmp_path: Path, literal: str) -> None:
     statement = "星河项目生产数据库端口为6432。"
