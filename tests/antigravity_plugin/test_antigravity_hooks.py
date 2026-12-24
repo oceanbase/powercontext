@@ -133,9 +133,11 @@ def _isolated_antigravity_imports() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _isolated_antigravity_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    client_config_file = os.environ.get("POWERCONTEXT_CLIENT_CONFIG_FILE") or str(tmp_path / "client-settings.json")
     for name in tuple(os.environ):
         if name.startswith("POWERCONTEXT_"):
             monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", client_config_file)
     monkeypatch.setenv("POWERCONTEXT_DIAGNOSTIC_STATE_FILE", str(tmp_path / "antigravity-diagnostics.json"))
 
 
