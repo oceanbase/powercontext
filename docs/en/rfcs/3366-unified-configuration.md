@@ -600,14 +600,14 @@ If reading or validation fails, dependent requests return an error and affected 
 
 A Supervisor keeps its current rules across dispatches. For example, when dispatching a task that uses default hybrid search, it first uses its loaded concurrency limit to decide whether it can dispatch the task. It then reads the recall weights for that task.
 
-1. **Initial load.** Each time a Supervisor acquires processing ownership, it reads the full set of rules and the corresponding revision. It starts admitting and dispatching new tasks only after validating and applying those rules.
+1. **Initial load.** When a background process starts, each Supervisor reads the full set of rules and the corresponding revisions. It starts admitting and dispatching new tasks only after validating and applying those rules.
 2. **Revision check.** The background process periodically reads the shared revision and the instance revision for its current `config_id` in one query. Each Supervisor compares both numbers with the last pair it applied successfully. If both are unchanged, it keeps its current rules. A change confined to another `config_id` requires no refresh in this process.
 3. **Reload.** If either revision changes, read the full set of applicable rules and both revision numbers from the same database snapshot.
 4. **Switch or retry.** After validation, the Supervisor switches the entire set before its next work cycle. It records both revision numbers together only after a successful switch or confirmation that the rules have not changed. If a read fails, a revision record is missing, or the switch fails, the Supervisor keeps the last revisions it applied successfully and retries independently at the next check.
 
 **Refreshing rules affects only subsequent scheduling decisions.** It must preserve queues, in-flight tasks, retry counts and delays, remaining budgets, and processing progress. PC's existing [processing binding replacement procedure](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/artifact_processing.py#L890-L920) terminates in-flight Workers, so it cannot be used directly for rule refreshes.
 
-If a refresh fails, a Supervisor that retains processing ownership may continue with the last rules it loaded successfully. Without usable rules, it suspends admission and dispatch of new tasks. On losing ownership it stops the relevant work under Section 9.4.
+See Section 9.5 for how to handle failures during initial load or refresh.
 
 Configuration checks run independently of business scheduling. Each background process checks the revision periodically even while idle. The check itself never triggers a business scan. This adds idle revision queries to [the current SQLite scheduling behavior](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/rfcs/1515_artifact_processing_supervisor.md#L464-L474). Section 14.1 covers the interval and overhead.
 
@@ -647,7 +647,7 @@ Dashboard and Desktop submit changes through Core and query parameter values and
 
 ### 9.2 Configuration revision and effective values
 
-Each Supervisor tracks the two revision numbers it has successfully applied only while it holds the current Lease. The examples use `(shared revision, instance revision)`. The API keeps no dynamic configuration revisions across requests. For static parameters, assess pending restarts separately for each process. The revision number of the entire configuration cannot establish whether a restart is pending.
+Each Supervisor independently tracks the two revision numbers it has successfully applied. The examples use `(shared revision, instance revision)`. The API keeps no dynamic configuration revisions across requests. For static parameters, assess pending restarts separately for each process. The revision number of the entire configuration cannot establish whether a restart is pending.
 
 In the example from Section 6.2, the revisions for `server-a` change from `(10, 4)` to `(11, 5)` and those for `server-b` from `(10, 7)` to `(11, 7)`. New requests on both replicas can use the new weights. Only the queue capacity setting for `server-a` changes. In `dedicated` mode, the Supervisors for `server-a` might be in the following states.
 
@@ -673,7 +673,7 @@ A newly dispatched Worker may retrieve historical candidates for Topic Memory or
 
 In the example from Section 7.3, a new Topic Memory task that needs default hybrid search uses a vector weight of 1.5 if it reads that new value at dispatch. It need not wait for the next scheduling revision check. Previously dispatched tasks keep their original values. Even if scheduling rules are temporarily behind, the process cannot substitute old startup settings for the dynamic business parameters needed by this task.
 
-The Worker keeps its settings stable throughout that execution. Retries, recovery, and takeover across processes must first honor persisted inputs, budgets, progress, and task commitments. Only dynamic parameters left open by the task contract are read again at redispatch. A failed read or validation suspends dispatch and preserves the task and its existing budget. The failed read does not count as a Worker execution.
+The Worker keeps its settings stable throughout that execution. Even when reusing a Worker process, the dispatching process obtains the settings for each task at dispatch as described in the table above. Retries, recovery, and takeover across processes must first honor persisted inputs, budgets, progress, and task commitments. Only dynamic parameters left open by the task contract are read again at redispatch. A failed read or validation suspends dispatch and preserves the task and its existing budget. The failed read does not count as a Worker execution.
 
 See [Topic Memory background processing](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/runtime/topic_memory_processing.py) and [Search fusion rules](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/src/powercontext/builtin/persistence/topic_memory.py).
 
@@ -681,16 +681,18 @@ See [Topic Memory background processing](https://github.com/oceanbase/powerconte
 
 Both `global` and `dedicated` background processing modes reuse the existing Lease and ownership checks. Changing a scheduling interval, concurrency limit, or timeout does not reassign a Lease.
 
-On failover, the new owner verifies ownership, loads the shared scheduling rules and its own selected instance configuration, and resumes scheduling from persisted progress. For example, Memory concurrency is 8 for `server-b` and 3 for `server-a`. When `server-a` takes over, it uses 3 for new dispatches and preserves accepted tasks and remaining budgets under Section 9.3.
+Each background process loads and refreshes its configuration independently. The Leader scans for work and adds it to the queue. With the default `memory` queue, the Leader dispatches tasks. With a `database` or `redis` [shared queue](https://github.com/oceanbase/powercontext/blob/8ce80944f27e3622f902bb17ce3a024eaa5969c8/docs/zh/docs/operate/configuration.md#L309-L316), both the Leader and Standby processes can consume tasks. Each process uses its own instance configuration for Worker concurrency limits and timeouts.
 
-`config_id` leaves the scope of Lease contention unchanged. The Lease holder remains responsible for the same processing scope. Concurrency limits across replicas do not add up. A process that loses its Lease stops the corresponding work under the existing rules. Stale local settings cannot extend ownership. Changes to processing mode, capabilities, and bindings remain subject to existing maintenance requirements.
+When leadership changes, the new Leader confirms that it has applied the latest scheduling rules before resuming scans from persisted progress. Tasks already claimed continue under the existing rules.
+
+`config_id` leaves the scope of Lease contention unchanged. Changes to processing mode, capabilities, and bindings remain subject to existing maintenance requirements.
 
 See [Background processing and scheduling contract](https://github.com/oceanbase/powercontext/blob/37b924f22497dceedf228a14e244092ca87b79e5/docs/zh/rfcs/1515_artifact_processing_supervisor.md).
 
 ### 9.5 Failures when applying parameters
 
 - If the API cannot read the table, operations that depend on those settings fail. The read failure does not directly affect other requests.
-- If a Supervisor's refresh fails, it can keep using its previous rules only while it holds the Lease and has valid rules. Failure on initial load or takeover suspends new admissions and dispatches for that Supervisor. Other Supervisors with valid Leases and loaded rules continue to run.
+- If a Supervisor fails to load its initial rules, it suspends scanning, queueing, and dispatch. If a subsequent refresh fails, it keeps the last rules it loaded successfully and retries independently. Other Supervisors are unaffected.
 - If the system cannot read dynamic business parameters required for dispatch, affected tasks wait for a retry. Defaults cannot substitute for settings that failed to load.
 - If static parameters required at startup cannot load, the relevant components cannot become ready.
 - Each component reports the causes and status it can establish. A failure in one component must never write its old local values back to the database or roll back other replicas.
@@ -764,6 +766,7 @@ The deployment environment always supplies the settings needed to connect to the
 | Dream budgets and processing windows | Loaded at startup | static, enable individual settings later | Protect accepted tasks and persisted budgets |
 | In-process cache and queue capacity, concurrency of generation model calls | Loaded at startup | `server`, static | Read settings for the current `config_id` and reinitialize resources on restart |
 | Background processing mode and declared capabilities | Deployment and maintenance settings | readonly | Reuse processing migration procedures |
+| Artifact processing queue type and connection settings | Specified at deployment | Keep under deployment management | No changes required |
 
 **Recall and context assembly**
 
@@ -1028,7 +1031,7 @@ The initial scope covers only failures that explicit rules can identify and that
 | Revision lookup or initial setup fails at startup | Report the error and keep Server from becoming ready. A failed lookup does not mean a configuration is uninitialized. On the next startup, follow Section 12.3 to determine whether initialization is needed |
 | Required record missing or read failed during normal operation | Report an error without substituting defaults. Requests that depend on the read fail. The rules below apply to background refresh failures |
 | Invalid combination discovered at runtime | Fail dependent operations explicitly without silently switching to defaults |
-| Scheduling refresh failure | If the affected Supervisor still holds its Lease, it keeps the last usable rules and retries independently. If initial load or takeover fails, it pauses new work |
+| Failure to load or refresh scheduling rules | See Section 9.5 |
 | Failed business parameter read before Worker dispatch | Preserve the task and wait for a retry. Never dispatch a Worker without required settings |
 | A managed static parameter prevents startup | Stop the service and correct the configuration records directly in the primary database, as described in Section 13.1 |
 
