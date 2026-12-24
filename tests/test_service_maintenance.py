@@ -245,7 +245,7 @@ def test_service_lifecycle_commands_preserve_registration_and_configuration(
 ) -> None:
     controller, adapter = _installed(tmp_path)
     definition = adapter.definition
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
     runner = CliRunner()
 
     assert runner.invoke(service_cli.app, ["stop"]).exit_code == 0
@@ -274,7 +274,7 @@ def test_install_updates_a_manually_stopped_service_without_starting_the_removed
         # An unloaded manager, like launchd after bootout, reads the new
         # artifact only when the user explicitly starts the service.
         monkeypatch.setattr(adapter, "update_suspended", lambda: None)
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
     runner = CliRunner()
 
     updated = runner.invoke(service_cli.app, ["install", "--start-on-login"])
@@ -546,7 +546,7 @@ def test_start_rejects_an_external_listener_after_the_managed_launcher_exits(
         sleep=sleep,
         monotonic=lambda: clock,
     )
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
 
     result = CliRunner().invoke(service_cli.app, ["start"])
 
@@ -574,7 +574,7 @@ def test_start_stops_the_service_when_restoring_automatic_activation_protection_
         probe=_manager_probe(adapter),
         readiness_probe=lambda _: ProbeResult(ProbeState.CONFLICT, "schema is not ready"),
     )
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
 
     result = CliRunner().invoke(service_cli.app, ["start"])
 
@@ -602,7 +602,7 @@ def test_interrupted_start_reports_both_cleanup_failures(tmp_path: Path, monkeyp
     monkeypatch.setattr(adapter, "suspend", fail_suspend)
     adapter.fail_stop = True
     controller = ServiceController(adapter, probe=_manager_probe(adapter), readiness_probe=readiness)
-    monkeypatch.setattr(service_cli, "_controller", lambda: controller)
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
 
     result = CliRunner().invoke(service_cli.app, ["start"])
 
@@ -622,11 +622,15 @@ def test_maintenance_startup_preserves_the_failure_when_its_recovery_record_cann
     _, adapter = _installed(tmp_path)
     interruption = KeyboardInterrupt()
 
-    def fail_write(_record: dict[str, object]) -> None:
-        raise OSError(errno.ENOSPC, "No space left on device")
+    replace_file = os.replace
+
+    def fail_record_commit(source: Path, destination: Path) -> None:
+        if destination == controller.maintenance_path:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        replace_file(source, destination)
 
     def readiness(_endpoint: str) -> ProbeResult:
-        monkeypatch.setattr(controller, "_write_maintenance_record", fail_write)
+        monkeypatch.setattr(os, "replace", fail_record_commit)
         raise interruption
 
     controller = ServiceController(adapter, probe=_manager_probe(adapter), readiness_probe=readiness)
