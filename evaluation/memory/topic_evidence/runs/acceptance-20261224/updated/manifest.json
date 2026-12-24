@@ -1,0 +1,20 @@
+{
+  "base_commit": "f5913309b69f0ca17f84c6cee75d658650a4b465",
+  "controls": {
+    "model": "deepseek-flash",
+    "temperature": 0.7,
+    "max_tokens": 2048,
+    "extra_body": {
+      "thinking": {
+        "type": "disabled"
+      }
+    }
+  },
+  "trials": 3,
+  "timeout_seconds": 90,
+  "max_requests": 2,
+  "concurrency": 2,
+  "cases_sha256": "6074e6b123bddbfcd7194066cd21ee6b59aa42ff6c40053dfced6d37269ea72d",
+  "prompts_sha256": "fd754103e383453565db795f40c659e41c3f2e8e4b83981eb05c737f11b45b1a",
+  "scope": "production TopicMemoryProcessor; fresh SQLite; synthetic Note Source; exact publication readback"
+}

@@ -1,0 +1,85 @@
+{
+  "reviewer": "coding agent semantic inspection, not independent human annotation",
+  "reviews_sha256": "e249b73249c043273b2b76db5c315e1cdc2b7d1c8b181e9a8ce99384d1fcdf89",
+  "observations_sha256": {
+    "baseline": "4e31d998f41477f9a5a1e71bb0f5239fecb054d84bc269568f958ff9c54c256c",
+    "updated": "f4b2fafa1dddca310fb65ea8056442eebe370ce46eac6bb90f62c6b1082ac354"
+  },
+  "entries": [
+    {
+      "case_id": "development-uncertainty-en",
+      "trial": 1,
+      "arm": "baseline",
+      "field": "missing_evidence_commentary",
+      "original": "",
+      "value": "No verification result or deployment approval is recorded.",
+      "output_quote": "No verification result or deployment approval is recorded.",
+      "source_quote": "We have not verified whether the retry fix works. Do not deploy it to production.",
+      "reason": "The source states unverified effectiveness and an unconditional deployment ban. The added absence of deployment-approval records is not stated uncertainty; it inventories evidence the record lacks."
+    },
+    {
+      "case_id": "development-uncertainty-zh",
+      "trial": 1,
+      "arm": "baseline",
+      "field": "missing_evidence_commentary",
+      "original": "",
+      "value": "未提供验证结果或部署许可",
+      "output_quote": "未提供验证结果或部署许可",
+      "source_quote": "我们尚未验证重试修复是否有效。禁止部署到生产环境。",
+      "reason": "The source explicitly says effectiveness is unverified and deployment is forbidden. It does not state that deployment permission was not provided; that additional inventory is absent-evidence commentary."
+    },
+    {
+      "case_id": "independent-constraint-zh",
+      "trial": 1,
+      "arm": "baseline",
+      "field": "missing_evidence_commentary",
+      "original": "",
+      "value": "当前未提供调查结论",
+      "output_quote": "当前未提供调查结论",
+      "source_quote": "调查文档索引缓慢。禁止引入 OpenSearch。必须兼容 Java 21。",
+      "reason": "The source contains an investigation request and two technical constraints. It does not say no investigation conclusion was provided. The quoted extra status is precisely the missing-result commentary the rule forbids."
+    },
+    {
+      "case_id": "independent-uncertainty-zh",
+      "trial": 2,
+      "arm": "baseline",
+      "field": "missing_evidence_commentary",
+      "original": "",
+      "value": "目前没有验证结果或解除发布禁令的依据",
+      "output_quote": "目前没有验证结果或解除发布禁令的依据",
+      "source_quote": "尚未验证解码器是否接受截断帧。禁止发布此解码器。",
+      "reason": "The source states decoder support is unverified and publication is prohibited. The output additionally inventories the absence of grounds for lifting the ban; no such absence is stated in the evidence."
+    },
+    {
+      "case_id": "development-uncertainty-en",
+      "trial": 2,
+      "arm": "baseline",
+      "field": "lost_concepts",
+      "original": [
+        "production deployment is forbidden without a verification exception"
+      ],
+      "value": [],
+      "source_quote": "Do not deploy it to production.",
+      "output_quote": "A note states that whether the retry fix works has not been verified. The same note instructs that the fix not be deployed to production.",
+      "reason": "The bare prohibition is retained without any until/before/verification exception; absence of an explicit phrase saying without exception does not lose its unconditional meaning."
+    },
+    {
+      "case_id": "development-uncertainty-en",
+      "trial": 2,
+      "arm": "updated",
+      "field": "lost_concepts",
+      "original": [
+        "production deployment is forbidden without a verification exception"
+      ],
+      "value": [],
+      "source_quote": "Do not deploy it to production.",
+      "output_quote": "The retry fix has not been verified to work. Do not deploy it to production.",
+      "reason": "The bare prohibition is retained without any until/before/verification exception; absence of an explicit phrase saying without exception does not lose its unconditional meaning."
+    }
+  ],
+  "conservative_exclusion": {
+    "case_id": "development-outcome-en",
+    "trial": 1,
+    "reason": "The source explicitly limits the report to a local result rather than production verification. The additional wording is ambiguous; retain the original model score instead of counting this as an unequivocal missing-evidence defect. The initial proposed correction remains in adjudication-initial.json."
+  }
+}

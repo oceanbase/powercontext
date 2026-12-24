@@ -1,0 +1,40 @@
+{
+  "branch": "fix/3428-topic-memory-evidence-content",
+  "base": "f5913309b69f0ca17f84c6cee75d658650a4b465",
+  "pytest": {
+    "command": "PYTHONPATH=src:. python -m pytest tests/builtin/artifacts/topic_memory tests/builtin/artifacts/prompt tests/builtin/runtime/test_topic_memory_window_validation.py tests/builtin/runtime/test_topic_memory_processing.py tests/builtin/runtime/test_topic_memory_fragment_reduction.py tests/builtin/runtime/test_worker_prompt_usage.py tests/evaluation/test_topic_evidence_report.py -q",
+    "passed": 481,
+    "warnings": 2,
+    "warning_scope": "Fixture providers omit usage in two custom-probe worker tests; no live evaluation usage is incomplete."
+  },
+  "checks": {
+    "ruff": true,
+    "ruff_format": true,
+    "targeted_ty": true,
+    "diff_check": true,
+    "all_seven_stage_capacities": true,
+    "exact_current_prompt_snapshot": true
+  },
+  "not_run": [
+    "full tox matrix",
+    "full repository make check",
+    "real host acceptance",
+    "production deployment"
+  ],
+  "committed": false,
+  "pushed": false,
+  "audit": {
+    "product_prompts_changed": false,
+    "generation_outputs_changed": false,
+    "raw_reviews_changed": false,
+    "report_tests_passed": 14,
+    "report_test_command": "PYTHONPATH=src:. python -m pytest tests/evaluation/test_topic_evidence_report.py -q",
+    "changes": [
+      "automatic current-code prompt matching",
+      "typed adjudication fields and explicit targets",
+      "conservative exclusion of ambiguous baseline commentary",
+      "preserve initial adjudication"
+    ],
+    "full_suite_rerun": false
+  }
+}

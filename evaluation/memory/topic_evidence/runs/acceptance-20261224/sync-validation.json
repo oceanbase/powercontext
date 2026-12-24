@@ -1,0 +1,48 @@
+{
+  "branch": "fix/3428-topic-memory-evidence-content",
+  "synchronized_master": "8ce80944f27e3622f902bb17ce3a024eaa5969c8",
+  "original_measurement_base": "f5913309b69f0ca17f84c6cee75d658650a4b465",
+  "method": "fast-forward preserving uncommitted changes",
+  "conflicts": [],
+  "issue_regression": {
+    "passed": 486,
+    "warnings": 2,
+    "command": "PYTHONPATH=src:. python -m pytest tests/builtin/artifacts/topic_memory tests/builtin/artifacts/prompt tests/builtin/runtime/test_topic_memory_window_validation.py tests/builtin/runtime/test_topic_memory_processing.py tests/builtin/runtime/test_topic_memory_fragment_reduction.py tests/builtin/runtime/test_worker_prompt_usage.py tests/evaluation/test_topic_evidence_report.py -q"
+  },
+  "shared_runtime_regression": {
+    "passed": 100,
+    "command": "PYTHONPATH=src:. python -m pytest tests/builtin/runtime/test_processing_consumption.py tests/builtin/runtime/test_processing_scan_rollback.py tests/builtin/runtime/test_processing_scheduler.py -q"
+  },
+  "unchanged_upstream_measured_paths": [
+    "src/powercontext/builtin/artifacts/topic_memory",
+    "src/powercontext/builtin/artifacts/prompt",
+    "src/powercontext/builtin/runtime/topic_memory_processing.py",
+    "src/powercontext/builtin/persistence",
+    "src/powercontext/builtin/inference/pydantic_ai.py",
+    "tests/builtin/runtime/test_topic_memory_processing.py",
+    "tests/builtin/persistence/contract.py",
+    "tests/processing_claims.py",
+    "pyproject.toml",
+    "uv.lock"
+  ],
+  "live_model_generation_repeated": false,
+  "evidence_revalidation": "Saved baseline/updated prompt snapshots match pinned baseline and current built-ins; full paired data, judgments, adjudication and default stage capacities revalidated. Measured direct processor path and dependencies unchanged; upstream supervisor scheduling changes tested separately.",
+  "checks": [
+    "ruff",
+    "ruff format",
+    "targeted ty",
+    "git diff --check",
+    "default seven-stage capacity",
+    "issue-only diff scope"
+  ],
+  "tracked_issue_paths": [
+    "evaluation/memory/README.md",
+    "src/powercontext/builtin/artifacts/prompt/builtin.py",
+    "src/powercontext/builtin/artifacts/topic_memory/generation.py",
+    "tests/builtin/artifacts/prompt/test_system_prompts.py"
+  ],
+  "new_commits": false,
+  "staged": false,
+  "pushed": false,
+  "other_branch_changed": false
+}
