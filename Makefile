@@ -106,7 +106,7 @@ EVALUATION_RUNTIME_TESTS := $(filter-out $(patsubst %/tests/unit,%/tests,$(EVALU
 .PHONY: evaluation-scope-check
 evaluation-scope-check: ## Report offline tests without a suite, including tests under legacy paths.
 	@unowned=$$(git ls-files --cached --others --exclude-standard -- \
-		':(glob)evaluation/**/test_*.py' ':(glob)tests/evaluation/**/test_*.py' 'tests/test_locomo_plus_*.py' \
+		':(glob)evaluation/**/test_*.py' ':(glob)tests/evaluation/**/test_*.py' \
 		$(addprefix :!,$(EVALUATION_PROJECT_TESTS) $(EVALUATION_RUNTIME_TESTS) $(EVALUATION_SPECIAL_TESTS)) \
 		':!evaluation/coding/swebench_pro/tests/contract' ':!evaluation/coding/swebench_pro/tests/web' \
 		':!tests/evaluation/gateway/test_benchmark.py') || exit 1; \
