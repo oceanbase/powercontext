@@ -28,6 +28,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { setupPrompt } from "./agent-catalog";
+import { AgentSetupDialog } from "./AgentSetupDialog";
 import { isTauri } from "@tauri-apps/api/core";
 import type {
   Authentication,
@@ -233,15 +235,19 @@ function AgentConnectionGuide({
           {bindingUnchecked ? t.agentBindingUnchecked : t.agentSetupTitle}
         </h2>
         <p>
-          {onConnect
-            ? t.agentSetupHint
-            : language === "zh"
-              ? "当前版本暂不支持在 Desktop 中连接 Agent。"
-              : "Connecting an Agent from Desktop is unavailable in this build."}
+          {bindingUnchecked
+            ? language === "zh"
+              ? "选择你正在使用的 Agent，获取接入提示词。"
+              : "Choose the Agent you use to get a setup prompt."
+            : t.agentSetupHint}
         </p>
         {onConnect && (
           <Button size="sm" onClick={onConnect}>
-            {t.configureAgent}
+            {bindingUnchecked
+              ? language === "zh"
+                ? "获取接入提示词"
+                : "Get setup prompt"
+              : t.configureAgent}
           </Button>
         )}
       </div>
@@ -282,24 +288,10 @@ export function ConnectAgentDialog({
   const [loadingSpaces, setLoadingSpaces] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const selectedProfile = profiles.find((profile) => profile.id === serviceId);
-  const selectedScope = spaces.find((space) => space.scope_id === scopeId);
+
   const dialogTitle =
     mode === "change" ? t.changeAgentDialog : t.connectAgentDialog;
-  const configurationPrompt =
-    mode === "change"
-      ? language === "zh"
-        ? `请更新当前 ${agent || "Agent"} 的 PowerContext 配置：\n- 服务地址：${selectedProfile?.endpoint ?? ""}\n- 记忆空间：${selectedScope?.title ?? ""}\n- 空间 ID：${selectedScope?.scope_id ?? ""}\n\n请确认 PowerContext 插件已安装；如未安装，请先完成安装。配置完成后请告诉我结果，不要在回复中输出任何访问凭据。`
-        : `Update the PowerContext configuration for the current ${agent || "Agent"}:\n- Service address: ${selectedProfile?.endpoint ?? ""}\n- Memory space: ${selectedScope?.title ?? ""}\n- Space ID: ${selectedScope?.scope_id ?? ""}\n\nConfirm that the PowerContext plugin is installed, and install it first if needed. Report the result when configuration is complete, without exposing any access credentials.`
-      : language === "zh"
-        ? `请为 ${agent || "Agent"} 安装 PowerContext 插件，并配置服务地址 ${selectedProfile?.endpoint ?? ""}、记忆空间 ${selectedScope?.title ?? ""}。完成后回到 PowerContext Desktop 授权。`
-        : `Install the PowerContext plugin for ${agent || "your Agent"}, configure service ${selectedProfile?.endpoint ?? ""} and memory space ${selectedScope?.title ?? ""}, then return to PowerContext Desktop to authorize it.`;
-  const visiblePrompt =
-    mode === "change"
-      ? configurationPrompt
-      : language === "zh"
-        ? `为 ${agent || "Agent"} 安装 PowerContext 插件，完成后回到 Desktop 授权。`
-        : `Install the PowerContext plugin for ${agent || "your Agent"}, then return to Desktop to authorize it.`;
+  const visiblePrompt = setupPrompt("codex", language);
   const fieldErrors = {
     service: submitted && !serviceId,
     scope: submitted && !scopeId,
@@ -388,7 +380,7 @@ export function ConnectAgentDialog({
   }
 
   async function copyPrompt() {
-    await navigator.clipboard?.writeText(configurationPrompt);
+    await navigator.clipboard?.writeText(visiblePrompt);
     setCopied(true);
     globalThis.setTimeout(() => setCopied(false), 1800);
   }
@@ -1844,7 +1836,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
           language={language}
           agent={currentBinding?.agent}
           bindingUnchecked={!preview}
-          onConnect={preview ? () => setAgentDialogMode("connect") : undefined}
+          onConnect={() => setAgentDialogMode("connect")}
           onManage={() => setAgentDialogMode("change")}
           onCaptureSaved={() => setAgentSuccess("captureSaved")}
           onDeleted={() => setAgentSuccess("deleted")}
@@ -1964,6 +1956,17 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
           className="rounded-none border-x-0 py-12"
           kind="empty"
           title={t.initial}
+        />
+      )}
+      {!preview && agentDialogMode && (
+        <AgentSetupDialog
+          language={language}
+          endpoint={
+            state?.profiles.find(
+              (profile) => profile.id === active?.connectionId,
+            )?.endpoint
+          }
+          onClose={() => setAgentDialogMode(null)}
         />
       )}
       {preview && agentDialogMode && (

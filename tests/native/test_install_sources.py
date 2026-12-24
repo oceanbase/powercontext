@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import csv
+import functools
 import hashlib
 import http.server
 import io
@@ -41,6 +42,7 @@ UV = os.environ.get("POWERCONTEXT_INSTALL_UV") or shutil.which("uv")
 pytestmark = pytest.mark.skipif(sys.platform != "linux" or not UV, reason="requires Linux and real uv")
 
 
+@functools.cache
 def build_wheel(version: str) -> bytes:
     data = io.BytesIO()
     metadata = f"powercontext-{version}.dist-info"
@@ -63,11 +65,12 @@ def build_wheel(version: str) -> bytes:
     return data.getvalue()
 
 
-@pytest.fixture
-def tls_certificate(tmp_path):
+@pytest.fixture(scope="module")
+def tls_certificate(tmp_path_factory: pytest.TempPathFactory):
     openssl = shutil.which("openssl")
     if not openssl:
         pytest.skip("HTTPS download acceptance requires openssl")
+    tmp_path = tmp_path_factory.mktemp("install-sources-tls")
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     config = tmp_path / "openssl.cnf"
     config.write_text(
@@ -541,6 +544,7 @@ def bootstrap_download(
                 "WGETRC": str(wgetrc),
                 "SYSTEM_WGET2RC": str(wgetrc),
                 "POWERCONTEXT_UV_INSTALLER_URL": f"https://localhost:{secure.server_port}/{route}",
+                **({"POWERCONTEXT_INSTALL_CONNECT_TIMEOUT": "1"} if stall_first_tls else {}),
             },
             text=True,
             capture_output=True,

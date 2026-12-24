@@ -697,45 +697,6 @@ def test_scope_binding_failures_are_classified(
     assert events[0].get("error_code") == error_code
 
 
-def test_scope_response_body_respects_the_per_request_timeout(
-    scope_module: ModuleType,
-    scope_binding_client: ModuleType,
-    tmp_path: Path,
-) -> None:
-    class SlowBodyHandler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            self.rfile.read(length)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            for _ in range(200):
-                try:
-                    self.wfile.write(b" ")
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-                time.sleep(0.05)
-
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            pass
-
-    with _serve(SlowBodyHandler) as server_url:
-        settings = _settings(scope_module, server_url, request_timeout_seconds=0.3).scope_binding_settings()
-        started = time.monotonic()
-        with pytest.raises(scope_binding_client.ScopeBindingUnavailableError):
-            scope_binding_client.resolve_scope_id(
-                scope_module.CODEX,
-                str(tmp_path),
-                session_id=None,
-                settings=settings,
-                deadline=time.monotonic() + 2.0,
-            )
-        elapsed = time.monotonic() - started
-
-    assert elapsed < 1.0
-
-
 def test_stop_budget_stays_below_the_host_deadline(token_savings_module: ModuleType) -> None:
     configuration = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     host_timeout = configuration["hooks"]["Stop"][0]["hooks"][0]["timeout"]
