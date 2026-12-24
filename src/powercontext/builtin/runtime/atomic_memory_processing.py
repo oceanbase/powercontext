@@ -42,7 +42,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     log_prefixed_extraction,
     project_atomic_memory_evidence,
     require_atomic_memory_pipeline,
-    validate_extraction_output,
+    validated_candidates,
 )
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.one_pass import (
@@ -570,10 +570,12 @@ class AtomicMemorySourceWindowProcessor:
             retained = []
             for candidate in error.rejected.candidates:
                 try:
-                    validate_extraction_output(extraction_input, AtomicMemoryExtractionOutput(candidates=(candidate,)))
+                    # Validation also fills an omitted single-Source citation, so keep its result, not the raw one.
+                    retained.extend(
+                        validated_candidates(extraction_input, AtomicMemoryExtractionOutput(candidates=(candidate,)))
+                    )
                 except UngroundedTimeLiteralError:
                     continue
-                retained.append(candidate)
             candidates = tuple(retained)
             dropped = len(error.rejected.candidates) - len(candidates)
             _log_ungrounded_time_recovery("atomic_memory.extract", "dropped", dropped)

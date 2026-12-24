@@ -36,7 +36,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
 from powercontext.builtin.artifacts.atomic_memory.one_pass import one_pass_instructions
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
+from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent, PromptKey
 from powercontext.builtin.artifacts.prompt.service import PromptService
 from powercontext.builtin.inference.pydantic_ai import PydanticAIStructuredGenerator
 from powercontext.builtin.processing_diagnostics import ProcessingFailureReason, classify_processing_error
@@ -84,6 +84,50 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
     assert GUIDANCE not in repr(bound.trace_attributes())
 
 
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+@pytest.mark.parametrize("assignment", [None, ENTRY])
+def test_evolve_focus_limits_the_rewrite_without_supplying_evidence(
+    mode: Literal["auto", "custom"], assignment: str | None
+) -> None:
+    key = "topic_memory.evolve"
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    resolved = definition.resolve(
+        "scope-a",
+        _prompt(mode, key),
+        assignment=assignment,
+        system_prompts={ENTRY: SystemPromptEntry(version=2, keys={key: GUIDANCE})},
+    )
+    assert "If focus is supplied, limit the change to those queries." in resolved.compiled_instructions
+    assert "Queries are not evidence." in resolved.compiled_instructions
+
+
+@pytest.mark.parametrize("key", ["topic_memory.global", "topic_memory.planner", "topic_memory.reconcile"])
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+@pytest.mark.parametrize("assignment", [None, ENTRY])
+def test_topic_matching_rules_survive_guidance_overrides(
+    key: PromptKey, mode: Literal["auto", "custom"], assignment: str | None
+) -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get(key)
+    resolved = definition.resolve(
+        "scope-a",
+        _prompt(mode, key),
+        assignment=assignment,
+        system_prompts={ENTRY: SystemPromptEntry(version=2, keys={key: GUIDANCE})},
+    )
+    instructions = resolved.compiled_instructions
+    assert "Search hits are optional." in instructions
+    assert "only when the entity, specific matter and scope all match" in instructions
+    assert "Even for a correction or a single hit" in instructions
+    assert "create a separate Topic without a candidate_id" in instructions
+    if key == "topic_memory.reconcile":
+        assert "bound proposal_id once" in instructions
+        assert "keep_candidate_ids" in instructions
+        assert "preserve the new facts and citations in other results" in instructions
+        assert "When new drafts agree on subject, action, conditions and outcome" in instructions
+        assert "return one Topic with the union of their evidence_ids" in instructions
+        assert "Keep distinct matters separate." in instructions
+
+
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
@@ -94,6 +138,7 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
     ],
 )
 def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
+    # The unassigned path must preserve the built-in guidance for every family, including Topic evidence binding.
     content = PromptContent(
         schema_version="powercontext.prompt.v1",
         mode=mode,

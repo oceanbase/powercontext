@@ -145,6 +145,34 @@ def test_extraction_exhaustion_with_only_fabricated_candidates_advances_the_curs
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("has_related_memory", [False, True])
+def test_extraction_recovery_keeps_the_source_of_an_uncited_candidate(tmp_path: Path, has_related_memory: bool) -> None:
+    class UncitedExtractor(_DatingExtractor):
+        async def generate(self, request: AtomicMemoryExtractionInput, /):
+            candidates = (await super().generate(request)).output.candidates
+            uncited = tuple(item.model_copy(update={"text": GROUNDED, "evidence_ids": ()}) for item in candidates)
+            return GenerationResult(output=AtomicMemoryExtractionOutput(candidates=(*candidates, *uncited)))
+
+    async def scenario() -> None:
+        pipeline = _pipeline(UncitedExtractor(), _FabricatedCreateReconciler(fabricate=False))
+        async with open_builtin_contexts(_config(tmp_path), candidate_pipeline=pipeline) as contexts:
+            await contexts.get(SCOPE)
+            memory = contexts.atomic_memory.for_scope(SCOPE)
+            if has_related_memory:
+                await contexts.records.create_atomic_memories(SCOPE, ({"kind": "fact", "text": OWNER},))
+                await contexts.process_memory(SCOPE, 1)
+            captured = await contexts.records.capture_source(SCOPE, "content", "budget", GROUNDED, {})
+            result = await contexts.process_memory(SCOPE, 1)
+            assert result.processed and result.current_cursor == captured.position
+            published = {item.artifact.content.text: item.artifact for item in (await memory.list()).items}
+            assert published.keys() == ({GROUNDED, OWNER} if has_related_memory else {GROUNDED})
+            lineage = published[GROUNDED].lineage
+            assert [ref.source_id for ref in lineage.sources] == ["budget"]
+            assert not lineage.artifacts
+
+    asyncio.run(scenario())
+
+
 def test_fabrication_does_not_hide_an_unavailable_citation(tmp_path: Path) -> None:
     class MixedExtractor(_DatingExtractor):
         async def generate(self, request: AtomicMemoryExtractionInput, /):
