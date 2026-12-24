@@ -15,12 +15,14 @@
 """Full Server bootstrap and read-only admission for versioned storage."""
 
 import asyncio
-import json
 import os
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
+from typing import Any, Literal
 
 from sqlalchemy import inspect
 from sqlalchemy.engine import make_url
@@ -227,9 +229,18 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
 
 
 @asynccontextmanager
-async def server_startup_storage(settings, *, embedding_profile=None):
-    """Validate Server storage once and share only its data audit with this startup's opens."""
-    validated = await asyncio.to_thread(_prepare_server_storage, settings, embedding_profile=embedding_profile)
+async def server_startup_storage(
+    settings, *, embedding_profile=None, before_adoption: Callable[[], Coroutine[Any, Any, None]] | None = None
+):
+    """Validate Server storage once and share only its data audit with this startup's opens.
+
+    ``before_adoption`` is awaited while the start holds a planned capability widening and before the switch
+    applies it. The Server passes the checks that also see what its application injected; without one, the
+    configured runtime alone is composed.
+    """
+    validated = await asyncio.to_thread(
+        _prepare_server_storage, settings, embedding_profile=embedding_profile, before_adoption=before_adoption
+    )
     if validated is None:
         yield
         return
@@ -245,7 +256,9 @@ async def server_startup_storage(settings, *, embedding_profile=None):
         _STARTUP_DATA_VALIDATION.reset(token)
 
 
-def _prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
+def _prepare_server_storage(  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
+    settings, *, injected_embedding=False, embedding_profile=None, before_adoption=None
+):
     from .deployment import configured_embedding_profile, deployment_runner
     from .mysql import MySQLMigrationRunner
     from .sqlite import SQLiteMigrationRunner
@@ -283,10 +296,7 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
     try:
         plan = runner.plan()
     except MigrationError as error:
-        guidance = _processing_configuration_guidance(error, runner, database)
-        if guidance is error:
-            raise
-        raise guidance from error
+        plan = _adopt_capability_widening(error, runner, settings, database, profile, before_adoption)
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
         return None
@@ -301,67 +311,118 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
     return None
 
 
-def _processing_configuration_guidance(error, runner, database):
-    """Name the supported offline switch when the refusal is a pure capability widening."""
-    if error.code != "incompatible_processing_configuration":
-        return error
-    configured = runner.configuration.get("processing_manifest")
-    persisted = _persisted_processing_manifest(database)
-    if (
-        configured is None
-        or persisted is None
-        or persisted.get("mode") != configured.get("mode")
-        or persisted.get("bindings") != configured.get("bindings")
-        or not set(persisted.get("capabilities", ())) <= set(configured.get("capabilities", ()))
-    ):
-        return error
-    return MigrationError(
-        error.code,
-        "Processing ownership differs from the migrated declaration: the configured capabilities widen the "
-        "persisted declaration without changing bindings or mode. Adopt them with the offline Processing "
-        "configuration switch, with all writers stopped. Run every step with the new configuration loaded "
-        "(--env-file or a discovered .env) and with one new --migration-id: 'powercontext server "
-        "processing-migrate --action plan --migration-id <new-id> --backup auto' prints a plan_id, then "
-        "'--action apply --migration-id <new-id> --plan-id <plan_id> --backup auto --maintenance-confirmed "
-        "--yes', then '--action verify --migration-id <new-id>'. See "
-        "https://powercontext.oceanbase.io/en/docs/operate/artifact-processing-migration/ for the full "
-        "procedure. Committed work survives.",
+def _persisted_processing_manifest(database):
+    """Read the declaration a database persists, read-only; None when it cannot be read, so nothing is adopted."""
+    from powercontext.builtin.persistence.processing_migration import persisted_processing_manifest
+
+    from .connections import MaintenanceConnections
+
+    def read(connection, identity, guard):
+        return None if connection is None else persisted_processing_manifest(connection)
+
+    try:
+        return MaintenanceConnections(database).run(read)
+    except Exception:
+        # An unreadable declaration is never a widening; the readiness refusal stands.
+        return None
+
+
+async def _preflight_runtime(settings) -> None:
+    """Compose the configured runtime, without persistence or requests.
+
+    Storage admission accepts a model that the runtime cannot open. Adopting it first would leave the configuration
+    that still starts a narrowing, which only the offline switch can run.
+    """
+    from powercontext.builtin.runtime import preflight_builtin_runtime
+    from powercontext.builtin.runtime.config import BuiltinConfig
+
+    await preflight_builtin_runtime(
+        BuiltinConfig(
+            code=settings.code,
+            runtime=settings.runtime,
+            database=settings.database,
+            handoff_report=settings.handoff_report,
+            inference=settings.inference,
+            external_skills=settings.external_skills,
+        )
     )
 
 
-def _persisted_processing_manifest(database):
-    """Read the persisted Processing declaration read-only; the guidance stays best effort.
+def _check_before_adoption(settings, before_adoption: Callable[[], Coroutine[Any, Any, None]] | None) -> None:
+    """Run what must hold before a start applies the switch, on a loop of its own.
 
-    Vector storage has no registered Processing configuration switch, so it also returns None there: there is no
-    supported operation to name.
+    Storage admission is not async, and a host may call it under a loop of its own. Without a check from the
+    caller, the configured runtime alone is composed.
     """
-    if database.kind != "sqlite":
-        return None
-    from urllib.parse import quote
+    from concurrent.futures import ThreadPoolExecutor
 
-    from sqlalchemy import create_engine
+    check = before_adoption or partial(_preflight_runtime, settings)
+    with ThreadPoolExecutor(max_workers=1) as helper:
+        helper.submit(asyncio.run, check()).result()
 
-    from .vector_profile import read_embedding_profile
 
-    try:
-        url = make_url(database.url)
-        if url.query or not url.database or not Path(url.database).is_file():
-            return None
-        path = quote(str(Path(url.database).absolute()), safe="/")
-        engine = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true")
-        try:
-            with engine.connect() as connection:
-                if read_embedding_profile(connection) is not None:
-                    return None
-                row = connection.exec_driver_sql(
-                    "SELECT config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
-                ).first()
-        finally:
-            engine.dispose()
-        return json.loads(row[0]) if row is not None else None
-    except Exception:
-        # Guidance only ever adds text; an unreadable database keeps the original refusal.
-        return None
+def _adopt_capability_widening(error, runner, settings, database, profile, before_adoption=None):
+    """Let the one process of a database adopt, or finish, its own capability widening; other refusals stand.
+
+    SQLite and embedded seekDB admit a single ``all`` process, so no other instance can still hold the declaration
+    the switch fences. OceanBase instances cannot prove the others are stopped, and a narrowing or a change of
+    mode or bindings withdraws what another instance relies on: those keep the offline switch.
+    """
+    from powercontext.builtin.persistence.processing_migration import widens_capabilities
+
+    from .deployment import deployment_runner
+
+    if database.kind not in {"sqlite", "seekdb"} or error.code not in {
+        "incompatible_processing_configuration",
+        "recovery_required",
+    }:
+        raise error
+    configured = runner.configuration.get("processing_manifest")
+    # The ID names the declaration that gets adopted. A startup interrupted inside the switch, or after its commit
+    # but before the evidence recorded it, therefore meets the same unfinished switch again.
+    switch = deployment_runner(
+        settings,
+        embedding_profile=profile,
+        bundle="processing",
+        migration_id="startup-" + digest(configured)[:24],
+    )
+    # SQLite takes its recovery point itself. The managed runner has none for embedded seekDB, and no operator
+    # is present to declare one.
+    policy: Literal["auto", "skip"] = "auto" if database.kind == "sqlite" else "skip"
+    plan = switch.plan(backup_policy=policy)
+    # A pure widening is adopted. An unfinished switch recorded under this ID is this rule's own and is finished;
+    # any other refuses the plan, and that refusal stands.
+    unfinished = plan.state == "recovery_required"
+    if not unfinished and not widens_capabilities(_persisted_processing_manifest(database), configured):
+        raise error
+    if plan.state != "ready":
+        # Storage admission accepts a configuration that the runtime refuses only once it opens. Adopting that first
+        # would leave the configuration that worked a narrowing, which only the offline switch can run.
+        _check_before_adoption(settings, before_adoption)
+        switch.apply(
+            plan_id=plan.plan_id,
+            accepted=True,
+            maintenance_confirmed=True,
+            backup_policy=policy,
+            accept_no_backup=policy == "skip",
+        )
+    switch.verify()
+    return runner.plan()
+
+
+def next_start_adopts(settings) -> bool:
+    """Whether the next start records the configured declaration: a capability widening on SQLite or embedded seekDB.
+
+    This is the rule ``_adopt_capability_widening`` applies when a start meets the refusal of such a declaration.
+    """
+    from powercontext.builtin.persistence.processing_migration import widens_capabilities
+
+    from .deployment import _migration_configuration
+
+    return settings.database.kind in {"sqlite", "seekdb"} and widens_capabilities(
+        _persisted_processing_manifest(settings.database),
+        _migration_configuration(settings)["processing_manifest"],
+    )
 
 
 def _check_unmanaged_optional_profile(database):

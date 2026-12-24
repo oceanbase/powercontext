@@ -20,7 +20,7 @@ import asyncio
 import hmac
 import logging
 import warnings
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
@@ -69,6 +69,7 @@ from powercontext.builtin.runtime.composition import (
     artifact_processing_queue_options,
     open_artifact_processing_queue,
     open_builtin_runtime,
+    preflight_builtin_runtime,
 )
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.context_bindings import BindingCodec
@@ -239,9 +240,30 @@ def create_server_app(  # noqa: C901
         from powercontext.builtin.persistence.migrations.server_readiness import server_startup_storage
 
         async with AsyncExitStack() as resources:
+            # One set of arguments for the Worker identity: before a capability widening is recorded, and when the
+            # Server builds its Workers. Only the Access service differs, the application's own here and the one in
+            # use there.
+            worker_identity = partial(
+                build_worker_security,
+                resolved,
+                legacy_static_principal=static_principal if legacy_static_admin else None,
+                enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
+                injected=configured_access_control is not None,
+            )
             async with server_startup_storage(
                 resolved,
                 embedding_profile=None if embedding_model is None else embedding_model.profile,
+                before_adoption=partial(
+                    _check_adoption,
+                    config=config,
+                    access=configured_access_control,
+                    worker_identity=worker_identity,
+                    candidate_pipeline=candidate_pipeline,
+                    experience_pipeline=experience_pipeline,
+                    profile_generator=profile_generator,
+                    dream_generator=dream_generator,
+                    embedding_model=embedding_model,
+                ),
             ):
                 configured_cursor_secret = (
                     None
@@ -282,13 +304,7 @@ def create_server_app(  # noqa: C901
                     if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
                     else None
                 )
-                worker_security = build_worker_security(
-                    resolved,
-                    active_access_control,
-                    legacy_static_principal=static_principal if legacy_static_admin else None,
-                    enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
-                    injected=configured_access_control is not None,
-                )
+                worker_security = worker_identity(active_access_control)
                 runtime = await resources.enter_async_context(
                     open_builtin_runtime(
                         config,
@@ -623,6 +639,23 @@ def _resolve_security_providers(
         static_principal,
     )
     return static_principal, authentication, access_control, True
+
+
+async def _check_adoption(
+    config: BuiltinConfig,
+    *,
+    access: AccessControlService | None,
+    worker_identity: Callable[[AccessControlService | None], dict[str, Any] | None],
+    **resources: Any,
+) -> None:
+    """Refuse a capability widening this Server could not start with, before storage records it.
+
+    Neither check needs storage: the runtime is composed without opening it, and the Worker identity follows from
+    the settings and from the Access service an application injected. ``resources`` are what the application
+    injects into the runtime, so the composition refuses what the open would refuse.
+    """
+    await preflight_builtin_runtime(config, **resources)
+    worker_identity(access)
 
 
 async def _remove_legacy_topic_owners(access: AccessControlService) -> None:

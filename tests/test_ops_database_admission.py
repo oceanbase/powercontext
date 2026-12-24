@@ -197,6 +197,35 @@ def test_configured_vector_profile_is_compared_with_stored_declaration(tmp_path)
     assert summary.database_path.read_bytes() == before
 
 
+def test_a_capability_widening_is_admitted_and_adopted_by_the_server_itself(tmp_path):
+    environment = tmp_path / "configuration" / "server.env"
+    data = tmp_path / "data"
+    content = new_configuration(data)
+    write_protected_file(environment, content)
+    with server_settings_context(env_file=environment, data_dir=data) as settings:
+        prepare_server_storage(settings)
+    widened = content + (
+        b"POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:test-model\n"
+        b"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://127.0.0.1:9/v1\n"
+    )
+    write_protected_file(environment, widened)
+    summary = inspect_existing_configuration(environment, data_dir=data)
+    before = summary.database_path.read_bytes()
+    # Admission reads a snapshot and never switches. The Server adopts the change when it starts.
+    admitted = admit_database(summary, version("powercontext"), python_executable=Path(sys.executable))
+    assert admitted.allowed_to_start, admitted
+    assert summary.database_path.read_bytes() == before
+    with server_settings_context(env_file=environment, data_dir=data) as settings:
+        prepare_server_storage(settings)
+    write_protected_file(environment, content)
+    summary = inspect_existing_configuration(environment, data_dir=data)
+    before = summary.database_path.read_bytes()
+    # A capability the stored declaration owns is withdrawn: only the offline switch may record that.
+    rejected = admit_database(summary, version("powercontext"), python_executable=Path(sys.executable))
+    assert not rejected.allowed_to_start and rejected.reason == "database_processing_migration_required"
+    assert summary.database_path.read_bytes() == before
+
+
 def test_target_admission_ignores_shifted_or_omitted_env_file_device(database):
     assert database.identity is not None and database.identity.device is not None
     for override in (database.identity.device + 99, None):
