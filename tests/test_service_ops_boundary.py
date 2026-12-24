@@ -18,6 +18,7 @@ import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -330,3 +331,52 @@ except ServiceError:
         )
         assert child.stdout.strip() == "busy"
     assert competing_thread() == "acquired"
+
+
+def _install_with_observability(tmp_path: Path) -> tuple[ServiceController, FakeAdapter, Path]:
+    controller, adapter, _target = _controller(tmp_path)
+    controller.install(env_file=_configuration(tmp_path, "original.env"), require_ready=True)
+    assert adapter.definition is not None
+    # The registration an `install --observability` writes; the stack itself is not needed to switch revisions.
+    home = tmp_path / "observability"
+    observed = replace(adapter.definition, observability_home=str(home))
+    adapter.write(adapter.render(observed))
+    adapter.loaded_definition = observed
+    return controller, adapter, home
+
+
+def test_configuration_revision_keeps_the_observability_home(tmp_path: Path) -> None:
+    controller, adapter, home = _install_with_observability(tmp_path)
+    revision = _configuration(tmp_path, "revision.env", 8100)
+
+    assert controller.configure(env_file=revision, restart=True).ok
+
+    definition = adapter.inspect().definition
+    assert definition is not None and definition.env_file is not None
+    assert definition.env_file.path == str(revision)
+    assert definition.observability_home == str(home)
+    arguments = list(definition.launcher_arguments())
+    assert arguments[arguments.index("--observability-home") + 1] == str(home)
+    # Applying the same revision again changes nothing.
+    assert controller.configure(env_file=revision, restart=True).ok
+    assert adapter.inspect().definition == definition
+
+
+def test_resumed_configuration_switch_keeps_the_observability_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, adapter, home = _install_with_observability(tmp_path)
+    revision = _configuration(tmp_path, "revision.env", 8100)
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as fault:
+        fault.setattr(adapter, "update_suspended", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            controller.configure(env_file=revision, restart=True)
+
+    controller.configure(env_file=revision, restart=True)
+
+    definition = adapter.inspect().definition
+    assert definition is not None and definition.observability_home == str(home)
