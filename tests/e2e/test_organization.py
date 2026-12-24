@@ -66,6 +66,7 @@ from powercontext_integration_lifecycle.scope_binding import (
 )
 from tests.e2e.dream_server import dream_result, dream_server, submit_revision
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, create_scope, running_server, wait_for
+from tests.e2e.server_storage import prepare_server_database
 from tests.processing_claims import claim_intent
 
 
@@ -1802,6 +1803,9 @@ async def test_demoted_creator_keeps_explicit_project_access_and_handoff_delegat
 @pytest.mark.anyio
 async def test_membership_changes_require_the_exact_member_id(migration_backend):
     settings = ServerSettings(database=migration_backend.config, access=AccessControlConfig(mode="enforced"))
+    await asyncio.to_thread(
+        prepare_server_database, settings, evidence_dir=migration_backend.directory / "migration-evidence"
+    )
     await _seed_organization_admin(settings)
     async with _replica(settings, Accounts()) as client:
         admin, _ = await _bootstrap_admin(client, _headers("admin"))
