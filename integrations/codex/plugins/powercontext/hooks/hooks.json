@@ -34,7 +34,7 @@
           {
             "type": "command",
             "command": "uv run --frozen --quiet --project \"${PLUGIN_ROOT}\" python \"${PLUGIN_ROOT}/hooks/intent.py\"",
-            "timeout": 3
+            "timeout": 10
           }
         ]
       }

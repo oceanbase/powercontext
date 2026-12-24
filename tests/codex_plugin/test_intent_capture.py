@@ -107,29 +107,36 @@ def host(tmp_path, monkeypatch):
     config["mcpServers"]["powercontext"]["url"] = f"http://127.0.0.1:{http.server_port}/mcp/"
     path.write_text(json.dumps(config))
 
-    def invoke(script, payload):
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"]
+
+    def invoke(script, payload, *, timeout=10):
         result = subprocess.run(
             [sys.executable, str(plugin / script)],
             input=json.dumps(payload) + "\n",
             capture_output=True,
             cwd=tmp_path,
-            timeout=10,
+            timeout=timeout,
             text=True,
             check=True,
         )
         assert AUTH not in result.stdout + result.stderr
         return json.loads(result.stdout) if result.stdout else {}
 
-    def hook(name, turn="A", session="S", **extra):
+    def hook(name, turn="A", session="S", *, startup_seconds=0, **extra):
         script = {
             "UserPromptSubmit": "recall",
             "PostToolUse": "intent",
             "Stop": "token_savings",
             "Interrupt": "intent",
         }[name]
+        # Account for command startup against the packaged host deadline without sleeping in the test.
+        remaining = hooks[name][0]["hooks"][0]["timeout"] - startup_seconds
+        if remaining <= 0:
+            return {}
         return invoke(
             f"hooks/{script}.py",
             {"hook_event_name": name, "turn_id": turn, "session_id": session, "cwd": str(tmp_path), **extra},
+            timeout=remaining,
         )
 
     def marker(turn="A", session="S", args=None, **extra):
@@ -168,6 +175,23 @@ def wait_for(host, count=1):
                     return
         time.sleep(0.05)
     pytest.fail(f"delivery did not settle: {host.paths}")
+
+
+def test_marker_survives_slow_startup_but_receipt_alone_cannot_select(host):
+    host.hook("UserPromptSubmit", "slow", prompt=DECISION)
+    assert not host.mark("slow", startup_seconds=3.35)["isError"]
+    with sqlite3.connect(host.db) as db:
+        assert db.execute("SELECT kind FROM turns").fetchall() == [("decision",)]
+    assert not host.attempts
+    host.hook("Stop", "slow")
+    wait_for(host)
+
+    host.hook("UserPromptSubmit", "timeout", prompt=STATUS)
+    assert not host.mark("timeout", startup_seconds=11)["isError"]
+    host.hook("Stop", "timeout")
+    with sqlite3.connect(host.db) as db:
+        assert db.execute("SELECT count(*) FROM deliveries WHERE payload IS NULL AND attempts=0").fetchone() == (1,)
+    assert [body["content"] for body in host.attempts] == ["User: " + DECISION]
 
 
 def test_private_marker_is_current_turn_only_and_stop_is_idempotent(host):
