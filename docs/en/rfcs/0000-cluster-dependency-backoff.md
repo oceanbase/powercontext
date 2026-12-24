@@ -1,6 +1,6 @@
 ---
 title: "RFC 0000: Node and cluster backoff and automatic recovery for artifact processing"
-description: "Affected nodes recover database connections, Redis queues and network access independently. The cluster coordinates shared model backoff and trials. Scope scheduling stays unchanged."
+description: "Nodes recover independently from database disconnects and local network failures. The cluster coordinates shared model backoff and trials. Scope scheduling stays unchanged."
 ---
 
 - Proposal Name: `cluster_dependency_backoff`
@@ -10,13 +10,13 @@ description: "Affected nodes recover database connections, Redis queues and netw
 
 # Summary
 
-**Each node checks its own access to a dependency. The cluster tracks shared model availability. Scope scheduling decides when work is due.** Affected nodes back off independently on database disconnects, Redis queue outages and local network failures. Even when all nodes disconnect, each can time its own recovery attempts. Once database or queue access returns, work continues from durable requests and committed progress.
+**Each node checks its own access to a dependency. The cluster tracks shared model availability. Scope scheduling decides when work is due.** Affected nodes back off independently on database disconnects and local network failures. Even when all nodes disconnect, each can time its own recovery attempts. Once database access returns, work continues from durable requests and committed progress.
 
 Only shared model failures require cluster coordination of cooldown and trials. Core adds one nullable field, `recovery_state`, to `pc_artifact_processing_leases`. Each failing shared model dependency has a separate record whose lifecycle is independent of scheduling leases. Node state stays in memory. No new table or historical backfill is needed.
 
 # Motivation
 
-Leader A can renew its lease while losing access to Redis. Node B may still reach Redis yet receive no new messages once the queue empties. If database access also fails, the nodes cannot persist a failure record. Conversely, when only A cannot resolve a model hostname, a cluster pause would unnecessarily stop B.
+When node A loses database access, it cannot persist a shared failure record and needs a local timer to reconnect. If only A cannot resolve the model hostname, node B can still call the model. A cluster pause would unnecessarily stop B.
 
 [Existing scheduling](3175-distributed-artifact-processing.md) already records failures for each `(binding_name, scope_id)` in `pc_artifact_processing_intents.last_report`. The leader uses `next_attempt_at` to determine when work is due. Failures use exponential backoff starting at 30 seconds with deterministic jitter and a 30-minute ceiling. Domain blocks normally get a check every five minutes. Leadership changes, restarts and additional ordinary requests preserve the basis for the delay.
 
@@ -26,14 +26,12 @@ Even in a single Scope, a delay for Atomic Memory leaves Experience processing a
 
 ## Two nodes during an outage
 
-Suppose A is the scheduling leader and B can also run Workers. They share OceanBase and Redis. Each row describes a separate scenario.
+Suppose A is the scheduling leader and B can also run Workers. They share OceanBase and use a database queue in this example. Each row describes a separate scenario.
 
 | Failure | What pauses | How work resumes |
 | --- | --- | --- |
-| A loses database access | A stops new dispatch, queue pops and claims. B can still consume queued messages | A gives up its term on renewal failure. B replenishes the queue after acquiring a valid lease. A resumes according to its current authority after reconnecting |
+| A loses database access | A stops new dispatch, message retrieval and claims. B can still consume queued messages | A gives up its term on renewal failure. B replenishes the queue after acquiring a valid lease. A resumes according to its current authority after reconnecting |
 | Both nodes lose database access | Both stop new work that requires the database | Each backs off locally. The first node back checks durable state and follows normal election rules without waiting for the other |
-| Only A cannot enqueue in Redis | B keeps consuming and Workers holding claims can still commit | A relinquishes leadership if it remains unable to enqueue. After election B replenishes the queue from the database |
-| Redis is unavailable to all nodes | Queue operations pause. Requests can still be recorded in an available database and claimed work continues | Nodes reconnect independently. The leader rescans outstanding requests in pages, even if Redis lost every message |
 | Only A gets connection refusals from model G | A defers new local calls to G but can still enqueue work for B | B continues calling G. A verifies local connectivity with its next eligible call |
 | G explicitly reports deployment unavailability | All nodes pause calls to G | After cooldown, the cluster admits one valid trial at a time |
 
@@ -60,7 +58,7 @@ A node is one Core runtime instance and its spawned Workers. Independent instanc
 
 ### Local timers and retries
 
-- The runtime keeps consecutive connection failures, the next allowed attempt time and the current probe owner in memory for each database pool, Redis queue endpoint and model network path. Keep state only for configured targets and discard it on removal or restart. Local records contain no Scope. Database and Redis failures create no `dep:v1:` rows.
+- The runtime keeps consecutive connection failures, the next allowed attempt time and the current probe owner in memory for each database pool and model network path. Keep state only for configured targets and discard it on removal or restart. Local records contain no Scope. These connectivity failures create no `dep:v1:` rows.
 - After a retryable connection failure, the affected operation waits locally for 1, 2, 4, 8, 16 and then 30 seconds, capped at 30 seconds thereafter. Randomize each wait between 80% and 100% of its step. Use a monotonic clock only for the next local attempt. Leases, claims, cluster cooldown and Scope eligibility still use database time.
 - Once due, allow one time-bounded attempt per local target. Success for that operation resets the count. Only another failure advances the delay. Concurrent failures advance a round once and late results cannot end a newer wait. Reclaim the slot on confirmed non-execution, cancellation or owner exit without declaring recovery.
 - Check deadlines both when calculating the next wake-up and before doing the work. Scan notifications, queued messages and Worker exits only mark work pending. Prevent expired scan timers from causing a busy loop. Keep other targets, required renewals, shutdown, process reaping and bounded settlement of existing work running while an operation waits.
@@ -70,16 +68,8 @@ A node is one Core runtime instance and its spawned Workers. Independent instanc
 
 1. On disconnection, connection establishment failure or temporary pool exhaustion, pause new scans, puts, pops, claims and Worker launches using that pool. Withhold new managed model calls when coordination records cannot be checked. Starting local backoff requires no persisted failure marker or claim release. Keep the transaction policy for lock contention. Surface permission, configuration and schema errors through existing paths without indefinitely treating them as transient disconnects.
 2. In OceanBase mode, stop dispatch under the old term immediately on renewal failure. Attempt revocation only with a verifiable holder and term. If the outcome is unknown, the database lease determines takeover eligibility. Test connectivity and the necessary scheduling state in a short, time-bounded transaction. Then acquire or validate the term under existing rules. Writes still require authority checks inside their transactions. Single-process mode keeps its own term rules. API-only instances never run for leadership.
-3. With a database or Redis queue, non-leaders that can reach the database may still consume. Changing leaders preserves existing claims. For an in-memory queue, follow [RFC 3175](3175-distributed-artifact-processing.md). A different process taking over clears old claims for its group. Consecutive terms in the same process preserve them. The database queue shares database backoff without an additional queue reconnect loop.
+3. Queue scheduling and takeover follow [RFC 3175](3175-distributed-artifact-processing.md). Only the local leader consumes from the default in-memory queue. A different process taking over clears old claims for its group. Consecutive terms in the same process preserve them. With a database queue, non-leaders that can reach the database may still consume, existing claims survive leadership changes and queue operations share database connection backoff.
 4. After losing a database commit reply, reconnect and check `handled_generation`, cursors, versions and `claim_token` first. Skip acknowledged work. Valid holders continue unfinished work under existing rules, or a successor takes over after expiry. Expiry only permits takeover. A replaced Worker cannot commit. If recording a real failure fails, retain the existing settlement retries and leave the claim for takeover if they fail. Never clear the claim on its own.
-
-### Redis queue
-
-Redis holds messages for consumption. Database intents record accepted work. A broken connection pauses queue traffic to that Redis target on this node. If only puts or only pops fail, track backoff separately for that direction and keep the other running. A full queue, an empty result or a duplicate message is normal. While the database is available, keep accepting durable requests and allow claimed work to finish under existing rules. Keep the configured queue backend and leave Scope failure records untouched.
-
-- **Production** uses `ZCARD` to check capacity on the actual queue and `ZADD NX` to enqueue work. On a distributed leader's first production failure, wait for the local retry. If it still cannot produce, stop production for that group, conditionally relinquish its term and abstain from election during cooldown. If relinquishing fails, stop renewing and wait for lease expiry. A consumption-only failure does not give up leadership.
-- **Re-election** requires waiting until the local deadline and verifying queue reachability. A successful capacity read permits reads and election. Verify writes only with real work after obtaining leadership. A read alone cannot clear the write failure count. On another write failure, increase the delay and relinquish the term again. Single-process mode retries locally without handoff.
-- **Consumption** uses `ZPOPMIN` only with database connectivity and free execution capacity. An empty result also confirms a successful pop operation. Losing a put or pop reply leaves execution uncertain. If both the database and Redis are unreachable, restore database access and check authority before resuming queue operations. After recovery the leader rescans outstanding intents with the usual page size, queue limit and scheduling criteria. Lost messages are replenished. Duplicate or stale messages still face `report_generation`, pending generation and claim checks. Never flush the shared queue or blindly replay a batch.
 
 ### Network access to models
 
@@ -87,7 +77,7 @@ Distinguish paths by the trusted model target and local egress configuration. Tr
 
 Check local connectivity first, then the cluster model state. Only send a real call if both permit it. If either declines, promptly return unused slots on the other side without waiting under a lock. A trusted upstream HTTP response establishes connectivity. A 503 still follows the model failure rules. Return the shared trial slot if the entire logical call was definitely unsent. Treat an uncertain outcome after dispatch as an inconclusive trial without automatic replay.
 
-A leader's local model failure cannot suppress puts for other nodes. If a consumer finds that a task requires an unreachable target, keep the request pending, yield as specified in section 5 and continue with the rest of the batch. The node skips at least one normal pop interval for that queue to avoid immediately taking the same task again. Work on a mixed binding that does not require this model remains eligible.
+If a consumer finds that a task requires a model it cannot reach, keep the request pending, yield as specified in section 5 and continue with the rest of the batch. With a database queue, the leader can still enqueue work for healthy nodes. The yielding node skips at least one normal pop interval to avoid immediately taking the same task again. With the default in-memory queue, a local model disconnect does not trigger a leadership change. Once connectivity returns or a new leader takes over under existing rules, the current leader rescans pending requests. In both modes, work that does not require that model remains eligible.
 
 ## 2. Model calls subject to cluster backoff
 
@@ -205,7 +195,7 @@ Scheduling mode changes, Atomic Memory maintenance and Topic Memory maintenance 
 | Deployment | Follow the [migration guide](../docs/operate/database-migrations.md) to stop writers, back up, plan, apply, verify and start compatible instances together. Older nodes can bypass admission and old maintenance tools can overwrite recovery records. Mixed versions and direct downgrade are unsupported |
 | Cleanup | Scan by recovery key prefix in batches. Delete only `healthy` rows unchanged for at least 24 hours or `observing` rows with expired counts. Recheck key, phase, generation, holder and time under lock. Expired cooldowns and trials permit competition or takeover only. Keep scheduling rows untouched and table scans off the call path |
 
-If coordination reads fail, defer the managed call and handle connectivity under section 1. Failure to persist a health report after dispatch leaves the business result intact without replay. Follow the [observability guide](../development/observability.md) to distinguish node backoff, cluster cooldown, trials, recovery and leadership handoff. Record dependency type, failure stage, reason and delay. Exclude credentials, connection addresses and business content. Keep Scopes, execution identities and dependency fingerprints out of metric labels. Queue protocols, OpenAPI, public SDK signatures and CLI remain unchanged.
+If coordination reads fail, defer the managed call and handle connectivity under section 1. Failure to persist a health report after dispatch leaves the business result intact without replay. Follow the [observability guide](../development/observability.md) to distinguish node backoff, cluster cooldown, trials and recovery. Record dependency type, failure stage, reason and delay. Exclude credentials, connection addresses and business content. Keep Scopes, execution identities and dependency fingerprints out of metric labels. Queue protocols, OpenAPI, public SDK signatures and CLI remain unchanged.
 
 ## 7. Acceptance
 
@@ -213,9 +203,7 @@ If coordination reads fail, defer the managed call and handle connectivity under
 | --- | --- |
 | Concurrent connection errors, scan notifications, child exits and late results | Advance once per round. Verify jitter bounds, the 30-second cap and a single probe. No busy loop during a wait. Other targets, required renewals and reaping continue |
 | One or all nodes lose database access, pool exhaustion, failed renewal and lost commit replies | No new calls without verification. After reconnecting, old terms cannot dispatch, replaced holders cannot commit and acknowledged generations stay complete. Lock contention and access denial do not count as disconnects |
-| Only the leader loses Redis access while the database and both paths on the other node remain available | Keep the term through one local retry after the first production failure. A second failure triggers handoff and replenishment without a process restart. Pop-only failure does not trigger handoff |
-| Total Redis outage, lost queue and command replies, reads available while writes fail | Keep the queue backend. Successful reads do not reset write backoff. Verify paged recovery, loss, duplicates, stale messages, queue limits and completion of claimed work |
-| The leader loses its local model path, queue capacity is one, synchronous calls and spawned Workers coexist | A healthy node processes the sole pending request. Independent work proceeds. Local refusal does not retain a shared trial. No replay after a post-dispatch timeout. A 503 on reconnection counts only under model rules |
+| The leader loses its local model path, database queue capacity is one, synchronous calls and spawned Workers coexist | A healthy node processes the sole pending request. Independent work proceeds. Local refusal does not retain a shared trial. No replay after a post-dispatch timeout. A 503 on reconnection counts only under model rules |
 | Column addition, repeated upgrade, leader change, renewal, shutdown, mode switch and both memory maintenance paths | Adding the column preserves all prior scheduling values. Revocation during cooldown and trial leaves recovery rows byte-for-byte unchanged. Recovery and cleanup leave scheduling terms and deadlines intact |
 | Mismatched key and field, unknown version, incorrect nulls, recreation after cleanup, late reports | Invalid rows cannot be taken over, overwritten or deleted. Old tokens cannot affect new rows. Other groups and dependencies remain unaffected |
 | One Scope and artifact receive ordinary 503, 502 and 500 responses at seconds 0, 30 and 90, with three HTTP requests in the first call | Counts of one and two, then cooldown until second 120. Verify the same result across artifacts sharing the deployment in one Scope. Preserve the artifact's own delay |
@@ -223,15 +211,13 @@ If coordination reads fail, defer the managed call and handle connectivity under
 | Two ordinary failures followed separately by success, invalid output, success on another dependency or 24 hours of inactivity | Success resets the count. Invalid results and other dependencies leave it unchanged. After expiry the next failure starts at one. Include final SDK retry success and a successful call admitted concurrently that breaks the streak |
 | Eight sequential synchronous Scope flushes, three HTTP requests per ordinary final 503 | Nine outbound requests during the outage, no cursor movement. On recovery, retry through another instance, advance each cursor once and verify zero outbound calls on repeat |
 | Concurrent first failures, trial contention, process loss, late reports and leader change during cooldown | One row per dependency, one valid token at a time, successful takeover and no stale success clearing a newer pause. One ordinary 503 fails a trial. After trial success one ordinary 503 counts once, while three consecutive failures within 10 seconds double the delay |
-| Background queues and synchronous entry points, including lost or duplicate messages and stale claims | Cover memory, database and Redis queues. Avoid repeated Worker startup when a required dependency is known to be paused. Compare request counts, raw reports, generations, cursors and next attempt times across deferral. Waits survive restart and eligible work resumes automatically |
+| Background queues and synchronous entry points, including lost or duplicate messages and stale claims | Cover the default in-memory queue and the database queue. Avoid repeated Worker startup when a required dependency is known to be paused. Compare request counts, raw reports, generations, cursors and next attempt times across deferral. Scope delays and cluster cooldowns survive restart and eligible work resumes automatically |
 | Two Topic Memory windows each have one attempt left and compete for a known required embedding trial | Only the winner begins generation. The other window retains its attempt, request and token counts. Verify mode changes, administrator retries, repeated receipts and commits without model calls |
 | Upgrade from released versions, healthy traffic and concentrated failures | Verify upgrades and repeated checks on all three backends. Measure database round trips, writes, lock waits, idle Worker churn, outbound requests, recovery time and duplicate publications separately |
 
 ### Evidence and limits
 
-Two Supervisors in one process used OceanBase CE 4.3.5.6, Redis 7.0.4, a three-second scheduling lease and test Workers that only acknowledged requests. Only leader A's Redis path was disconnected. At 7.24 seconds after a request, A was degraded yet still in term 1, with its lease deadline extended by eight seconds. B could consume a separately seeded control message. The ordinary request remained unqueued and unclaimed with no failure report. B acknowledged it within 1.69 seconds of restoring A's connection. On another disconnect, explicitly closing A let B take over and replenish the queue. This experiment reproduced stalled production. Automatic handoff still requires the acceptance check above.
-
-With the same OceanBase version and a database queue, two Supervisors used separate local forwarders for database access. After A lost connectivity, B took over in term 2 and acknowledged a request. With both paths down for four seconds, a control request inserted through an independent connection remained pending without a claim or failure report. After reconnecting, A acknowledged it in term 3. Each request started one test Worker. This experiment verified the existing scheduler's recovery from disconnects. It did not simulate a database process crash or exercise the proposed local retry timing.
+Two Supervisors in one process used OceanBase CE 4.3.5.6, a database queue, separate local forwarders and a three-second scheduling lease. Test Workers only verified claims and acknowledged requests. After A lost connectivity, B took over in term 2 and acknowledged a request. With both paths down for four seconds, a control request inserted through an independent connection remained pending without a claim or failure report. After reconnecting, A acknowledged it in term 3. Each request started one test Worker. This experiment verified the existing scheduler's recovery from disconnects. It did not simulate a database process crash or exercise the proposed local retry timing.
 
 On the [master baseline](https://github.com/oceanbase/powercontext/commit/018351200f1a13291c3662cd6b0486fb31d8b81c), an ordinary leadership change preserved a cooldown record inserted after adding the column in an isolated SQLite database. Switching from global to dedicated scheduling with the existing migration changed its recovery generation from 7 to 8 and brought the deadline forward. The existing standalone Topic maintenance validator also rejected the five-column layout. Both paths require adaptation.
 
@@ -243,13 +229,13 @@ A separate admission experiment used two Core instances in one process, SQLite a
 
 # Drawbacks
 
-Restarting a node loses its local backoff progress. Simultaneous restarts can still produce an initial connection spike. A transient Redis outage can cause a leadership change. If no node can write, elections also add overhead. Skipping one pop interval reduces contention without guaranteeing which node gets a task. A successor may repeat an external call sent during a failure. Business commit checks cannot eliminate duplicate billing risk.
+Restarting a node loses its local backoff progress. Simultaneous restarts can still produce an initial connection spike. With the database queue, skipping one pop interval reduces contention without guaranteeing which node gets a task. A successor may repeat an external call sent during a failure. Business commit checks cannot eliminate duplicate billing risk.
 
 Sharing the table requires every maintenance path to recognize both row types. Retired deployments that never recover can leave records behind. Managed calls read dependency state at admission and check for concurrent failures when settling a success. Simultaneous failures contend on the same row. If a provider repeatedly returns an ordinary 500 for one particular input, three independent failures from one caller could pause a healthy shared deployment. Endpoint aliases and credential rotation split observations. Restoring concurrency immediately after trial success can overload the upstream again under a large backlog.
 
 # Rationale and alternatives
 
-Nodes cannot reliably update shared state while disconnected from the database. Redis and model network failures may affect just one path. Local connection backoff preserves capacity on healthy nodes. Relinquishing leadership on persistent production failures lets another node enqueue work. Durable intents and committed progress provide the basis for recovery without storing an additional queue or retry list.
+Nodes cannot reliably update shared state while disconnected from the database. A model network failure may affect just one path. Local backoff lets healthy nodes keep working. Recovery uses durable intents and committed progress without an additional retry list.
 
 A model outage affects calls to a deployment. Counting independent calls per dependency detects sustained failures even in a single Scope. Requiring three consecutive ordinary upstream failures protects other callers from an isolated error. Pausing immediately on a confirmed shared fault avoids calls already expected to fail.
 
@@ -261,7 +247,7 @@ The lease table already has a unique key, holder, generation and deadline for co
 
 # Unresolved questions
 
-How do the local retry cap and timing of leadership handoff affect recovery latency, peak reconnections and leadership changes across cluster sizes and outage durations? Under low traffic and heavy concurrent backlog, how often do the three-failure threshold, 24-hour idle expiry and doubled delay for a relapse within 10 seconds cause false pauses, missed incidents or repeated pauses?
+How do the local retry cap and jitter affect recovery latency and peak reconnections across cluster sizes and outage durations? Under low traffic and heavy concurrent backlog, how often do the three-failure threshold, 24-hour idle expiry and doubled delay for a relapse within 10 seconds cause false pauses, missed incidents or repeated pauses?
 
 # Future possibilities
 
