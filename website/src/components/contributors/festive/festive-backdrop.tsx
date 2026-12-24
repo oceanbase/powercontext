@@ -67,7 +67,10 @@ export function FestiveBackdrop() {
   );
 }
 
-/** Follows `?xmas=` through navigation that keeps the page mounted. It waits in Suspense, as a static export requires. */
+/**
+ * Follows `?xmas=` through the router's own navigation while the page stays mounted; the store itself watches
+ * Back and Forward. It waits in Suspense, as a static export requires.
+ */
 function AddressWatch() {
   const query = useSearchParams().toString();
   useEffect(refreshFestive, [query]);

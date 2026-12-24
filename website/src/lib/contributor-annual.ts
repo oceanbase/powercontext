@@ -42,6 +42,8 @@ const FASTER: Words = { zh: '把等待磨短一截', en: 'Shaved the Wait', icon
 const FOUND_AND_FIXED: Words = { zh: '自己发现自己修', en: 'Found It, Fixed It', icon: 'sparkle' };
 const HANDS_ON: Words = { zh: '实干修补匠', en: 'Hands-On Fixer', icon: 'pine' };
 const LANTERN: Words = { zh: '踩坑先帮人点灯', en: 'Early Bug Lantern', icon: 'sparkle' };
+const LEFT_A_NOTE: Words = { zh: '给社区递张纸条', en: 'Left a Good Note', icon: 'sparkle' };
+const ADDED_A_HAND: Words = { zh: '亲手添上一笔', en: 'Made Their Mark', icon: 'pine' };
 
 // Matched against a record's scope and title. The order settles ties, from the specific to the general.
 const DOMAINS: readonly Domain[] = [
@@ -164,7 +166,7 @@ const DOMAINS: readonly Domain[] = [
     words: {
       build: ['社区热水续杯人', 'Community Warm-Up'],
       fix: ['邻里互助修理铺', 'Neighborly Fixer'],
-      report: ['踩坑先帮人点灯', 'Early Bug Lantern'],
+      report: ['给社区递张纸条', 'Left a Good Note'],
     },
   },
   {
@@ -204,7 +206,14 @@ const DOMAINS: readonly Domain[] = [
 const HOUSEKEEPING = /^(merge\b|resolve conflicts?)/;
 // Scopes that name a kind of file rather than a part of the product.
 const GENERAL = /^(docs?|rfcs?|zh|tests?|examples?|deps|blog)$/;
-const FIX = /^\[?(fix|bug|hotfix|revert)\b|\bfix(es|ed)?\b/i;
+// "Fixed" opens a title that reports a fix; elsewhere it mostly describes a thing, as in "fixed-size chunks".
+const FIX = /^\[?(fix|bug|hotfix|revert)\b|\bfix(es)?\b|^(\w+(\([^)]*\))?!?:\s*)?fixed\b(?![- ](size|width|height|length|point|rate|interval|window)|-)/i;
+// What an issue calls itself comes before the words it uses: a question may well mention a failure.
+const OTHER_ISSUE = /^\[?(question|enhancement|feature|feat|docs?|rfc|discuss(ion)?|proposal|experiment)\b|^(how|what|why|when|where|which|who|can|could|is|are|does|do|should)\b|[?？]\s*$/i;
+// "Error" alone may be the subject of an improvement, so it needs an occasion or the name of an exception.
+const BUG =
+  /\b(bugs?|crash(es|ed|ing)?|errors? (when|while|on|after|during)|\w+(error|exception)|fail(s|ed|ure|ures|ing)?|broken|regressions?|incorrect(ly)?|leaks?|hangs?)\b|报错|崩溃|失败|异常/i;
+const reportsBug = ({ kind, title }: Evidence) => kind === 'issue' && !OTHER_ISSUE.test(title) && BUG.test(title);
 
 function action(records: readonly Evidence[]): Action {
   if (records.every((record) => record.kind === 'issue')) return 'report';
@@ -250,6 +259,18 @@ function strengths(records: readonly Evidence[]) {
   return scores.map((score, i) => score / Math.sqrt(DOMAINS[i].common));
 }
 
+/** Words for records that name no part of the product. Bugs and fixes are mentioned only where a title speaks of one. */
+function general(records: readonly Evidence[]): Words {
+  switch (action(records)) {
+    case 'report':
+      return records.some(reportsBug) ? LANTERN : LEFT_A_NOTE;
+    case 'fix':
+      return HANDS_ON;
+    case 'build':
+      return ADDED_A_HAND;
+  }
+}
+
 /**
  * The keyword for one contributor, from their record history in any order. The same history always
  * gives the same keyword.
@@ -272,7 +293,7 @@ export function annualKeyword(person: Pick<Contributor, 'serial' | 'since'>, his
 
   const scores = strengths(records);
   const best = scores.indexOf(Math.max(...scores));
-  if (!scores[best]) return { year, ...(action(records) === 'report' ? LANTERN : HANDS_ON) };
+  if (!scores[best]) return { year, ...general(records) };
   // Only someone whose work has no peak at all is described by its breadth.
   const [first, , third] = [...scores].sort((a, b) => b - a);
   if (records.length >= 20 && first < third * 1.1) return { year, ...ALL_ROUND };

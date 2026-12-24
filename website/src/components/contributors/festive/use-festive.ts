@@ -57,14 +57,19 @@ const onStorage = (event: StorageEvent) => {
 };
 
 function subscribe(listener: () => void) {
+  // Out of season nothing can turn the look on, so nothing needs watching.
+  if (!FESTIVE_CHRISTMAS_ENABLED) return () => {};
   if (!listeners.size) {
     window.addEventListener('storage', onStorage);
+    // Back and Forward can cross entries the router never saw, such as a followed `#history` link.
+    window.addEventListener('popstate', refreshFestive);
   }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
     if (listeners.size) return;
     window.removeEventListener('storage', onStorage);
+    window.removeEventListener('popstate', refreshFestive);
     // The next contributor page starts from the address and the saved choice again.
     current = undefined;
   };
@@ -73,6 +78,7 @@ function subscribe(listener: () => void) {
 const snapshot = () => (current ??= read());
 const serverSnapshot = () => FESTIVE_CHRISTMAS_ENABLED;
 
+export const festiveStore = { subscribe, snapshot };
 export const useFestive = () => useSyncExternalStore(subscribe, snapshot, serverSnapshot);
 
 const never = () => () => {};
