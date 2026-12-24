@@ -30,7 +30,6 @@ from sqlalchemy.exc import ArgumentError
 from powercontext.env_file import environment_context
 from powercontext.ops.protocol import OpsError, digest
 from powercontext.paths import POWERCONTEXT_HOME_ENV, powercontext_data_dir, sqlite_url
-from powercontext.server.configuration import server_settings_context
 from powercontext.service.environment import load_protected_environment_file
 from powercontext.service.model import EnvironmentFileIdentity
 from powercontext.transport import is_loopback_host
@@ -114,8 +113,15 @@ def new_configuration(data_dir: Path, port: int = 8000) -> bytes:
 
 
 def preview_new_configuration(data_dir: Path, port: int = 8000) -> ConfigurationSummary:
-    """Preview the same effective settings that ``new_configuration`` will publish."""
-    return _configuration_summary(_new_values(data_dir, port), data_dir=data_dir)
+    """Preview the generated local defaults before loading Server settings."""
+    values = _new_values(data_dir, port)
+    return ConfigurationSummary(
+        identity=None,
+        data_dir=Path(values[POWERCONTEXT_HOME_ENV]),
+        database_path=_database_path(values["POWERCONTEXT_SERVER_DATABASE_URL"]),
+        endpoint=f"http://{values['POWERCONTEXT_SERVER_HTTP_HOST']}:{values['POWERCONTEXT_SERVER_HTTP_PORT']}",
+        local_mode="tokenless",
+    )
 
 
 def inspect_existing_configuration(env_file: Path, *, data_dir: Path | None = None) -> ConfigurationSummary:
@@ -132,6 +138,8 @@ def inspect_existing_configuration(env_file: Path, *, data_dir: Path | None = No
 def _configuration_summary(
     values: Mapping[str, str], *, data_dir: Path | None, identity: EnvironmentFileIdentity | None = None
 ) -> ConfigurationSummary:
+    from powercontext.server.configuration import server_settings_context
+
     configured_home = next((value for key, value in values.items() if key.upper() == POWERCONTEXT_HOME_ENV), None)
     root = _absolute_path(
         data_dir if data_dir is not None else Path(configured_home) if configured_home else default_data_dir()
@@ -145,10 +153,7 @@ def _configuration_summary(
                 raise OpsError("configuration_invalid")
             if settings.database.kind != "sqlite":
                 raise OpsError("database_backend_unsupported")
-            url = make_url(settings.database.url)
-            if url.query or not url.database or url.database == ":memory:" or url.database.startswith("file:"):
-                raise OpsError("database_location_unsupported")
-            database = _absolute_path(Path(url.database))
+            database = _database_path(settings.database.url)
             if not is_loopback_host(settings.http.host):
                 raise OpsError("configuration_not_local")
             host = f"[{settings.http.host}]" if ":" in settings.http.host else settings.http.host
@@ -165,6 +170,16 @@ def _configuration_summary(
         if isinstance(error, OpsError):
             raise
         raise OpsError("configuration_invalid") from error
+
+
+def _database_path(database_url: str) -> Path:
+    try:
+        url = make_url(database_url)
+    except (ValueError, ArgumentError) as error:
+        raise OpsError("configuration_invalid") from error
+    if url.query or not url.database or url.database == ":memory:" or url.database.startswith("file:"):
+        raise OpsError("database_location_unsupported")
+    return _absolute_path(Path(url.database))
 
 
 def _stat_identity(value: os.stat_result, *, for_repair: bool = False) -> dict[str, int]:

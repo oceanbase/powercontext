@@ -31,6 +31,10 @@ _MAX_REQUEST_BYTES = 16 * 1024
 _MAX_EVIDENCE_BYTES = 4 * 1024 * 1024
 
 
+def _file_identity(value: os.stat_result) -> tuple[int, ...]:
+    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
+
+
 def _recovery_fingerprint(database: Path) -> str:
     """Bind the same original-path journals that full Server admission consumes."""
     root = database.with_name(database.name + ".pc-migration-state")
@@ -65,13 +69,18 @@ def _recovery_fingerprint(database: Path) -> str:
             before = os.fstat(source.fileno())
             content = source.read(_MAX_EVIDENCE_BYTES + 1)
             after = os.fstat(source.fileno())
-        identities = [
-            (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
-            for value in (item, before, after, path.lstat())
-        ]
-        if len(content) > _MAX_EVIDENCE_BYTES or len(set(identities)) != 1:
+        original = _file_identity(item)
+        opened = _file_identity(before)
+        # On Windows the path and handle can report different ctimes for the same file.
+        path_matches_handle = original[:-1] == opened[:-1] if os.name == "nt" else original == opened
+        if (
+            len(content) > _MAX_EVIDENCE_BYTES
+            or not path_matches_handle
+            or _file_identity(after) != opened
+            or _file_identity(path.lstat()) != original
+        ):
             raise MigrationError("recovery_required", "The maintenance evidence changed during admission.")
-        observations.append([identities[0], hashlib.sha256(content).hexdigest()])
+        observations.append([original, hashlib.sha256(content).hexdigest()])
     return digest(observations)
 
 

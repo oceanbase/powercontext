@@ -55,9 +55,10 @@ Memories cannot be read or written while disconnected. The Memories page uses th
 
 While disconnected, this module owns installation and connection. The service strip offers “Install service” and “Connect service”. The Agent cards and prompts in Section 6.4 remain available. The flows themselves stay inside their dialogs. Do not add an intermediate page:
 
-- Local path: explain the install location and startup behavior. After completion, create the default space and return to Home.
+- Local path: show the Ops plan with the Server version, address, paths and login startup setting for approval. Once installation finishes, verify Server readiness, connection identity and the exact public default Space before returning to Home.
 - Existing-service path: collect the service address and authentication details. After the check succeeds, activate the connection. If the default space lookup is unavailable to the current identity, use the space picker to choose an authorized space.
 - Show progress and errors in the dialog while it is open. After submitting an existing-service connection, you can close the dialog while verification continues. Desktop reports the result without reopening the dialog.
+- A local operation can continue after the dialog closes. Choose **View local service operation** to reopen it. If Desktop reopens after an interruption, the dialog checks the retained operation before asking for approval of a recovery plan. If only the connection check failed, retry the connection from the dialog.
 
 ![Disconnected Services and Agents explaining that none are available, with install and connect actions](../../assets/desktop-interface/disconnected-services.png)
 
@@ -118,7 +119,9 @@ The local service region has three parts. Agent cards appear separately (Section
 2. **Start automatically**: a local-service capability. It does not appear for a remote service.
 3. **Model configuration**: separate status for the generation model and the embedding model.
 
-More actions include edit connection, check status, start, stop, restart, and uninstall. A dangerous action requires a second confirmation.
+Saved connections offer edit, check and remove actions. A confirmed Desktop-managed registration also offers the applicable start, stop and restart actions. On Windows, the managed service can enable or disable login startup. Desktop shows the current native plan before each change. **Remove service registration** stops and unregisters the service and preserves its installed runtime, configuration and memory data. Its confirmation states this scope. After the selected managed service restarts, Desktop checks the original identity and reopens the same Space if it remains accessible.
+
+When the service manager confirms the registration is absent and the retained runtime and configuration are usable, choose **Register service** to review a new registration plan. If you write a memory draft during a background restart, Desktop asks before discarding it to reopen the Space. Declining keeps the draft and skips automatic reconnection.
 
 ![Local service with service information, associated Agents, automatic startup, and model configuration](../../assets/desktop-interface/local-service.png)
 
@@ -194,16 +197,16 @@ Every example name, address, time, and count is design mock data. The product re
 - Moving between disconnected and connected changes data state only. It does not return to an older page.
 - After a service or space change, Home, Memories, and Services use the same context.
 - Memory details open on the right by default. Expanding is the second reading mode of that detail.
-- A local service and a remote service do not show actions that do not belong to them.
+- A remote-only connection shows a separate local install entry. An independently installed loopback connection has connection actions. Native lifecycle actions require a confirmed managed registration.
 - Light and dark themes keep the same information structure. Status colors and illustration backgrounds use the theme tokens.
 - Dialog titles are left-aligned. Fields, buttons, Alerts, and focus follow `desktop/DESIGN.md`.
 - Keyboard access covers navigation, menus, filters, closing details, and dialogs. Screenshots do not replace keyboard or screen-reader acceptance.
 
 ## Implementation boundary
 
-This is a design and interaction description. The current mocks can show the interface completely. Memory listing, Agent management, model configuration, local service control, and system notifications still need their formal interfaces or Tauri implementations. Accepting the screens does not accept those interfaces or the host behavior.
+This is a design and interaction description. The development preview illustrates the full interface. Native availability depends on the build, platform and owning interface.
 
-Native connection management supports checking, editing, and removing saved local and remote connections. A connection check verifies reachability, identity, and compatibility. Readiness requires a separate probe. Service installation, Agent management, model configuration, service lifecycle, and system notifications are unavailable in the corresponding native UI until wired to their owning interfaces.
+Native connection management supports checking, editing, and removing saved local and remote connections. A connection check verifies reachability, identity, and compatibility. Readiness requires a separate probe. Managed Server installation and service controls require a trusted [Ops provision](../docs/operate/local-server-ops.md#desktop-native-bridge) and supported platform. Opening the default Space additionally requires an exact [Server resource qualification](desktop-product-resources.md). A build without managed resources can still connect to an existing Server.
 
 Open Desktop at login on Windows and macOS reads and changes the operating system registration for Desktop. This setting controls the Desktop application.
 
