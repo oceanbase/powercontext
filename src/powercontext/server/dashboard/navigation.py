@@ -22,6 +22,7 @@ from fastapi import Request
 from powercontext.server.dashboard.errors import ReadError
 
 COMMON = {"scope", "period", "lang", "theme"}
+GLOBAL_PAGES = {"/dashboard/runtime", "/dashboard/observability"}
 HISTORY = {"view", "profile_cursor", "profile_history"}
 COLLECTION = {"cursor", "handoff_history"}
 METHODS = {"kind", "q", "experience_page", "skill_page"}
@@ -54,7 +55,7 @@ def _parameters(
     ):
         raise ValueError
     scope = params.get("scope", "")
-    if not scope.strip() or len(scope) > 256:
+    if len(scope) > 256 or (not scope.strip() and url.path not in GLOBAL_PAGES):
         raise ValueError
     if (
         params.get("lang", "zh") not in {"zh", "en"}
@@ -96,7 +97,7 @@ def collection_return(raw: str | None, scope: str, *, page: str | None = None) -
             path, params = _parameters(raw, METHODS_RETURN_MAX, backslash_values=frozenset({"q"}))
         else:
             path, params = _parameters(raw, 8192)
-        if params["scope"] != scope or (page and path != f"/dashboard/{page}"):
+        if params.get("scope") != scope or (page and path != f"/dashboard/{page}"):
             return None
         if page == "methods":
             if params.keys() - (COMMON | METHODS):
@@ -143,10 +144,11 @@ def reading_return(raw: str | None) -> str | None:
         return None
     try:
         path, params = _parameters(raw, 16384)
-        if path == "/dashboard/home":
-            if params.keys() - COMMON:
-                return None
-            return path + "?" + urlencode(params)
+        if (
+            path in GLOBAL_PAGES | {"/dashboard/home", "/dashboard/notes", "/dashboard/handoff"}
+            and params.keys() <= COMMON
+        ):
+            return path + "?" + urlencode(params) if params else path
         if path not in {"/dashboard/profile", "/dashboard/handoff-detail", "/dashboard/notes"}:
             return None
         allowed = COMMON | {"revision", "return_to"}

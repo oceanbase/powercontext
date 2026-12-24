@@ -200,7 +200,11 @@ ScopeQueryField = Literal[
 PLUGIN_SCOPE_REFERENCE_KIND = "powercontext.plugin"
 
 
+ScopeGroup = Literal["primary", "project", "independent"]
+
+
 class ScopeDiscovery(_ScopeValue):
+    owner_group: ScopeGroup | None = None
     query: str | None = Field(default=None, max_length=256)
     query_field: ScopeQueryField | None = None
     parent_scope_id: str | None = None
@@ -253,6 +257,12 @@ class ScopeDiscovery(_ScopeValue):
         if (self.query is None) != (self.query_field is None):
             raise ValueError("query and query_field must be provided together")  # noqa: TRY003
         return self
+
+
+class ProjectDiscovery(ScopeDiscovery):
+    """Name-ordered project pages, optionally prefixed with recent projects."""
+
+    recent: tuple[str, ...] = ()
 
 
 class ScopeDescriptorPage(_ScopeValue):

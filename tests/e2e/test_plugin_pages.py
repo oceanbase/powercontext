@@ -132,6 +132,7 @@ def test_plugin_page_is_sandboxed_and_forwards_only_same_origin_session_requests
                 page = await browser.get(pages, params={"lang": "en"})
                 assert page.status_code == 200, page.text
                 assert 'sandbox="allow-scripts' in page.text and "Demo notes" in page.text
+                assert "data-scope-trigger" in page.text and 'hx-get="/dashboard/plugins/demo"' in page.text
                 assert f'href="{pages}?' in (await browser.get("/dashboard/home")).text
 
                 same_origin = {"Sec-Fetch-Site": "same-origin"}

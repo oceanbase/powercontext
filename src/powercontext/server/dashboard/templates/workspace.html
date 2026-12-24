@@ -23,6 +23,10 @@ limitations under the License.
   </style>
   {% include "components/navigation.html" %}
   <div class="page-wrapper">
+    <div class="dashboard-topbar">
+      {% if not record_only %}{% include 'components/scope-context.html' %}{% endif %}
+      {% include 'components/preferences.html' %}
+    </div>
     <div id="request-status" class="htmx-indicator pe-none position-fixed top-0 end-0 m-3 p-2 bg-surface rounded shadow-sm z-3 small" role="status"><span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>{{ t.loading }}</div>
     <main class="page-body" id="main" tabindex="-1" data-title="{{ document_title }}"><div class="container-xl">
       <div id="network-error" class="alert alert-warning" role="alert" hidden>
@@ -33,8 +37,10 @@ limitations under the License.
         {{ read_error(page_error, t.method_generation_failed if page == 'methods' and request.method == 'POST' else '') }}
       {% elif plugin_page %}
         {% include 'plugin.html' %}
-      {% elif (not scope_descriptor and not record_only and not prompt_draft and page not in ['runtime','observability']) or page == 'entry' %}
-        {% include 'entry.html' %}
+      {% elif not scope_descriptor and not record_only and not prompt_draft and not global_page %}
+        {% from 'components/page-heading.html' import page_heading %}
+        {{ page_heading(t.entry_heading, t.entry_body) }}
+        {% if errors.get('default_scope') %}{{ read_error(errors.default_scope, t.default_scope) }}{% endif %}
       {% else %}
         {% include page ~ '.html' %}
       {% endif %}

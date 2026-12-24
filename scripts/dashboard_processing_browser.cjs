@@ -161,16 +161,17 @@ async function main() {
 
     // Failed Scope navigation must leave the picker, URL and refreshed observation in agreement.
     const pickScope = value => page.evaluate(value => {
-      const picker = document.querySelector('#scope').tomselect;
-      picker.addOption({scope_id: value, display_title: value});
-      picker.setValue(value);
+      // Exercise the form's change event even while a modal drawer traps pointer input.
+      const field = document.querySelector('#scope');
+      field.value = value;
+      field.dispatchEvent(new Event('change', {bubbles: true}));
     }, value);
     const notes = '**/dashboard/notes?*';
     for (const failure of ['disconnect', 503, 204]) {
       await page.route(notes, route => failure === 'disconnect' ? route.abort('failed') : route.fulfill({status: failure}));
       await pickScope(other);
       await page.locator('[data-scope-switch-error]').waitFor();
-      const selectedTitle = await page.locator('#scope').evaluate(node => node.tomselect.options[node.value].display_title);
+      const selectedTitle = await page.locator('[data-scope-trigger] strong').innerText();
       assert((await page.locator('[data-scope-switch-error]').innerText()).includes(selectedTitle));
       assert.equal(await page.locator('#scope').inputValue(), scope);
       assert.equal(new URL(page.url()).searchParams.get('scope'), scope);
@@ -195,18 +196,22 @@ async function main() {
     assert.equal(await page.locator('#scope').inputValue(), scope);
     await page.unroute(notes);
 
-    // A delayed options preload and a replaced navigation must both preserve a newer selection.
+    // A late discovery response must not undo a newer selection after an interrupted navigation.
     const options = '**/dashboard/scope-options?*';
     const optionsReady = Promise.withResolvers();
     const releaseOptions = Promise.withResolvers();
+    const optionsFinished = Promise.withResolvers();
     await page.route(options, async route => {
+      const response = await route.fetch();
       optionsReady.resolve();
       await releaseOptions.promise;
-      const current = {scope_id: scope, title: 'Original Scope', display_title: 'Original Scope', parent_scope_id: null};
-      await route.fulfill({json: {current, parent: null, items: [current], next_cursor: null}});
-    });
+      await route.fulfill({response}).catch(() => {}); // Closing the picker may cancel discovery.
+      optionsFinished.resolve();
+    }, {times: 1});
     await open();
+    await page.locator('[data-scope-trigger]').click();
     await optionsReady.promise;
+    await page.keyboard.press('Escape');
     const firstRequest = Promise.withResolvers();
     const secondRequest = Promise.withResolvers();
     const releaseFirst = Promise.withResolvers();
@@ -222,13 +227,8 @@ async function main() {
     await pickScope('');
     await secondRequest.promise;
     releaseFirst.resolve();
-    await page.evaluate(() => {
-      window.scopeOptionsLoaded = new Promise(resolve => {
-        document.querySelector('#scope').tomselect.on('load', () => resolve());
-      });
-    });
     releaseOptions.resolve();
-    await page.evaluate(() => window.scopeOptionsLoaded);
+    await optionsFinished.promise;
     assert.equal(await page.locator('#scope').inputValue(), '');
     releaseSecond.resolve();
     await page.locator('[data-scope-switch-error]').waitFor();

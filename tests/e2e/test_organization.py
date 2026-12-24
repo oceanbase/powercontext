@@ -18,7 +18,9 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
+import re
 import sqlite3
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
@@ -247,6 +249,11 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
         )
         assert options.status_code == 200, options.text
         assert options.json()["current"]["scope_id"] == own_scope
+        assert options.json()["current"]["kind"] == "personal"
+        assert options.json()["current"] in options.json()["primary"]
+        home = await second.get("/dashboard/home", headers=_headers(member_token))
+        assert home.status_code == 200, home.text
+        assert f'id="scope" name="scope" value="{own_scope}"' in home.text
         private_options = await second.get(
             "/dashboard/scope-options",
             params={"current": admin_session.personal_scope_id},
@@ -316,6 +323,108 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
     with pytest.raises(ValueError, match="deployment Bearer token conflicts with an organization account"):
         async with conflicting_app.router.lifespan_context(conflicting_app):
             pass
+
+
+@pytest.mark.anyio
+async def test_dashboard_switcher_groups_only_readable_managed_scopes(tmp_path: Path):
+    async with running_server(tmp_path, extra_env={"POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true"}) as client:
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        base = "/v1/orgs/example"
+        invitation = await client.post(
+            f"{base}/members/invite",
+            headers=admin,
+            json={"email": "member@example.test", "org_member_kind": "collaborator"},
+        )
+        token = token_urlsafe(32)
+        registration = await _register(client, invitation.json()["invitation_code"], token)
+        personal = registration.json()["personal_scope_id"]
+        headers = _headers(token)
+        (member,) = (await client.get("/v1/my/orgs", headers=headers)).json()
+        identity = (await client.get("/v1/access/me", headers=headers)).json()["principal"]["id"]
+        team = (await client.post(f"{base}/teams", headers=admin, json={"name": "Developers"})).json()
+        project = (await client.post(f"{base}/projects", headers=admin, json={"name": "SDK"})).json()
+        assigned = await client.put(
+            f"{base}/members/{member['id']}/team", headers=admin, json={"team_id": team["team_id"]}
+        )
+        assert assigned.status_code == 204, assigned.text
+        for scope in (team, project):
+            grant = await _grant(client, admin, scope["scope_id"], identity)
+            assert grant.status_code == 201, grant.text
+
+        # Following an unscoped link must not require access to the deployment default.
+        assert (await client.get("/v1/scopes/default", headers=headers)).status_code == 403
+        for page in ("runtime", "observability"):
+            global_page = await client.get(f"/dashboard/{page}", headers=headers)
+            assert global_page.status_code == 200
+            link = re.search(r'href="(/dashboard/notes[^"]*)"', global_page.text)
+            assert link
+            notes = await client.get(html.unescape(link[1]), headers=headers)
+            assert notes.status_code == 200
+            assert f'id="scope" name="scope" value="{personal}"' in notes.text
+        for page in ("home", "methods", "processing", "usage"):
+            content = await client.get(f"/dashboard/{page}", headers=headers)
+            assert content.status_code == 200
+            assert f'id="scope" name="scope" value="{personal}"' in content.text
+        for selected in ("", project["scope_id"]):
+            explicit = await client.get("/dashboard/notes", params={"scope": selected}, headers=headers)
+            assert explicit.status_code == 200
+            assert f'id="scope" name="scope" value="{selected}"' in explicit.text
+
+        async def options(group, actor=headers):
+            response = await client.get("/dashboard/scope-options", params={"group": group}, headers=actor)
+            assert response.status_code == 200, response.text
+            return {item["kind"]: item["scope_id"] for item in response.json()["items"]}
+
+        assert await options("project", admin) == {"project": project["scope_id"]}
+        other_admin, _ = await _join_organization(client, admin, email="second@example.test", kind="admin")
+        assert await options("project", other_admin) == {}
+        assert await options("primary") == {"personal": personal, "team": team["scope_id"]}
+        assert await options("project") == {"project": project["scope_id"]}
+        assert await options("independent") == {}
+        home = await client.get("/dashboard/home", params={"scope": personal}, headers=headers)
+        assert home.status_code == 200, home.text
+        assert home.text.count('id="scope-switcher"') == 1
+        assert team["scope_id"] not in home.text and project["scope_id"] not in home.text
+
+        # Keep recent projects ahead of the name-ordered set across the page boundary.
+        titles = ["SDK", "Zulu", "Gold", "Delta", "Echo", "Bravo", "Alpha", "Foxtrot", "Charlie"]
+        projects = {"SDK": project["scope_id"]}
+        hidden = (await client.post(f"{base}/projects", headers=admin, json={"name": "Hidden"})).json()["scope_id"]
+        delegated = await _grant(client, admin, hidden, identity, "scope.admin")
+        assert delegated.status_code == 201, delegated.text
+        assert await options("project") == {"project": project["scope_id"]}
+        for title in titles[1:]:
+            added = await client.post(f"{base}/projects", headers=admin, json={"name": title})
+            scope_id = added.json()["scope_id"]
+            assert (await _grant(client, admin, scope_id, identity)).status_code == 201
+            projects[title] = scope_id
+        path = "/dashboard/scope-options"
+        for recent in ([], ["Zulu", "Echo"]):
+            params = {"group": "project", "recent": [projects[title] for title in recent]}
+            initial = await client.get(path, params={**params, "group": "initial"}, headers=headers)
+            assert initial.headers["cache-control"] == "no-store"
+            first = initial.json()
+            assert {item["scope_id"] for item in first["primary"]} == {personal, team["scope_id"]}
+            assert first["roots"]["items"] == []
+            assert len(first["items"]) == 7
+            cursor = first["next_cursor"]
+            assert cursor
+            second = (await client.get(path, params={**params, "cursor": cursor}, headers=headers)).json()
+            assert second["next_cursor"] is None
+            expected = recent + sorted(set(titles) - set(recent))
+            assert [item["scope_id"] for item in first["items"] + second["items"]] == [
+                projects[name] for name in expected
+            ]
+        mismatch = await client.get(path, params={"group": "project", "cursor": cursor}, headers=headers)
+        assert mismatch.status_code == 400
+        # Browsing should not generate denied reads for every unrelated project in the deployment.
+        audit = await client.post(
+            "/v1/access/audit/list",
+            headers=admin,
+            json={"resource": {"type": "scope", "scope_id": hidden}, "action": "scope.read"},
+        )
+        assert audit.status_code == 200
+        assert not audit.json()["items"]
 
 
 @pytest.mark.anyio
