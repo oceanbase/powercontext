@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：PowerContext 统一配置管理与更新机制"
+title: "RFC 3366：PowerContext 统一配置管理与更新机制"
 description: "本提案说明 PowerContext 如何存储和管理共享配置，确定参数作用域，以及在运行、重启和升级时应用配置。"
 ---
 
 - Proposal Name: `unified_configuration`
 - Start Date: 2026-12-18
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3366](https://github.com/oceanbase/powercontext/pull/3366)
 
 # PowerContext 统一配置管理与更新机制设计方案
 

@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Unified configuration management and updates in PowerContext"
+title: "RFC 3366: Unified configuration management and updates in PowerContext"
 description: "This proposal describes how PowerContext stores and manages shared settings, scopes parameters, and applies changes at runtime, on restart, and during upgrades."
 ---
 
 - Proposal Name: `unified_configuration`
 - Start Date: 2026-12-18
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3366](https://github.com/oceanbase/powercontext/pull/3366)
 
 # Unified configuration management and updates in PowerContext
 
