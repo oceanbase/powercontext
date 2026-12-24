@@ -1,6 +1,6 @@
 ---
-title: "RFC 3449：基于 Ragas 与公开数据集的知识库 RAG 评测体系"
-description: "通过生产 HTTP 接口与 Ragas 评测框架，对知识库的导入、解析、分片、检索与上下文装配建立可复现的公开数据集基线，并在一期收尾完成旧离线脚本的退场与解析回归迁移。"
+title: "RFC 3449：基于公开数据集与标准 IR 指标的知识库 RAG 评测体系"
+description: "通过生产 HTTP 接口建立可复现的知识库 RAG 公开数据集基线：一期用标准 IR 指标（ir-measures）零 LLM 成本评估检索与排序，二期在同一批轨迹上接入 Ragas 的 LLM 语义层与生成层，并在一期收尾完成旧离线脚本的退场与解析回归迁移。"
 ---
 
 - Proposal Name: `knowledge_base_rag_evaluation`
@@ -13,9 +13,9 @@ description: "通过生产 HTTP 接口与 Ragas 评测框架，对知识库的�
 本提案基于 [Discussion #3320](https://github.com/oceanbase/powercontext/discussions/3320) 的公开数据集调研与评审共识，为 PowerContext 知识库插件（[RFC 2570](2570-knowledge-base.md)）建立一套低工程投入、可复现、可持续运行的公开数据集 RAG 评测体系：
 
 1. **一期两步落地，收官时仅保留单一评测套件**：一期先在独立目录 `evaluation/knowledge_base_rag/` 并行落地新套件，在不触碰旧脚本与历史单测的前提下跑通并稳定基线（**Phase 1A**）；稳定后，以独立清理 PR 作为**一期最后一步（Phase 1B）**，将必要的解析器回归夹具与断言迁入 `tests/knowledge_base/` 并移除旧 `evaluation/knowledge_base/` 离线脚本与 `dry-run` CI 任务，确保一期结束时仓库只需维护一套知识库评测套件。
-2. **基于 Ragas 集成构建薄适配层**：直接复用成熟的 [Ragas](https://docs.ragas.io/) 评测框架（`SingleTurnSample`、`EvaluationDataset`、`evaluate`）及其原生指标体系，不重复建设私有端到端评测框架，也不另起炉灶发明新的评分体系；PowerContext 侧仅负责数据集适配、生产 HTTP 驱动与运行清单落盘，提供极简默认配置，并对可选 LLM 裁判复用 Ragas 与主流框架标准的 Provider/环境变量凭证机制。
-3. **一期跑通“导入 → 解析 → 分片 → 检索与上下文装配”全链路，出口用 Ragas 评估召回质量**：鉴于知识库插件当前尚未提供生成式问答能力，一期全部通过生产 HTTP 接口（`/v1/plugins/knowledge-base/api`）端到端执行，不改动任何生产代码，也不为解析和分片环节另建独立打分体系（仅记录基础的导入失败计数）；真正做量化打分的对象是 `/retrieve` 返回的检索与上下文装配结果，覆盖 `fts` / `vector` / `hybrid` 三种检索模式与上下文展开参数，直接复用 Ragas 的检索质量指标（`IDBasedContextPrecision`、`IDBasedContextRecall`、`NonLLMContextPrecisionWithReference`、`NonLLMContextRecall`，并按需启用 LLM 判定的 `LLMContextPrecisionWithReference` / `LLMContextRecall`）。
-4. **一期聚焦 2 个符合全库检索前提的公开数据集，二期扩展原始 PDF/Office 与生成侧**：一期精选 **MultiHop-RAG**（英文多文档全库检索，ODC-BY）与 **CRUD-RAG**（中文新闻全库检索，Apache-2.0）两套数据集，冒烟测试直接复用这两套数据集的固定种子小样本配置，不再维护额外适配器；二期待 PDF/Office 解析服务合入注册表后直接导入原始文件扩展 **FinanceBench** 与 **InduOCRBench**，并在接入生成侧能力后直接启用 Ragas 的 `Faithfulness`、`AnswerAccuracy` 与 `ResponseRelevancy`。
+2. **一期单一主口径：标准 IR 文档定位指标 + 一层内部诊断**：文档定位层（ID 集合与排序）采用信息检索领域公认的标准库 **`ir-measures`** 计算标准 IR 指标（`Recall@K`、`Precision@K`、`MRR@K`、`MAP@K`、`Hit@K`、可选 `NDCG@K`），零 LLM 成本、结果完全确定；证据片段诊断（局部子串匹配）仅作为研发内部观测项，不参与跨产品胜负判定。一期不引入任何 LLM 裁判、模型凭证或 Ragas 依赖。PowerContext 侧只负责数据集适配、生产 HTTP 驱动、轨迹转换与运行清单落盘，不重写任何第三方指标定义。
+3. **一期跑通“导入 → 解析 → 分片 → 检索与上下文装配”全链路，出口用标准 IR 指标评估检索质量**：鉴于知识库插件当前尚未提供生成式问答能力，一期全部通过生产 HTTP 接口（`/v1/plugins/knowledge-base/api`）端到端执行，不改动任何生产代码，也不为解析和分片环节另建独立打分体系（仅记录基础的导入失败计数）；真正做量化打分的对象是 `/retrieve` 返回的检索与上下文装配结果，覆盖 `fts` / `vector` / `hybrid` 三种检索模式与上下文展开参数。文档级 IR 指标对分片与展开参数不敏感，这类改动在一期只能通过内部证据片段诊断观测，正式口径留待二期 2A。
+4. **一期聚焦 2 个符合全库检索前提的公开数据集，二期分两步接入 LLM 评测并扩展原始 PDF/Office**：一期精选 **MultiHop-RAG**（英文多文档全库检索，ODC-BY）与 **CRUD-RAG**（中文新闻全库检索，Apache-2.0）两套数据集，冒烟测试直接复用这两套数据集的固定种子小样本配置，不再维护额外适配器。二期先做 **2A 上下文语义层**（只需外部裁判 LLM，知识库无需改动，启用 Ragas `ContextPrecisionWithReference`、`ContextRecall`、`ContextRelevance`），再做 **2B 生成层**（需知识库先具备生成式问答能力，启用 `Faithfulness`、`AnswerAccuracy`、`AnswerRelevancy`、`NoiseSensitivity`）；二期待 PDF/Office 解析服务合入注册表后直接导入原始文件扩展 **FinanceBench** 与 **InduOCRBench**。
 
 # Motivation
 
@@ -33,53 +33,59 @@ description: "通过生产 HTTP 接口与 Ragas 评测框架，对知识库的�
 - **语料规模过小且停留在文件级**：仅覆盖 11 份内部合成文件（受限于当前注册表白名单，其中 5 个未注册扩展名在完整模式下甚至无法解析），采用尚未经实测校准的临时阈值（`recall@3=0.90`、`mrr@3=0.70`），且 CI 中的 `knowledge-base-evaluation` 任务只执行 `dry-run`。
 - **难以指导检索优化**：面对真实中英文文档，团队无法量化 `fts` / `vector` / `hybrid` 各自的召回差异、分片大小与重叠参数的影响、上下文展开带来的收益与噪声，也无法在改动检索算法后给出可信的回归对比。
 
-## 为什么选择基于 Ragas 轻量化落地
+## 为什么一期只用标准 IR 指标、二期再接 LLM 裁判
 
-RAG 评测的方法论与工具链在社区已经相当成熟。与其在一期投入大量工程精力从零编写私有打分引擎、证据对齐器与多阶段裁判编排，不如**以最小工程投入对接 Ragas**：
+RAG 评测的方法论与工具链在社区已经相当成熟，但两类指标的权威来源与成本结构完全不同：
 
-- **更快暴露真实产品缺陷**：尽快拿到可复现的公开集基线，用数据直接驱动知识库的分片、索引、中文分词、混合检索与上下文装配优化。
-- **避免重复造轮子与口径分裂**：直接使用 Ragas 标准数据结构与指标定义，减少团队的长期维护成本与指标解释成本。
-- **平滑演进到二期端到端评测**：一期先用 Ragas 检索指标把关召回质量；后续接入生成模型时，无需重构数据管道，直接在同一套 `SingleTurnSample` 上叠加 `Faithfulness`、`AnswerAccuracy` 等生成指标。
+- **文档定位层**（“有没有把对的书找出来、排在第几位”）：这是信息检索领域的标准问题。`Recall@K`、`Precision@K`、`MRR@K`、`MAP@K`、`Hit@K`、`NDCG@K` 有公认数学定义，由 TREC / BEIR 生态通用的中立库 `ir-measures` 产出，可直接对齐 MultiHop-RAG 等数据集原论文的评测口径，不引入任何自定义参数；计算零 LLM 成本、结果完全确定，可以直接进常规 PR CI。
+- **上下文语义层与生成层**（“递出去的页面里有没有关键信息、有没有幻觉”）：需要 LLM 裁判才能感知改写、分片边界与装配噪音，Ragas 0.4.x 的主体能力正集中在这里（`ragas.metrics.collections` 提供 `ContextPrecisionWithReference`、`ContextRecall`、`ContextRelevance` 与 `Faithfulness` 等正式指标，通过 `llm_factory` 对接标准模型客户端）。但它同时带来 token 费用、输出波动与凭证管理，不适合作为一期基线与高频回归的默认路径。
+
+因此一期只跑标准 IR 层与零成本内部诊断，把 LLM 语义层与生成层整体放到二期（2A / 2B）。轨迹落盘（`retrieval_trace.jsonl`）保证二期可以对**同一批轨迹**补算语义层与生成层，无需重新导入语料或重跑检索，延迟接入不产生重复成本。
+
+需要显式承认的一期盲区：文档级 IR 指标只看“命中的文档 ID 集合与排序”，因此分片参数、`expand_section` / `expand_document`、`context_max_chars` 这类**上下文装配**改动往往完全不动 IR 分数。一期通过内部证据片段诊断（“承载答案的证据句有没有出现在交付的上下文里”）提供部分可观测性，装配质量的正式口径在二期 2A 由 Ragas 语义层给出。
 
 ## 目标与非目标
 
 **目标**：
 
 - 通过知识库真实 HTTP API 驱动“建库 → 配置 → 上传导入 → 检索与装配”，不修改任何生产代码。
-- 基于 Ragas 建立可离线重算、可复现的检索质量基线，覆盖中英文 2 个符合全库检索假设的代表性公开数据集与 `fts` / `vector` / `hybrid` 三模式对比。
+- 基于 `ir-measures` 建立可离线重算、可复现的检索质量基线，覆盖中英文 2 个符合全库检索假设的代表性公开数据集与 `fts` / `vector` / `hybrid` 三模式对比，全程零 LLM 成本。
 - 先并行建好并跑稳新套件，随后在一期收尾 PR 中完成旧 `evaluation/knowledge_base/` 退场与解析回归迁移，结束一期时仅维护一套评测套件。
-- 为二期基于原始 PDF / Office 文件的解析评测与生成侧评测预留清晰扩展边界。
+- 为二期 2A（Ragas 上下文语义层）、2B（生成层）与基于原始 PDF / Office 文件的解析评测预留清晰扩展边界。
 
 **非目标**：
 
 - 不为评测便利修改 `plugins/knowledge-base/` 的生产逻辑或开放测试专用后门接口。
-- 不自建全新的私有指标体系，也不把多个指标强行合成为单一总分。
+- 一期不引入任何 LLM 裁判、模型凭证或 Ragas 依赖；LLM 语义层与生成层评测归二期 2A / 2B。
+- 不自建私有指标实现，也不把多个指标强行合成为单一总分；对外横评的主口径只使用公认第三方标准库产出的指标。
 - 不使用 LLM 生成的合成数据或人工自建标注集作为主评测基准。
 - 不将跨会话记忆或纯长上下文评测（如 `LoCoMo`、`LongMemEval`、`AA-LCR`、`LongBench v2`）混入文档知识库评测（记忆评测继续归属 `evaluation/memory/`）。
 - 不将依赖单篇文档上下文的题目（如未做单文档隔离的 Qasper 论文问答）直接拿来做跨文档全库检索。
-- 不直接拿第三方博客或论文中不同抽样、不同模型的公开数字拼接跨产品排行榜；跨产品横评必须在同一外部 harness、同一题集、同一预算与同一 Ragas 配置下同场复跑。
+- 不直接拿第三方博客或论文中不同抽样、不同模型的公开数字拼接跨产品排行榜；跨产品横评必须在同一外部 harness、同一题集、同一预算与同一评分配置下同场复跑。
 
 # Guide-level explanation
 
 ## 整体工作流
 
-新评测套件作为 `evaluation/` 下的标准独立子套件（`evaluation/knowledge_base_rag/`）集成到 `powercontext-eval` 环境中，并通过可选依赖组 `knowledge-base-rag` 隔离 `ragas` 等第三方评测包。评测拆分为 `prepare`、`run`、`score` 三个可独立执行的阶段，使耗时的入库与检索过程与打分过程解耦：
+新评测套件作为 `evaluation/` 下的标准独立子套件（`evaluation/knowledge_base_rag/`）集成到 `powercontext-eval` 环境中，并通过可选依赖组 `knowledge-base-rag` 隔离 `ir-measures`、provider 后端与 `rapidfuzz` 等第三方评测包（一期不含 `ragas`）。评测拆分为 `prepare`、`run`、`score` 三个可独立执行的阶段，使耗时的入库与检索过程与打分过程解耦：
 
 ```mermaid
 flowchart LR
   D["公开数据集<br/>MultiHop-RAG / CRUD-RAG"] --> P["prepare<br/>下载校验并转为兼容语料"]
   P --> R["run<br/>生产 HTTP 导入与 /retrieve"]
-  R --> T["retrieval_trace.jsonl<br/>原始命中块与运行清单"]
-  T --> S["score<br/>映射为 Ragas SingleTurnSample"]
-  S --> M["Ragas 指标计算<br/>IDBased / NonLLM / 可选 LLM"]
+  R --> T["retrieval_trace.jsonl<br/>原始命中块、排序与运行清单"]
+  T --> S["score<br/>构造 qrels / run、组装上下文"]
+  S --> M["IR 文档定位层<br/>ir-measures 标准指标（零 LLM 成本）"]
+  S --> N["证据片段诊断<br/>内部观测（非 LLM）"]
   M --> O["report.json + report.md<br/>分模式对比与明细"]
+  N --> O
 ```
 
-这种两段式落盘（`run` 产出轨迹、`score` 离线打分）意味着：只要保留 `retrieval_trace.jsonl`，团队就可以反复调整 Ragas 指标组合、相似度阈值或裁判模型并重新出报告，无需重新上传语料或重启服务。
+这种两段式落盘（`run` 产出轨迹、`score` 离线打分）意味着：只要保留 `retrieval_trace.jsonl`，团队就可以反复调整指标组合、阈值或上下文预算并重新出报告，无需重新上传语料或重启服务；二期 2A / 2B 的 Ragas 语义层与生成层也直接在同一批轨迹上补算。
 
 ## 极简配置、默认值与命令示例
 
-为降低上手成本，配置区分**必填项**与**内置默认值**。运行一次基础检索评测只需极简 YAML（其余参数如 `modes`、`top_k`、分片设置、展开开关与确定性 Ragas 指标均自动采用默认值）：
+为降低上手成本，配置区分**必填项**与**内置默认值**。运行一次基础检索评测只需极简 YAML（其余参数如 `modes`、`top_k`、分片设置、展开开关与 IR 指标集均自动采用默认值）：
 
 ```yaml
 # 最小可运行配置（例如 configs/multihop_rag_smoke.yaml）
@@ -91,7 +97,7 @@ server:
   base_url: http://127.0.0.1:8123
 ```
 
-仅在做参数消融实验或显式启用 LLM 裁判指标时，才需要按需覆盖对应字段：
+仅在做参数消融实验时，才需要按需覆盖对应字段（一期配置不含任何 LLM 裁判字段；二期 2A 的裁判配置见参考层 5.3 节）：
 
 ```yaml
 # 进阶覆盖示例（按需填写，未填项沿用默认值）
@@ -110,14 +116,8 @@ retrieval:
   top_k: [3, 5, 10]
   expand_document: true
   context_max_chars: 6000
-ragas:
-  llm_metrics_enabled: true
-  evaluator_llm:
-    provider: openai-compatible   # 经由 Ragas llm_factory 对接标准 SDK 客户端
-    model: gpt-4o-mini
-    base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY   # 凭证仅从环境变量读取，严禁写入 YAML 或落盘报告
-    temperature: 0
+ir:
+  metrics: [recall, mrr, map, hit, ndcg]   # 标准 IR 文档定位层，零 LLM 成本
 ```
 
 开发者按三步运行评测并查看报告：
@@ -136,7 +136,7 @@ uv run --project evaluation kb-rag-eval run \
   --config evaluation/knowledge_base_rag/configs/multihop_rag.yaml \
   --work-dir .artifacts/kb-eval/multihop_rag
 
-# 4. 使用 Ragas 对轨迹离线打分并生成 JSON + Markdown 报告
+# 4. 使用 ir-measures 对轨迹离线打分并生成 JSON + Markdown 报告（零 LLM 成本）
 uv run --project evaluation kb-rag-eval score \
   --work-dir .artifacts/kb-eval/multihop_rag
 ```
@@ -158,7 +158,7 @@ uv run --project evaluation kb-rag-eval score \
 
 | 角色 | 数据集 | 语言与规模 | 标注特点与任务假设 | 许可 | 一期定位 |
 | --- | --- | --- | --- | --- | --- |
-| **英文主测** | [MultiHop-RAG](https://github.com/yixuantt/MultiHop-RAG)（COLM 2024） | 英文；609 篇新闻（`corpus.json`）/ 2,556 题（`MultiHopRAG.json`） | 原生面向**全库跨 2–4 篇文档检索**，问题语义自包含；自带 `evidence_list`（每条含 `url`、`title`、`source`、`published_at` 及精确 `fact` 证据句），覆盖 `inference_query` / `comparison_query` / `temporal_query` 与 301 道 `null_query` 无答案题 | ODC-BY | 首期英文主力：高行业采用度（HF 近 30 天 1.2 万+ 下载、480 引用），同时直接支撑文档级 `IDBased*` 与证据句级 `NonLLM*` Ragas 指标；固定种子小样本配置兼作英文冒烟 |
+| **英文主测** | [MultiHop-RAG](https://github.com/yixuantt/MultiHop-RAG)（COLM 2024） | 英文；609 篇新闻（`corpus.json`）/ 2,556 题（`MultiHopRAG.json`） | 原生面向**全库跨 2–4 篇文档检索**，问题语义自包含；自带 `evidence_list`（每条含 `url`、`title`、`source`、`published_at` 及精确 `fact` 证据句），覆盖 `inference_query` / `comparison_query` / `temporal_query` 与 301 道 `null_query` 无答案题 | ODC-BY | 首期英文主力：高行业采用度（HF 近 30 天 1.2 万+ 下载、480 引用），直接支撑文档级标准 IR 指标与证据句级诊断；固定种子小样本配置兼作英文冒烟 |
 | **中文主测** | [CRUD-RAG](https://github.com/IAAR-Shanghai/CRUD_RAG) | 中文；8 万+ 新闻文档（`80000_docs`）/ QA 等任务 | 原生面向中文大语料库全库检索与问答，涵盖单文档与多文档 QA，贴近中文长文本切分与检索场景 | Apache-2.0 | 首期中文主力：检验 jieba 分词、中文全文检索与 `BAAI/bge-small-zh-v1.5` 向量召回的真实表现；固定种子小样本配置兼作中文冒烟 |
 
 ### 二期数据集（待 PDF / Office / OCR 解析服务与生成侧就位）
@@ -178,16 +178,27 @@ uv run --project evaluation kb-rag-eval score \
 
 ## 指标与报告解读
 
-一期直接复用 Ragas 的原生检索指标，不额外构造自定义分数：
+一期只有两层指标，且都不需要 LLM：
 
-| 评测阶段 | Ragas 指标类 | 粒度与判定方式 | 回答的问题 |
+| 层次 | 计算来源 | 指标 | 用途与公信力 |
 | --- | --- | --- | --- |
-| **一期默认（零 LLM 成本）** | `IDBasedContextPrecision`、`IDBasedContextRecall` | 文档 ID 级（集合/排序比对） | 正确文档是否召回、是否排在 top-K 前列 |
-| **一期默认（零 LLM 成本）** | `NonLLMContextPrecisionWithReference`、`NonLLMContextRecall` | 证据文本级（`rapidfuzz` 字符串距离匹配） | 真正承载答案的关键证据片段是否进入返回的上下文块 |
-| **一期可选（开启裁判模型）** | `LLMContextPrecisionWithReference`、`LLMContextRecall` | 语义级（LLM 依据参考答案判定上下文支持度） | 面对改写或无逐字证据标注的题目时，上下文是否足以支撑标准答案 |
-| **二期（接入生成后）** | `Faithfulness`、`AnswerAccuracy`、`ResponseRelevancy` | 端到端回答级 | 回答是否忠于检索上下文、是否事实正确、是否切题 |
+| **1. 文档定位层（默认，零 LLM 成本）** | **`ir-measures`** 标准库（provider 后端 `pytrec_eval-terrier`） | `Recall@K`、`Precision@K`、`MRR@K`、`MAP@K`、`Hit@K`（`Success@K`）、可选 `NDCG@K` | 一期**唯一主口径**：数学定义公认、无自定义超参，直接对齐 MultiHop-RAG 论文的 `MRR@10` / `MAP@10` / `Hit@K`；跨产品横评与发版门禁只引用这一层 |
+| **2. 证据片段诊断（默认，零 LLM 成本）** | 内置局部字符串匹配诊断 | 证据句命中率等 | **仅内部研发诊断**：快速定位“证据句有没有被切丢 / 被装配截断”，不作为对外跨产品胜负裁判 |
 
-报告固定按 `mode × top_k` 表格并列展示文档级与证据级指标，不合并为单一总分，同时在报告头部输出完整运行清单（数据集版本、许可、抽样种子、分片参数、检索展开开关、嵌入模型版本与 Ragas 版本），并在附录列出导入失败统计与低分样例，方便研发直接定位问题。
+二期的 LLM 层在一期基线稳定后按独立 PR 接入：
+
+| 二期层次 | 计算来源 | 指标 | 前置条件 |
+| --- | --- | --- | --- |
+| **2A 上下文语义层** | `ragas.metrics.collections` 正式类 | `ContextPrecisionWithReference`、`ContextRecall`、`ContextRelevance` | 只需外部裁判 LLM 与环境变量凭证，知识库无需改动 |
+| **2B 生成层** | `ragas.metrics.collections` 正式类 | `Faithfulness`、`AnswerAccuracy`、`AnswerRelevancy`（需 Embedding）、`NoiseSensitivity` | 知识库需先具备生成式问答能力 |
+
+一期报告按 `mode × top_k` 表格展示 IR 指标，**不合并为单一总分**，解读规则如下：
+
+- **IR 层是唯一的门禁与横评口径**：`Recall@K` / `MRR@K` 不允许明显退化；高频迭代与回归只跑这一层（零成本、确定性、可进常规 CI）。
+- **IR 层对装配改动不敏感**：只调整分片、`expand_section`、`expand_document` 或 `context_max_chars` 时，文档 ID 命中集合往往完全不变，IR 分数会“纹丝不动”。这类改动在一期只能通过第 2 层内部诊断观测（证据句是否仍出现在交付上下文里），正式口径在二期 2A 由 Ragas 语义层给出；在此之前不要用“IR 分数没变”断言装配改动没有收益。
+- **两层并列、不互相替代**：2A 接入后，IR 层与语义层通过 2×2 交叉矩阵解读（IR 低 + 语义低 → 检索引擎问题；IR 高 + 语义低 → 解析 / 分片 / 装配问题；IR 高 + 语义高但 `ContextRelevance` 低 → 装配噪音；IR 低 + 语义高 → 金标或语料重复），该矩阵随二期 2A 启用，一期报告不含语义层。
+
+报告固定记录完整运行清单（数据集版本、许可、抽样种子、分片参数、检索展开开关、嵌入模型版本、`ir-measures` 版本与 provider 后端、诊断匹配算法与阈值），并在附录列出导入失败与空命中统计、证据片段诊断与低分样例。
 
 ## 对现有贡献者的影响与一期收尾迁移
 
@@ -203,7 +214,7 @@ uv run --project evaluation kb-rag-eval score \
 ### Phase 1A：新套件落地与基线稳定
 
 - 现有 `evaluation/knowledge_base/` 全部文件、6 个单测文件的导入路径及 `.github/workflows/master.yml` 中的 `knowledge-base-evaluation` 任务**暂不做改动**。
-- 在 `evaluation/knowledge_base_rag/` 落地完整的新套件，跑通离线单测以及 MultiHop-RAG / CRUD-RAG 的真实本地服务基线，并在 `.github/ci-paths.toml` 与 `.github/CODEOWNERS` 中补充 `evaluation/knowledge_base_rag/**`。
+- 在 `evaluation/knowledge_base_rag/` 落地完整的新套件（一期仅标准 IR 层与内部证据片段诊断，不含 Ragas），跑通离线单测以及 MultiHop-RAG / CRUD-RAG 的真实本地服务基线，并在 `.github/ci-paths.toml` 与 `.github/CODEOWNERS` 中补充 `evaluation/knowledge_base_rag/**`。
 
 ### Phase 1B：一期最终清理 PR（旧脚本退场）
 
@@ -214,11 +225,11 @@ uv run --project evaluation kb-rag-eval score \
 | `evaluation/knowledge_base/fixtures.py` | 迁入 `tests/knowledge_base/parser_fixtures.py` | 为解析器单测保留确定性合成夹具与预期标注 |
 | `evaluation/knowledge_base/raster_assets.json` | 迁入 `tests/knowledge_base/fixtures/raster_assets.json` | 支撑 OCR 与光栅图片夹具生成 |
 | `evaluation/knowledge_base/__main__.py` 中的 `score_parse`、`text_similarity`、`matches_locator` | 迁入 `tests/knowledge_base/parser_scoring.py` | 保留 `test_docx.py`、`test_xlsx.py`、`test_text_csv_parsers.py`、`test_evaluation.py` 的逐块契约断言 |
-| `evaluation/knowledge_base/__main__.py` 中的 `score_retrieval`、`dry-run` CLI、`manifest.json`、`dependencies.json` | 移除 | 离线文件级余弦打分与临时阈值已由新 Ragas 套件取代；依赖锁定由根目录 `uv.lock` 统一管理 |
+| `evaluation/knowledge_base/__main__.py` 中的 `score_retrieval`、`dry-run` CLI、`manifest.json`、`dependencies.json` | 移除 | 离线文件级余弦打分与临时阈值已由新套件取代；依赖锁定由根目录 `uv.lock` 统一管理 |
 | `evaluation/knowledge_base/legacy.py`、`legacy-baseline.json` | 清理前确认去留（见 Unresolved questions） | 仅用于历史解析器输出哈希对照 |
 | `.github/workflows/master.yml` 中的 `knowledge-base-evaluation` 任务 | 移除（保留 `knowledge-base` 单测与 E2E 任务） | 原任务仅运行旧 CLI `dry-run`，不再具备独立门禁价值 |
 
-## 2. 包结构、配置默认值与 LLM Provider 契约
+## 2. 包结构、配置默认值与依赖隔离
 
 新套件按照 `evaluation/README.md` 的约定组织为 `powercontext-eval` 下的独立子包，位于 `evaluation/knowledge_base_rag/`：
 
@@ -241,12 +252,15 @@ evaluation/knowledge_base_rag/
 │   │   └── crud_rag.py
 │   ├── client.py             # 生产 Knowledge Base HTTP 客户端
 │   ├── pipeline.py           # prepare / ingest / retrieve 编排
-│   ├── ragas_eval.py         # SingleTurnSample 映射、llm_factory 与 Ragas evaluate 封装
+│   ├── ir_eval.py            # qrels / run 构造与 ir-measures 指标计算（含空命中与导入失败口径）
+│   ├── evidence_diagnostics.py  # 零 LLM 成本证据片段诊断（内部）
+│   ├── ragas_eval.py         # 二期 2A / 2B 引入：Ragas 0.4.x collections 指标封装、llm_factory 与上下文组装
 │   └── reporting.py          # JSON + Markdown 报告渲染
 └── tests/
     ├── test_adapters.py
     ├── test_client.py
-    ├── test_ragas_eval.py
+    ├── test_ir_eval.py
+    ├── test_ragas_eval.py    # 二期 2A / 2B 引入
     └── test_reporting.py
 ```
 
@@ -258,11 +272,15 @@ evaluation/knowledge_base_rag/
 | `server` | `base_url` | `api_prefix`（`/v1/plugins/knowledge-base/api`）、`api_key_env`（可选，默认无鉴权头）、`timeout_seconds`（`120`） |
 | `knowledge_base` | 无 | `chunking`（默认沿用服务端默认设置；显式指定时调用 `PATCH /settings`） |
 | `retrieval` | 无 | `modes`（`[fts, vector, hybrid]`）、`top_k`（`[3, 5, 10]`）、`expand_document`（`true`）、`expand_section`（`false`）、`expand_links`（`0`）、`context_max_chars`（`null`，不截断） |
-| `ragas` | 无 | `metrics`（默认按标注自动激活 `IDBased*` + `NonLLM*`）、`llm_metrics_enabled`（`false`）、`evaluator_llm`（见下） |
+| `ir` | 无 | `metrics`（默认 `[recall, precision, mrr, map, hit]`，可选 `ndcg`）、`cutoffs`（默认沿用 `retrieval.top_k`） |
+| `evidence_diagnostics` | 无 | `enabled`（`true`）、`threshold`（`0.85`）、`algorithm`（默认空白归一化局部子串匹配）；仅内部观测，不进入对外横评 |
+| `ragas`（二期 2A / 2B 引入） | 无 | `metrics`（默认按标注自动启用语义层）、`llm_metrics_enabled`（`false`）、`evaluator_llm`（见下）；一期不读取该分组 |
 
-### 可选 LLM 裁判的 Provider 与凭证规范
+一期配置**不含任何 LLM 裁判、Provider 或模型凭证字段**；`server.api_key_env` 仅用于知识库 HTTP 鉴权，与评测裁判凭证无关。
 
-当 `ragas.llm_metrics_enabled: true`（或二期开启生成侧指标）时，模型选择、Provider 与凭证处理遵循 Ragas 与本仓库 `evaluation/` 既有惯例（参考 `evaluation/memory/longmemeval_v2/`）：
+### 二期（2A / 2B）LLM 裁判的 Provider 与凭证规范
+
+二期开启 `ragas.llm_metrics_enabled: true`（2A 语义层或 2B 生成层）时，模型选择、Provider 与凭证处理遵循 Ragas 与本仓库 `evaluation/` 既有惯例（参考 `evaluation/memory/longmemeval_v2/`）：
 
 - **复用 Ragas `llm_factory` 与标准客户端**：`evaluator_llm` 接受 `provider`（默认 `openai-compatible`）、`model`、`base_url`（可选，默认读取标准环境变量如 `OPENAI_BASE_URL`）、`temperature`（默认锁定 `0`）与 `timeout_seconds`，内部通过标准官方 SDK 客户端初始化后传入 `ragas.llms.llm_factory(model, client=...)`，避免自造 HTTP 推理封装。
 - **凭证严禁入配置与产物**：API Key 仅从环境变量读取（默认读取对应 Provider 的标准变量如 `OPENAI_API_KEY`，也支持通过 `api_key_env` 指定自定义变量名），校验层拒绝在 YAML 中直接出现明文 `api_key` 字段，且所有密钥绝不写入 `retrieval_trace.jsonl`、`report.json` 或日志。
@@ -272,10 +290,11 @@ evaluation/knowledge_base_rag/
 在 `evaluation/pyproject.toml` 中新增：
 
 - `[project.scripts]`：`kb-rag-eval = "powercontext_eval_knowledge_base_rag.cli:main"`
-- `[project.optional-dependencies]`：`knowledge-base-rag = ["ragas>=...", "rapidfuzz>=...", "httpx>=0.28,<1", "pyyaml>=6,<7"]`（精确兼容版本区间在实现 PR 中结合 `uv.lock` 锁定）
-- `[tool.hatch.build.targets.wheel]`、`[tool.ty.src]`、`[tool.pytest.ini_options]` 加入 `knowledge_base_rag` 子包路径；依赖 `ragas` 的测试在未安装该 extra 时跳过，需要真实网络/服务的用例一律标记 `@pytest.mark.live`。
+- `[project.optional-dependencies]`（一期）：`knowledge-base-rag = ["ir-measures>=0.4,<0.5", "pytrec_eval-terrier", "rapidfuzz>=3,<4", "httpx>=0.28,<1", "pyyaml>=6,<7"]`。`ir-measures` 自身不计算指标，必须搭配 provider 后端（默认 `pytrec_eval-terrier`）；精确兼容版本区间在实现 PR 中结合 `evaluation/uv.lock` 锁定。
+- `[project.optional-dependencies]`（二期 2A / 2B）：新增独立 extra（如 `knowledge-base-rag-llm = ["ragas>=0.4,<0.5"]`），与一期 extra 解耦，避免一期基线被 LLM 依赖与凭证要求污染。
+- `[tool.hatch.build.targets.wheel]`、`[tool.ty.src]`、`[tool.pytest.ini_options]` 加入 `knowledge_base_rag` 子包路径；依赖 `ir-measures` 的测试在未安装该 extra 时跳过，需要真实网络/服务的用例一律标记 `@pytest.mark.live`。
 
-根目录 `pyproject.toml` 与生产包 `powercontext` **不引入任何 `ragas` 依赖**。
+根目录 `pyproject.toml` 与生产包 `powercontext` **不引入任何 `ir-measures`、`pytrec_eval-terrier` 或 `ragas` 依赖**。
 
 ## 3. 统一数据集适配器契约
 
@@ -317,7 +336,7 @@ class EvalQuestion(BaseModel):
 ### 确定性抽样与无答案题处理
 
 - **按文档分组抽样**：大语料数据集（如 CRUD-RAG 8 万+ 新闻）及冒烟配置允许设置 `sample_docs` 与固定 `seed`。抽样时必须保证选中题目的**全部 `reference_doc_ids`** 连同固定比例的背景干扰文档一并入库，杜绝“题目在评测集、部分金标文档缺失”的构造失真。
-- **无答案题隔离**：当 `has_answer == False`（如 MultiHop-RAG 的 `null_query`）时，其 `reference_doc_ids` 与 `reference_contexts` 为空；检索打分阶段将此类题目单独统计在 `unanswerable_slice`（输出命中数与最高分分布），不混入正向题目的 Precision / Recall 均值。
+- **无答案题隔离**：当 `has_answer == False`（如 MultiHop-RAG 的 `null_query`）时，其 `reference_doc_ids` 与 `reference_contexts` 为空。构造打分输入前即将其物理剥离至独立切片 `unanswerable_slice`，**不进入任何正向指标聚合**；否则标准 IR 库会因缺少 qrels 将其判为未标注查询，而二期的 Ragas LLM 指标在缺少参考答案时可能产生 `NaN`/空值。无答案切片单独统计命中数与最高分分布，用于观察拒答场景。注意与空命中区分：`has_answer == True` 但检索返回空的题目**不剥离**，按 0 分计入主指标分母（见 5.1）。
 
 ## 4. 生产 HTTP 执行契约与上下文装配映射
 
@@ -334,47 +353,87 @@ class EvalQuestion(BaseModel):
 | 5. 轮询导入完成 | `GET /scopes/{scope_id}/imports/{request_id}` | 轮询直至终态（`completed` 或失败）；记录每篇文档的 `published_revision` 与失败原因。若部分文档失败，不静默丢弃，写入 `ingest_failures` 并在报告中显式标注受影响的 `query_id` |
 | 6. 执行检索 | `POST /scopes/{scope_id}/retrieve` | 遍历 `modes × top_k` 笛卡尔积，按配置传入 `expand_document`、`expand_section`、`expand_links`、`include_outline`，记录原始 `hits`、服务端耗时与上下文组装结果 |
 
-### 从 `/retrieve` 响应映射到 Ragas 输入
+### 从 `/retrieve` 响应构造 IR run 与上下文列表
 
-`POST /scopes/{scope_id}/retrieve` 返回排序后的 `hits` 列表。轨迹转换器按以下确定性规则构造每个查询的输出：
+`POST /scopes/{scope_id}/retrieve` 返回排序后的 `hits` 列表。轨迹转换器按以下确定性规则构造每个查询的两种输入：
 
-- **`retrieved_context_ids`**：按命中排序遍历 `hits`，将每条命中的 `document_id`（或 `relative_path`）通过入库映射表反查为数据集逻辑 `doc_id`，按首次出现顺序去重。该字段确保即便同一篇文档命中多个 chunk，文档级 `IDBasedContextPrecision` / `IDBasedContextRecall` 仍按文档顺序准确计算。
-- **`retrieved_contexts`**：保留每条命中的最终交付文本（包含 chunk 正文以及启用 `expand_document` / `expand_section` / `expand_links` 后附加的展开上下文），按配置的可选 `context_max_chars` 预算顺序截断或组装。由此，可以通过对比“关闭展开 vs 开启展开”或不同 `context_max_chars` 的同一批查询，直接量化上下文装配对 `NonLLMContextRecall` 与 `NonLLMContextPrecisionWithReference` 的净影响。
+- **文档级 `run`（供 `ir-measures`）**：按命中排序遍历 `hits`，将每条命中的 `document_id`（或 `relative_path`）通过入库映射表反查为数据集逻辑 `doc_id`，按首次出现顺序去重，形成 `{query_id: {doc_id: rank_score}}`。同一篇文档命中多个 chunk 只在其首次出现的位置计一次（标准 IR 的文档级相关性按文档计一次，且保留最佳排名）。同时构造 `qrels`：`has_answer == True` 的题目以 `reference_doc_ids` 构造二值相关性（`1`）；`null_query` 不进入 `qrels` 与 `run`；可答题但没有任何命中的题目保留在 `qrels` 中、在 `run` 中无条目，按 0 分计入（见 5.1）。
+- **上下文列表（供证据片段诊断与二期 Ragas）**：保留每条命中的最终交付文本（包含 chunk 正文以及启用 `expand_document` / `expand_section` / `expand_links` 后附加的展开上下文），按配置的可选 `context_max_chars` 预算顺序截断或组装。一期用它运行证据片段诊断（观测“承载答案的证据句是否仍在交付上下文里”）；二期 2A 在同一列表上计算 Ragas `ContextRecall` 与 `ContextPrecisionWithReference`，从而直接量化“关闭展开 vs 开启展开”或不同 `context_max_chars` 对上下文装配的净影响。
 - **元数据与溯源留存**：`retrieval_trace.jsonl` 逐行记录 `query_id`、`mode`、`top_k`、`latency_ms`、原始 `hits`（含 `chunk_id`、`document_id`、`score`、`source_locator`）、构造后的 `retrieved_context_ids` / `retrieved_contexts` 以及 `gold_docs_ingested` 布尔状态。
 
-## 5. Ragas 指标映射与打分契约
+## 5. 指标计算与打分契约
 
-`score` 子命令读取 `retrieval_trace.jsonl` 与数据集 `EvalQuestion`，按 `(mode, top_k)` 分组构建 `ragas.EvaluationDataset`：
+`score` 子命令读取 `retrieval_trace.jsonl` 与数据集 `EvalQuestion`，按 `(mode, top_k)` 分组：
 
-| `SingleTurnSample` 字段 | 来源 | 适用场景 |
+### 5.1 文档定位层：`ir-measures` 标准 IR 指标（一期唯一主口径，零 LLM 成本）
+
+使用 `ir_measures` 的 `calc_aggregate` / `calc` 计算，调用形态与标准 TREC/BEIR 口径一致（provider 后端默认 `pytrec_eval-terrier`）：
+
+```python
+import ir_measures
+from ir_measures import R, P, RR, AP, Success, nDCG
+
+MEASURES = [R@k, P@k, RR@k, AP@k, Success@k, nDCG@k]  # k 取自 retrieval.top_k
+result = ir_measures.calc_aggregate(MEASURES, qrels, run)
+```
+
+- **指标集**：`Recall@K`（`R@K`）、`Precision@K`（`P@K`）、`MRR@K`（`RR@K`）、`MAP@K`（`AP@K`）、`Hit@K`（`Success@K`），可选 `NDCG@K`。`K` 与 `retrieval.top_k` 保持一致，因此一个 `mode × top_k` 组合产出一组对应的 `@K` 指标。
+- **为何用它替代 Ragas 的旧 `IDBased*`**：`ir-measures` 的指标是标准数学定义，不做自定义阈值或自定义重排逻辑；`RR@K` 与 `AP@K`/`nDCG@K` 是排名敏感的（`IDBased*` 实际只做集合交集，不感知排名），且 `R@K` / `RR@K` / `AP@K` 可直接对齐 MultiHop-RAG 等原论文的 `MRR@10` / `MAP@10` / `Hit@K`。
+- **分布与样本数**：除均值外，报告保留逐题分数分布与样本数（`ir_measures.evaluator(...).calc(run).per_query`），便于定位低分题。
+- **无答案题**：`null_query` 不进入 `qrels`/`run`，在 `unanswerable_slice` 中另行统计。
+- **可答题空命中必须记 0 并留在分母**：当 `has_answer == True` 但该题在 `run` 中没有任何命中（`/retrieve` 返回 `hits=[]`）时，该题仍保留在 `qrels` 中，各项 IR 指标记 `0` 并计入主指标均值分母；不得跳过、不得记 `NaN`、不得从 `per_query` 中消失。报告额外给出 `empty_result_queries` 计数与占比，便于定位（常见成因：分词/FTS 查询为空、向量检索失败、`scope` 选错、导入未完成、过滤条件）。离线单测必须包含“可答题 + 空命中”夹具并断言该行为，把 provider 对缺失查询的处理显式钉住，而不是依赖默认实现。
+- **导入失败不掩盖**：金标文档导入失败时，该题在 `qrels` 中仍保留金标，但 `run` 里不会有对应命中，因此自然记为 0 分（反映端到端真实失分）；报告同时给出 `ingest_failed_queries` 计数与“剔除导入失败后的检索分”供排障定位。
+
+### 5.2 证据片段诊断（内部，零 LLM 成本）
+
+当数据集提供非空 `reference_contexts`（如 MultiHop-RAG 的 `evidence_list[].fact` 或 CRUD-RAG 的参考新闻段落）时，运行轻量级文本诊断项，回答“承载答案的证据句是否出现在返回的上下文块中”：
+
+- 采用**空白归一化后的局部子串匹配**（如 `rapidfuzz.fuzz.partial_ratio`），阈值默认 `0.85`，可在 YAML 中覆盖并写入报告头部。
+- **空上下文记 0 命中**：可答题但 `retrieved_contexts` 为空时，该题证据句命中率记 `0` 并计入分母，不跳过。
+- **明确不作为跨产品主口径**：该诊断依赖匹配算法与阈值的经验选择，且仅衡量字面证据覆盖，不感知语义改写；对外比较与发版门禁只引用 5.1。
+- **它是一期观测装配改动的唯一手段**：分片与 `expand_*` / `context_max_chars` 改动通常不动 IR 分数，因此这类实验在一期只能看本诊断项；正式口径在二期 2A。
+- 若某子集不含参考证据文本，则自动跳过该组并标明 `evidence_coverage = 0%`。
+
+### 5.3 二期 2A：Ragas 0.4.x `ragas.metrics.collections` 上下文语义层（需 LLM 裁判）
+
+二期 2A 在同一批轨迹上追加语义层，只需外部裁判 LLM，知识库无需改动。Ragas 0.4.x 的新指标全部位于 `ragas.metrics.collections`，采用异步 `ascore(...)` 接口，没有 `evaluate()` 包装：
+
+| Ragas 指标类 | 输入 | 说明 |
 | --- | --- | --- |
-| `user_input` | `EvalQuestion.question` | 全阶段 |
-| `retrieved_context_ids` | 轨迹中去重保序的逻辑 `doc_id` 列表 | 文档级检索指标 |
-| `reference_context_ids` | `EvalQuestion.reference_doc_ids` | 文档级检索指标 |
-| `retrieved_contexts` | 轨迹中排序后的 chunk / 装配上下文文本列表 | 证据文本级与语义检索指标、二期生成指标 |
-| `reference_contexts` | `EvalQuestion.reference_contexts`（若数据集提供） | 非 LLM 证据文本级检索指标 |
-| `reference` | `EvalQuestion.reference_answer`（若数据集提供） | 可选 LLM 检索指标、二期回答正确性指标 |
-| `response` | 二期生成模型输出（一期留空） | 二期 `Faithfulness`、`AnswerAccuracy`、`ResponseRelevancy` |
+| `ContextPrecisionWithReference` | `user_input`, `reference`, `retrieved_contexts` | 逐条判定召回上下文对参考答案是否有用，按 Average Precision 汇总（排名敏感） |
+| `ContextRecall` | `user_input`, `retrieved_contexts`, `reference` | 把参考答案拆成原子陈述，统计能归因到召回上下文的比例 |
+| `ContextRelevance` | `user_input`, `retrieved_contexts` | 双裁判评估上下文信噪比，**不需要参考答案**，适合 `expand_*` 消融与无金标场景 |
 
-### 指标自动激活与降级规则
+- **激活条件**：仅当二期配置 `llm_metrics_enabled: true`、通过环境变量提供裁判凭证且存在 `reference` 时启用；`ContextRelevance` 只需要 `user_input` 与 `retrieved_contexts`，可在无参考答案子集上运行。
+- **调用方式**：通过 `ragas.llms.llm_factory(model, client=...)` 构造裁判 LLM，实例化指标类后调用 `await metric.ascore(...)`。默认温度 `0`，将 Provider、模型标识、Ragas 版本写入报告头部；支持 `--repeats 2` 重复打分以观察裁判噪声区间。
+- **空上下文不调用裁判**：`retrieved_contexts` 为空时直接记 `0` 并计入分母，同时计入 `empty_result_queries`；任何指标都不得产出 `NaN` 或被静默丢弃。
+- **注意**：Ragas 0.4.x 的 `collections` 指标对象与旧 `evaluate()` 不兼容，本套件不调用旧 `evaluate()`，也不导入 `ragas.metrics` 下的旧类。
+- **离线重算**：与 IR 层一样，语义层只读取 `retrieval_trace.jsonl` 中保存的 `retrieved_contexts`，不触发重新检索。
 
-1. **文档级检索（默认启用）**：只要题目存在非空 `reference_context_ids`（且 `has_answer == True`），运行 `IDBasedContextPrecision` 与 `IDBasedContextRecall`。
-2. **证据文本级检索（按标注自动启用）**：当数据集提供非空 `reference_contexts`（如 MultiHop-RAG 的 `evidence_list[].fact` 或 CRUD-RAG 的参考新闻段落）时，运行 `NonLLMContextPrecisionWithReference` 与 `NonLLMContextRecall`（使用 `rapidfuzz` 计算相似度，阈值可在 YAML 中覆盖并写入报告头部）。若某子集不含参考证据文本，则自动跳过该组指标并在报告中标明 `evidence_coverage = 0%`。
-3. **语义级 LLM 检索指标（显式开启）**：仅当配置 `llm_metrics_enabled: true`、通过环境变量提供裁判凭证且存在 `reference` 字段时，通过 Ragas `llm_factory` 运行 `LLMContextPrecisionWithReference` 与 `LLMContextRecall`。默认固定温度为 `0`，将 Provider、模型标识与 Ragas 版本写入报告头部，并支持通过 `--repeats 2` 重复打分以观察噪声区间。
+### 5.4 二期 2B：Ragas 生成层（需知识库具备生成式问答能力）
+
+在知识库接入生成模型（或通过外部统一生成层拼装回答）后，于同一份轨迹上启用 `Faithfulness`、`AnswerAccuracy`、`AnswerRelevancy`（需 Embedding）与 `NoiseSensitivity`，并利用 MultiHop-RAG 的 `null_query` 无答案题补齐拒答质量评估。2B 的输入契约（`response` 字段来源、生成模型与预算记录）待二期立项时确定。
+
+### 5.5 指标激活与降级规则
+
+1. **文档级 IR 指标（默认启用）**：只要题目存在非空 `reference_context_ids` 且 `has_answer == True`，按 5.1 计算标准 IR 指标。
+2. **证据片段诊断（按标注自动启用，内部诊断）**：当数据集提供非空 `reference_contexts` 时计算；若缺失则跳过并在报告中标明 `evidence_coverage = 0%`。
+3. **可答题空命中不降级**：空命中题目保留在主指标分母中记 `0`（见 5.1 / 5.2），不得跳过或记 `NaN`。
 4. **导入失败不掩盖**：若某道题的金标文档存在 `ingest_failures`，该题默认记为 0 分参与主统计（反映端到端真实失分），同时在报告中额外给出 `ingest_failed_queries` 计数与“剔除导入失败后的检索分”供排障定位。
+5. **二期 LLM 层显式开启**：2A / 2B 仅在二期配置显式开启且凭证可用时计算（见 5.3 / 5.4）；一期不存在该路径。
 
 ## 6. 报告格式、复现性清单、许可合规与验证计划
 
 每次 `score` 运行同时产出机读的 `report.json` 与人读的 `report.md`：
 
-- **机读报告（`report.json`）**：包含顶层 `schema`（`powercontext.kb-rag-eval-report/v1`）、`manifest`（完整运行清单，不含任何密钥）、`ingest_summary`（文档总数、成功数、`ingest_failures` 列表及受影响 `query_id`）、`metrics_by_config`（按 `(mode, top_k)` 分组的各 Ragas 指标均值、样本数与 `evidence_coverage`）、`unanswerable_slice`（无答案题命中数与分数分布）以及 `per_query`（逐题得分、延迟与 `gold_docs_ingested` 标记）。
-- **人读报告（`report.md`）**：头部汇总运行清单与数据许可声明；主体按 `mode × top_k` 表格并列展示文档级与证据级 Ragas 指标（不合并单一总分）；附导入失败统计与最低分样例表，便于直接排障。
+- **机读报告（`report.json`）**：包含顶层 `schema`（`powercontext.kb-rag-eval-report/v1`）、`manifest`（完整运行清单，不含任何密钥）、`ingest_summary`（文档总数、成功数、`ingest_failures` 列表及受影响 `query_id`）、`metrics_by_config`（按 `(mode, top_k)` 分组的 IR 指标均值、样本数与逐题分布）、`evidence_diagnostics`（内部诊断项，含 `evidence_coverage`）、`empty_result_queries`（可答题空命中的 `query_id`、计数与占比）、`unanswerable_slice`（无答案题命中数与分数分布）以及 `per_query`（逐题得分、延迟与 `gold_docs_ingested` 标记）。
+- **人读报告（`report.md`）**：头部汇总运行清单与数据许可声明；主体按 `mode × top_k` 表格展示文档定位层 IR 指标（不合并单一总分）；附录列出导入失败统计、空命中统计、证据片段诊断与最低分样例表，便于直接排障。
 
 `manifest` 必须固定记录以下复现性字段：
 
 - **系统信息**：仓库 git commit、目标数据库后端（SQLite / SeekDB / OceanBase）、知识库插件版本、嵌入模型名称与 revision（当前固定为 `BAAI/bge-small-zh-v1.5` / `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59`）。
 - **实验参数**：实际生效的 `chunking` 配置、`retrieval` 参数矩阵（`modes`、`top_k`、`expand_*`、`context_max_chars`）、`published_revision` 列表。
-- **数据集与评测框架**：数据集名称、上游版本/commit、下载文件 SHA-256 校验和、许可证标识、抽样种子与样本数、Ragas 版本、`rapidfuzz` 距离阈值、可选 LLM 裁判 Provider/模型/温度（不记录密钥值）。
+- **数据集与评测框架**：数据集名称、上游版本/commit、下载文件 SHA-256 校验和、许可证标识、抽样种子与样本数、`ir-measures` 版本与 provider 后端标识、指标定义列表（`R@K` / `P@K` / `RR@K` / `AP@K` / `Success@K` / 可选 `nDCG@K`）、证据诊断匹配算法与阈值。二期 2A / 2B 接入后追加 Ragas 版本与可选 LLM 裁判 Provider/模型/温度（不记录密钥值）。
 
 **许可合规约束**：
 
@@ -385,35 +444,42 @@ class EvalQuestion(BaseModel):
 
 | 验证层次 | 运行方式与外部依赖 | 验证目标 | 是否纳入常规 PR CI |
 | --- | --- | --- | --- |
-| **离线单测与本地夹具** | `uv run --directory evaluation pytest -m "not live"`；使用静态微缩数据集夹具与本地 Mock HTTP Server | 验证数据集适配器转换、按文档抽样确定性、最小 YAML 默认值解析与密钥防泄漏、HTTP 请求/重试/错误处理、`retrieval_trace.jsonl` 到 Ragas `SingleTurnSample` 映射、指标激活降级与报告渲染 | 是（不依赖外网、真实模型或付费 API） |
-| **真实本地服务冒烟** | 启动真实 PowerContext Server + Knowledge Base 插件（SQLite/SeekDB/OceanBase）运行主数据集固定种子小样本配置（`multihop_rag_smoke.yaml` / `crud_rag_smoke.yaml`） | 验证真实 `/uploads`、异步导入轮询、`/retrieve` 响应字段映射与端到端 Ragas 打分打通 | 否（`@pytest.mark.live` / 手动或定时验收） |
-| **公开数据集基线运行** | 真实 PowerContext Server + MultiHop-RAG / CRUD-RAG 完整或固定种子基线配置，按需接外部裁判模型 | 产出可复现的检索基线报告并指导知识库检索优化 | 否（手动触发或独立基线任务，避免外网抖动与算力/模型费用阻塞 PR） |
+| **离线单测与本地夹具** | `uv run --directory evaluation pytest -m "not live"`；使用静态微缩数据集夹具与本地 Mock HTTP Server | 验证数据集适配器转换、按文档抽样确定性、最小 YAML 默认值解析、HTTP 请求/重试/错误处理、`retrieval_trace.jsonl` 到 IR `run`/`qrels` 的映射、可答题空命中与导入失败记 0 的口径、指标激活降级与报告渲染 | 是（不依赖外网、真实模型或付费 API） |
+| **真实本地服务冒烟** | 启动真实 PowerContext Server + Knowledge Base 插件（SQLite/SeekDB/OceanBase）运行主数据集固定种子小样本配置（`multihop_rag_smoke.yaml` / `crud_rag_smoke.yaml`） | 验证真实 `/uploads`、异步导入轮询、`/retrieve` 响应字段映射与端到端 IR 打分打通 | 否（`@pytest.mark.live` / 手动或定时验收） |
+| **公开数据集基线运行** | 真实 PowerContext Server + MultiHop-RAG / CRUD-RAG 完整或固定种子基线配置 | 产出可复现的检索基线报告并指导知识库检索优化 | 否（手动触发或独立基线任务，避免外网抖动与算力阻塞 PR） |
 
 # Drawbacks
 
-1. **引入 Ragas 依赖栈与上游 API 演进风险**：Ragas 依赖 `rapidfuzz`、`datasets`、`langchain-core` 等第三方包，且版本迭代较快，可能带来次版本接口变动。通过将其严格隔离在 `evaluation/pyproject.toml` 的 `knowledge-base-rag` 可选依赖组中并锁定兼容版本区间，可避免污染核心包与其它评测套件。
+1. **引入 `ir-measures` 依赖栈与 provider 后端**：`ir-measures` 自身不计算指标，必须搭配 provider 后端（如 `pytrec_eval-terrier`），且两者都在持续演进。通过将其严格隔离在 `evaluation/pyproject.toml` 的 `knowledge-base-rag` 可选依赖组中并锁定兼容版本区间，可避免污染核心包与其它评测套件；本套件只依赖稳定、公开的 API 面（`ir_measures.calc_aggregate` 与 `evaluator(...).calc(run).per_query`）。二期引入 `ragas` 时同样走独立 extra，把 0.4.x 的 API 演进风险挡在一期之外。
 2. **Phase 1A 期间两个目录短暂并存**：在 Phase 1A 建基线到 Phase 1B 清理完成的过渡窗口内，仓库同时存在 `evaluation/knowledge_base/` 与 `evaluation/knowledge_base_rag/`；通过在 README 中明确边界并在 Phase 1B 收尾移除旧脚本，可将过渡成本控制在最小窗口内。
-3. **非 LLM 字符串距离指标对分片边界敏感**：`NonLLMContextPrecisionWithReference` 与 `NonLLMContextRecall` 基于 `rapidfuzz` 的文本相似度，当一条长证据被切分到两个相邻 chunk，或文本封装导致空白微调时，可能出现偏低打分。需要结合文档级 `IDBased*` 指标共同解读，并在必要时启用 `LLMContextRecall` 交叉验证。
-4. **一期暂不覆盖 PDF / OCR 与生成式回答质量**：受限于当前插件解析注册表与无内置 QA 层的现状，一期结果不能反映扫描件 PDF、复杂表格或回答幻觉率，这些能力延后至二期使用原始文件补齐。
-5. **单嵌入模型对英文数据集分数的制约**：知识库插件当前锁定中文优先模型 `BAAI/bge-small-zh-v1.5`，在英文主测集 MultiHop-RAG 上的向量召回表现会受该模型跨语言能力限制。这属于客观暴露出的产品约束（也是混合检索中 FTS 价值的观察点），解读中英文分数差异时必须显式说明，不能误归因为评测工具缺陷。
+3. **一期无法量化上下文装配收益**：文档级 IR 指标只看命中的文档 ID 集合与排序，分片参数、`expand_section` / `expand_document`、`context_max_chars` 的改动往往完全不改变 IR 分数。一期只能依靠内部证据片段诊断提供部分可观测性，装配质量的正式口径要等二期 2A；在此之前不要用“IR 分数不变”断言装配改动没有收益。
+4. **证据片段诊断对分片边界与文本封装敏感**：内部诊断项基于局部字符串匹配，当一条长证据被切分到两个相邻 chunk，或文本封装导致空白微调时，可能出现偏低打分。它只作为内部研发观测项，不用于对外比较；需结合文档级标准 IR 指标解读，二期 2A 接入后再与 Ragas `ContextRecall` 交叉验证。
+5. **一期暂不覆盖 PDF / OCR 与生成式回答质量**：受限于当前插件解析注册表与无内置 QA 层的现状，一期结果不能反映扫描件 PDF、复杂表格或回答幻觉率，这些能力延后至二期使用原始文件与 2A / 2B 补齐。
+6. **单嵌入模型对英文数据集分数的制约**：知识库插件当前锁定中文优先模型 `BAAI/bge-small-zh-v1.5`，在英文主测集 MultiHop-RAG 上的向量召回表现会受该模型跨语言能力限制。这属于客观暴露出的产品约束（也是混合检索中 FTS 价值的观察点），解读中英文分数差异时必须显式说明，不能误归因为评测工具缺陷。
+7. **二期 LLM 层带来成本与波动**：2A / 2B 的 Ragas `collections` 指标依赖外部裁判模型，存在 token 费用与输出波动；因此它们整体放在二期并显式开启，一期基线与日常回归只跑零成本、确定性的标准 IR 层。
 
 # Rationale and alternatives
 
 | 设计决策 | 采用方案 | 考虑过的替代方案 | 放弃替代方案的原因 |
 | --- | --- | --- | --- |
-| **评测框架** | 基于 Ragas 构建薄适配层，直接复用原生指标与 `llm_factory` | 自行实现 L1–L4 全链路打分引擎、自定义证据对齐规则与私有模型客户端 | 评测领域已有成熟开源框架，一期自研完整打分体系工程投入高、维护成本大；先用 Ragas 快速建立基线，后续确有 Ragas 无法覆盖的细粒度诊断需求再按需补充 |
+| **文档定位层指标来源** | 使用 **`ir-measures`** 标准 IR 库（provider 后端 `pytrec_eval-terrier`）计算 `R@K`、`P@K`、`RR@K`、`AP@K`、`Success@K`（可选 `nDCG@K`） | （1）继续使用 Ragas 旧版 `IDBasedContextPrecision` / `IDBasedContextRecall`；（2）在 PowerContext 仓库里自建 `BaseMetric` 薄实现 | 方案（1）在 0.4.x 已弃用且无 `collections` 对应物；其复用的 `IDBasedContextPrecision/Recall` 只做集合交集，不感知排名，甚至与 0.4.x 的 `evaluate()` 互斥。（2）自建指标与自定义阈值在跨产品横评中缺乏公信力，且无法对齐 MultiHop-RAG 论文的 `MRR@10` / `MAP@10` / `Hit@K`。`ir-measures` 是 TREC / BEIR 生态公认标准，数学定义透明、无自定义参数 |
+| **证据片段匹配** | 保留轻量局部子串诊断（空白归一化 `rapidfuzz.fuzz.partial_ratio`，默认阈值 `0.85`）但仅作内部观测 | （1）使用整串编辑距离（Levenshtein / Jaro-Winkler）；（2）完全不提供任何零成本证据匹配 | 方案（1）中的整串距离会被长 chunk / `expand_document=true` 的系统性稀释：1,200–5,000 字符上下文下真实命中与无关文本的分数几乎不可区分（如 Jaro-Winkler 0.512 vs 0.495）。局部子串匹配对长度不敏感，但因其依赖经验阈值，只作为内部诊断，不作为跨产品主口径 |
+| **一期是否引入 LLM 裁判** | 一期零 LLM：只跑标准 IR 层与内部诊断；LLM 语义层与生成层整体放到二期 2A / 2B | （1）一期即显式开启 Ragas 语义层；（2）一期自建 LLM 裁判 | 方案（1）（2）都会把 token 费用、输出波动、凭证管理与外部模型可用性带进一期基线与高频回归，使其难以进常规 CI、也难以复现；轨迹落盘后二期可对同一批轨迹补算，延迟接入不产生重复成本 |
+| **上下文语义层来源（二期 2A）** | Ragas 0.4.x `ragas.metrics.collections`（`ContextPrecisionWithReference`、`ContextRecall`、`ContextRelevance`；2B 再加 `Faithfulness`、`AnswerAccuracy`、`NoiseSensitivity`、`AnswerRelevancy`） | （1）旧版 `LLMContextPrecisionWithReference` / `LLMContextRecall` / `ResponseRelevancy` + `evaluate()`；（2）自建裁判 prompt | 方案（1）的旧类均已弃用、与 `collections` 新指标不兼容，且 `ResponseRelevancy` 已更名为 `AnswerRelevancy`；方案（2）重复造轮子且失去行业公认口径。`collections` 是 Ragas 官方主线，`llm_factory` 也已统一 |
+| **评测框架** | 一期单层标准 IR 库（`ir-measures`）+ 内部诊断，二期在同一批轨迹上叠加 Ragas `collections`，全程不合并总分 | 自行实现 L1–L4 全链路打分引擎、自定义证据对齐规则与私有模型客户端 | 评测领域已有成熟开源框架，自研完整打分体系工程投入高、维护成本大；标准库组合已覆盖文档定位（一期）与上下文语义（二期）两层，缺失的细粒度诊断再按需补充 |
 | **旧 `evaluation/knowledge_base/` 处置** | 一期拆为两步：Phase 1A 并行新建跑稳，Phase 1B 作为一期最后一步通过独立 PR 迁出解析夹具并下线旧脚本 | （1）首 PR 同步删除旧脚本并改写 6 个单测与 CI；（2）把旧脚本无限期拖到一期之外 | 方案（1）将新套件搭建与历史测试迁移耦合，放大变更风险；方案（2）导致长期双轨维护。两步都在一期收口兼顾了低风险与单一维护面 |
 | **一期英文主数据集** | 选择 **MultiHop-RAG**（配 **CRUD-RAG** 作中文主测，共 2 个数据集；冒烟复用固定种子子集） | （1）将 **Qasper** 直接用作全库检索主集；（2）额外维护 **watsonxDocsQA** 冒烟适配器 | Qasper 原生是单篇论文问答，含大量依赖特定论文的歧义问题（如“What datasets are used?”），直接用于跨论文全库检索会误导结果；`watsonxDocsQA` 测试集仅 30 题且 2/3 为合成题，用主数据集的小样本做冒烟即可避免多维护一套适配器 |
 | **二期 PDF / Office 语料形态** | 直接上传原始 `.pdf` / `.docx` / `.xlsx` / `.pptx` 文件 | 在评测适配器内预先将 PDF 转为 Markdown 再上传 | 预转换会绕过知识库自身的解析与 OCR 链路，无法测出真实导入质量 |
-| **一期评测范围** | 全链路走生产 HTTP 接口，在 `/retrieve` 出口用 Ragas 评估召回与装配，暂不绑死生成模型 | 一期直接端到端接入生成 LLM 与 LLM 裁判，或仅做离线余弦打分 | 知识库当前无原生生成式问答能力，而离线余弦无法覆盖上传、分片、jieba/FTS、RRF 融合与 `expand_*` 上下文展开 |
+| **一期评测范围** | 全链路走生产 HTTP 接口，在 `/retrieve` 出口用标准 IR 层评估召回与排序，装配改动仅作内部诊断观测，暂不绑死生成模型 | 一期直接端到端接入生成 LLM 与 LLM 裁判，或仅做离线余弦打分 | 知识库当前无原生生成式问答能力，而离线余弦无法覆盖上传、分片、jieba/FTS、RRF 融合与 `expand_*` 上下文展开 |
 
 **不做这件事的影响**：知识库插件的检索优化（如分词改进、分片策略调整、RRF 权重、链接与章节展开、未来更换多语言嵌入模型或引入重排器）将继续缺乏可量化的公开集回归依据，只能依赖少量人工合成单测凭直觉判断效果。
 
 # Prior art
 
-- **[Discussion #3320](https://github.com/oceanbase/powercontext/discussions/3320)**：系统调研了企业文档、多跳、中文与 OCR 公开 RAG 数据集的规模、标注形态、许可与行业采用度，确立了复用 Ragas、一期先评检索与装配、精选少量代表性公开数据集建基线的方向。
+- **[Discussion #3320](https://github.com/oceanbase/powercontext/discussions/3320)**：系统调研了企业文档、多跳、中文与 OCR 公开 RAG 数据集的规模、标注形态、许可与行业采用度，确立了复用成熟评测工具、一期先评检索与装配、精选少量代表性公开数据集建基线的方向。
 - **PowerContext 现有体系**：[RFC 2570](2570-knowledge-base.md) 定义了知识库插件的数据模型与 API；`evaluation/memory/longmemeval_v2/`、`evaluation/coding/swebench_pro/` 与 `evaluation/artifact_evolution/` 提供了 `powercontext-eval` 套件组织、环境变量凭证管理、可选依赖隔离与可离线重算证据的既有模式。
-- **[Ragas](https://docs.ragas.io/)**（[arXiv:2309.15217](https://arxiv.org/abs/2309.15217)）：成熟的 RAG 评测框架，提供确定性的非 LLM 检索指标（`IDBasedContextPrecision`、`IDBasedContextRecall`、`NonLLMContextPrecisionWithReference`、`NonLLMContextRecall`）、LLM 判定指标（`LLMContextPrecisionWithReference`、`LLMContextRecall`、`Faithfulness`、`AnswerAccuracy`、`ResponseRelevancy`）以及标准 `llm_factory` 模型接入方式。
+- **[Ragas](https://docs.ragas.io/)**（[arXiv:2309.15217](https://arxiv.org/abs/2309.15217)，二期 2A / 2B 使用）：成熟的 RAG 评测框架；0.4.x 主线在 `ragas.metrics.collections` 提供 `ContextPrecisionWithReference`、`ContextRecall`、`ContextRelevance`、`Faithfulness`、`AnswerAccuracy`、`NoiseSensitivity`、`AnswerRelevancy` 等 LLM 判定指标（异步 `ascore` 接口）与 `llm_factory` 模型接入方式。原 `IDBasedContextPrecision` / `IDBasedContextRecall`、`NonLLMContextPrecisionWithReference` / `NonLLMContextRecall` 已在 `ragas.metrics` 中标记弃用并在 v1.0 移除，且 `collections` 中无直接等价物。
+- **[ir-measures](https://github.com/terrierteam/ir_measures)**（一期使用）：面向 TREC / BEIR 生态的标准信息检索评测库，提供 `R@K`、`P@K`、`RR@K`、`AP@K`、`Success@K`、`nDCG@K` 等公认定义的指标计算（需搭配 `pytrec_eval-terrier` 等 provider 后端），可直接对齐 MultiHop-RAG 等数据集的 IR 评测口径。
 - **[OpenViking `benchmark/RAG`](https://github.com/volcengine/OpenViking/tree/main/benchmark/RAG)**：提供了轻量级数据集适配器接口、YAML 驱动配置与按文档抽样的工程参考。
 - **[KnowEval](https://github.com/knowflow-ai/KnowEval)**、[ALCE](https://arxiv.org/abs/2305.14627) 与 **[InduOCRBench](https://arxiv.org/abs/2605.00911)**：分别在企业级端到端评测（含拒答三档、置信区间与重复运行噪声底线）、句子级引用核验，以及 OCR 保真度与 RAG 召回损失关联分析上提供了方法论先例，可作为二期扩展参考。
 
@@ -421,20 +487,22 @@ class EvalQuestion(BaseModel):
 
 在启动实现前，以下三项细节需在评审或 [Issue #3423](https://github.com/oceanbase/powercontext/issues/3423) 的任务拆解中确认：
 
-1. **CRUD-RAG 的一期指标组合与抽样规模**：确认 CRUD-RAG 适配器选用的 QA 子集（单文档/多文档）、`reference_context_ids` / `reference_contexts` 提取方式，以及默认冒烟/基线抽样规模（如冒烟 20–30 篇文档、日常基线 200 篇文档，固定 seed）和是否默认仅跑非 LLM 指标。
-2. **上下文装配默认扫描矩阵**：确认一期默认配置是否同时覆盖 `expand_document=false` 与 `expand_document=true`（以及 `expand_section` / `expand_links`）的对比，还是默认单组配置、由进阶 YAML 按需开启消融扫描。
+1. **CRUD-RAG 的一期抽样规模与标注提取**：确认 CRUD-RAG 适配器选用的 QA 子集（单文档/多文档）、`reference_doc_ids` / `reference_contexts` 提取方式，以及默认冒烟/基线抽样规模（如冒烟 20–30 篇文档、日常基线 200 篇文档，固定 seed）。一期指标集已固定为标准 IR 层加内部证据片段诊断，无需再确认是否引入 LLM 裁判。
+2. **一期是否默认附带装配消融扫描**：文档级 IR 指标对 `expand_*` 与 `context_max_chars` 不敏感，因此一期默认只跑单组装配配置，装配改动通过内部证据片段诊断观测；需确认是否在基线配置中额外附带 `expand_document=false` vs `true` 的对照（仅用于内部诊断），还是完全留给进阶 YAML 按需开启。
 3. **旧解析器哈希基线的去留**：在 Phase 1B 清理旧 `evaluation/knowledge_base/` 时，确认 `legacy.py` 与 `legacy-baseline.json` 是否仍有回归价值需要迁入 `tests/knowledge_base/`，还是可以随旧 CLI 一并移除。
 
 **刻意排除在一期范围之外的后续工作**：
 
+- 二期 2A（Ragas 上下文语义层）与 2B（生成层）的 LLM 评测接入，在一期基线稳定后按独立 PR 推进。
 - 将已实现的 TXT / CSV / DOCX / PPTX / XLSX 解析器接入 `content.py` 注册表，以及实现 PDF 解析器（属于知识库产品能力演进，独立推进，不阻塞一期评测）。
 - 在知识库插件内新增生成式问答接口。
 - 面向多个外部知识库产品的同场横评编排与官网榜单发布。
 
 # Future possibilities
 
+- **二期 2A：Ragas 上下文语义层**（只需裁判 LLM，知识库无需改动）：在一期稳定基线之上，对同一批 `retrieval_trace.jsonl` 启用 Ragas `ContextPrecisionWithReference`、`ContextRecall`、`ContextRelevance`，并启用 IR 层与语义层的 2×2 交叉诊断矩阵，正式量化分片与上下文装配的收益与噪音代价。
+- **二期 2B：生成侧端到端评测**（需知识库具备生成式问答能力）：在同一份轨迹上启用 `Faithfulness`、`AnswerAccuracy`、`AnswerRelevancy`（需 Embedding）与 `NoiseSensitivity`，并利用 MultiHop-RAG 的 `null_query` 无答案题补齐拒答质量评估。
 - **二期原始 PDF / Office 与 OCR 评测**：待 PDF 与办公文档解析服务合入注册表后，直接上传原始文件接入 **FinanceBench**（企业年报 PDF 与表格）和 **InduOCRBench**（11 类工业 OCR 挑战场景），量化从解析/OCR 失真到最终检索召回的衰减链路，并按需补充 **LegalBench-RAG** 与 **DuReader-vis**。
 - **单文档内长文切块检索专项**：若需专门评估长文档内部切块与段落召回，可在遵循原始任务假设的前提下引入 **Qasper**，严格按 `path_prefix` 隔离至单篇论文范围内检索，不与全库检索混算。
-- **二期生成侧端到端评测**：在知识库接入生成模型（或通过外部统一生成层拼装回答）后，直接在同一 `SingleTurnSample` 上启用 Ragas 的 `Faithfulness`、`AnswerAccuracy` 与 `ResponseRelevancy`，并利用 MultiHop-RAG 的 `null_query` 无答案题补齐拒答质量评估。
 - **多嵌入模型与重排能力对比**：待知识库解除 `BAAI/bge-small-zh-v1.5` 单模型限制或引入 reranker 后，复用同一套固定语料与查询集，量化多语言嵌入模型、查询改写与重排对中英文召回的真实收益。
-- **跨产品横向对比**：在不修改数据集适配器与 Ragas 打分器的前提下，为其他知识库系统提供极薄的 HTTP 适配层，在完全相同的题集、上下文预算与 Ragas 版本下开展公平横评。
+- **跨产品横向对比**：在不修改数据集适配器、IR run 构造与 Ragas 打分器的前提下，为其他知识库系统提供极薄的 HTTP 适配层，在完全相同的题集、上下文预算、`ir-measures` 版本与 Ragas 版本下开展公平横评。
