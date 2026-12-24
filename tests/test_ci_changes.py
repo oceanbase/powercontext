@@ -313,6 +313,7 @@ def test_non_src_precision_fixes_avoid_false_positive_suites() -> None:
         "observability",
     }
     assert select_suites(["src/powercontext_service_bootstrap/__main__.py"], RULES)["native"]
+    assert select_suites(["src/powercontext/server/cursor_secret.py"], RULES)["native"]
     assert {s for s, on in select_suites(["tests/claude_code_plugin/conftest.py"], RULES).items() if on} == {
         "tests",
         "windows_portability",

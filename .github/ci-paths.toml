@@ -188,8 +188,8 @@ website = [
 # exercise them without paying for the complete tests matrix.
 docs_tests = ["docs/**", "README*.md"]
 native = [
-  "src/powercontext_service_bootstrap/**", "tests/native/**", "tests/test_service*.py",
-  "tests/test_cursor_secret.py", "tests/test_server.py",
+  "src/powercontext/server/cursor_secret.py", "src/powercontext_service_bootstrap/**",
+  "tests/native/**", "tests/test_service*.py", "tests/test_cursor_secret.py", "tests/test_server.py",
 ]
 harness = [
   "src/powercontext/server/**",

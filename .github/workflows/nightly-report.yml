@@ -19,6 +19,7 @@ jobs:
     concurrency:
       group: ${{ github.event.workflow_run.event == 'schedule' && 'nightly-ci-report-schedule' || format('nightly-ci-report-{0}', github.run_id) }}
       cancel-in-progress: false
+      queue: max
     runs-on: powercontext-ci-light
     timeout-minutes: 10
     steps:

@@ -171,6 +171,7 @@ def test_report_workflow_accepts_daily_and_manual_completions(event, expected):
         assert result is expected
     assert workflow["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}
     assert job["concurrency"]["cancel-in-progress"] is False
+    assert job["concurrency"]["queue"] == "max"
     assert "nightly-ci-report-schedule" in job["concurrency"]["group"]
     assert "github.event.workflow_run.event == 'schedule'" in job["concurrency"]["group"]
     checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
