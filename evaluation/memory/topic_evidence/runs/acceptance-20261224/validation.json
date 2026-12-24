@@ -3,9 +3,9 @@
   "base": "f5913309b69f0ca17f84c6cee75d658650a4b465",
   "pytest": {
     "command": "PYTHONPATH=src:. python -m pytest tests/builtin/artifacts/topic_memory tests/builtin/artifacts/prompt tests/builtin/runtime/test_topic_memory_window_validation.py tests/builtin/runtime/test_topic_memory_processing.py tests/builtin/runtime/test_topic_memory_fragment_reduction.py tests/builtin/runtime/test_worker_prompt_usage.py tests/evaluation/test_topic_evidence_report.py -q",
-    "passed": 481,
+    "passed": 494,
     "warnings": 2,
-    "warning_scope": "Fixture providers omit usage in two custom-probe worker tests; no live evaluation usage is incomplete."
+    "warning_scope": "Two fixture-provider UsageLimitUnavailableWarnings; no live model run was repeated."
   },
   "checks": {
     "ruff": true,
@@ -36,5 +36,65 @@
       "preserve initial adjudication"
     ],
     "full_suite_rerun": false
+  },
+  "original_pytest": {
+    "command": "PYTHONPATH=src:. python -m pytest tests/builtin/artifacts/topic_memory tests/builtin/artifacts/prompt tests/builtin/runtime/test_topic_memory_window_validation.py tests/builtin/runtime/test_topic_memory_processing.py tests/builtin/runtime/test_topic_memory_fragment_reduction.py tests/builtin/runtime/test_worker_prompt_usage.py tests/evaluation/test_topic_evidence_report.py -q",
+    "passed": 481,
+    "warnings": 2,
+    "warning_scope": "Fixture providers omit usage in two custom-probe worker tests; no live evaluation usage is incomplete."
+  },
+  "baseline_identity_fix": {
+    "pinned_source": "f5913309b69f0ca17f84c6cee75d658650a4b465",
+    "reference": "evaluation/memory/topic_evidence/baseline-v3.json",
+    "verified_against_git": true,
+    "full_related_tests": 494,
+    "report_tests": 22,
+    "regressions": [
+      "updated prompts and manifest substituted for baseline",
+      "each of seven v3 stage instructions changed with recalculated manifest hash"
+    ],
+    "positive_saved_report": true,
+    "model_outputs_changed": false,
+    "judgments_changed": false,
+    "generation_repeated": false,
+    "committed": false,
+    "pushed": false
+  },
+  "baseline_identity_review": {
+    "historical_git_seven_stage_match": true,
+    "report_tests_passed": 22,
+    "saved_run_subprocess_cli": {
+      "authentic_baseline_passed_with_identical_summary": true,
+      "rejected_replacements": 8,
+      "stale_green_summaries_replaced": true,
+      "original_evidence_unchanged": true
+    },
+    "automatic_crlf_checkout": {
+      "mismatch_reproduced_without_attribute": true,
+      "exact_bytes_preserved_with_lf_attribute": true
+    },
+    "acceptance_conditions_changed": false,
+    "ruff": true,
+    "ruff_format": true,
+    "targeted_ty": true,
+    "diff_check": true,
+    "live_generation_repeated": false,
+    "full_related_tests_repeated": false,
+    "committed": false,
+    "pushed": false
+  },
+  "pre_push_validation": {
+    "related_tests_passed": 494,
+    "warnings": 2,
+    "duration_seconds": 72.94,
+    "all_changed_file_hooks_passed": true,
+    "root_ty_check_passed": true,
+    "locked_dependency_check_passed": true,
+    "saved_run_cli_and_eight_replacements_passed": true,
+    "live_upstream_master": "8ce80944f27e3622f902bb17ce3a024eaa5969c8",
+    "frozen_migration_history_matches_live_base": true,
+    "server_migration_head": "v1_6_4",
+    "merge_result_check_required": false,
+    "existing_ci_base_snapshot_issue": "Unchanged under explicit user authorization to keep unrelated CI changes outside #3428."
   }
 }

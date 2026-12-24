@@ -17,12 +17,10 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import asyncio
 import json
 import os
 import runpy
-import subprocess
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
@@ -32,54 +30,22 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
+from evaluation.memory.topic_evidence.baseline import BASE, baseline_prompts
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import character_token_estimator
 from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
 
 HERE = Path(__file__).parent
-BASE = "f5913309b69f0ca17f84c6cee75d658650a4b465"
 CONTROLS: dict[str, Any] = {
     "model": "deepseek-flash",
     "temperature": 0.7,
     "max_tokens": 2048,
     "extra_body": {"thinking": {"type": "disabled"}},
 }
-STAGE_CONSTANTS = {
-    "probe": "PROBE",
-    "global": "GLOBAL",
-    "planner": "PLANNER",
-    "evolve": "EVOLVE",
-    "temporary": "TEMPORARY",
-    "reduce": "REDUCTION",
-    "reconcile": "RECONCILE",
-}
 
 
 def write_json(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
-def baseline_prompts() -> dict[str, Any]:
-    source = subprocess.check_output(  # noqa: S603 - fixed Git object, no shell
-        ["git", "show", f"{BASE}:src/powercontext/builtin/artifacts/topic_memory/generation.py"],  # noqa: S607 - fixed Git command
-        text=True,
-    )
-    nodes: list[ast.stmt] = [
-        n
-        for n in ast.parse(source).body
-        if isinstance(n, ast.Assign)
-        and all(isinstance(t, ast.Name) and t.id.startswith("TOPIC_MEMORY_") for t in n.targets)
-        and isinstance(n.value, (ast.Constant, ast.BinOp, ast.JoinedStr))
-    ]
-    namespace: dict[str, Any] = {}
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), "baseline-prompt-constants", "exec"), namespace)  # noqa: S102
-    return {
-        stage: {
-            "version": f"powercontext.topic_memory.{stage}.v3",
-            "instructions": namespace[f"TOPIC_MEMORY_{name}_INSTRUCTIONS"],
-        }
-        for stage, name in STAGE_CONSTANTS.items()
-    }
 
 
 async def main() -> None:

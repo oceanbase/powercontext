@@ -102,15 +102,25 @@ Once role-aware Sources are available, request/answer cases require their separa
 
 ## Validation and reproduction
 
+Baseline identity is checked against the suite's immutable seven-stage v3 snapshot, including instruction text and
+versions, and the declared base must be `f5913309b69f0ca17f84c6cee75d658650a4b465`. The reference file has a fixed
+code-owned fingerprint and is shared by generation and reporting. A matching run-local hash or two arms both
+claiming v4 cannot establish a valid comparison. Regression coverage exercises the mixed-file replacement and
+instruction changes in every stage that retain v3 and recalculate the manifest hash. Both must exit nonzero and
+replace an earlier green summary, while leaving observations and reviews untouched. Normal fixtures use v3/v4.
+The authentic saved baseline already matches this reference; no model outputs, judgments or acceptance criteria
+are changed by this check, and no new model generation is claimed. See `validation.json` for the focused fix checks.
+
+
 The restored source/prompt suites and runtime window/processing/reduction/worker-prompt tests pass. Report tests
 check complete runs and fail closed on missing/failed generation, missing/duplicate/malformed review, mismatched
 models, stale reviews/adjudication, mismatched current-code prompts, and invalid adjudication fields/types/references.
 The report automatically compares the saved updated instructions and versions against current built-in definitions;
 changes to built-in instructions or versions cannot reuse this run silently. This is a prompt-snapshot guard,
 not a claim that every processing-code file is automatically fingerprinted; this audit changes no product code. Two existing fixture-provider usage warnings are separate from the
-complete live usage recorded here. Fourteen report tests pass after the audit; unchanged product code remains
-covered by the recorded 481-test run
-(472 Topic-related tests plus the nine report tests present at that run). See validation.json for exact commands/counts
+complete live usage recorded here. The full related regression suite passes 494 tests: 472 Topic-related tests and 22 report tests, including eight
+baseline identity cases. The pre-push rerun reported two fixture-provider usage warnings. The preceding run also
+reported three third-party jieba escape-sequence warnings on initial import. The earlier 481-test validation remains recorded separately. See validation.json for exact commands/counts
 and the focused audit rerun; there is no claim of a new full-platform run or new model generation.
 
 From the repository root with the configured Python environment:

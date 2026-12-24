@@ -26,8 +26,9 @@ or review. Reporting makes no provider requests and overwrites summary.json with
 validation fails. Use a durable directory. Repeated failed runs must remain separate rather than be silently
 replaced, pooled or used to select only successful trials.
 
-`cases.json` freezes ten development and twelve independently prepared Chinese/English windows. `run.py` reads the
-original v3 prompt constants from Git commit `f5913309b69f0ca17f84c6cee75d658650a4b465`, which contains #3349, and
+`cases.json` freezes ten development and twelve independently prepared Chinese/English windows. `run.py` uses the
+frozen `baseline-v3.json`, extracted and verified against all seven v3 prompt constants at Git commit
+`f5913309b69f0ca17f84c6cee75d658650a4b465`, which contains #3349, and
 compares them with current built-in v4 instructions using identical typed contracts and settings. It injects live
 model generators into the production TopicMemoryProcessor, publishes to fresh SQLite storage and reads exact
 revisions/cursors back. Only storage, synthetic Note Source adapters and assignment fixtures are reused from tests;
@@ -36,7 +37,11 @@ restart or OS-spawned live-worker acceptance are claimed.
 
 Each window runs three times per arm. Model ID is deepseek-flash; temperature 0.7, thinking disabled, 2,048 maximum
 output tokens, 90 seconds, at most two requests per stage generation and concurrency two. Arms alternate by
-case/trial. Provider weights are not immutable. Manifests pin controls and case/prompt hashes; observations record
+case/trial. Provider weights are not immutable. `baseline.py` pins the reference bytes with a fixed SHA-256 and
+supplies the same reference to generation and reporting, without fetching Git history or calling a provider.
+Git attributes keep the frozen reference in LF form, including checkouts with automatic CRLF conversion. Reports
+compare the full baseline stage/version/text object and its declared base to this reference; matching self-declared hashes or a v3 name alone are insufficient.
+Manifests pin controls and case/prompt hashes; observations record
 all successful stage outputs and usage, final bodies, cursor positions, and failed-window classes if any.
 
 `review.py` anonymously judges persisted final bodies with the same model at temperature zero, at most two requests

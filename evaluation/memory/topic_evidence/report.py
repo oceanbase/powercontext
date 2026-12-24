@@ -24,6 +24,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from evaluation.memory.topic_evidence.baseline import BASE, baseline_prompts
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 
 
@@ -84,6 +85,9 @@ def validate_run(root: Path, *, require_reviews: bool = True) -> dict[str, list[
     manifests, arms = {}, {}
     for arm in ("baseline", "updated"):
         manifests[arm], arms[arm] = validate_arm(root, arm, ids)
+    reference = json.loads((root / "baseline/prompts.json").read_text(encoding="utf-8"))
+    if reference != baseline_prompts() or manifests["baseline"]["base_commit"] != BASE:
+        raise EvidenceError("pinned-baseline-prompt-mismatch")
     saved = json.loads((root / "updated/prompts.json").read_text(encoding="utf-8"))
     if saved != current_prompts():
         raise EvidenceError("current-code-prompt-mismatch")

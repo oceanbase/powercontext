@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
 import pytest
 
+from evaluation.memory.topic_evidence.baseline import BASE, baseline_prompts
 from evaluation.memory.topic_evidence.report import current_prompts, fingerprint, main, summarize
 
 
@@ -39,7 +41,7 @@ def lines(path: Path, values: list[dict[str, object]]) -> None:
 def evidence(tmp_path: Path) -> Path:
     save(tmp_path / "cases.json", {"cases": [{"id": "constraint-zh", "kind": "constraint", "text": "禁止发布。"}]})
     for arm in ("baseline", "updated"):
-        save(tmp_path / arm / "prompts.json", current_prompts())
+        save(tmp_path / arm / "prompts.json", baseline_prompts() if arm == "baseline" else current_prompts())
         save(
             tmp_path / arm / "manifest.json",
             {
@@ -48,7 +50,7 @@ def evidence(tmp_path: Path) -> Path:
                 "max_requests": 2,
                 "timeout_seconds": 90,
                 "concurrency": 2,
-                "base_commit": "same-base",
+                "base_commit": BASE,
                 "cases_sha256": fingerprint(tmp_path / "cases.json"),
                 "prompts_sha256": fingerprint(tmp_path / arm / "prompts.json"),
             },
@@ -204,3 +206,34 @@ def test_invalid_adjudication_cannot_preserve_green_summary(evidence: Path, monk
     with pytest.raises(SystemExit, match="Evidence validation failed"):
         main()
     assert json.loads((evidence / "summary.json").read_text())["measured_acceptance"] is False
+
+
+@pytest.mark.parametrize("replacement", ["updated-files", *baseline_prompts()])
+def test_wrong_baseline_is_rejected_even_with_matching_hashes(evidence: Path, monkeypatch, replacement: str) -> None:
+    if replacement == "updated-files":
+        for name in ("prompts.json", "manifest.json"):
+            shutil.copyfile(evidence / "updated" / name, evidence / "baseline" / name)
+    else:
+        path = evidence / "baseline/prompts.json"
+        prompts = json.loads(path.read_text(encoding="utf-8"))
+        # Keep the v3 identity and update the self-declared checksum, as a mixed run could do.
+        prompts[replacement]["instructions"] += " Different instructions."
+        assert prompts[replacement]["version"].endswith(".v3")
+        save(path, prompts)
+        manifest_path = evidence / "baseline/manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["prompts_sha256"] = fingerprint(path)
+        save(manifest_path, manifest)
+    unchanged = {
+        str(p): p.read_bytes()
+        for folder in ("baseline", "updated", "reviews")
+        for p in (evidence / folder).glob("observations.jsonl")
+    }
+    save(evidence / "summary.json", {"evidence_valid": True, "measured_acceptance": True})
+    monkeypatch.setattr(sys, "argv", ["report", str(evidence)])
+    with pytest.raises(SystemExit, match="pinned-baseline-prompt-mismatch"):
+        main()
+    result = json.loads((evidence / "summary.json").read_text(encoding="utf-8"))
+    assert result["evidence_valid"] is False
+    assert result["measured_acceptance"] is False
+    assert all(Path(path).read_bytes() == data for path, data in unchanged.items())
