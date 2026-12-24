@@ -26,6 +26,7 @@ from click.utils import strip_ansi
 from typer.testing import CliRunner
 
 from powercontext.cli import git_source
+from powercontext.cli import opencode as opencode_cli
 from powercontext.cli.app import create_cli
 from powercontext.cli.installation import setup as install_plugin
 from powercontext.cli.system import SetupError, doctor_app, setup_app
@@ -72,42 +73,6 @@ def client_config(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr("powercontext.cli.opencode.which", lambda _name: None)
     monkeypatch.chdir(tmp_path)
     return path
-
-
-def _strip_jsonc(text: str) -> str:
-    """Strip ``//`` and ``/* ... */`` comments and trailing commas from JSONC test fixtures."""
-    out: list[str] = []
-    index, length = 0, len(text)
-    in_string = False
-    while index < length:
-        ch = text[index]
-        if in_string:
-            out.append(ch)
-            if ch == "\\" and index + 1 < length:
-                out.append(text[index + 1])
-                index += 2
-                continue
-            if ch == '"':
-                in_string = False
-            index += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append(ch)
-            index += 1
-        elif text.startswith("//", index):
-            newline = text.find("\n", index)
-            index = length if newline == -1 else newline
-        elif text.startswith("/*", index):
-            end = text.find("*/", index + 2)
-            index = length if end == -1 else end + 2
-        else:
-            out.append(ch)
-            index += 1
-    cleaned = "".join(out)
-    import re
-
-    return re.sub(r",(\s*[}\]])", r"\1", cleaned)
 
 
 def _make_checkout_plugin(tmp_path: Path) -> tuple[Path, Path]:
@@ -610,7 +575,7 @@ def test_opencode_remove_drops_the_plugin_array_that_it_empties(
     assert code == 0
     assert payload["hosts"]["opencode"]["removal"] == "removed"
     text = tui.read_text(encoding="utf-8")
-    assert json.loads(_strip_jsonc(text)) == expected
+    assert json.loads(opencode_cli._strip_jsonc(text)) == expected
     assert all(comment in text for comment in comments)
 
 
@@ -619,7 +584,7 @@ def test_opencode_remove_refuses_an_edit_that_would_lose_comments(
 ) -> None:
     config, _checkout = _install_opencode_from_github(tmp_path, monkeypatch)
     tui = next(path for path in (config / "tui.json", config / "tui.jsonc") if path.is_file())
-    entries = json.loads(_strip_jsonc(tui.read_text(encoding="utf-8")))["plugin"]
+    entries = json.loads(tui.read_text(encoding="utf-8"))["plugin"]
     # An escaped key name is valid JSONC that the in-place edits don't recognize.
     text = f'// keep this comment\n{{"\\u0070lugin": {json.dumps(entries)}}}\n'
     tui.write_text(text, encoding="utf-8")
@@ -653,7 +618,7 @@ def test_opencode_remove_keeps_user_tui_entries_and_deletes_its_checkout(
     text = (config / "tui.jsonc").read_text(encoding="utf-8")
     assert "// keep this comment" in text
     assert "// trailing comment" in text
-    assert json.loads(_strip_jsonc(text))["plugin"] == ["@mem9/opencode"]
+    assert json.loads(opencode_cli._strip_jsonc(text))["plugin"] == ["@mem9/opencode"]
     assert sorted(path.name for path in (config / "plugins").iterdir()) == ["mine.js"]
     assert not (config / "skills" / "powercontext-project-context").exists()
     assert not checkout.exists()
