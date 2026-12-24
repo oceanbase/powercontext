@@ -80,7 +80,7 @@ family 存在缺失向量的历史记录时，不能通过启动校验。本文�
    准备向量结构和存储声明并完成迁移校验，不调用 embedding 模型；停服时间仍包含所选备份、结构准备和校验，但不包含历史向量的模型计算。
 3. 执行 `powercontext server run` 启动服务。Backfill Manager 自动检查各支持向量的 family，发现历史向量缺失即启动后台补算。
    补算期间，正常写入携带完整向量，未就绪 family 自动走全文检索；核验通过后，Runtime 直接在内存中切换为 `ready`，无需重启服务。
-4. 通过 `/v1/capabilities` 查看各 family 的补算与就绪状态。
+4. 通过 `/v1/capabilities?include_vector_backfill=true` 查看各 family 的补算与就绪状态。
 
 > 若仅修改 `server.env` 就直接启动 Server，启动检查会拒绝，并提示先完成向量存储准备。
 
@@ -171,7 +171,7 @@ sequenceDiagram
 补算随 Server 启动自动运行。用户通过状态接口确认各 family 是否正在补算、已经完成或因错误停止；失败时保留已提交进度，
 修复故障并重启 Server 后继续执行。
 
-- **状态查询（`/v1/capabilities`）**：通过 `/v1/capabilities` 查看各 family 的状态：`absent` 表示未启用向量；
+- **状态查询（`/v1/capabilities`）**：通过 `/v1/capabilities?include_vector_backfill=true` 查看各 family 的状态：`absent` 表示未启用向量；
   `running` 表示正在补算；`verifying` 表示正在检查完整性；`failed` 表示本次补算已停止，需要查看错误分类和告警；
   `ready` 表示可以使用向量召回。
 - **失败记录**：补算发生不可恢复错误（如数据异常、模型配置错误或重试耗尽）时，将对应 family 标为
@@ -251,7 +251,7 @@ SQLite、嵌入式 seekDB 与 OceanBase 共用同一套判定语义。
 
 ## 3. 补算状态表与初始化生命周期
 
-新增一张表 `pc_vector_backfill_state`（按数据库迁移规范累积到未发布 revision `000`），每个支持向量的 family 最多一行。
+在冻结版本 `v1_6_4` 之后的共享迁移 `000` 中，仅为启用向量的数据库新增 `pc_vector_backfill_state` 表，每个支持向量的 family 最多一行。
 表结构由迁移层创建，迁移校验可只读其完成状态；**记录的创建、推进、核验与状态更新由 Runtime / Backfill Manager 独占**：
 
 | 字段 | 说明 |
@@ -428,7 +428,8 @@ SQLite 专项对照将两组的 `auto` 检索统一为全文检索。新建和�
 
 ### 向量补算状态接口
 
-`/v1/capabilities` 的可选字段 `vector_backfill` 是以 Artifact family 名称为键的映射。当前内置 Server 报告
+为兼容旧客户端，`GET /v1/capabilities` 默认省略 `vector_backfill`。仅当请求带有 `include_vector_backfill=true` 时，
+Server 才返回以 Artifact family 名称为键的状态映射。当前内置 Server 报告
 `atomic-memory` 和 `topic-memory`。客户端须接受新键，不要求任何特定 family 存在。
 字段缺失、值为 `null` 或映射中缺少某个 family 时，该 family 的状态未知。只有显式的 `absent` 表示未配置 embedding。
 每个条目包含以下两个必需字段：
@@ -482,7 +483,7 @@ SQLite 专项对照将两组的 `auto` 检索统一为全文检索。新建和�
 | 核验与断点恢复 | 扫描完必经从 `pc_artifact_heads` 出发的全量核验；提交前后崩溃、乱序完成、失败重启均从连续已提交游标恢复；不得跳过失败分片 |
 | 召回与子进程一致性 | 主进程召回路径零状态表查询；公共自动召回未就绪时走 FTS，显式向量/混合查询返回 503，query embedding 缓存不绕过检查；需要向量召回的子进程每次调用获取当前就绪快照，已开始的调用保持原快照 |
 | 后台处理配置 | 逐项覆盖第 5 节后台处理表；Atomic Memory 的 `auto` 与 `fts` 在允许/禁止 FTS 降级下均使用全文检索继续处理，`vector` 和 `hybrid` 分别验证允许与禁止 FTS 降级的情况；暂缓发生在抽取模型调用前，不消耗模型请求预算、不推进 Source，后续调度就绪后恢复，同步触发采用相同规则；Topic 两条历史候选搜索路径使用 FTS，新内容仍带完整向量发布 |
-| 能力暴露与告警 | `/v1/capabilities` 从内存返回两个 family 的 `vector_backfill` 状态，不查库或调用模型；仅 `failed` 返回错误分类，客户端兼容新增和缺失的 family；Atomic Memory 的 `search_modes` 与同次快照一致，不受 Topic 就绪提前影响；失败触发脱敏告警日志 |
+| 能力暴露与告警 | `/v1/capabilities` 默认省略 `vector_backfill`，显式请求时从内存返回两个 family 的状态，不查库或调用模型；仅 `failed` 返回错误分类，客户端兼容新增和缺失的 family；Atomic Memory 的 `search_modes` 与同次快照一致，不受 Topic 就绪提前影响；失败触发脱敏告警日志 |
 | 多后端 | SQLite 文件库（sqlite-vec）、真实嵌入式 seekDB、真实 OceanBase 分别验证 DDL、事务、锁等待、映射与回滚 |
 
 验收报告需区分模拟模型、真实模型与真实数据库的验证范围。

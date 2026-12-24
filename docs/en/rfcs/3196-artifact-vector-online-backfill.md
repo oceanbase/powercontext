@@ -98,7 +98,7 @@ Applies to a single-Server managed database that has no `EmbeddingProfile` regis
 3. Run `powercontext server run` to start the Server. The Backfill Manager checks vector-capable families and starts
    background backfill whenever historical vectors are missing. Normal writes include vectors, unready families serve
    full-text search, and once verified each family flips to `ready` in memory without restarting the Server.
-4. Observe each family's backfill and readiness status via `/v1/capabilities`.
+4. Observe each family's backfill and readiness status via `/v1/capabilities?include_vector_backfill=true`.
 
 > If the Server is started directly after editing `server.env` without running migration first, startup checks refuse
 > startup and prompt the operator to prepare vector storage first.
@@ -201,7 +201,7 @@ Backfill runs automatically when the Server starts. Operators use the status end
 backfilling, complete, or stopped due to an error; on failure, committed progress is preserved and resumes after
 resolving the fault and restarting the Server.
 
-- **Status endpoint (`/v1/capabilities`)**: inspect each family's state via `/v1/capabilities`: `absent` means vectors
+- **Status endpoint (`/v1/capabilities`)**: inspect each family's state via `/v1/capabilities?include_vector_backfill=true`: `absent` means vectors
   are disabled; `running` means backfill is in progress; `verifying` means completeness verification is running;
   `failed` means backfill has stopped and the operator should inspect the error category and alert logs; `ready` means
   vector recall is enabled.
@@ -298,8 +298,8 @@ Backend vector storage follows existing implementations:
 
 ## 3. Backfill state table and initialization lifecycle
 
-Add one table, `pc_vector_backfill_state` (accumulated into the unpublished migration revision `000` per the database
-migration policy), with at most one row per vector-capable family. The migration layer creates the table schema and
+The shared draft revision `000` follows the frozen `v1_6_4` revision and adds `pc_vector_backfill_state` only for
+vector-enabled databases, with at most one row per vector-capable family. The migration layer creates the table schema and
 migration verification may read completion status read-only; **Runtime / Backfill Manager exclusively owns creating,
 advancing, verifying, and updating task rows**:
 
@@ -527,7 +527,8 @@ rate-limit/retry counts, impact on online query latency, and final verification 
 
 ### Vector backfill status endpoint
 
-The optional `vector_backfill` field in `/v1/capabilities` maps Artifact family names to their states. The built-in
+For compatibility with older clients, `GET /v1/capabilities` omits `vector_backfill` by default. Only requests with
+`include_vector_backfill=true` receive the map of Artifact family names to their states. The built-in
 Server currently reports `atomic-memory` and `topic-memory`. Clients must accept new keys without requiring any
 particular family. If the field is missing or `null`, or the map omits a family, that family's state is unknown.
 Only an explicit `absent` status means embeddings are not configured. Each entry has two required fields:
@@ -585,7 +586,7 @@ structured fields in both locales.
 | Verification and restart recovery | Completeness check always runs from `pc_artifact_heads`; crashes before/after commit, out-of-order completion, and post-failure restarts resume from contiguous cursor without skipping failed slices |
 | Recall and worker consistency | Zero state-table queries on main-process recall; public automatic recall uses FTS while unready, and explicit vector/hybrid queries return HTTP 503; query embedding cache cannot bypass readiness; workers that need vector recall obtain a fresh readiness snapshot per invocation while already-started invocations retain their original snapshot |
 | Background processing configuration | Cover every row in the Section 5 background processing table: test Atomic Memory `auto` and `fts` continuing with FTS under both fallback settings, and `vector` and `hybrid` with FTS fallback allowed and disallowed; deferral occurs before extraction model calls without spending model request budget or advancing Sources, resumes on a later invocation once ready, and applies equally to synchronous processing; both Topic historical candidate search paths use FTS while new content still publishes with complete vectors |
-| Capability reporting and alerting | `/v1/capabilities` returns both families' `vector_backfill` states from memory without database or model calls; only `failed` returns an error category, and clients accept new and omitted families; Atomic Memory `search_modes` matches the same snapshot and is not enabled prematurely by Topic readiness; failures emit redacted alert logs |
+| Capability reporting and alerting | `/v1/capabilities` omits `vector_backfill` by default and returns both families' states from memory on explicit request without database or model calls; only `failed` returns an error category, and clients accept new and omitted families; Atomic Memory `search_modes` matches the same snapshot and is not enabled prematurely by Topic readiness; failures emit redacted alert logs |
 | Backends | Verified separately on file-backed SQLite (`sqlite-vec`), real embedded seekDB, and real OceanBase for DDL, transactions, lock waiting, mappings, and rollbacks |
 
 Acceptance reports must clearly distinguish mocked models, real models, and real database runs.
