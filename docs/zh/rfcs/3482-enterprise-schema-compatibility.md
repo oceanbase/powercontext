@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：企业建表规范与统一数据库迁移"
+title: "RFC 3482：企业建表规范与统一数据库迁移"
 description: "界定现有表的改造范围、存量库的停写升级流程，以及新装和后续变更如何共用同一条迁移链并保留 DBA 扩展。"
 ---
 
 - Proposal Name: `enterprise_schema_compatibility`
 - Start Date: 2026-12-24
-- RFC PR: 待提交
+- RFC PR: [oceanbase/powercontext#3482](https://github.com/oceanbase/powercontext/pull/3482)
 
 # Summary
 

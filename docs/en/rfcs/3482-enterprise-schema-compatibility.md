@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Enterprise schema standards and unified database migrations"
+title: "RFC 3482: Enterprise schema standards and unified database migrations"
 description: "Which tables change, how to upgrade existing databases with writes paused, and how fresh installs and later changes share one migration chain while preserving DBA extensions."
 ---
 
 - Proposal Name: `enterprise_schema_compatibility`
 - Start Date: 2026-12-24
-- RFC PR: Pending submission
+- RFC PR: [oceanbase/powercontext#3482](https://github.com/oceanbase/powercontext/pull/3482)
 
 # Summary
 
