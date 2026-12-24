@@ -39,6 +39,7 @@ from tests.builtin.persistence.test_mysql_migration_runner import (
 )
 from tests.builtin.persistence.test_portable_storage_migration import configuration, previous_bundle
 from tests.builtin.runtime.test_vector_online_backfill import (
+    BACKFILL_CAPABILITIES,
     PROFILE,
     AsyncThreadEvent,
     BlockingEmbedding,
@@ -181,7 +182,7 @@ def test_native_backfill_preserves_concurrent_changes_and_resumes_per_family(bac
         state = None
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            state = client.get("/v1/capabilities").json()["vector_backfill"]["topic-memory"]
+            state = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]["topic-memory"]
             if state["status"] == "failed":
                 break
             time.sleep(0.02)
@@ -207,7 +208,7 @@ def test_native_backfill_preserves_concurrent_changes_and_resumes_per_family(bac
 
     complete = FamilyGatedEmbedding()
     with TestClient(create_server_app(settings=settings, embedding_model=complete)) as client:
-        states = client.get("/v1/capabilities").json()["vector_backfill"]
+        states = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
         assert all(state["status"] == "ready" for state in states.values())
     assert not complete.started.is_set() and not complete.topic_started.is_set()
 
@@ -215,11 +216,11 @@ def test_native_backfill_preserves_concurrent_changes_and_resumes_per_family(bac
 def test_native_released_profile_upgrade_prepares_state_without_model_work(backend, tmp_path):
     previous = MySQLMigrationRunner(
         backend.connections(),
-        previous_bundle(tmp_path / "released-bundle", PROFILE, through="v1_6_3"),
+        previous_bundle(tmp_path / "released-bundle", PROFILE, through="v1_6_4"),
         evidence_directory=backend.evidence_directory,
         configuration=configuration(PROFILE),
     )
-    assert _apply(previous, policy="skip").revision == "v1_6_3"
+    assert _apply(previous, policy="skip").revision == "v1_6_4"
     target = MySQLMigrationRunner(
         backend.connections(),
         server_bundle(embedding_profile=PROFILE),
@@ -241,7 +242,7 @@ def test_native_released_profile_upgrade_prepares_state_without_model_work(backe
     model = BlockingEmbedding()
     settings = ServerSettings(database=backend.config, mcp=McpConfig(enabled=False))
     with TestClient(create_server_app(settings=settings, embedding_model=model)) as client:
-        states = client.get("/v1/capabilities").json()["vector_backfill"]
+        states = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
         assert all(state["status"] == "ready" for state in states.values())
     assert not model.started.is_set()
     assert backend.connections().run(tasks) == 2

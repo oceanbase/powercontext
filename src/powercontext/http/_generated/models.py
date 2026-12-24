@@ -1115,6 +1115,13 @@ class ReplacePluginArtifactRequest(BaseModel):
     content: dict[str, Any]
 
 
+class GetCapabilitiesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    include_vector_backfill: StrictBool = False
+
+
 class Status1(StrEnum):
     ABSENT = "absent"
     RUNNING = "running"

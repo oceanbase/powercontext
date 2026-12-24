@@ -16,7 +16,7 @@ openapi: 3.0.3
 info:
   title: PowerContext API
   description: Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.
-  version: 1.6.3
+  version: 1.6.4
 x-powercontext-feature-contracts:
   connection.identity: {major: 1, minor: 0}
   access.principal: {major: 1, minor: 0}
@@ -604,6 +604,12 @@ paths:
       tags: [capabilities]
       summary: Get runtime capabilities
       operationId: get_capabilities
+      parameters:
+        - name: include_vector_backfill
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+          description: Include per-family vector backfill status. Omitted by default for older clients.
       x-powercontext-access: {action: server.observe, resource: {type: server}}
       responses:
         "200":
@@ -619,6 +625,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
         "503":
           $ref: "#/components/responses/Unavailable"
   /v1/source-limits:
@@ -8502,6 +8510,13 @@ components:
       description: Complete content of a plugin Artifact; core stores it unchanged and indexes the declared fields.
       properties:
         content: {type: object, additionalProperties: true}
+    GetCapabilitiesRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        include_vector_backfill:
+          type: boolean
+          default: false
     Capabilities:
       type: object
       additionalProperties: false

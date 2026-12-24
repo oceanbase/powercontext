@@ -36,7 +36,7 @@ Keep the existing embedding configuration. Stop writers, upgrade PowerContext, a
 
 ## Observe completion
 
-Read `GET /v1/capabilities` using the deployment's normal authentication. `vector_backfill` reports each family independently:
+Request `GET /v1/capabilities?include_vector_backfill=true` using the deployment's normal authentication. The default response omits `vector_backfill`. When requested, it reports each family's status.
 
 ```json
 {

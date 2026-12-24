@@ -35,6 +35,7 @@ from powercontext.builtin.runtime.processing_registry import canonical_processin
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 
+BACKFILL_CAPABILITIES = "/v1/capabilities?include_vector_backfill=true"
 PROFILE = EmbeddingProfile(profile_id="backfill-test", model="fixture", dimension=3)
 
 
@@ -95,7 +96,7 @@ class BlockingEmbedding:
 def wait_ready(client, family="atomic-memory"):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        state = client.get("/v1/capabilities").json()["vector_backfill"][family]
+        state = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"][family]
         if state["status"] == "ready":
             return
         assert state["status"] != "failed", state
@@ -172,7 +173,8 @@ def test_first_enable_at_current_head_serves_fts_then_publishes_ready(tmp_path):
     model = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
         assert model.started.wait(5)
-        capabilities = client.get("/v1/capabilities").json()
+        assert "vector_backfill" not in client.get("/v1/capabilities").json()
+        capabilities = client.get(BACKFILL_CAPABILITIES).json()
         assert capabilities["vector_backfill"]["atomic-memory"]["status"] == "running"
         assert capabilities["vector_backfill"]["topic-memory"]["status"] == "ready"
         assert "vector" not in capabilities["search_modes"]
@@ -222,7 +224,7 @@ def test_shutdown_resumes_and_completed_restart_does_not_call_model(tmp_path, in
     assert resumed.started.is_set()
     complete = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=complete)) as client:
-        assert client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]["status"] == "ready"
+        assert client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]["atomic-memory"]["status"] == "ready"
     # The existing Server readiness probe may call the model independently.
     assert not complete.started.is_set()
 
@@ -291,7 +293,7 @@ def test_topic_backfill_uses_saved_chunks_without_rewriting_content(tmp_path):
     model = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
         assert model.started.wait(5)
-        caps = client.get("/v1/capabilities").json()["vector_backfill"]
+        caps = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
         assert caps["atomic-memory"]["status"] == "ready"
         assert caps["topic-memory"]["status"] == "running"
         search = client.post("/v1/scopes/default/artifacts/topic-memory/search", json={"query": "Historical"})
@@ -316,7 +318,7 @@ def assert_backfill_failed(client, caplog, error_code):
     state = None
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        state = client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]
+        state = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]["atomic-memory"]
         if state["status"] == "failed":
             break
         time.sleep(0.02)
@@ -360,7 +362,7 @@ def test_failed_model_preserves_service_and_retries_after_restart(tmp_path, capl
     resumed.release.set()
     with TestClient(create_server_app(settings=settings(path), embedding_model=resumed)) as client:
         wait_ready(client)
-        assert client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]["last_error_code"] is None
+        assert client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]["atomic-memory"]["last_error_code"] is None
     retry = [record for record in caplog.records if getattr(record, "event", None) == "vector_backfill.retry"]
     assert len(retry) == 1 and retry[0].levelno == logging.WARNING
     assert retry[0].family == "atomic-memory"
@@ -471,7 +473,7 @@ def test_lost_commit_reply_does_not_erase_committed_cursor(tmp_path, monkeypatch
                 deadline = time.monotonic() + 10
                 state = None
                 while time.monotonic() < deadline:
-                    state = client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]
+                    state = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]["atomic-memory"]
                     if state["status"] == "failed":
                         break
                     time.sleep(0.02)
@@ -496,7 +498,7 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
 
     path = tmp_path / "released.db"
     profile = PROFILE if existing_profile else None
-    old = previous_bundle(tmp_path / "released-bundle", profile, through="v1_6_3")
+    old = previous_bundle(tmp_path / "released-bundle", profile, through="v1_6_4")
     configuration = {"processing_manifest": canonical_processing_manifest(BuiltinConfig())}
     if profile is not None:
         configuration.update(embedding_enabled=True, embedding_profile=profile.model_dump(mode="json"))
@@ -518,6 +520,6 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
         assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
     model = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
-        state = client.get("/v1/capabilities").json()["vector_backfill"]
+        state = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
         assert all(value["status"] == "ready" for value in state.values())
         assert not model.started.is_set()

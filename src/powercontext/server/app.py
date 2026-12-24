@@ -2131,7 +2131,7 @@ async def restore_artifact(
     )
 
 
-async def get_capabilities(request: Request) -> Capabilities:
+async def get_capabilities(request: Request, include_vector_backfill: bool = False) -> Capabilities | JSONResponse:
     capability_provider: CapabilityProvider | None = request.app.state.capability_provider
     value = capability_provider() if capability_provider is not None else request.app.state.capabilities
     # Only the families this Server's plugins provide; the process-wide family registry may hold others.
@@ -2139,6 +2139,9 @@ async def get_capabilities(request: Request) -> Capabilities:
     added = [] if manager is None else sorted(manager.families() - set(value.artifact_families))
     if added:
         value = value.model_copy(update={"artifact_families": [*value.artifact_families, *added]})
+    if not include_vector_backfill:
+        # Older clients reject unknown top-level keys, including a null vector_backfill.
+        return JSONResponse(content=value.model_dump(mode="json", by_alias=True, exclude={"vector_backfill"}))
     return value
 
 

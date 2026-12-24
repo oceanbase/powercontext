@@ -256,7 +256,11 @@ def test_prompts_dashboard_explains_scope_guidance_with_and_without_assignment(
     _set_prompt_registry(
         dashboard,
         supported=frozenset(PROMPT_KEYS),
-        system_prompts={"team": SystemPromptEntry(version=2, keys={"profile.generate": private_guidance})},
+        system_prompts={
+            "team": SystemPromptEntry(
+                version=2, keys={"profile.generate": private_guidance, "topic_memory.probe": private_guidance}
+            )
+        },
     )
     scope = create_scope(dashboard, f"Deployment prompt {language}")["scope_id"]
     assigned = dashboard.put(f"/v1/scopes/{scope}/prompt-assignment", json={"entry_id": "team", "expected_revision": 0})
@@ -268,9 +272,16 @@ def test_prompts_dashboard_explains_scope_guidance_with_and_without_assignment(
     labels = CATALOGS[language]
     profile = _prompt_card(page.text, "profile.generate")
     topic = _prompt_card(page.text, "topic_memory.probe")
+    omitted = _prompt_card(page.text, "topic_memory.global")
     assert labels["prompt_deployment_custom_help"] in profile
     assert "<code>team</code> &middot; 2" in profile
-    assert labels["prompt_unassigned_custom_help"] in topic
+    assert labels["prompt_builtin_template"] not in profile
+    form = _extract_editor_form(profile)
+    assert form is not None and form.instructions == ""
+    assert "<code>team</code> &middot; 2" in topic
+    assert labels["prompt_builtin_template"] not in topic
+    assert labels["prompt_unassigned_custom_help"] in omitted
+    assert labels["prompt_builtin_default"] in omitted
     assert private_guidance not in page.text
 
     _set_prompt_registry(dashboard, supported=frozenset(PROMPT_KEYS))
@@ -1467,6 +1478,56 @@ def _route_dashboard_browser(page: Any, dashboard: TestClient) -> None:
         route.fulfill(status=response.status_code, headers=headers, body=response.content)
 
     page.route("http://testserver/**", serve)
+
+
+def test_bound_auto_browser_starts_custom_empty_and_returns_to_deployment_guidance(dashboard: TestClient) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    private_guidance = "按团队约定整理画像。"
+    _set_prompt_registry(
+        dashboard,
+        supported=frozenset({"profile.generate"}),
+        system_prompts={"team": SystemPromptEntry(version=2, keys={"profile.generate": private_guidance})},
+    )
+    scope = create_scope(dashboard, "Bound Auto editor")["scope_id"]
+    assigned = dashboard.put(f"/v1/scopes/{scope}/prompt-assignment", json={"entry_id": "team", "expected_revision": 0})
+    assert assigned.status_code == 200, assigned.text
+    configuration = f"/v1/scopes/{scope}/prompts/profile.generate"
+
+    with playwright.sync_playwright() as runtime:
+        browser = _launch_playwright_browser(playwright, runtime)
+        try:
+            page = browser.new_page()
+            _route_dashboard_browser(page, dashboard)
+            page.goto(f"http://testserver/dashboard/prompts?scope={scope}&prompt_key=profile.generate&lang=en")
+            card = page.locator("#prompt-record-profile-generate")
+            form = card.locator("[data-profile-prompt-editor]")
+            instructions = form.locator('textarea[name="instructions"]')
+            form.locator('label:has(input[value="custom"])').click()
+            playwright.expect(instructions).to_have_value("")
+            custom = "Use concise headings."
+            instructions.fill(custom)
+            form.locator("[data-prompt-save]").click()
+            playwright.expect(card.locator(".alert-success")).to_be_visible()
+            playwright.expect(instructions).to_have_value(custom)
+            saved = dashboard.get(configuration).json()
+            assert saved["effective"] == {"instructions": custom, "demonstrations": []}
+
+            form.locator('button[name="return_to_auto"]').click()
+            playwright.expect(form.locator('input[value="auto"]')).to_be_checked()
+            playwright.expect(card.get_by_text("Deployment guidance", exact=False).first).to_be_visible()
+            assert "Built-in template" not in card.inner_text()
+            assert private_guidance not in page.content()
+            form.locator('label:has(input[value="custom"])').click()
+            playwright.expect(instructions).to_have_value("")
+            reset = dashboard.get(configuration).json()
+            assert (reset["mode"], reset["system_prompt_id"], reset["system_prompt_version"], reset["effective"]) == (
+                "auto",
+                "team",
+                2,
+                None,
+            )
+        finally:
+            browser.close()
 
 
 def test_browser_back_forward_preserves_scope_specific_draft(dashboard: TestClient) -> None:

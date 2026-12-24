@@ -93,7 +93,7 @@ def _wait_http(client, process, *, ready=False, timeout=45):
     def available():
         assert process.is_alive(), f"Server exited with status {process.exitcode}"
         try:
-            response = client.get("/v1/capabilities")
+            response = client.get("/v1/capabilities?include_vector_backfill=true")
         except httpx.TransportError:
             return None
         assert response.status_code == 200, response.text

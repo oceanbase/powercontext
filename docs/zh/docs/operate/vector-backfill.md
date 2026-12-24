@@ -36,7 +36,7 @@ description: 在单个受管 Server 中补齐历史 Atomic Memory 和 Topic Memo
 
 ## 查看完成状态
 
-使用部署现有的认证方式访问 `GET /v1/capabilities`。`vector_backfill` 分别报告各 family 的状态：
+使用部署现有的认证方式访问 `GET /v1/capabilities?include_vector_backfill=true`。默认响应省略 `vector_backfill`。显式请求后，该字段分别报告各 family 的状态。
 
 ```json
 {

@@ -7,7 +7,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     "info": {
         "title": "PowerContext API",
         "description": "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.",
-        "version": "1.6.3",
+        "version": "1.6.4",
     },
     "paths": {
         "/v1/recall/manifest": {
@@ -551,6 +551,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["capabilities"],
                 "summary": "Get runtime capabilities",
                 "operationId": "get_capabilities",
+                "parameters": [
+                    {
+                        "name": "include_vector_backfill",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": "boolean", "default": False},
+                        "description": "Include per-family vector "
+                        "backfill status. Omitted "
+                        "by default for older "
+                        "clients.",
+                    }
+                ],
+                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
                 "responses": {
                     "200": {
                         "description": "Behavior enabled by the assembled runtime.",
@@ -559,9 +572,9 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
-                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
         "/v1/source-limits": {
@@ -9339,6 +9352,11 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "stores it unchanged "
                 "and indexes the "
                 "declared fields.",
+            },
+            "GetCapabilitiesRequest": {
+                "properties": {"include_vector_backfill": {"type": "boolean", "default": False}},
+                "additionalProperties": False,
+                "type": "object",
             },
             "Capabilities": {
                 "properties": {
