@@ -267,7 +267,7 @@ def test_remote_enroll_can_install_automatic_service_in_one_command(
 
     monkeypatch.setattr(client_cli, "PowerContextClient", lambda *_args, **_kwargs: EnrollmentClient())
     monkeypatch.setattr(client_cli.socket, "gethostname", lambda: "build-host-01")
-    workspace = tmp_path / "project"
+    workspace = tmp_path / "100%-workspaces" / "project"
 
     result = CliRunner().invoke(
         create_cli([]),
@@ -299,7 +299,7 @@ def test_remote_enroll_can_install_automatic_service_in_one_command(
         "skill",
         "remote-watch",
         "--config-file",
-        str(config_file.resolve()),
+        str(config_file.resolve()).replace("%", "%%"),
         "--interval",
         "3",
     ]
