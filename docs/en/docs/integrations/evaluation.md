@@ -23,8 +23,11 @@ keep their key-based and known-credential redaction.
 
 Loopback HTTP is allowed by default. Non-loopback HTTP requires `POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP=true` or
 `PowerContextSettings(allow_insecure_http=True)`, covering both plugin hooks and tools. HTTPS certificate validation
-stays enabled. See [Connect to a remote Server](../operate/connect-remote-server.md) for shared client settings;
-Bub has no PowerContext setup installer.
+stays enabled. `POWERCONTEXT_BUB_BASE_URL` and `POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP` override `base_url` and
+`allow_insecure_http` in Bub's configuration file. Consent and `trust_transport_security` in that file cover only the
+address in that file; an address from a variable needs its own. See
+[Connect to a remote Server](../operate/connect-remote-server.md) for shared client settings; Bub has no PowerContext
+setup installer.
 
 See the [Bub integration README](https://github.com/oceanbase/powercontext/blob/master/integrations/bub/README.md) for
 installation and capture settings. See [benchmarks](/en/benchmarks/) for methods, results, and limitations.

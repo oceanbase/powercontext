@@ -20,6 +20,7 @@ Bub 插件通过 Python Client 连接 PowerContext Server，支持 Memory 检索
 - **自动召回**：对用户文本执行凭据脱敏（替换为 `[REDACTED]`）并去除首尾空白；超过 8192 个字符或 8192 个 UTF-8 字节时截取末尾最新文本。
 - **事件采集**：启用后，若初始任务中包含识别出的凭据，将跳过 `user_prompt` 事件采集，并在采集日志中记录原因 `sensitive_content`（不包含文本内容）。LLM 与工具事件仍按键名和已知凭据执行脱敏。
 - **网络连接**：环回 HTTP 默认可用；非环回 HTTP 需设置 `POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP=true`，或传入 `PowerContextSettings(allow_insecure_http=True)`（同时作用于 Hook 和工具调用）。HTTPS 证书校验始终开启。
+- **覆盖优先级**：`POWERCONTEXT_BUB_BASE_URL` 与 `POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP` 优先于 Bub 配置文件中的 `base_url` 与 `allow_insecure_http`。配置文件中的允许选项与 `trust_transport_security` 仅对该文件中的地址有效；地址来自环境变量时，需通过环境变量另行允许。
 
 共享客户端配置见[连接远程 Server](../operate/connect-remote-server.md)。Bub 不提供 `powercontext setup` 安装命令。
 

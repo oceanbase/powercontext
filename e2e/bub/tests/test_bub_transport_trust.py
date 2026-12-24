@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import httpx
 import pytest
+import yaml
+from bub import configure
 from powercontext_bub import plugin as plugin_module
 from powercontext_bub import tools as tools_module
 from powercontext_bub.plugin import STATE_KEY, PowerContextPlugin, PowerContextSettings
@@ -260,3 +264,113 @@ def test_bub_does_not_transfer_saved_consent_when_copying_settings(monkeypatch, 
     plugin = _plugin_with(settings, monkeypatch, tmp_path)
     with pytest.raises(ValueError, match="non-loopback"):
         plugin._client()
+
+
+FILE_URL = "http://file.example:8000"
+VARIABLE_URL = "http://variable.example:8000"
+
+
+@pytest.fixture
+def load_plugin(monkeypatch, tmp_path: Path) -> Iterator[Callable[..., PowerContextPlugin]]:
+    """Start the plugin from a Bub configuration file, read by Bub's own loader."""
+    for name in [name for name in os.environ if name.startswith("POWERCONTEXT_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))
+    config = tmp_path / "config.yml"
+
+    def load(**section: Any) -> PowerContextPlugin:
+        config.write_text(yaml.safe_dump({"powercontext": section}), encoding="utf-8")
+        configure.load(config)
+        return PowerContextPlugin(SimpleNamespace(workspace=tmp_path))
+
+    yield load
+    configure.load(tmp_path / "absent.yml")
+
+
+async def _open(client: Any) -> None:
+    async with client:
+        pass
+
+
+@pytest.mark.parametrize("variable", ["POWERCONTEXT_BUB_BASE_URL", "POWERCONTEXT_BUB_SERVER_URL"])
+def test_bub_address_variable_overrides_the_configuration_file(monkeypatch, load_plugin, variable: str) -> None:
+    monkeypatch.setenv(variable, "https://variable.example")
+    plugin = load_plugin(base_url="https://file.example")
+    assert plugin.base_url == "https://variable.example"
+    assert _tool_settings(plugin)["base_url"] == "https://variable.example"
+
+
+def test_bub_configuration_file_stays_ahead_of_shared_and_saved_addresses(
+    monkeypatch, load_plugin, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://shared.example")
+    (tmp_path / "clients.json").write_text(
+        json.dumps({"version": 1, "hosts": {"bub": {"server_url": "https://saved.example"}}}), encoding="utf-8"
+    )
+    assert load_plugin(base_url="https://file.example").base_url == "https://file.example"
+    assert load_plugin().base_url == "https://shared.example"
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_bub_consent_variable_overrides_the_configuration_file(monkeypatch, load_plugin, allowed: bool) -> None:
+    monkeypatch.setenv("POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP", str(allowed).lower())
+    plugin = load_plugin(base_url=FILE_URL, allow_insecure_http=not allowed)
+    assert plugin.allow_insecure_http is allowed
+    assert _tool_settings(plugin)["allow_insecure_http"] is allowed
+
+
+@pytest.mark.parametrize("variable", ["POWERCONTEXT_BUB_BASE_URL", "POWERCONTEXT_CLIENT_SERVER_URL"])
+def test_bub_file_consent_does_not_cover_an_address_from_a_variable(monkeypatch, load_plugin, variable: str) -> None:
+    monkeypatch.setenv(variable, VARIABLE_URL)
+    file_address = {"base_url": FILE_URL} if variable == "POWERCONTEXT_BUB_BASE_URL" else {}
+    plugin = load_plugin(**file_address, allow_insecure_http=True)
+    assert plugin.base_url == VARIABLE_URL
+    with pytest.raises(ValueError, match="non-loopback"):
+        plugin._client()
+    with pytest.raises(ValueError, match="non-loopback"):
+        tools_module._client(_tool_settings(plugin))
+
+    monkeypatch.setenv("POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP", "true")
+    assert load_plugin(**file_address, allow_insecure_http=True).allow_insecure_http is True
+
+
+def test_bub_file_consent_covers_the_file_address(monkeypatch, load_plugin) -> None:
+    assert load_plugin(base_url=FILE_URL, allow_insecure_http=True).allow_insecure_http is True
+    # The same address repeated in the variable is still the one the file consents to.
+    monkeypatch.setenv("POWERCONTEXT_BUB_BASE_URL", f"{FILE_URL}/")
+    assert load_plugin(base_url=FILE_URL, allow_insecure_http=True).allow_insecure_http is True
+
+
+def test_bub_file_refusal_applies_to_an_address_from_a_variable(monkeypatch, load_plugin) -> None:
+    monkeypatch.setenv("POWERCONTEXT_BUB_BASE_URL", VARIABLE_URL)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP", "true")
+    assert load_plugin(base_url=FILE_URL, allow_insecure_http=False).allow_insecure_http is False
+
+
+@pytest.mark.parametrize("trusted", [True, 1, "t"])
+@pytest.mark.parametrize("variable", ["POWERCONTEXT_BUB_BASE_URL", "POWERCONTEXT_CLIENT_SERVER_URL"])
+def test_bub_file_transport_vouch_does_not_cover_an_address_from_a_variable(
+    monkeypatch, load_plugin, variable: str, trusted: object
+) -> None:
+    monkeypatch.setenv(variable, VARIABLE_URL)
+    file_address = {"base_url": FILE_URL} if variable == "POWERCONTEXT_BUB_BASE_URL" else {}
+    plugin = load_plugin(**file_address, trust_transport_security=trusted)
+    assert plugin.base_url == VARIABLE_URL
+    with pytest.raises(ValueError, match="non-loopback"):
+        asyncio.run(_open(plugin._client()))
+    with pytest.raises(ValueError, match="non-loopback"):
+        asyncio.run(_open(tools_module._client(_tool_settings(plugin))))
+
+    monkeypatch.setenv("POWERCONTEXT_BUB_TRUST_TRANSPORT_SECURITY", "true")
+    plugin = load_plugin(**file_address, trust_transport_security=False)
+    asyncio.run(_open(plugin._client()))
+    asyncio.run(_open(tools_module._client(_tool_settings(plugin))))
+
+
+@pytest.mark.parametrize("variable_url", [None, f"{FILE_URL}/"])
+def test_bub_file_transport_vouch_covers_the_file_address(monkeypatch, load_plugin, variable_url: str | None) -> None:
+    if variable_url is not None:
+        monkeypatch.setenv("POWERCONTEXT_BUB_BASE_URL", variable_url)
+    plugin = load_plugin(base_url=FILE_URL, trust_transport_security=1)
+    asyncio.run(_open(plugin._client()))
+    asyncio.run(_open(tools_module._client(_tool_settings(plugin))))
