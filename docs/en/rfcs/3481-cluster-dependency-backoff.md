@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Node and cluster backoff and automatic recovery for artifact processing"
+title: "RFC 3481: Node and cluster backoff and automatic recovery for artifact processing"
 description: "Pause artifact processing according to the scope of a fault. Nodes recover connections independently, the cluster coordinates trials for shared models, and Scopes keep their scheduling rules and business attempts."
 ---
 
 - Proposal Name: `cluster_dependency_backoff`
 - Start Date: 2026-12-24
-- RFC PR: Pending
+- RFC PR: [oceanbase/powercontext#3481](https://github.com/oceanbase/powercontext/pull/3481)
 - Tracking Issue: [#2128](https://github.com/oceanbase/powercontext/issues/2128)
 
 # Summary

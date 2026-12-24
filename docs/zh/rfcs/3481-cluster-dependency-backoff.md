@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：制品处理的节点级与集群级故障退避和自动恢复"
+title: "RFC 3481：制品处理的节点级与集群级故障退避和自动恢复"
 description: "按故障影响范围暂停制品处理。节点独立恢复连接，共享模型由集群协调试跑，Scope 保留原有调度和业务重试次数。"
 ---
 
 - Proposal Name: `cluster_dependency_backoff`
 - Start Date: 2026-12-24
-- RFC PR: 待提交
+- RFC PR: [oceanbase/powercontext#3481](https://github.com/oceanbase/powercontext/pull/3481)
 - Tracking Issue: [#2128](https://github.com/oceanbase/powercontext/issues/2128)
 
 # Summary
