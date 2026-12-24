@@ -145,7 +145,7 @@ from powercontext.builtin.catalog_changes.models import CatalogChangeProposal, T
 from powercontext.builtin.catalog_changes.service import CatalogChangeService
 from powercontext.builtin.code.application import CodeApplication
 from powercontext.builtin.code.errors import CodeError
-from powercontext.builtin.code.models import CodeConfig, CodeQueryRequest, CodeQueryResult
+from powercontext.builtin.code.models import CodeConfig, CodeQueryRequest, CodeQueryResult, ContextExploreOperation
 from powercontext.builtin.code.service import CodeService
 from powercontext.builtin.context import BuiltinArtifacts, BuiltinSources
 from powercontext.builtin.dream.application import DreamApplication
@@ -1889,10 +1889,7 @@ class ScopedContextApplication:
             evidence.active_stage = "code.search"
         try:
             result = await self._runtime.code.for_scope(self.scope_id).query(
-                CodeQueryRequest.model_validate({
-                    "operation": {"kind": "explore", "query": request.query},
-                    "max_bytes": 16000,
-                })
+                CodeQueryRequest(operation=ContextExploreOperation(query=request.query), max_bytes=16_000)
             )
         except CodeError as error:
             if evidence is not None:

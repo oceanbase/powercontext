@@ -3734,6 +3734,7 @@ pub struct SearchMemoryRequest {
     pub tag_filter: Option<TagFilter>,
     #[serde(rename = "scope_id")]
     pub scope_id: String,
+    /// Unicode characters counted before trimming. The Server enforces a configurable limit (8192 by default) within this ceiling.
     #[serde(rename = "query")]
     pub query: String,
     #[ts(optional)]

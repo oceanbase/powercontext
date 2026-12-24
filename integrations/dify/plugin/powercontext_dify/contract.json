@@ -3276,7 +3276,8 @@
           "query": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192,
+            "maxLength": 65536,
+            "description": "Unicode characters counted before trimming. The Server enforces a configurable limit (8192 by default) within this ceiling.",
             "pattern": ".*\\S.*"
           },
           "max_bytes": {
@@ -4845,7 +4846,8 @@
           "query": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192
+            "maxLength": 65536,
+            "description": "Unicode characters counted before trimming. The Server enforces a configurable limit (8192 by default) within this ceiling."
           },
           "limit": {
             "type": "integer",

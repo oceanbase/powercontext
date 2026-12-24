@@ -127,7 +127,7 @@ def test_quoted_operator_queries_preserve_identifiers_in_search_and_prepared_con
 def test_multibyte_query_stays_within_the_contract_bound_for_search_and_prepared_context(tmp_path):
     """A query inside the contract's character bound must not meet the storage byte bound.
 
-    Both ``/v1/memory/search`` and ``/v1/context/prepare`` accept a query of up to 8192
+    By default, ``/v1/memory/search`` and ``/v1/context/prepare`` accept a query of up to 8192
     characters. The retrieval path once normalized that query through the durable entry
     body normalizer, whose 8192-byte limit rejected 2731 non-ASCII characters -- 8193
     UTF-8 bytes, still inside the character bound -- as an internal Server failure.
@@ -153,6 +153,41 @@ def test_multibyte_query_stays_within_the_contract_bound_for_search_and_prepared
 
             assert found.hits == []
             assert prepared.content is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("limit", [8192, 16_384])
+def test_search_and_prepare_enforce_the_server_recall_query_limit_in_characters(tmp_path, monkeypatch, limit):
+    if limit == 8192:
+        monkeypatch.delenv("POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS", raising=False)
+    else:
+        monkeypatch.setenv("POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS", str(limit))
+
+    async def scenario():
+        async with _server(tmp_path) as (_, transport, client):
+            scope = await client.create_scope(
+                CreateScopeRequest(title="Recall", summary="Query length", idempotency_key="recall-limit")
+            )
+            text = "Budget review is on Thursday."
+            await client.remember_memory(RememberMemoryRequest(scope_id=scope.scope_id, kind="fact", text=text))
+
+            # Only the tail matches, so truncating to the default would silently lose the hit.
+            query = "Budget".rjust(limit, "。")
+            found = await client.search_memory(
+                SearchMemoryRequest(scope_id=scope.scope_id, query=query, mode=MemorySearchMode.FTS)
+            )
+            prepared = await client.prepare_context(PrepareContextRequest(scope_id=scope.scope_id, query=query))
+            assert [hit.memory.text for hit in found.hits] == [text]
+            assert prepared.content is not None and text in prepared.content
+
+            for path in ("/v1/memory/search", "/v1/context/prepare"):
+                for oversized in (query + " ", "x" * 65_537):
+                    rejected = await transport.post(path, json={"scope_id": scope.scope_id, "query": oversized})
+                    assert rejected.status_code == 422, rejected.text
+                    error = rejected.json()["error"]["details"]["errors"][0]
+                    assert error["loc"] == ["body", "query"]
+                    assert str(limit) in error["msg"]
 
     asyncio.run(scenario())
 

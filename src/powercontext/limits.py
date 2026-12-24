@@ -45,6 +45,9 @@ MAX_EXTERNAL_SKILL_HOST_ID_LENGTH = 128
 MAX_EXTERNAL_SKILL_LOCATOR_LENGTH = 2_000
 MAX_POLICY_REVISION_LENGTH = 64
 MAX_ARTIFACT_HANDLE_KEY_LENGTH = 128
+# Server admission limit and the shared HTTP / SDK ceiling for Memory search and context preparation.
+MAX_RECALL_QUERY_CHARS = 8_192
+MAX_RECALL_QUERY_CHARS_CEILING = 65_536
 # Tag admission bounds. The defaults are the historical behaviour; a deployment may raise the effective
 # limits up to these ceilings, which the contract and the generated clients also accept.
 MAX_TARGET_TAGS = 32

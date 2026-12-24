@@ -531,8 +531,9 @@ def create_mcp_server(
         headers={"X-PowerContext-Dream-Contract": "2"},
     )
     openapi_spec = deepcopy(server_app.openapi())
-    # Agents see the same effective Content Source bound the Server enforces, not only the
-    # contract ceiling. The schemas are deep-copied above so the HTTP document is untouched.
+    # Report deployment limits to agents while keeping the HTTP contract ceilings intact.
+    query = openapi_spec["components"]["schemas"]["SearchMemoryRequest"]["properties"]["query"]
+    query["maxLength"] = server_app.state.recall_query_max_chars
     effective_content_limit = getattr(server_app.state, "source_content_max_chars", None)
     if effective_content_limit is not None:
         for schema_name in (

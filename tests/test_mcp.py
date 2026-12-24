@@ -32,7 +32,9 @@ from powercontext.builtin.runtime.atomic_memory import AtomicMemoryPage
 from powercontext.server.access import HttpAccessLogMiddleware
 from powercontext.server.app import create_app
 from powercontext.server.context import is_internal_bridge
+from powercontext.server.factory import create_server_app
 from powercontext.server.mcp import create_mcp_server, mount_mcp
+from powercontext.server.settings import McpConfig, ServerSettings
 
 ResultT = TypeVar("ResultT")
 
@@ -85,15 +87,20 @@ def run_async(operation: Callable[[], Coroutine[Any, Any, ResultT]]) -> ResultT:
     return asyncio.run(operation())
 
 
-def test_capture_tools_report_the_effective_content_limit() -> None:
-    app = create_app()
-    app.state.source_content_max_chars = 64
+def test_tools_report_the_effective_content_and_recall_limits() -> None:
+    app = create_server_app(
+        settings=ServerSettings(
+            mcp=McpConfig(enabled=False), source_content_max_chars=64, recall_query_max_chars=16_384
+        )
+    )
 
     async def inspect() -> dict[str, Any]:
         async with Client(create_mcp_server(app)) as client:
             return {tool.name: tool.inputSchema for tool in await client.list_tools()}
 
     schemas = asyncio.run(inspect())
+    assert schemas["search_memory"]["properties"]["query"]["maxLength"] == 16_384
+    assert app.openapi()["components"]["schemas"]["SearchMemoryRequest"]["properties"]["query"]["maxLength"] == 65_536
     assert schemas["capture_content_source"]["properties"]["content"]["maxLength"] == 64
     assert schemas["capture_working_note"]["properties"]["content"]["maxLength"] == 64
 
