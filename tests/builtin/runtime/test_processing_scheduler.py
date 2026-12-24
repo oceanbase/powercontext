@@ -492,12 +492,14 @@ def test_notification_during_requested_scan_revisits_a_scope_behind_frontier(tmp
 
 def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_schedule(tmp_path, monkeypatch):
     async def scenario():
+        clock = _SchedulerClock(monkeypatch)
         async with _profile(tmp_path, "automatic") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
-            launcher = _Launcher(profile.database)
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={"a": gate})
             observed = _ObservedIntents()
-            supervisor = ArtifactProcessingSupervisor(
+            async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(
                     ArtifactProcessingBinding(
@@ -507,31 +509,17 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
                 lease_mode="single-process",
                 intents=observed,
                 discovery_page_size=2,
-            )
-            first_page_committed = asyncio.Event()
-            resume_scan = asyncio.Event()
-            discover_automatic = supervisor._discover_automatic
-
-            async def pause_after_first_page(state):
-                # Let the page commit before the test registers another Scope.
-                await discover_automatic(state)
-                if observed.scans and not first_page_committed.is_set():
-                    first_page_committed.set()
-                    await resume_scan.wait()
-
-            monkeypatch.setattr(supervisor, "_discover_automatic", pause_after_first_page)
-            async with supervisor:
-                try:
-                    async with asyncio.timeout(5):
-                        await first_page_committed.wait()
-                    async with profile.database.transaction() as connection:
-                        state = await ArtifactProcessingBindingStateRepository().load(connection, "memory-binding")
-                    assert state is not None and state.scan_in_progress
-                    initial_checkpoint = state.last_schedule_checkpoint_at
-                    await _request(profile.database, "memory-binding", "late", requested=False)
-                finally:
-                    resume_scan.set()
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+            ) as supervisor:
+                await _wait(lambda: bool(launcher.assignments))
+                async with profile.database.transaction() as connection:
+                    state = await ArtifactProcessingBindingStateRepository().load(connection, "memory-binding")
+                assert state is not None
+                initial_checkpoint = state.last_schedule_checkpoint_at
+                assert state.scan_in_progress
+                await _request(profile.database, "memory-binding", "late", requested=False)
+                supervisor.wake("memory-binding")
+                gate.set()
+                await clock.settle_before(1.0, lambda: supervisor.family_status["memory"]["completed"] == 5)
                 state = await _wait_scan_finished(profile.database, "memory-binding")
                 assert state is not None
                 assert not state.scan_in_progress and state.last_schedule_checkpoint_at == initial_checkpoint
@@ -858,8 +846,9 @@ def test_discovery_streak_does_not_cross_leadership_terms(tmp_path, monkeypatch,
     asyncio.run(scenario())
 
 
-def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(tmp_path):
+def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(tmp_path, monkeypatch):
     async def scenario():
+        clock = _SchedulerClock(monkeypatch)
         async with _profile(tmp_path, "scan-restart") as profile:
             for scope in ("a", "b", "c", "d", "e"):
                 await _request(profile.database, "memory-binding", scope, requested=False)
@@ -891,7 +880,7 @@ def test_automatic_scan_restart_reuses_frozen_members_without_double_admission(t
                 lease_mode="single-process",
                 discovery_page_size=2,
             ) as supervisor:
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
+                await clock.settle_before(1.0, lambda: supervisor.family_status["memory"]["completed"] == 5)
                 after = await _wait_scan_finished(profile.database, "memory-binding")
                 assert after is not None
                 assert after.scan_generation == before.scan_generation and not after.scan_in_progress

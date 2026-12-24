@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { MEMORY_PROTOCOL_RECOVERY } from './memory-compatibility.ts'
+import { memoryProtocolRecovery } from './memory-compatibility.ts'
 import { authenticationRejection, bodyFailureDetails, InvalidResponseError, ResponseReadError, ServerResponseError, TransportError } from './errors.ts'
 
 export interface DiagnosticEvent {
@@ -88,7 +88,7 @@ function responseDiagnostic(event: string, outcome: string, error: ServerRespons
     outcome,
     http_status: error.statusCode,
     ...(error.statusCode === 422 && error.code === 'legacy_memory_operation_unsupported'
-      ? { recovery: MEMORY_PROTOCOL_RECOVERY } : {}),
+      ? { recovery: memoryProtocolRecovery('dsh') } : {}),
     ...(error.requestId ? { request_id: error.requestId } : {}),
     ...(code ? { error_code: code } : {}),
     ...(error.statusCode === 409 && code === 'scope_binding_target_missing'
