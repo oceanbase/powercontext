@@ -325,6 +325,23 @@ def test_freeze_preserves_historical_f_strings(draft):
     assert path.read_text() == content
 
 
+@pytest.mark.parametrize("drift", ["comment", "TABLE_MODE"])
+def test_generated_schema_must_preserve_upgrade_metadata(drift):
+    bundle = MigrationBundle(schema.ROOT / schema.SERVER)
+    path = bundle.snapshot_directory / MySQLSchema(bundle).native_resources[bundle.head]["initialize"]
+    resource = json.loads(path.read_text(encoding="utf-8"))
+    statements = resource["tables"]
+    if drift == "comment":
+        name = "pc_schema_revision"
+        statements[name] = statements[name].replace("COMMENT '", "COMMENT 'stale ", 1)
+    else:
+        name = "pc_artifact_processing_queue"
+        statements[name] = statements[name].replace("TABLE_MODE = 'EXTREME'", "TABLE_MODE = 'NORMAL'")
+    write_json(path, resource)
+    with pytest.raises(ValueError, match=f"{drift}.*{name}"):
+        schema.validate_initialization(bundle, embedded_code=False)
+
+
 @pytest.mark.parametrize("source", ["server", "1.4.0"])
 def test_vector_profile_history_cannot_be_rewritten(tmp_path, source):
     for directory in (schema.SERVER, schema.SOURCES):

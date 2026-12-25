@@ -101,6 +101,81 @@ def validate_native_operations(bundle) -> None:
                         raise ValueError(message)
 
 
+def validate_logical_references(schema) -> None:
+    """Compare the offline integrity checks with the write-time constraints."""
+    from powercontext.builtin.persistence.tables import SHARED_METADATA
+
+    registered = sorted(
+        (name, key["columns"], key["referred_table"], key["referred_columns"], key["ondelete"], key["onupdate"])
+        for name, keys in schema.logical_keys.items()
+        for key in keys
+    )
+    runtime = sorted(
+        (
+            table.name,
+            list(key.column_keys),
+            key.referred_table.name,
+            [item.column.name for item in key.elements],
+            (key.ondelete or "RESTRICT").lower(),
+            (key.onupdate or "RESTRICT").lower(),
+        )
+        for table in SHARED_METADATA.tables.values()
+        for key in table.foreign_key_constraints
+    )
+    if registered != runtime:
+        message = "Managed MySQL logical references differ from the application constraints"
+        raise ValueError(message)
+
+
+def validate_initialization(bundle, *, embedded_code: bool) -> None:
+    """Compare the installation artifact with the cumulative upgrade target."""
+    from powercontext.builtin.persistence.migrations.mysql_native import Table, initialization_sql
+    from powercontext.builtin.persistence.migrations.mysql_schema import MySQLSchema, _tokens
+
+    schema = MySQLSchema(bundle, embedded_code=embedded_code)
+    resources = schema.native_resources.get(bundle.head, {})
+    if resources.keys() != {"comments", "initialize"}:
+        message = f"MySQL initialization and comment resources must be registered for {bundle.head}"
+        raise ValueError(message)
+    statements = initialization_sql(schema)
+    catalog = json.loads((bundle.snapshot_directory / resources["comments"]).read_text(encoding="utf-8"))["tables"]
+    if not statements.keys() <= catalog.keys() or (
+        bundle.vector_profile is not None and embedded_code and statements.keys() != catalog.keys()
+    ):
+        message = f"MySQL initialization and comment inventory differ from {bundle.head}"
+        raise ValueError(message)
+
+    # TABLE_MODE affects compaction but is intentionally optional in live schema checks.
+    modes = {
+        _tokens(sql)[2]: Table.reflect(sql).mode
+        for revision in schema.revisions
+        for sql in schema.statements(revision)
+        if "TABLE_MODE" in sql.upper() and sql.upper().startswith("CREATE TABLE ")
+    }
+    target = schema.required(bundle.head)["tables"]
+    tables = {}
+    for name, sql in statements.items():
+        table = Table.reflect(sql)
+        if _tokens(sql)[2] != name or table.foreign_keys or table.mode != modes.get(name, ""):
+            message = f"Unexpected table name, foreign keys or TABLE_MODE in MySQL initialization for {name}"
+            raise ValueError(message)
+        expected = {"": catalog[name]["comment"], **catalog[name]["columns"]}
+        if table.comments != expected or any(not text.strip() for text in table.comments.values()):
+            message = f"Missing or inconsistent MySQL table or column comments for {name}"
+            raise ValueError(message)
+        # Upgrade checks allow local columns and indexes. A generated release
+        # must contain exactly the managed objects, including the control table.
+        if name in target and (
+            table.columns.keys() != target[name]["columns"].keys()
+            or table.layout["indexes"].keys() != target[name]["indexes"].keys()
+        ):
+            message = f"Generated MySQL columns or indexes differ from the migration target for {name}"
+            raise ValueError(message)
+        tables[name] = table.layout
+    schema.verify({"tables": tables, "views": [], "triggers": []}, bundle.head)
+    validate_logical_references(schema)
+
+
 def native_checksums(bundle):
     from alembic.script import ScriptDirectory
 
@@ -199,6 +274,10 @@ def check(root: Path, *, base_ref: str | None = None, release: bool = False):
     if release and any(bundle.head == DRAFT for bundle in current.values()):
         message = "Release contains mutable 000; run make schema-freeze VERSION=X.Y.Z"
         raise ValueError(message)
+    for bundle in current.values():
+        if bundle.readiness_scope == "server" and any(name.startswith("schemas/mysql-") for name in bundle.resources):
+            validate_initialization(bundle, embedded_code=False)
+            validate_initialization(bundle, embedded_code=True)
     if base_ref is not None:
         with tempfile.TemporaryDirectory(prefix="pc-schema-base-") as temporary:
             base = Path(temporary)

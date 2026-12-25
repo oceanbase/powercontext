@@ -29,7 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from powercontext.builtin.persistence.migrations import MigrationError, MigrationPlan, MigrationResult
 from powercontext.builtin.persistence.migrations.deployment import MigrationRunner, deployment_runner
 from powercontext.builtin.persistence.migrations.models import migration_storage_error
-from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
+from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner, write_ddl
 from powercontext.builtin.persistence.migrations.revision_names import describe_revision
 from powercontext.server.configuration import (
     ServerConfigurationError,
@@ -68,6 +68,10 @@ SharedDatabase = Annotated[
 MigrationID = Annotated[
     str, typer.Option(help="Processing maintenance resume ID; choose a new ID for each mode switch.")
 ]
+ReviewedSQL = Annotated[
+    Path | None, typer.Option(help="Reviewed native initialization SQL with appended audit columns.")
+]
+
 BatchSize = Annotated[int, typer.Option(min=1, max=10000, help="Rows per Processing maintenance step.")]
 
 app = typer.Typer(
@@ -115,6 +119,19 @@ def verify(
     )
 
 
+def _review_ddl(runner: MigrationRunner, reviewed_sql: Path | None, *, external_ddl: Path | None = None) -> None:
+    if reviewed_sql is None and external_ddl is None:
+        return
+    if not isinstance(runner, MySQLMigrationRunner) or runner.bundle.readiness_scope != "server":
+        raise MigrationError("invalid_review", "DDL review is available for native Server databases.")
+    if reviewed_sql is not None:
+        try:
+            runner.reviewed_sql = reviewed_sql.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise MigrationError("invalid_review", "Cannot read the reviewed SQL file.") from error
+    runner.external_ddl = external_ddl
+
+
 @app.command()
 def plan(
     env_file: EnvFile = None,
@@ -126,6 +143,8 @@ def plan(
     bundle: Bundle = "server",
     migration_id: MigrationID = "rfc1515",
     batch_size: BatchSize = 100,
+    export_sql: Annotated[Path | None, typer.Option(help="Write the planned native DDL to a new SQL file.")] = None,
+    reviewed_sql: ReviewedSQL = None,
 ) -> None:
     """Preview the target, resource digests, backup policy, and maintenance scope."""
     with _operator_errors(), server_settings_context(env_file=_environment_file(env_file)) as settings:
@@ -137,10 +156,15 @@ def plan(
             migration_id=migration_id,
             batch_size=batch_size,
         )
+        _review_ddl(runner, reviewed_sql)
         service = (
             _service_scope(_environment_file(env_file), bundle=bundle, settings=settings) if manage_service else None
         )
         reviewed = runner.plan(backup_policy=backup, service=service, shared_database=shared_database)
+        if export_sql is not None:
+            if not isinstance(runner, MySQLMigrationRunner) or not runner.review_sql:
+                raise MigrationError("invalid_review", "No native DDL is available at this migration step.")
+            write_ddl(export_sql, runner.review_sql)
         _write_payload(reviewed)
 
 
@@ -181,6 +205,10 @@ def apply(
     bundle: Bundle = "server",
     migration_id: MigrationID = "rfc1515",
     batch_size: BatchSize = 100,
+    reviewed_sql: ReviewedSQL = None,
+    external_ddl: Annotated[
+        Path | None, typer.Option(help="Authorize only the next DDL and write it to a new file for DBA execution.")
+    ] = None,
 ) -> None:
     """Review once, then stop writes, back up, migrate, verify, and optionally switch a local service."""
     with _operator_errors(), server_settings_context(env_file=_environment_file(env_file)) as settings:
@@ -193,6 +221,7 @@ def apply(
             migration_id=migration_id,
             batch_size=batch_size,
         )
+        _review_ddl(runner, reviewed_sql, external_ddl=external_ddl)
         policy: BackupPolicy = backup or "auto"
         initial = runner.plan(backup_policy=policy, shared_database=shared_database)
         _check_previous_run(initial, acknowledge_previous_run)

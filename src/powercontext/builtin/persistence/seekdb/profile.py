@@ -219,10 +219,12 @@ class SeekDBProfile:
                     )
                 else:
                     await require_existing_database(engine, name=config.database)
-                await assert_dream_schema_ready(
+                managed = await assert_dream_schema_ready(
                     engine, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
                 )
-                if tables:
+                if managed:
+                    database.protect_references()
+                elif tables:
                     await prepare_topic_memory_recovery_schema(
                         engine, initialize=any(table.name == BUDGET for table in tables)
                     )

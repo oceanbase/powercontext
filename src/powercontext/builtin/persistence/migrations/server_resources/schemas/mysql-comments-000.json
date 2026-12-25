@@ -1,0 +1,1114 @@
+{
+  "format": "powercontext.mysql-comments.v1",
+  "tables": {
+    "pc_access_audit": {
+      "comment": "访问授权与权限变更审计事件",
+      "columns": {
+        "cursor": "分页游标",
+        "event_id": "事件标识",
+        "occurred_at": "事件发生时间",
+        "request_id": "请求标识",
+        "transport": "请求传输方式",
+        "operation": "操作名称",
+        "principal_type": "请求主体类型",
+        "principal_id": "请求主体标识",
+        "principal_description": "请求主体说明",
+        "actor_type": "执行者类型",
+        "actor_id": "执行者标识",
+        "actor_description": "执行者说明",
+        "action": "对资源执行的动作",
+        "resource_type": "资源类型",
+        "deployment_id": "部署标识",
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "selector_type": "资源选择器类型",
+        "selector_entry_id": "选定的条目标识",
+        "allowed": "是否允许访问",
+        "reason_code": "判定原因码",
+        "policy_revision": "授权策略修订号",
+        "matched_subject_type": "匹配的授权主体类型",
+        "matched_subject_id": "匹配的授权主体标识",
+        "matched_subject_description": "匹配的授权主体说明",
+        "binding_id": "授权关系标识",
+        "target_type": "目标主体类型",
+        "target_id": "目标主体标识",
+        "target_description": "目标主体说明",
+        "role": "授权角色",
+        "expected_version": "操作要求的版本",
+        "result_version": "操作完成后的版本"
+      }
+    },
+    "pc_access_idempotency": {
+      "comment": "权限操作幂等结果",
+      "columns": {
+        "actor_id": "执行者标识",
+        "idempotency_key_hash": "幂等键摘要",
+        "operation": "权限操作名称",
+        "payload_hash": "请求内容摘要",
+        "result_binding_id": "结果授权关系标识",
+        "secondary_binding_id": "关联的第二条授权关系标识"
+      }
+    },
+    "pc_access_owner_recovery": {
+      "comment": "待恢复的资源归属操作",
+      "columns": {
+        "operation_id": "操作标识",
+        "deployment_id": "部署标识",
+        "scope_id": "作用域标识",
+        "completed": "归属操作是否完成",
+        "payload": "恢复所需的操作数据"
+      }
+    },
+    "pc_access_owners": {
+      "comment": "产物与候选项的所有权登记",
+      "columns": {
+        "owner_kind": "归属对象类别",
+        "object_key_hash": "对象键摘要",
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "candidate_id": "候选项标识",
+        "target_artifact_id": "目标产物标识",
+        "selector_type": "资源选择器类型",
+        "selector_entry_id": "选定的条目标识",
+        "owner_type": "所有者类型",
+        "owner_id": "所有者标识",
+        "owner_description": "所有者说明",
+        "established_at": "归属建立时间",
+        "policy_revision": "授权策略修订号",
+        "idempotency_key": "操作幂等键"
+      }
+    },
+    "pc_access_relationship_heads": {
+      "comment": "授权关系的当前修订号",
+      "columns": {
+        "name": "授权关系集合名称",
+        "revision": "最新修订号"
+      }
+    },
+    "pc_access_relationships": {
+      "comment": "主体与资源之间的角色授权",
+      "columns": {
+        "binding_id": "授权关系标识",
+        "subject_type": "被授权主体类型",
+        "subject_id": "被授权主体标识",
+        "subject_description": "被授权主体说明",
+        "resource_key_hash": "资源键摘要",
+        "resource_type": "资源类型",
+        "deployment_id": "部署标识",
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "selector_type": "资源选择器类型",
+        "selector_entry_id": "选定的条目标识",
+        "role": "授权角色",
+        "singleton_key": "单一授权约束键",
+        "granted_by_type": "授权人类型",
+        "granted_by_id": "授权人标识",
+        "granted_by_description": "授权人说明",
+        "reason": "授权原因",
+        "created_at": "授权建立时间",
+        "expires_at": "授权过期时间",
+        "state": "授权状态",
+        "version": "授权关系版本",
+        "policy_revision": "授权策略修订号",
+        "idempotency_key": "操作幂等键",
+        "revoked_at": "撤销授权时间",
+        "revoked_by_type": "撤销人类型",
+        "revoked_by_id": "撤销人标识",
+        "revoked_by_description": "撤销人说明"
+      }
+    },
+    "pc_agent_skill_targets": {
+      "comment": "智能体技能安装与交付目标",
+      "columns": {
+        "scope_id": "作用域标识",
+        "target_id": "交付目标标识",
+        "display_name": "目标显示名称",
+        "agent_kind": "智能体类型",
+        "installation_scope": "技能安装范围",
+        "delivery_mode": "技能交付方式",
+        "installation_id": "安装实例标识",
+        "state": "目标状态",
+        "enrollment_token_digest": "注册令牌摘要",
+        "enrollment_expires_at": "注册令牌过期时间",
+        "credential_subject": "凭证主体",
+        "credential_verifier": "凭证校验值",
+        "receiver_version": "接收端版本",
+        "environment_fingerprint": "运行环境指纹",
+        "machine_hostname": "主机名称",
+        "workspace_name": "工作区名称",
+        "last_seen_at": "最后联系时间",
+        "generation": "目标状态代次",
+        "created_at": "创建时间",
+        "updated_at": "最后修改时间"
+      }
+    },
+    "pc_artifact_handles": {
+      "comment": "产物别名与版本映射",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "handle_key": "别名键",
+        "artifact_id": "产物标识",
+        "revision": "指向的产物修订号"
+      }
+    },
+    "pc_artifact_heads": {
+      "comment": "产物的当前修订与治理状态",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "当前修订号",
+        "searchable_text": "检索用文本",
+        "lifecycle_state": "生命周期状态",
+        "replacement_artifact_id": "替代产物标识",
+        "merged_into_id": "合并后的目标产物标识",
+        "governance_generation": "治理状态代次"
+      }
+    },
+    "pc_artifact_lineage_artifacts": {
+      "comment": "产物修订引用的上游产物",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "ordinal": "引用顺序",
+        "upstream_family": "上游产物类别",
+        "upstream_artifact_id": "上游产物标识",
+        "upstream_revision": "上游产物修订号",
+        "is_merge_input": "是否为合并输入"
+      }
+    },
+    "pc_artifact_lineage_sources": {
+      "comment": "产物修订引用的来源证据",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "ordinal": "引用顺序",
+        "source_type": "来源类型",
+        "source_id": "来源标识"
+      }
+    },
+    "pc_artifact_processing_auto_wave_targets": {
+      "comment": "自动处理批次的目标范围",
+      "columns": {
+        "wave_id": "批次标识",
+        "binding_name": "处理绑定名称",
+        "scope_id": "作用域标识",
+        "source_through": "来源日志结束位置（含）",
+        "completed": "目标是否已完成"
+      }
+    },
+    "pc_artifact_processing_binding_states": {
+      "comment": "处理绑定的调度与扫描进度",
+      "columns": {
+        "binding_name": "处理绑定名称",
+        "last_auto_wave_completed_at": "最近一次自动处理批次完成时间",
+        "last_schedule_checkpoint_at": "最近的调度检查点时间",
+        "scan_generation": "扫描代次",
+        "scan_in_progress": "是否正在扫描",
+        "scan_upper_pending_sequence": "本轮扫描的待处理序号上界"
+      }
+    },
+    "pc_artifact_processing_intents": {
+      "comment": "各作用域的产物处理请求与认领状态",
+      "columns": {
+        "binding_name": "处理绑定名称",
+        "scope_id": "作用域标识",
+        "pending_sequence": "待处理序号",
+        "dirty_generation": "数据变更代次",
+        "clean_generation": "已处理的数据变更代次",
+        "requested_generation": "请求处理代次",
+        "handled_generation": "已处理的请求代次",
+        "last_auto_scan_generation": "最近自动扫描代次",
+        "consecutive_dream_attempts": "连续尝试执行整理任务的次数",
+        "is_requested": "是否仍有待处理请求",
+        "is_dirty": "是否存在未处理的数据变更",
+        "claim_token": "任务认领令牌",
+        "claim_expires_at": "认领过期时间",
+        "last_report": "最近的处理报告",
+        "report_generation": "报告代次"
+      }
+    },
+    "pc_artifact_processing_leases": {
+      "comment": "产物处理调度器租约",
+      "columns": {
+        "supervisor_group": "调度器组名",
+        "holder_id": "租约持有者标识",
+        "supervisor_generation": "调度器代次",
+        "lease_expires_at": "租约过期时间"
+      }
+    },
+    "pc_artifact_processing_migration_receipts": {
+      "comment": "处理配置迁移回执",
+      "columns": {
+        "migration_id": "迁移标识",
+        "binding_name": "处理绑定名称",
+        "scope_id": "作用域标识",
+        "source_snapshot": "迁移前的处理状态快照",
+        "requested_generation": "请求处理代次",
+        "dirty_generation": "数据变更代次",
+        "source_through": "来源日志结束位置（含）"
+      }
+    },
+    "pc_artifact_processing_pending": {
+      "comment": "待处理的来源范围与刷新请求",
+      "columns": {
+        "binding_name": "处理绑定名称",
+        "scope_id": "作用域标识",
+        "source_through": "来源日志结束位置（含）",
+        "flush_generation": "刷新请求代次",
+        "handled_flush_generation": "已处理的刷新请求代次"
+      }
+    },
+    "pc_artifact_processing_queue": {
+      "comment": "产物处理任务队列",
+      "columns": {
+        "binding_name": "处理绑定名称",
+        "scope_id": "作用域标识",
+        "put_at": "入队时间",
+        "report_generation": "入队时的报告代次"
+      }
+    },
+    "pc_artifact_processing_schema": {
+      "comment": "产物处理存储版本与迁移状态",
+      "columns": {
+        "singleton": "单例记录键",
+        "schema_version": "当前结构版本",
+        "source_version": "迁移前的结构版本",
+        "phase": "迁移阶段",
+        "migration_id": "迁移标识",
+        "config_manifest": "处理配置清单"
+      }
+    },
+    "pc_artifact_processing_sequences": {
+      "comment": "待处理任务的序号分配状态",
+      "columns": {
+        "singleton": "单例记录键",
+        "sequence": "待处理任务序号"
+      }
+    },
+    "pc_artifact_publications": {
+      "comment": "产物跨作用域发布记录",
+      "columns": {
+        "target_scope_id": "目标作用域标识",
+        "target_family": "目标产物类别",
+        "target_artifact_id": "目标产物标识",
+        "target_revision": "目标修订号",
+        "source_scope_id": "来源作用域标识",
+        "source_family": "来源产物类别",
+        "source_artifact_id": "来源产物标识",
+        "source_revision": "来源修订号",
+        "content_digest": "发布内容摘要",
+        "idempotency_key": "发布幂等键"
+      }
+    },
+    "pc_artifact_source_locators": {
+      "comment": "产物来源证据的引用位置",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "ordinal": "来源引用顺序",
+        "locator": "来源内的位置说明"
+      }
+    },
+    "pc_artifact_tags": {
+      "comment": "产物及其条目的标签",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "target_type": "标签目标类型",
+        "target_id": "标签目标标识",
+        "tag_key_hash": "标签键摘要",
+        "tag_key": "标签键",
+        "tag": "标签内容",
+        "assigned_at": "标签分配时间"
+      }
+    },
+    "pc_artifacts": {
+      "comment": "产物各修订的原始内容与历史信息",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "修订号",
+        "content": "产物内容",
+        "created_at": "修订创建时间",
+        "created_by": "修订创建人",
+        "restored_from_revision": "恢复内容所用的历史修订号",
+        "rollback_reason": "回滚原因",
+        "metadata": "修订元数据"
+      }
+    },
+    "pc_atomic_memory_current": {
+      "comment": "原子记忆的当前检索投影",
+      "columns": {
+        "scope_id": "作用域标识",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "state_version": "状态版本",
+        "content_hash": "记忆内容摘要",
+        "projection_format": "投影格式版本",
+        "kind": "记忆类型",
+        "text": "记忆正文",
+        "searchable_text": "检索用文本",
+        "tag_keys": "标签键集合",
+        "embedding": "语义向量",
+        "profile_fingerprint": "向量配置指纹",
+        "embedding_input_hash": "向量输入文本摘要",
+        "description": "记忆说明"
+      }
+    },
+    "pc_atomic_memory_evidence": {
+      "comment": "原子记忆的修订证据投影",
+      "columns": {
+        "scope_id": "作用域标识",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "sources": "来源证据快照"
+      }
+    },
+    "pc_atomic_memory_evidence_history": {
+      "comment": "原子记忆保留的历史证据",
+      "columns": {
+        "scope_id": "作用域标识",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "sources": "原始来源证据快照"
+      }
+    },
+    "pc_atomic_memory_evidence_schema": {
+      "comment": "原子记忆证据的存储格式",
+      "columns": {
+        "schema_version": "证据结构版本"
+      }
+    },
+    "pc_candidate_heads": {
+      "comment": "候选项的当前版本与审批结果",
+      "columns": {
+        "scope_id": "作用域标识",
+        "candidate_id": "候选项标识",
+        "family": "产物类别",
+        "version": "当前候选版本",
+        "status": "审批状态",
+        "result_family": "结果产物类别",
+        "result_artifact_id": "结果产物标识",
+        "result_revision": "结果产物修订号",
+        "decision_reason": "审批原因",
+        "candidate_kind": "候选项类别",
+        "result_payload": "审批结果数据"
+      }
+    },
+    "pc_candidate_versions": {
+      "comment": "候选项各版本的提案与引用",
+      "columns": {
+        "scope_id": "作用域标识",
+        "candidate_id": "候选项标识",
+        "version": "候选版本",
+        "family": "产物类别",
+        "proposal": "提案内容",
+        "source_refs": "来源引用列表",
+        "artifact_refs": "产物引用列表",
+        "target_family": "目标产物类别",
+        "target_artifact_id": "目标产物标识",
+        "target_revision": "目标产物修订号",
+        "reason": "提案原因"
+      }
+    },
+    "pc_code_edges": {
+      "comment": "代码图谱的节点关系",
+      "columns": {
+        "generation_id": "索引批次标识",
+        "ordinal": "边序号",
+        "source_id": "起点节点标识",
+        "target_id": "终点节点标识",
+        "kind": "关系类别",
+        "resolution": "引用解析结果",
+        "payload": "关系附加数据"
+      }
+    },
+    "pc_code_generations": {
+      "comment": "代码图谱索引批次",
+      "columns": {
+        "id": "批次标识",
+        "binding": "代码库绑定键",
+        "content_hash": "索引内容摘要",
+        "node_count": "节点数",
+        "edge_count": "边数",
+        "payload_bytes": "图谱数据大小（字节）"
+      }
+    },
+    "pc_code_nodes": {
+      "comment": "代码图谱节点与符号检索内容",
+      "columns": {
+        "generation_id": "索引批次标识",
+        "id": "节点标识",
+        "kind": "节点类型",
+        "path": "文件路径",
+        "file_id": "所属文件标识",
+        "parent_id": "父节点标识",
+        "name": "节点名称",
+        "qualified_name": "符号限定名",
+        "start_line": "起始行号",
+        "end_line": "结束行号",
+        "payload": "节点附加数据",
+        "searchable_text": "检索用文本"
+      }
+    },
+    "pc_connector_checkpoints": {
+      "comment": "连接器采集检查点",
+      "columns": {
+        "scope_id": "作用域标识",
+        "binding_id": "采集绑定标识",
+        "connector_name": "连接器名称",
+        "connector_version": "连接器版本",
+        "checkpoint": "可恢复的采集进度"
+      }
+    },
+    "pc_context_bootstrap_receipts": {
+      "comment": "启动上下文交付回执",
+      "columns": {
+        "receipt_id": "回执标识",
+        "scope_id": "作用域标识",
+        "event_key": "生命周期事件键",
+        "request_digest": "请求摘要",
+        "integration": "集成名称",
+        "lifecycle": "生命周期阶段",
+        "profile": "上下文配置",
+        "state": "回执状态",
+        "reason": "状态原因",
+        "max_bytes": "最大允许字节数",
+        "package_digest": "上下文包摘要",
+        "content_bytes": "正文字节数",
+        "truncated": "上下文是否截断",
+        "items": "交付条目",
+        "created_at": "回执创建时间"
+      }
+    },
+    "pc_context_prepare_diagnostics": {
+      "comment": "上下文准备操作诊断记录",
+      "columns": {
+        "record_id": "记录标识",
+        "scope_id": "作用域标识",
+        "started_at": "开始时间",
+        "finished_at": "完成时间",
+        "duration_ms": "耗时（毫秒）",
+        "status": "操作状态",
+        "principal_type": "请求主体类型",
+        "principal_id": "请求主体标识",
+        "request_id": "请求标识",
+        "trace_id": "链路跟踪标识",
+        "query_digest": "查询摘要",
+        "requested_max_bytes": "请求的最大字节数",
+        "content_bytes": "正文字节数",
+        "selected_count": "入选条目数",
+        "error_code": "错误码",
+        "receipt_payload": "回执数据",
+        "prepared_content": "已准备的上下文",
+        "diagnostics_payload": "诊断详情",
+        "query_text": "原始查询文本"
+      }
+    },
+    "pc_decision_observations": {
+      "comment": "决策执行结果与资源消耗",
+      "columns": {
+        "scope_id": "作用域标识",
+        "observation_id": "观测记录标识",
+        "operation_id": "操作标识",
+        "created_at": "记录创建时间",
+        "consumer": "决策使用方",
+        "policy_id": "决策策略标识",
+        "policy_version": "策略版本",
+        "mode": "决策模式",
+        "privacy_boundary": "隐私边界",
+        "coverage": "评估覆盖范围",
+        "verdict": "判定结果",
+        "assessment_source": "评估来源",
+        "final_action": "最终动作",
+        "used_fallback": "是否使用回退策略",
+        "fallback_reason": "回退原因",
+        "provider_id": "模型服务提供者标识",
+        "backend_model_id": "后端模型标识",
+        "model_policy_id": "模型策略标识",
+        "requests": "模型请求数",
+        "input_tokens": "输入词元数",
+        "output_tokens": "输出词元数",
+        "latency_ms": "耗时（毫秒）",
+        "payload": "决策观测详情"
+      }
+    },
+    "pc_dream_runs": {
+      "comment": "记忆整理任务与幂等运行记录",
+      "columns": {
+        "scope_id": "作用域标识",
+        "run_id": "运行标识",
+        "principal_key": "执行主体键",
+        "idempotency_key": "请求幂等键",
+        "request_digest": "请求摘要",
+        "operation": "整理操作",
+        "status": "运行状态",
+        "accepted_at": "请求受理时间",
+        "generation": "运行代次",
+        "request_generation": "请求代次",
+        "payload": "任务运行数据",
+        "proposal_fingerprint": "提案指纹"
+      }
+    },
+    "pc_external_skill_registrations": {
+      "comment": "外部技能登记",
+      "columns": {
+        "scope_id": "作用域标识",
+        "external_skill_id": "外部技能标识",
+        "provider": "技能提供者",
+        "agent_kind": "智能体类型",
+        "host_id": "宿主标识",
+        "installation_scope": "技能安装范围",
+        "locator": "外部技能定位信息",
+        "locator_hash": "定位信息摘要",
+        "fingerprint": "技能指纹",
+        "name": "技能名称",
+        "description": "技能说明"
+      }
+    },
+    "pc_lexical_projection_versions": {
+      "comment": "词法检索投影版本",
+      "columns": {
+        "projection": "投影名称",
+        "analyzer_version": "分词分析器版本"
+      }
+    },
+    "pc_memory_artifact_archive": {
+      "comment": "历史记忆产物归档",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "content": "历史产物内容",
+        "memory_citations": "记忆引用信息",
+        "metadata": "历史元数据"
+      }
+    },
+    "pc_memory_entry_heads": {
+      "comment": "记忆条目的当前版本与检索内容",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "memory_artifact_id": "记忆产物标识",
+        "head_revision": "当前产物修订号",
+        "entry_id": "记忆条目标识",
+        "entry_version_id": "条目版本标识",
+        "entry_content_hash": "条目内容摘要",
+        "searchable_text": "检索用文本"
+      }
+    },
+    "pc_memory_entry_versions": {
+      "comment": "记忆条目版本历史",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "memory_artifact_id": "记忆产物标识",
+        "entry_id": "记忆条目标识",
+        "entry_version_id": "条目版本标识",
+        "version": "条目版本号",
+        "previous_version_id": "上一版本标识",
+        "kind": "条目类型",
+        "text": "条目正文",
+        "source_refs": "来源引用列表",
+        "artifact_refs": "产物引用列表",
+        "entry_content_hash": "条目内容摘要",
+        "created_in_revision": "创建该条目的产物修订号"
+      }
+    },
+    "pc_memory_source_windows": {
+      "comment": "记忆生成使用的来源日志窗口",
+      "columns": {
+        "scope_id": "作用域标识",
+        "source_through": "来源日志结束位置（含）",
+        "window_limit": "窗口大小上限"
+      }
+    },
+    "pc_model_usage_daily": {
+      "comment": "每日模型调用与词元用量",
+      "columns": {
+        "scope_id": "作用域标识",
+        "usage_date": "统计日期",
+        "purpose": "调用用途",
+        "operation": "操作名称",
+        "requests": "请求数",
+        "input_tokens": "输入词元数",
+        "output_tokens": "输出词元数",
+        "input_complete": "输入用量是否完整",
+        "output_complete": "输出用量是否完整"
+      }
+    },
+    "pc_portable_restore_receipts": {
+      "comment": "可移植归档恢复回执",
+      "columns": {
+        "bundle_id": "归档包标识",
+        "format_version": "归档格式版本",
+        "total_digest": "归档包整体摘要",
+        "record_count": "记录总数",
+        "status": "恢复状态",
+        "inserted": "已插入记录数",
+        "already_present": "已存在记录数",
+        "projections_ready": "检索投影是否就绪",
+        "updated_at": "最后修改时间"
+      }
+    },
+    "pc_profile_policies": {
+      "comment": "用户画像生成与启用策略",
+      "columns": {
+        "scope_id": "作用域标识",
+        "generation_enabled": "是否启用画像生成",
+        "activation_mode": "画像启用方式",
+        "pending_candidate_id": "待审批候选项标识",
+        "version": "策略版本",
+        "updated_at": "最后修改时间"
+      }
+    },
+    "pc_recall_effort_daily": {
+      "comment": "每日召回评估与扩展消耗",
+      "columns": {
+        "scope_id": "作用域标识",
+        "usage_date": "统计日期",
+        "policy_id": "策略标识",
+        "assessment": "评估结果",
+        "preparations": "上下文准备次数",
+        "rounds": "召回轮数",
+        "expanded_preparations": "触发扩展的准备次数",
+        "admission_expansions": "准入条件触发扩展次数",
+        "policy_floor_expansions": "策略下限触发扩展次数",
+        "candidate_round_samples": "采样的候选轮次数",
+        "candidates_assessed": "已评估的候选数",
+        "final_candidate_pool": "最终候选池大小合计",
+        "added_embeddings": "新增向量计算次数",
+        "added_generation_calls": "新增模型生成调用次数",
+        "truncated_items": "截断条目数",
+        "dropped_items": "丢弃条目数",
+        "dropped_below_min_bytes": "低于最小字节数的丢弃条目数",
+        "dropped_no_fitting_truncation": "无可用截断方案的丢弃条目数"
+      }
+    },
+    "pc_recall_token_daily": {
+      "comment": "每日召回词元用量与基线对比",
+      "columns": {
+        "scope_id": "作用域标识",
+        "usage_date": "统计日期",
+        "estimator_id": "估算器标识",
+        "estimator_version": "估算器版本",
+        "preparations": "上下文准备次数",
+        "ready_preparations": "准备就绪次数",
+        "comparable_preparations": "可对比的准备次数",
+        "baseline_tokens": "基线词元数",
+        "recalled_tokens": "召回词元数"
+      }
+    },
+    "pc_receipt_migration_review": {
+      "comment": "需要复核的历史回执迁移记录",
+      "columns": {
+        "scope_id": "作用域标识",
+        "source_id": "来源标识",
+        "reason": "复核原因"
+      }
+    },
+    "pc_recurrence_match": {
+      "comment": "任务失败复现匹配结果",
+      "columns": {
+        "scope_id": "作用域标识",
+        "match_key": "匹配键",
+        "task_outcome_source_type": "任务结果来源类型",
+        "task_outcome_source_id": "任务结果来源标识",
+        "task_outcome_position": "任务结果日志位置",
+        "failure_item_kind": "失败项类型",
+        "failure_item_index": "失败项序号",
+        "failure_item_digest": "失败项摘要",
+        "candidate_set_mode": "候选集选择方式",
+        "candidate_set_digest": "候选集摘要",
+        "result": "匹配结果",
+        "target_family": "目标产物类别",
+        "target_artifact_id": "目标产物标识",
+        "target_revision": "目标产物修订号",
+        "signature_key": "失败特征键",
+        "payload": "匹配详情"
+      }
+    },
+    "pc_recurrence_observation": {
+      "comment": "任务失败复现观测记录",
+      "columns": {
+        "scope_id": "作用域标识",
+        "observation_id": "观测记录标识",
+        "selection_key": "选择键",
+        "verdict_key": "判定键",
+        "event": "观测事件",
+        "match_basis": "匹配依据",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "signature_key": "失败特征键",
+        "signature_key_hash": "特征键摘要",
+        "task_outcome_source_type": "任务结果来源类型",
+        "task_outcome_source_id": "任务结果来源标识",
+        "task_outcome_position": "任务结果日志位置",
+        "payload": "观测详情"
+      }
+    },
+    "pc_retained_dream_candidate_heads": {
+      "comment": "迁移保留的历史整理候选项状态",
+      "columns": {
+        "scope_id": "作用域标识",
+        "candidate_id": "候选项标识",
+        "family": "产物类别",
+        "version": "当前候选版本",
+        "status": "审批状态",
+        "result_family": "结果产物类别",
+        "result_artifact_id": "结果产物标识",
+        "result_revision": "结果产物修订号",
+        "decision_reason": "审批原因"
+      }
+    },
+    "pc_retained_dream_candidate_versions": {
+      "comment": "迁移保留的历史整理候选项版本",
+      "columns": {
+        "scope_id": "作用域标识",
+        "candidate_id": "候选项标识",
+        "version": "候选版本",
+        "family": "产物类别",
+        "proposal": "提案内容",
+        "source_refs": "来源引用列表",
+        "artifact_refs": "产物引用列表",
+        "target_family": "目标产物类别",
+        "target_artifact_id": "目标产物标识",
+        "target_revision": "目标产物修订号",
+        "reason": "提案原因"
+      }
+    },
+    "pc_scope_bindings": {
+      "comment": "外部集成与作用域的绑定",
+      "columns": {
+        "integration": "集成名称",
+        "kind": "外部标识类型",
+        "external_id": "外部标识",
+        "external_id_search": "检索用外部标识",
+        "scope_id": "作用域标识"
+      }
+    },
+    "pc_scope_context_references": {
+      "comment": "作用域之间的上下文引用",
+      "columns": {
+        "scope_id": "引用方作用域标识",
+        "referenced_scope_id": "被引用方作用域标识"
+      }
+    },
+    "pc_scope_creation_requests": {
+      "comment": "创建作用域的幂等请求",
+      "columns": {
+        "idempotency_key": "请求幂等键",
+        "request_digest": "请求摘要",
+        "scope_id": "已创建的作用域标识"
+      }
+    },
+    "pc_scope_external_references": {
+      "comment": "作用域关联的外部引用",
+      "columns": {
+        "scope_id": "作用域标识",
+        "ordinal": "引用顺序",
+        "kind": "引用类型",
+        "value": "引用值",
+        "value_search": "检索用引用值",
+        "value_digest": "引用值摘要"
+      }
+    },
+    "pc_scope_settings": {
+      "comment": "作用域设置",
+      "columns": {
+        "name": "设置名称",
+        "scope_id": "关联的作用域标识"
+      }
+    },
+    "pc_scopes": {
+      "comment": "作用域层级与描述",
+      "columns": {
+        "scope_id": "作用域标识",
+        "title": "作用域标题",
+        "summary": "作用域摘要",
+        "scope_id_search": "检索用作用域标识",
+        "title_search": "检索用标题",
+        "summary_search": "检索用摘要",
+        "parent_scope_id": "父作用域标识",
+        "version": "作用域版本"
+      }
+    },
+    "pc_schema_revision": {
+      "comment": "受管数据库迁移版本",
+      "columns": {
+        "version_num": "当前迁移版本标识"
+      }
+    },
+    "pc_server_identity": {
+      "comment": "服务实例身份",
+      "columns": {
+        "singleton_key": "单例记录键",
+        "server_id": "服务标识"
+      }
+    },
+    "pc_server_storage_profile": {
+      "comment": "服务存储的向量配置声明",
+      "columns": {
+        "singleton": "单例记录键",
+        "embedding_profile": "向量模型及检索参数"
+      }
+    },
+    "pc_skill_packages": {
+      "comment": "技能归档包与文件清单",
+      "columns": {
+        "scope_id": "作用域标识",
+        "tree_digest": "目录树摘要",
+        "archive_digest": "归档包摘要",
+        "archive_bytes": "归档包二进制内容",
+        "manifest": "文件清单",
+        "file_count": "文件数",
+        "uncompressed_size": "解压后大小（字节）",
+        "archive_size": "归档包大小（字节）",
+        "created_at": "归档创建时间"
+      }
+    },
+    "pc_skill_publications": {
+      "comment": "技能下发与接收状态",
+      "columns": {
+        "scope_id": "作用域标识",
+        "target_id": "交付目标标识",
+        "artifact_id": "技能产物标识",
+        "desired_state": "期望交付状态",
+        "desired_revision": "期望的技能修订号",
+        "desired_tree_digest": "期望的目录树摘要",
+        "observed_revision": "接收端已观察的修订号",
+        "observed_tree_digest": "接收端已观察的目录树摘要",
+        "observed_generation": "接收端已观察的代次",
+        "destination": "交付位置",
+        "state": "当前交付状态",
+        "selected_runtime_variant": "选定的运行时变体",
+        "environment_fingerprint": "运行环境指纹",
+        "last_error_code": "最近一次错误码",
+        "observed_at": "接收状态观测时间",
+        "generation": "交付代次",
+        "updated_at": "最后修改时间"
+      }
+    },
+    "pc_source_collect_targets": {
+      "comment": "来源采集目标与运行状态",
+      "columns": {
+        "scope_id": "作用域标识",
+        "target_id": "采集目标标识",
+        "runner": "采集执行器",
+        "capability": "采集能力",
+        "target_key": "采集目标键",
+        "parameters": "采集参数",
+        "enabled": "是否启用采集",
+        "config_version": "配置版本",
+        "updated_at": "最后修改时间",
+        "updated_by": "最后修改人",
+        "last_attempt_at": "上次尝试采集时间",
+        "last_success_at": "上次成功采集时间",
+        "consecutive_failures": "连续失败次数",
+        "last_error_code": "最近一次错误码",
+        "last_error_message": "最近一次错误信息",
+        "has_more": "是否还有待采集内容"
+      }
+    },
+    "pc_source_cursors": {
+      "comment": "来源消费进度",
+      "columns": {
+        "scope_id": "作用域标识",
+        "binding_name": "处理绑定名称",
+        "cursor": "已处理的来源日志位置",
+        "generation": "进度代次"
+      }
+    },
+    "pc_source_definition_manifests": {
+      "comment": "来源定义及声明清单",
+      "columns": {
+        "definition_name": "来源定义名称",
+        "definition_version": "来源定义版本",
+        "fingerprint": "清单指纹",
+        "manifest": "定义清单内容"
+      }
+    },
+    "pc_source_evidence_bindings": {
+      "comment": "来源证据与来源定义的绑定",
+      "columns": {
+        "scope_id": "作用域标识",
+        "source_type": "来源类型",
+        "source_id": "来源标识",
+        "material_digest": "证据材料摘要",
+        "definition_name": "来源定义名称",
+        "definition_version": "来源定义版本",
+        "manifest_fingerprint": "清单指纹",
+        "declaration": "证据声明"
+      }
+    },
+    "pc_source_journal_heads": {
+      "comment": "来源日志的最新位置",
+      "columns": {
+        "scope_id": "作用域标识",
+        "position": "日志位置"
+      }
+    },
+    "pc_source_runners": {
+      "comment": "来源采集执行器注册信息",
+      "columns": {
+        "runner": "执行器名称",
+        "display_name": "显示名称",
+        "principal_type": "注册主体类型",
+        "principal_id": "注册主体标识",
+        "registration_id": "注册标识",
+        "registered_at": "注册时间",
+        "capabilities": "支持的采集能力",
+        "capabilities_digest": "采集能力摘要",
+        "last_seen_at": "最后联系时间"
+      }
+    },
+    "pc_sources": {
+      "comment": "原始来源及日志位置",
+      "columns": {
+        "scope_id": "作用域标识",
+        "source_type": "来源类型",
+        "source_id": "来源标识",
+        "payload": "来源内容",
+        "journal_position": "来源日志位置"
+      }
+    },
+    "pc_topic_memory_active_chunks": {
+      "comment": "当前主题记忆的检索分块",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "chunk_ordinal": "分块序号",
+        "start_offset": "起始偏移",
+        "end_offset": "结束偏移",
+        "chunk_text": "分块正文",
+        "searchable_text": "检索用文本",
+        "policy_version": "分块策略版本"
+      }
+    },
+    "pc_topic_memory_active_topics": {
+      "comment": "当前可检索的主题记忆",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "title": "主题标题",
+        "summary": "主题摘要",
+        "searchable_text": "检索用文本",
+        "source_count": "来源数量"
+      }
+    },
+    "pc_topic_memory_processing_targets": {
+      "comment": "主题记忆处理目标",
+      "columns": {
+        "binding_name": "处理绑定名称",
+        "scope_id": "作用域标识",
+        "target_request_generation": "目标请求代次",
+        "source_through": "来源日志结束位置（含）",
+        "captured_flush_generation": "已捕获的刷新代次",
+        "observed_dirty_generation": "已观察的数据变更代次"
+      }
+    },
+    "pc_topic_memory_retrieval_shape": {
+      "comment": "主题记忆检索形态",
+      "columns": {
+        "singleton": "单例记录键",
+        "shape": "检索形态",
+        "profile_fingerprint": "向量配置指纹"
+      }
+    },
+    "pc_topic_memory_revision_publications": {
+      "comment": "主题记忆修订发布记录",
+      "columns": {
+        "scope_id": "作用域标识",
+        "family": "产物类别",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "published_at": "修订发布时间"
+      }
+    },
+    "pc_topic_memory_vector_chunks": {
+      "comment": "主题记忆分块向量",
+      "columns": {
+        "vector_id": "向量记录标识",
+        "scope_id": "作用域标识",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "chunk_ordinal": "分块序号",
+        "profile_fingerprint": "向量配置指纹",
+        "embedding": "分块语义向量"
+      }
+    },
+    "pc_topic_memory_vector_topics": {
+      "comment": "主题记忆全文向量",
+      "columns": {
+        "vector_id": "向量记录标识",
+        "scope_id": "作用域标识",
+        "artifact_id": "产物标识",
+        "revision": "产物修订号",
+        "profile_fingerprint": "向量配置指纹",
+        "embedding": "主题语义向量"
+      }
+    },
+    "pc_topic_memory_work_blocks": {
+      "comment": "主题记忆处理阻塞记录",
+      "columns": {
+        "block_id": "阻塞记录标识",
+        "attempt_id": "处理尝试标识",
+        "scope_id": "作用域标识",
+        "binding_name": "处理绑定名称",
+        "source_after": "来源日志起始位置（不含）",
+        "source_through": "本次处理的来源日志上界",
+        "budget_source_through": "预算对应的来源日志上界",
+        "legacy_source_through": "历史来源日志上界",
+        "target_source_through": "目标来源日志上界",
+        "attempts": "已尝试次数",
+        "requests": "请求数",
+        "tokens": "词元数",
+        "last_error_code": "最近一次错误码",
+        "error_code": "阻塞原因码",
+        "blocked_at": "阻塞时间",
+        "retried_at": "重试时间",
+        "retry_request_generation": "重试请求代次"
+      }
+    },
+    "pc_topic_memory_work_budgets": {
+      "comment": "主题记忆处理预算与执行进度",
+      "columns": {
+        "scope_id": "作用域标识",
+        "binding_name": "处理绑定名称",
+        "source_after": "来源日志起始位置（不含）",
+        "source_through": "来源日志结束位置（含）",
+        "attempt_id": "处理尝试标识",
+        "attempts": "已尝试次数",
+        "requests": "请求数",
+        "tokens": "词元数",
+        "failure_code": "失败原因码",
+        "attempt_source_through": "本次尝试的来源日志上界",
+        "started_at": "开始时间",
+        "finished_at": "完成时间",
+        "supervisor_group": "调度器组名",
+        "supervisor_generation": "调度器代次",
+        "holder_id": "租约持有者标识",
+        "last_error_code": "最近一次错误码"
+      }
+    }
+  }
+}

@@ -282,10 +282,12 @@ async def _initialized_profile(
     try:
         async with profile.database.transaction() as connection:
             await _require_mysql_tenant(connection)
-        await assert_dream_schema_ready(
+        managed = await assert_dream_schema_ready(
             profile.database.engine, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
         )
-        if profile.tables:
+        if managed:
+            profile.database.protect_references()
+        elif profile.tables:
             await prepare_topic_memory_recovery_schema(
                 profile.database.engine, initialize=any(table.name == BUDGET for table in profile.tables)
             )
