@@ -19,8 +19,8 @@ from __future__ import annotations
 import asyncio
 import socket
 import sqlite3
-from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -283,49 +283,62 @@ class MaintenanceConnections:
             raise MigrationError(
                 "coordination_required", "Select single-host coordination and one persistent evidence directory."
             )
-        oceanbase_profile._register_official_dialect()
-        engine = create_async_engine(
-            config.url.get_secret_value(),
-            connect_args={"init_command": "SET autocommit = 0"},
-            echo=False,
-            hide_parameters=True,
-            pool_pre_ping=config.pool_pre_ping,
-            poolclass=NullPool,
-        )
-        try:
-            async with engine.connect() as connection:
-                if not writable:
-                    await begin_mysql_read_snapshot(connection)
-                identity = await connection.run_sync(_oceanbase_identity)
-                if not writable:
-                    return await connection.run_sync(lambda sync: operation(sync, identity, lambda: None))
-                if evidence_directory is None:
-                    raise MigrationError("coordination_required", "Select one persistent evidence directory.")
-                async with engine.connect() as contender:
-                    other_identity = await contender.run_sync(_oceanbase_identity)
-                    if other_identity != identity:
-                        raise MigrationError(
-                            "target_identity_unavailable", "Maintenance sessions reached different database identities."
-                        )
-                    async with oceanbase_migration_lock(
-                        connection,
-                        database_id=identity.database_id,
-                        directory=evidence_directory,
-                        acknowledged_run=self.acknowledge_previous_run,
-                    ) as lock:
+        async with _oceanbase_engine(config) as engine, engine.connect() as connection:
+            if not writable:
+                await begin_mysql_read_snapshot(connection)
+            identity = await connection.run_sync(_oceanbase_identity)
+            if not writable:
+                return await connection.run_sync(lambda sync: operation(sync, identity, lambda: None))
+            if evidence_directory is None:
+                raise MigrationError("coordination_required", "Select one persistent evidence directory.")
+            async with engine.connect() as contender:
+                other_identity = await contender.run_sync(_oceanbase_identity)
+                if other_identity != identity:
+                    raise MigrationError(
+                        "target_identity_unavailable", "Maintenance sessions reached different database identities."
+                    )
+                async with oceanbase_migration_lock(
+                    connection,
+                    database_id=identity.database_id,
+                    directory=evidence_directory,
+                    acknowledged_run=self.acknowledge_previous_run,
+                ) as lock:
 
-                        def execute(sync: Connection) -> _T:
-                            def verify() -> None:
-                                lock.verify_sync(sync)
+                    def execute(sync: Connection) -> _T:
+                        def verify() -> None:
+                            lock.verify_sync(sync)
 
-                            verify()
-                            result = operation(sync, identity, verify)
-                            verify()
-                            return result
+                        verify()
+                        result = operation(sync, identity, verify)
+                        verify()
+                        return result
 
-                        return await connection.run_sync(execute)
-        finally:
-            await _dispose_engine(engine)
+                    return await connection.run_sync(execute)
+
+
+@asynccontextmanager
+async def _oceanbase_engine(config: OceanBaseConfig) -> AsyncIterator[AsyncEngine]:
+    oceanbase_profile._register_official_dialect()
+    engine = create_async_engine(
+        config.url.get_secret_value(),
+        connect_args={"init_command": "SET autocommit = 0"},
+        echo=False,
+        hide_parameters=True,
+        pool_pre_ping=config.pool_pre_ping,
+        poolclass=NullPool,
+    )
+    try:
+        yield engine
+    finally:
+        await _dispose_engine(engine)
+
+
+async def inspect_oceanbase_startup(config: OceanBaseConfig, check: Callable[[Connection], _T]) -> _T:
+    """Check the live database in one snapshot without acquiring a migration identity."""
+    async with _oceanbase_engine(config) as engine, engine.connect() as connection:
+        await begin_mysql_read_snapshot(connection)
+        await connection.run_sync(_require_startup_target)
+        return await connection.run_sync(check)
 
 
 async def _provision_database(
@@ -377,19 +390,10 @@ def _directory_inode(path: Path) -> tuple[int, int]:
     return stat.st_dev, stat.st_ino
 
 
-def _oceanbase_identity(connection: Connection) -> BackendIdentity:
+@contextmanager
+def _identity_errors() -> Iterator[None]:
     try:
-        row = connection.exec_driver_sql("SHOW VARIABLES LIKE 'ob_compatibility_mode'").first()
-        mode = oceanbase_profile.normalize_compatibility_mode(row)
-        if mode == "MYSQL":
-            return _oceanbase_mysql_tenant_identity(connection)
-        # A missing, NULL or empty compatibility mode falls back to the
-        # version banner, matching the server-run tenant gate in
-        # oceanbase.profile so both entries classify seekdb identically.
-        version = connection.exec_driver_sql("SELECT VERSION()").scalar_one()
-        if oceanbase_profile.classify_compatibility(row, version) == "seekdb":
-            return _standalone_seekdb_identity(connection)
-        raise MigrationError("unsupported_target", "OceanBase maintenance requires a MySQL user tenant.")
+        yield
     except (SQLAlchemyError, ValueError, TypeError) as error:
         # Metadata grants are part of the documented identity-probe contract.
         if (storage := migration_storage_error(error)) is not None and storage.code != "database_access_denied":
@@ -399,8 +403,44 @@ def _oceanbase_identity(connection: Connection) -> BackendIdentity:
         ) from error
 
 
-def _oceanbase_mysql_tenant_identity(connection: Connection) -> BackendIdentity:
+def _oceanbase_product(connection: Connection) -> Literal["mysql", "seekdb"]:
+    row = connection.exec_driver_sql("SHOW VARIABLES LIKE 'ob_compatibility_mode'").first()
+    if oceanbase_profile.normalize_compatibility_mode(row) == "MYSQL":
+        return "mysql"
+    version = connection.exec_driver_sql("SELECT VERSION()").scalar_one()
+    if oceanbase_profile.classify_compatibility(row, version) == "seekdb":
+        return "seekdb"
+    raise MigrationError("unsupported_target", "OceanBase requires a MySQL user tenant.")
+
+
+def _oceanbase_database_and_tenant(connection: Connection) -> tuple[str, int]:
     database_name, tenant_id = connection.exec_driver_sql("SELECT DATABASE(), effective_tenant_id()").one()
+    if not isinstance(database_name, str) or not database_name or not isinstance(tenant_id, int) or tenant_id <= 0:
+        raise MigrationError("target_identity_unavailable", "The database did not return a stable identity.")
+    return database_name, tenant_id
+
+
+def _require_startup_target(connection: Connection) -> None:
+    with _identity_errors():
+        if _oceanbase_product(connection) == "seekdb":
+            _standalone_seekdb_identity(connection)
+            return
+        _, tenant_id = _oceanbase_database_and_tenant(connection)
+        # OceanBase 4.x reserves IDs through 1000. Each user tenant has an
+        # even ID, one greater than its paired internal Meta tenant.
+        if tenant_id <= 1000 or tenant_id % 2:
+            raise MigrationError("unsupported_target", "OceanBase startup requires a MySQL user tenant.")
+
+
+def _oceanbase_identity(connection: Connection) -> BackendIdentity:
+    with _identity_errors():
+        if _oceanbase_product(connection) == "seekdb":
+            return _standalone_seekdb_identity(connection)
+        return _oceanbase_mysql_tenant_identity(connection)
+
+
+def _oceanbase_mysql_tenant_identity(connection: Connection) -> BackendIdentity:
+    database_name, tenant_id = _oceanbase_database_and_tenant(connection)
     cluster_ids = (
         connection
         .exec_driver_sql("SELECT DISTINCT VALUE FROM oceanbase.GV$OB_PARAMETERS WHERE NAME = 'cluster_id'")
@@ -410,15 +450,7 @@ def _oceanbase_mysql_tenant_identity(connection: Connection) -> BackendIdentity:
     tenant_created, tenant_type = connection.exec_driver_sql(
         "SELECT CREATE_TIME, TENANT_TYPE FROM oceanbase.DBA_OB_TENANTS WHERE TENANT_ID = effective_tenant_id()"
     ).one()
-    if (
-        not isinstance(database_name, str)
-        or not database_name
-        or not isinstance(tenant_id, int)
-        or tenant_id <= 0
-        or len(cluster_ids) != 1
-        or int(cluster_ids[0]) <= 0
-        or not isinstance(tenant_created, datetime)
-    ):
+    if len(cluster_ids) != 1 or int(cluster_ids[0]) <= 0 or not isinstance(tenant_created, datetime):
         raise MigrationError("target_identity_unavailable", "The database did not return a stable identity.")
     if tenant_type != "USER":
         raise MigrationError("unsupported_target", "OceanBase maintenance requires a MySQL user tenant.")
