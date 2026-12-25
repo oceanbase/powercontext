@@ -136,7 +136,7 @@ def adjudicated_reviews(root: Path) -> list[dict[str, Any]]:
         audit["observations_sha256"][a] != fingerprint(root / a / "observations.jsonl") for a in ("baseline", "updated")
     ):
         raise EvidenceError("stale-adjudication")
-    cases = {c["id"]: c for c in json.loads((root / "cases.json").read_text())["cases"]}
+    cases = {c["id"]: c for c in json.loads((root / "cases.json").read_text(encoding="utf-8"))["cases"]}
     observations = {
         a: {(r["case_id"], r["trial"]): r for r in read_rows(root / a / "observations.jsonl")}
         for a in ("baseline", "updated")
@@ -200,7 +200,11 @@ def summarize(root: Path) -> dict[str, Any]:
                 findings[arm][field] += bool(pair[arm][field])
         for concept in sorted(set(pair["updated"]["lost_concepts"]) - set(pair["baseline"]["lost_concepts"])):
             newly_lost.append({"case_id": row["case_id"], "trial": row["trial"], "concept": concept})
-    requests = {c["id"] for c in json.loads((root / "cases.json").read_text())["cases"] if c["kind"] == "requests"}
+    requests = {
+        c["id"]
+        for c in json.loads((root / "cases.json").read_text(encoding="utf-8"))["cases"]
+        if c["kind"] == "requests"
+    }
     pure_requests_empty = all(not r["topics"] for r in arms["updated"] if r["case_id"] in requests)
     passed = (
         findings["updated"]["missing_evidence_commentary"] < findings["baseline"]["missing_evidence_commentary"]
