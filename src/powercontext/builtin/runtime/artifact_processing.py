@@ -1572,6 +1572,20 @@ class ArtifactProcessingSupervisor:
             stage=hint.stage,
         )
 
+    def _paused_names(self, state: _FamilyState, *, local: bool) -> dict[str, bool]:
+        """Map paused queue namespaces to whether a peer can still serve them."""
+        paused = {}
+        if self._recovery is not None:
+            family = state.binding.artifact_family
+            for (capability, stage), name in state.deferred.names.items():
+                if not capability:
+                    continue
+                if self._recovery.blocked(family, local=False, capability=capability, stage=stage):
+                    paused[name] = False
+                elif local and self._recovery.blocked(family, local=True, capability=capability, stage=stage):
+                    paused[name] = True
+        return paused
+
     def _due(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime) -> bool:
         if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
             state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
@@ -1582,16 +1596,7 @@ class ArtifactProcessingSupervisor:
             return False
         # A family alone cannot establish that this Scope needs a model.
         if not state.hints or row.scope_id not in state.hints:
-            if not state.deferred.pages or self._recovery is None:
-                return True
-            gate = state.deferred.overflow_gate(row.pending_sequence, row.requested_generation, row.report_generation)
-            return not (
-                gate
-                and gate[0]
-                and self._recovery.blocked(
-                    state.binding.artifact_family, local=not self._queue.shared, capability=gate[0], stage=gate[1]
-                )
-            )
+            return True
         state.forget_old_hint(row.scope_id, row.requested_generation)
         return not self._blocked(state, row.scope_id, local=not self._queue.shared)
 
@@ -1622,6 +1627,10 @@ class ArtifactProcessingSupervisor:
                 limit=limit,
                 upper_sequence=upper,
             )
+            # A restarted producer has no hints, and a peer may have made the
+            # interruption durable. Probe only this page and only during a pause.
+            paused = self._paused_names(state, local=not self._queue.shared) if rows else {}
+            held = await state.deferred.held_requests(connection, rows, paused)
         ready: list[QueuedScope] = []
         examined = 0
         for row in rows:
@@ -1630,7 +1639,7 @@ class ArtifactProcessingSupervisor:
             examined += 1
             state.requested_after = row.pending_sequence
             self._observe_pending(state, row.scope_id, row.requested_generation)
-            if self._due(state, row, now):
+            if self._due(state, row, now) and row.scope_id not in held:
                 ready.append(QueuedScope(row.scope_id, row.report_generation))
         if ready and self._can_dispatch:
             await self._queue.put(binding.binding_name, ready, now)
@@ -1860,15 +1869,25 @@ class ArtifactProcessingSupervisor:
     async def _consume_queue(self, state: _FamilyState, free: int) -> None:
         binding = state.binding
         loop = asyncio.get_running_loop()
-        if state.hints and self._recovery is not None and isinstance(self._queue, DatabaseArtifactProcessingQueue):
+        paused = self._paused_names(state, local=True) if self._queue.shared else {}
+        if (
+            (state.hints or paused)
+            and self._recovery is not None
+            and isinstance(self._queue, DatabaseArtifactProcessingQueue)
+        ):
             items = await self._queue.pop(
                 binding.binding_name,
                 free,
-                yield_to_peer=partial(self._yield_to_peer, state),
+                yield_to_peer=partial(self._yield_to_peer, state) if state.hints else None,
+                held_messages=partial(state.deferred.held_messages, paused) if paused else None,
                 grace_seconds=self._pop_interval,
             )
         else:
             items = await self._queue.pop(binding.binding_name, free)
+            if items and paused:
+                async with self._database.transaction() as connection:
+                    held = await state.deferred.held_messages(paused, connection, [item.scope_id for item in items])
+                items = tuple(item for item in items if item.scope_id not in held)
         # The room they leave lets the next scan page follow its short delay.
         state.queue_size = max(0, state.queue_size - len(items))
         # Claims and block checks of one pass share this allowance, so slow checks yield to the other
@@ -2207,6 +2226,7 @@ class ArtifactProcessingSupervisor:
                     QueuedScope(assignment.scope_id, pending.report_generation),
                     deferred.capability,
                     deferred.stage,
+                    requested_generation=assignment.claimed_request_generation,
                 )
 
     async def _settle_deferred(
@@ -2230,7 +2250,7 @@ class ArtifactProcessingSupervisor:
             )
             hints.move_to_end(assignment.scope_id)
         else:
-            state.deferred.mark_overflow(
+            state.deferred.remember_gate(
                 running.pending_sequence,
                 assignment.claimed_request_generation,
                 running.report_generation,

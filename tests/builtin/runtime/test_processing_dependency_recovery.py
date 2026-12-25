@@ -24,6 +24,7 @@ import pytest
 from sqlalchemy.exc import DisconnectionError
 
 from powercontext.builtin.inference.recovery import DependencyInterrupted, preflight
+from powercontext.builtin.persistence.dependency_recovery import report as report_dependency
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, FailureReport
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository, database_utc_now
 from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
@@ -34,6 +35,7 @@ from powercontext.builtin.runtime.processing_contracts import (
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_queue import QueuedScope
 from powercontext.builtin.runtime.recovery import RecoveryController
+from tests.builtin.runtime.test_cluster_recovery import _controller
 from tests.builtin.runtime.test_processing_consumption import BINDING, _supervisor
 from tests.builtin.runtime.test_processing_scheduler import (
     _Launcher,
@@ -446,6 +448,60 @@ def test_restarted_consumer_recovers_a_distant_interruption_even_if_the_first_re
                 row = await _schedule(db, BINDING, "distant")
                 assert row.handled_generation == 1 and row.report is None
                 assert [work.scope_id for work in final.assignments].count("distant") == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("queue_kind", ["database", "memory"])
+def test_restart_during_cooldown_skips_only_the_interrupted_request(tmp_path, queue_kind):
+    async def scenario():
+        async with _profile(tmp_path, "cold") as profile:
+            db = profile.database
+            for scope in ("paused", "changed", "queued"):
+                await _request(db, BINDING, scope)
+            health = _Health()
+            health.paused = True
+
+            async def interrupt(work):
+                raise DependencyInterrupted("paused", capability="generation", stage="global")
+
+            first = _Launcher(db, on_work=interrupt)
+            async with _supervisor(profile, first, recovery=health) as current:
+                await _wait(lambda: len(first.assignments) == 3 and not current.family_status["memory"]["used_workers"])
+
+            await _request(db, BINDING, "changed")
+            await _request(db, BINDING, "unrelated")
+            recovery = _controller(db)
+            target = recovery.targets["generation"]
+            async with db.transaction() as connection:
+                await report_dependency(connection, target.key, identity="absent", result="shared")
+                now = await database_utc_now(connection)
+            await recovery.prime()
+            queue = DatabaseArtifactProcessingQueue(db) if queue_kind == "database" else None
+            if queue:
+                # A node that was already scanning when the interruption
+                # committed can leave ordinary copies for a cold consumer.
+                await queue.put(BINDING, [QueuedScope("queued", 0), QueuedScope("changed", 0)], now)
+
+            intents = _ObservedIntents()
+            work = _Launcher(db)
+            async with _supervisor(profile, work, recovery=recovery, queue=queue, intents=intents) as restarted:
+                await intents.more_request_scans(5)
+                await _wait(lambda: restarted.family_status["memory"]["completed"] >= 2)
+                assert sorted((a.scope_id, a.claimed_request_generation) for a in work.assignments) == [
+                    ("changed", 2),
+                    ("unrelated", 1),
+                ]
+                for scope in ("paused", "queued"):
+                    row = await _schedule(db, BINDING, scope)
+                    assert row.handled_generation == 0 and row.claim_token is None and row.report is None
+
+            # A healthy replacement must find the original copies even after
+            # the stale messages were removed from the ordinary queue.
+            last = _Launcher(db)
+            async with _supervisor(profile, last, recovery=_Health()) as healthy:
+                await _wait(lambda: healthy.family_status["memory"]["completed"] == 2)
+                assert sorted(a.scope_id for a in last.assignments) == ["paused", "queued"]
 
     asyncio.run(scenario())
 

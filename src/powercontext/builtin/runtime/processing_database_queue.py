@@ -16,12 +16,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
 from powercontext.builtin.persistence.database import AsyncDatabase
@@ -80,6 +81,7 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
         limit: int,
         *,
         yield_to_peer: Callable[[str, int | None], bool] | None = None,
+        held_messages: Callable[[AsyncConnection, Sequence[str]], Awaitable[dict[str, bool]]] | None = None,
         grace_seconds: float = 0,
     ) -> tuple[QueuedScope, ...]:
         if limit <= 0:
@@ -101,10 +103,15 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
                     (intents.c.binding_name == table.c.binding_name) & (intents.c.scope_id == table.c.scope_id),
                 )
             head = (await connection.execute(statement)).all()
-            if head and yield_to_peer is not None:
+            held = await held_messages(connection, [row.scope_id for row in head]) if head and held_messages else {}
+            if head and (yield_to_peer is not None or held):
                 # Leave a fresh message to a healthy peer. Compare the database clock
                 # with the original put time, including on duplicate puts.
-                deferred = {row.scope_id for row in head if yield_to_peer(row.scope_id, row.requested_generation)}
+                deferred = {scope for scope, local_only in held.items() if local_only}
+                if yield_to_peer is not None:
+                    deferred.update(
+                        row.scope_id for row in head if yield_to_peer(row.scope_id, row.requested_generation)
+                    )
                 if deferred:
                     cutoff = await database_utc_now(connection) - timedelta(seconds=grace_seconds)
                     head = [row for row in head if row.scope_id not in deferred or row.put_at <= cutoff]
@@ -127,7 +134,9 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
                         table.c.put_at == put_at,
                     )
                 )
-                if removed.rowcount == 1:
+                # Drain stale ordinary copies even during a long pause so they
+                # cannot pin the queue head. The durable retry is untouched.
+                if removed.rowcount == 1 and scope_id not in held:
                     taken.append(QueuedScope(scope_id, report_generation, put_at))
         return tuple(taken)
 

@@ -191,12 +191,24 @@ class _Target:
     trial_until: float = 0
 
     def update(self, row: RecoveryRow, now: datetime, started: float, *, regular: bool = False) -> None:
+        cold = self.row is None
         self.row = row
         self.refresh_failed = False
         self.valid_until = started + 2
         self.trial_until = started + (row.expires - now).total_seconds() if row.expires else 0
         if row.state.phase == "observing" and row.expires:
             self.valid_until = min(self.valid_until, started + (row.expires - now).total_seconds())
+            # A restart must not buy another burst of calls from the reporting
+            # node. Only the remaining observation interval is known. Do not
+            # restart its clock, or silence a peer that can disprove the outage.
+            if (
+                cold
+                and self.node
+                and self.node in (row.state.first_node, row.state.second_node)
+                and not self.model.delay
+            ):
+                self.model.until = max(self.model.until, self.trial_until)
+                self.model.delay = 30
         self.candidate = regular and row.state.phase in ("cooldown", "trial") and row.due(now)
 
     def paused(self) -> bool:
@@ -293,9 +305,19 @@ class RecoveryController:
         target = self.targets.get(capability or "")
         if not target:
             return False
-        now = time.monotonic()
-        target.active_until = now + 3
-        return target.blocked(now, local=local, stage=stage, background=True)
+        # Scheduling probes are passive. Only actual use and non-healthy
+        # records keep periodic Lease refresh active.
+        return target.blocked(time.monotonic(), local=local, stage=stage, background=True)
+
+    async def prime(self) -> None:
+        """Load both capabilities once before any supervisor starts, without granting a trial."""
+        async with self.lock:
+            targets = [target for target in self.targets.values() if target.key and target.row is None]
+            if targets:
+                try:
+                    await self._read(targets, regular=False)
+                except Exception as exc:
+                    self._failure(exc)
 
     async def _poll(self) -> None:
         await asyncio.sleep(random.random())  # noqa: S311

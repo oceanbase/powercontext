@@ -422,6 +422,34 @@ def test_shared_outage_without_an_account_still_limits_the_local_model(tmp_path,
     asyncio.run(scenario())
 
 
+def test_restarting_reporter_keeps_its_wait_without_blocking_a_healthy_peer(tmp_path, monkeypatch):
+    async def scenario():
+        async with _database(tmp_path) as db:
+            monkeypatch.setattr(socket, "gethostname", lambda: "reporter")
+            original = _controller(db).targets["generation"]
+            async with db.transaction() as conn:
+                await report(conn, original.key, identity="absent", result="5xx", node=original.node)
+            db.processing_recovery = restarted = _controller(db)
+            await restarted.prime()
+            assert restarted.blocked("memory", local=True, capability="generation", stage="global")
+            assert not restarted.blocked("memory", local=False, capability="generation")
+            async with processing_calls(db):
+                with pytest.raises(DependencyInterrupted):
+                    async with model_call("generation"):
+                        pytest.fail("restart must not grant another burst of requests")
+
+            monkeypatch.setattr(socket, "gethostname", lambda: "peer")
+            db.processing_recovery = peer = _controller(db)
+            await peer.prime()
+            async with processing_calls(db), model_call("generation"):
+                pass
+            async with db.transaction() as conn:
+                rows, _ = await read_states(conn, (original.key,))
+                assert rows[original.key].state.phase == "healthy"
+
+    asyncio.run(scenario())
+
+
 def test_only_new_admissions_can_disprove_a_cluster_observation(tmp_path, monkeypatch):
     exc = pytest.importorskip("pydantic_ai.exceptions")
 

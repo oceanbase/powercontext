@@ -1227,6 +1227,8 @@ async def _open_artifact_processing_supervisor(
         return
     from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
 
+    if contexts.database.processing_recovery is not None:
+        await contexts.database.processing_recovery.prime()
     groups = (
         [("global", tuple(bindings))]
         if config.runtime.artifact_processing_supervisor_mode == "global"

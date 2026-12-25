@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -35,12 +35,16 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.inference.budget import TOPIC_MEMORY_STAGES
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.processing_intents import StoredProcessingSchedule
 from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_INTENTS_TABLE as intents
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_QUEUE_TABLE as queue
 from powercontext.builtin.runtime.processing_queue import QueuedScope
 
 _PAGE = 64
+# Keep the Cartesian product of the two primary-key IN lists small. At
+# 512 combinations SeekDB can scan whole gate ranges instead of point gets.
+_MAX_LOOKUP_KEYS = 400
 _PEER_INTERVAL = 5.0
 _SEQUENCES_PER_MASK = 1024
 _MAX_MASKS = 1024
@@ -66,12 +70,23 @@ def _names(binding: str) -> dict[_Gate, str]:
     return names
 
 
+def _revision(request: int, report: int) -> int:
+    # Both counters only increase on the retained intent. For this one Scope
+    # their sum changes iff either advanced. Use the whole signed BIGINT range
+    # for the sum of two nonnegative BIGINTs. Only reserved copies use this
+    # version; ordinary messages always carry the actual report generation.
+    total = request + report
+    return total if total < 1 << 63 else total - (1 << 64)
+
+
 async def remember_deferred(
     connection: AsyncConnection,
     binding: str,
     item: QueuedScope,
     capability: str | None,
     stage: str | None,
+    *,
+    requested_generation: int,
 ) -> None:
     """Called under the intent lock in the original token's release transaction."""
     names = _names(binding)
@@ -84,7 +99,11 @@ async def remember_deferred(
             queue.c.binding_name.in_([key for key in names.values() if key != name]),
         )
     )
-    values = {"binding_name": name, "scope_id": item.scope_id, "report_generation": item.report_generation}
+    values = {
+        "binding_name": name,
+        "scope_id": item.scope_id,
+        "report_generation": _revision(requested_generation, item.report_generation),
+    }
     if connection.dialect.name == "sqlite":
         # Match SQLAlchemy's six-place datetime encoding for keyset comparisons.
         stmt = sqlite_insert(queue).values(**values, put_at=func.strftime("%Y-%m-%d %H:%M:%f000", "now"))
@@ -122,14 +141,14 @@ class DeferredQueue:
         # A small pending set can wrap during an outage. For interruptions
         # beyond the local message cache, remember exact pending sequences in
         # sparse bitmaps. Eviction can only cause an extra admission check.
-        self._overflow: OrderedDict[tuple[int, int, int], dict[_Gate, int]] = OrderedDict()
+        self._masks: OrderedDict[tuple[int, int, int], dict[_Gate, int]] = OrderedDict()
 
-    def mark_overflow(
+    def remember_gate(
         self, sequence: int, generation: int, report: int, capability: str | None, stage: str | None
     ) -> None:
         page, offset = divmod(sequence, _SEQUENCES_PER_MASK)
         key = page, generation, report
-        masks = self._overflow.setdefault(key, {})
+        masks = self._masks.setdefault(key, {})
         bit = 1 << offset
         for gate in tuple(masks):
             masks[gate] &= ~bit
@@ -137,21 +156,77 @@ class DeferredQueue:
                 del masks[gate]
         gate = _gate(capability, stage)
         masks[gate] = masks.get(gate, 0) | bit
-        self._overflow.move_to_end(key)
-        if len(self._overflow) > _MAX_MASKS:
-            self._overflow.popitem(last=False)
+        self._masks.move_to_end(key)
+        if len(self._masks) > _MAX_MASKS:
+            self._masks.popitem(last=False)
 
-    def overflow_gate(self, sequence: int, generation: int, report: int) -> _Gate | None:
-        if not self._overflow:
+    def _cached_gate(self, sequence: int, generation: int, report: int) -> _Gate | None:
+        if not self._masks:
             return None
         page, offset = divmod(sequence, _SEQUENCES_PER_MASK)
-        masks = self._overflow.get((page, generation, report))
+        masks = self._masks.get((page, generation, report))
         if masks:
             bit = 1 << offset
             for gate, mask in masks.items():
                 if mask & bit:
                     return gate
         return None
+
+    async def held_requests(
+        self, connection: AsyncConnection, rows: Sequence[StoredProcessingSchedule], paused: dict[str, bool]
+    ) -> set[str]:
+        """Check a discovery page before publishing. Reuse positive matches on subsequent wraps."""
+        if not paused:
+            return set()
+        held: set[str] = set()
+        unknown = {}
+        for row in rows:
+            gate = self._cached_gate(row.pending_sequence, row.requested_generation, row.report_generation)
+            if gate is not None and self.names[gate] in paused:
+                held.add(row.scope_id)
+            else:
+                unknown[row.scope_id] = row
+        if unknown:
+            gates = {name: gate for gate, name in self.names.items()}
+            async for scope, name, version in self._matches(connection, paused, list(unknown), check_intent=False):
+                row = unknown[scope]
+                if version == _revision(row.requested_generation, row.report_generation):
+                    held.add(scope)
+                    self.remember_gate(
+                        row.pending_sequence, row.requested_generation, row.report_generation, *gates[name]
+                    )
+        return held
+
+    async def held_messages(
+        self, paused: dict[str, bool], connection: AsyncConnection, scopes: Sequence[str]
+    ) -> dict[str, bool]:
+        """A shared queue can still hold messages published before the interruption."""
+        return {
+            scope: paused[name] async for scope, name, _ in self._matches(connection, paused, scopes, check_intent=True)
+        }
+
+    async def _matches(
+        self,
+        connection: AsyncConnection,
+        paused: dict[str, bool],
+        scopes: Sequence[str],
+        *,
+        check_intent: bool,
+    ) -> AsyncIterator[tuple[str, str, int]]:
+        q, i = queue.c, intents.c
+        statement = select(q.scope_id, q.binding_name, q.report_generation).where(q.binding_name.in_(paused))
+        if check_intent:
+            # The producer already has both counters from its schedule read.
+            # A consumer only has the ordinary queue message.
+            statement = statement.add_columns(i.requested_generation, i.report_generation).select_from(
+                queue.join(intents, (i.binding_name == self.binding) & (i.scope_id == q.scope_id))
+            )
+        size = _MAX_LOOKUP_KEYS // len(paused)
+        for start in range(0, len(scopes), size):
+            matches = await connection.execute(statement.where(q.scope_id.in_(scopes[start : start + size])))
+            for row in matches:
+                if not check_intent or row[2] == _revision(row[3], row[4]):
+                    yield row[0], row[1], row[2]
 
     def due(self, now: float) -> bool:
         return bool(self.pages) or now >= self.discover_at
@@ -202,6 +277,7 @@ class DeferredQueue:
                 q.scope_id,
                 q.put_at,
                 q.report_generation,
+                i.requested_generation,
                 i.report_generation.label("current_report"),
                 i.is_requested,
                 i.claim_token,
@@ -218,11 +294,12 @@ class DeferredQueue:
             rows = (await connection.execute(statement)).all()
             clock = await database_utc_now(connection) if any(r.claim_token for r in rows) else None
 
-        stale = [
-            (r.scope_id, r.report_generation, r.put_at)
-            for r in rows
-            if not r.is_requested or r.current_report != r.report_generation
-        ]
+        stale = []
+        for row in rows:
+            if not row.is_requested or _revision(row.requested_generation, row.current_report) != row.report_generation:
+                stale.append((row.scope_id, row.report_generation, row.put_at))
+            elif not (row.claim_token and row.claim_expires_at and clock and row.claim_expires_at > clock):
+                page.ready.append(QueuedScope(row.scope_id, row.current_report))
         if stale:
             # A later interruption may already have replaced this version. Bound
             # the delete by explicit primary keys even on SQLite without tuple seeks.
@@ -234,19 +311,12 @@ class DeferredQueue:
                         tuple_(q.scope_id, q.report_generation, q.put_at).in_(stale),
                     )
                 )
-        page.ready.extend(
-            QueuedScope(r.scope_id, r.report_generation)
-            for r in rows
-            if r.is_requested
-            and r.current_report == r.report_generation
-            and not (r.claim_token and r.claim_expires_at and clock and r.claim_expires_at > clock)
-        )
         if len(rows) == _PAGE:
             page.after = rows[-1].put_at, rows[-1].scope_id
         elif not page.after and len(stale) == len(rows):
             del self.pages[gate]
             if not self.pages:
-                self._overflow.clear()
+                self._masks.clear()
         else:
             # An active claim or a temporarily ineligible Scope must not pin the
             # head. Revisit after wrapping, including copies of completed retries.
