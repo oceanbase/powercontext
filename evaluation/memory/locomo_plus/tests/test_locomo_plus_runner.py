@@ -29,7 +29,6 @@ from pydantic import SecretStr
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 from sqlalchemy.engine import make_url
-from typing_extensions import override
 
 from evaluation.memory.locomo.dataset import LoCoMoConversation, LoCoMoSession, LoCoMoTurn
 from evaluation.memory.locomo_plus import runner
@@ -1620,7 +1619,6 @@ def test_failed_extraction_usage_remains_unknown_after_successful_resume(
     fail_extraction = True
 
     class Extractor(_MemoryExtractor):
-        @override
         async def generate(
             self, request: AtomicMemoryExtractionInput, /
         ) -> GenerationResult[AtomicMemoryExtractionOutput]:
