@@ -542,7 +542,42 @@ def _glyph_ink_is_ambiguous(textpage, geometry, text_pixels, indices, boxes_to_v
     return False
 
 
-def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=None):  # noqa: C901
+def _check_native_line(textpage, bounds, chars, line):
+    # Adjacent advances may overlap with kerning. Once one reaches the
+    # other's center, check the actual glyphs before joining their text.
+    painted = (i for i in line if not chars[i].text.isspace())
+    for previous, current in pairwise(painted):
+        start, _, end, _ = chars[previous].box
+        left, _, right, _ = chars[current].box
+        if end - left < min(end - start, right - left) / 2:
+            continue
+        a = _clip_character_box(textpage.get_charbox(previous), bounds)
+        b = _clip_character_box(textpage.get_charbox(current), bounds)
+        if a and b and a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+            raise ValueError("Overlapping text characters")  # noqa: TRY003
+
+
+def _group_native_lines(textpage, bounds, chars):
+    # Keep PDFium indices until each candidate baseline has been checked.
+    lines = []
+    for index in sorted(chars, key=lambda i: (chars[i].box[1] + chars[i].box[3], chars[i].box[0])):
+        _, top, _, bottom = chars[index].box
+        center, height = (top + bottom) / 2, bottom - top
+        for baseline, size, line in reversed(lines):
+            if abs(center - baseline) <= min(height, size) * 0.4:
+                line.append(index)
+                break
+        else:
+            lines.append((center, height, [index]))
+    result = []
+    for _, _, line in lines:
+        line.sort(key=lambda i: chars[i].box[0])
+        _check_native_line(textpage, bounds, chars, line)
+        result.append([chars[i] for i in line])
+    return result
+
+
+def _native_lines(page, geometry, *, allow_unreliable=False, text_pixels=None):  # noqa: C901
     import ctypes
 
     import pypdfium2.raw as raw
@@ -671,7 +706,7 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 ):
                     # Keeping a partial native line could suppress complete OCR.
                     unreliable.add(object_id)
-        visible = []
+        visible = {}
         for object_id, index, region in chars:
             if object_id in unreliable:
                 continue
@@ -681,30 +716,16 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 or abs(raw.FPDFText_GetCharAngle(textpage, index)) > 0.01
             ):
                 raise ValueError("Unsupported text direction")  # noqa: TRY003
-            visible.append(region)
-        return visible
+            visible[index] = region
+        return _group_native_lines(textpage, geometry.bounds, visible)
 
 
 def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
-    chars = _native_characters(page, geometry, allow_unreliable=allow_unreliable, text_pixels=text_pixels)
-    # Group only characters with a common baseline, then split distant columns.
-    lines = []
-    for char in sorted(chars, key=lambda r: ((r.box[1] + r.box[3]) / 2, r.box[0])):
-        center = (char.box[1] + char.box[3]) / 2
-        matching = [
-            line
-            for line in lines
-            if abs(center - (line[0].box[1] + line[0].box[3]) / 2)
-            <= min(char.box[3] - char.box[1], line[0].box[3] - line[0].box[1]) * 0.4
-        ]
-        if matching:
-            matching[-1].append(char)
-        else:
-            lines.append([char])
+    lines = _native_lines(page, geometry, allow_unreliable=allow_unreliable, text_pixels=text_pixels)
     regions = []
     for line in lines:
         groups = [[]]
-        for char in sorted(line, key=lambda r: r.box[0]):
+        for char in line:
             group = groups[-1]
             height = char.box[3] - char.box[1]
             if group and char.box[0] - group[-1].box[2] > height * 2:

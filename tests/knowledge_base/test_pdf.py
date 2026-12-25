@@ -120,6 +120,36 @@ def test_distinct_baselines_do_not_make_overprinted_lines_readable(paint, leadin
     assert caught.value.report is not None and caught.value.report.code == "pdf_layout_ambiguous"
 
 
+@pytest.mark.parametrize(("dx", "dy"), [(0, 0), (0, 3), (3.336, 0), (0, 7)])
+def test_overprinted_digit_runs_cannot_be_interleaved_into_a_number(dx, dy):
+    source = pdf_bytes([text("1234", 30, 210) + text("5678", 30 + dx, 210 - dy)])
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(source)
+    assert caught.value.report is not None and caught.value.report.code == "pdf_layout_ambiguous"
+
+
+def test_repositioned_digits_in_one_text_object_cannot_fabricate_a_number():
+    # Move back by four Helvetica digit advances before drawing the second run.
+    source = pdf_bytes(["BT /F1 12 Tf 30 210 Td [(1234) 2224 (5678)] TJ ET"])
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(source)
+    assert caught.value.report is not None and caught.value.report.code == "pdf_layout_ambiguous"
+
+
+@pytest.mark.parametrize(("x", "y", "expected"), [(56.4, 210, "12345678"), (30, 196, "1234\n5678")])
+def test_readable_digit_runs_preserve_their_order(x, y, expected):
+    # At x=56.4 the advances overlap slightly, but the digits are separate.
+    document = parse_pdf(pdf_bytes([text("1234", 30, 210) + text("5678", x, y)]))
+    assert [block.text for block in document.blocks] == [expected]
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+
+
+def test_native_run_can_fill_a_gap_in_another_text_object():
+    commands = "BT /F1 12 Tf 30 210 Td [(AB) -3000 (CD)] TJ ET " + text("X", 60, 210)
+    document = parse_pdf(pdf_bytes([commands]))
+    assert [block.text for block in document.blocks] == ["AB X CD"]
+
+
 @pytest.mark.parametrize(("top", "bottom"), [(1, 0), (2, 0), (0, 1), (0, 2), (2, 2)])
 def test_spanning_headings_and_footers_stay_separate_from_widely_spaced_columns(top, bottom):
     headings = ["A document heading across both columns", "A second heading across both columns"][:top]
