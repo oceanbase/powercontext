@@ -42,15 +42,22 @@ from powercontext.ops.model_configuration import (
 )
 from powercontext.ops.protocol import OpsError
 from powercontext.ops.storage import OperationStore
-from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 from powercontext.service.controller import ServiceController, ServiceRollbackError
 from powercontext.service.environment import (
+    LoadedEnvironmentFile,
     load_protected_environment_file,
     protect_directory,
     read_protected_file,
     write_protected_file,
 )
-from powercontext.service.model import EnvironmentFileIdentity, ServiceDefinition, ServiceError, ServiceTarget
+from powercontext.service.model import (
+    DefinitionState,
+    EnvironmentFileIdentity,
+    RegistrationState,
+    ServiceDefinition,
+    ServiceError,
+    ServiceTarget,
+)
 from powercontext.service.native_command import native_process_exited, observe_native_commands
 from powercontext.transport import is_loopback_host
 
@@ -168,9 +175,9 @@ class Ops:
         if action == "model_check":
             return {"outcome": "succeeded", "model_check": self.model_check(request)}
         if action == "preflight":
-            return {"outcome": "succeeded", "plan": self.preflight(request["operation"], request["options"])}
+            return self._preflight_request(request)
         if action == "operation_status":
-            return self._status(self._record(request["operation_id"]))
+            return self._status(self._record(request["operation_id"]), observe=request.get("observe", True))
         if action == "cancel":
             record = self._record(request["operation_id"])
             attempt = record["attempts"][-1]
@@ -181,13 +188,40 @@ class Ops:
             return self._status(record)
         return self._apply(request, emit)
 
+    def _preflight_request(self, request: dict[str, Any]) -> dict[str, Any]:
+        if not request.get("setup"):
+            return {"outcome": "succeeded", "plan": self.preflight(request["operation"], request["options"])}
+        if request["operation"] != "install":
+            raise OpsError("invalid_request")
+        options = protocol.options("install", request["options"])
+        if (previous := request.get("operation_id")) is not None:
+            # An unrecorded approval must not hide an older interrupted operation.
+            record = self._record(previous)
+            attempt = record["attempts"][-1]
+            result = attempt["result"]
+            # Resume keeps the original port. A new plan can change it only before configuration.
+            if (
+                result is not None
+                and result["outcome"] == "cancelled"
+                and attempt["plan"]["operation"] == "install"
+                and attempt["installation"]["configuration"] is None
+                and "http_port" in options
+                and options["http_port"] != attempt["plan"]["options"].get("http_port", 8000)
+            ):
+                return self._preflight_setup(options)
+            if result is None or result["outcome"] != "succeeded":
+                status = self._status(record, observe=False)
+                return {"outcome": "succeeded", "previous": self._message(request["request_id"], **status)}
+        return self._preflight_setup(options)
+
     def inspect(self) -> dict[str, Any]:
-        status = self.controller.status()
-        snapshot = self.controller.operation_snapshot()
+        status, snapshot = self.controller.inspect_operation()
         maintenance = snapshot["maintenance"]
         try:
             self._configuration(snapshot)
             configuration = "valid"
+        except OpsError as error:
+            configuration = "unknown" if error.code == "configuration_conflict" else "missing_or_invalid"
         except (OSError, ValueError):
             configuration = "missing_or_invalid"
         components: dict[str, Any] = {
@@ -205,7 +239,9 @@ class Ops:
         }
         if self.installer is not None:
             try:
-                components.update(self.installer.inspect(self, snapshot))
+                components.update(
+                    self.installer.inspect(self, snapshot, configuration_known=configuration != "unknown")
+                )
             except (OSError, ValueError, ServiceError, KeyError, TypeError):
                 components["installation_observation"] = "unknown"
         return components
@@ -215,9 +251,18 @@ class Ops:
         environment = definition.get("env_file") if definition else None
         return Path(environment["path"] if environment else self.target.env_file)
 
-    def _configuration(self, snapshot: dict[str, Any]) -> dict[str, str]:
+    def _configuration(self, snapshot: dict[str, Any]) -> LoadedEnvironmentFile:
         path = self._configuration_path(snapshot)
         loaded = load_protected_environment_file(path)
+        if (
+            snapshot["registration"].get("definition") is None
+            and snapshot["registration_removal"] is not None
+            and snapshot["removed_configuration_id"] != loaded.identity.fingerprint()
+        ):
+            # A valid bootstrap file may predate the configuration that was actually in use.
+            raise OpsError("configuration_conflict")
+        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+
         try:
             with server_settings_context(environment=loaded.values) as settings:
                 if settings.http.uds is not None:
@@ -226,7 +271,7 @@ class Ops:
                     raise OpsError("configuration_invalid")
         except (ServerConfigurationError, ArgumentError) as error:
             raise OpsError("configuration_invalid") from error
-        return loaded.values
+        return loaded
 
     def _assert_target(self, snapshot: dict[str, Any], operation: str) -> None:
         registration = snapshot["registration"]
@@ -246,9 +291,26 @@ class Ops:
         ):
             raise OpsError("registration_missing")
 
+    def _preflight_setup(self, options: dict[str, Any]) -> dict[str, Any]:
+        if self.installer is None:
+            raise OpsError("managed_installation_unavailable")
+        status, snapshot = self.controller.inspect_operation()
+        self._assert_target(snapshot, "install")
+        if self.installer.has_installation(self, snapshot):
+            if status.registration is not RegistrationState.INSTALLED:
+                raise OpsError("registration_missing")
+            if status.definition is DefinitionState.STALE:
+                raise OpsError("ownership_conflict")
+            if status.ok:
+                return {"outcome": "succeeded", "connect": True}
+            plan = self.preflight("start", {}, snapshot=snapshot)
+        else:
+            plan = self.preflight("install", options, snapshot=snapshot)
+        return {"outcome": "succeeded", "plan": plan}
+
     def model_status(self) -> dict[str, Any]:
         snapshot: dict[str, Any] = self.controller.operation_snapshot()
-        values = self._configuration(snapshot)
+        values = self._configuration(snapshot).values
         definition = snapshot["registration"].get("definition")
         data_dir = Path(definition["data_dir"]) if isinstance(definition, dict) and definition.get("data_dir") else None
         summary = _configuration_summary(values, data_dir=data_dir)
@@ -258,7 +320,7 @@ class Ops:
         values: dict[str, str] | None = None
         if request.get("use_env_credential"):
             snapshot = self.controller.operation_snapshot()
-            values = self._configuration(snapshot)
+            values = self._configuration(snapshot).values
         return check_model_endpoint(request, current_values=values)
 
     def _has_model_options(self, options: dict[str, Any]) -> bool:
@@ -272,7 +334,9 @@ class Ops:
         secrets: dict[str, str] | None = None,
         placeholder_secrets: bool = False,
     ) -> dict[str, str]:
-        values = self._configuration(snapshot)
+        from powercontext.server.configuration import server_settings_context
+
+        values = self._configuration(snapshot).values
         for option, name in (
             ("http_port", "POWERCONTEXT_SERVER_HTTP_PORT"),
             ("dashboard_enabled", "POWERCONTEXT_SERVER_DASHBOARD_ENABLED"),
@@ -351,10 +415,9 @@ class Ops:
         identity = None
         candidate_values: dict[str, str] | None = None
         if operation in {"register", "start", "restart", "config_apply"}:
-            path = self._configuration_path(snapshot)
-            loaded = load_protected_environment_file(path)
-            identity = asdict(loaded.identity)
-            self._configuration(snapshot)
+            if self.installer is not None:
+                self.installer.require_completed_installation(self)
+            identity = asdict(self._configuration(snapshot).identity)
             if not Path(self.target.python_executable).is_file():
                 raise OpsError("runtime_damaged")
         if operation == "config_apply":
@@ -392,14 +455,18 @@ class Ops:
         operation: object,
         options: object,
         *,
+        snapshot: dict[str, Any] | None = None,
         verified_resource: Callable[[dict[str, int]], None] | None = None,
     ) -> dict[str, Any]:
         selected = protocol.options(operation, options)
+        if snapshot is None:
+            snapshot = self.controller.operation_snapshot()
         if operation in {"install", "repair"}:
             if self.installer is None:
                 raise OpsError("managed_installation_unavailable")
-            return self.installer.preflight(self, str(operation), selected, verified_resource=verified_resource)
-        snapshot = self.controller.operation_snapshot()
+            return self.installer.preflight(
+                self, str(operation), selected, snapshot=snapshot, verified_resource=verified_resource
+            )
         self._assert_target(snapshot, str(operation))
         identity, candidate_values = self._check_preflight_configuration(snapshot, str(operation), selected)
         if selected.get("start_on_login") is False and sys.platform != "win32":
@@ -462,13 +529,17 @@ class Ops:
             raise OpsError("target_conflict")
         return record
 
-    def _status(self, record: dict[str, Any], attempt: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _status(
+        self, record: dict[str, Any], attempt: dict[str, Any] | None = None, *, observe: bool = True
+    ) -> dict[str, Any]:
         current = attempt or record["attempts"][-1]
         result = current["result"]
-        try:
-            observation = self.inspect()
-        except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
-            observation = {"state": "unknown", "error": {"code": "inspection_failed"}}
+        observation = None
+        if observe:
+            try:
+                observation = self.inspect()
+            except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
+                observation = {"state": "unknown", "error": {"code": "inspection_failed"}}
         try:
             cancel_requested = self.store.cancelled(record["operation_id"], current["attempt"])
         except (OSError, ValueError):
@@ -512,13 +583,13 @@ class Ops:
         if request["action"] == "apply":
             if attempts[0]["plan"]["plan_id"] != plan["plan_id"]:
                 raise OpsError("operation_conflict")
-            return self._status(record)
+            return self._status(record, observe=False)
         expected = request["expected_attempt"]
         if len(attempts) > expected:
             accepted = attempts[expected]
             if accepted["plan"]["plan_id"] != plan["plan_id"]:
                 raise OpsError("operation_conflict")
-            return self._status(record, accepted)
+            return self._status(record, accepted, observe=False)
         if len(attempts) != expected:
             raise OpsError("attempt_conflict")
         return None
@@ -596,9 +667,9 @@ class Ops:
                     self.store.save(record)
                 except (OSError, ValueError):
                     current["result"] = {"outcome": "uncertain", "error": {"code": "checkpoint_failed"}}
-                return self._status(record)
+                return self._status(record, observe=False)
             self._execute(record, emit, secrets=secrets)
-            return self._status(record)
+            return self._status(record, observe=False)
 
     def _new_attempt(self, request: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
         operation_id = request["operation_id"]
