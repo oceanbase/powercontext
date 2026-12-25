@@ -435,8 +435,40 @@ async fn main() {
         && channel_configs
             .iter()
             .any(|(_, subscription)| subscription.is_none());
+    let request_timeout = parse_timeout_seconds(
+        "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+        std::env::var_os("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS").as_deref(),
+        connection::DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    )
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
+    let shutdown_drain = parse_timeout_seconds(
+        "PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS",
+        std::env::var_os("PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS").as_deref(),
+        shutdown::DEFAULT_DRAIN_SECONDS,
+    )
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
+    let shutdown_exit = parse_timeout_seconds(
+        "PC_GATEWAY_SHUTDOWN_EXIT_SECONDS",
+        std::env::var_os("PC_GATEWAY_SHUTDOWN_EXIT_SECONDS").as_deref(),
+        shutdown::DEFAULT_EXIT_SECONDS,
+    )
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
+    let shutdown_budgets = shutdown::ShutdownBudgets::new(shutdown_drain, shutdown_exit)
+        .unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        });
     let admission = pc_gateway_core::ModelAdmission::default();
-    let shutdown = shutdown::Shutdown::install(admission.clone())
+    let shutdown = shutdown::Shutdown::install_with_budgets(admission.clone(), shutdown_budgets)
         .expect("install process shutdown watchdog before accepting requests");
     let target_binding_required = config.target_binding_required;
     let assembly_limit = config.assembly_limit;
@@ -677,21 +709,37 @@ async fn main() {
         });
     let addr = listener.local_addr().expect("bound listener address");
     tracing::info!(%addr, "pc-gateway listening (port takeover mode)");
-    let serving = connection::serve(listener, app, async {
-        let deadlines = shutdown.signalled().await;
-        admission.close();
-        if let Some(discovery_task) = &discovery_task {
-            discovery_task.abort();
-        }
-        deadlines
-    })
+    let serving = connection::serve_with_request_timeout(
+        listener,
+        app,
+        async {
+            let deadlines = shutdown.signalled().await;
+            admission.close();
+            if let Some(discovery_task) = &discovery_task {
+                discovery_task.abort();
+            }
+            deadlines
+        },
+        request_timeout,
+    )
     .await;
     if let Some(worker) = recovery {
         worker.abort();
         let _ = worker.await;
     }
+    let remaining_shutdown_budget = |cap: Duration| -> Duration {
+        let available = match shutdown.deadlines() {
+            Some(deadlines) => deadlines
+                .exit()
+                .saturating_duration_since(tokio::time::Instant::now())
+                .saturating_sub(Duration::from_millis(250)),
+            None => shutdown_budgets.exit.saturating_sub(shutdown_budgets.drain),
+        };
+        available.clamp(Duration::from_millis(100), cap)
+    };
     if let Some(routes) = state.models.get() {
-        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+        let capture_drain_budget = remaining_shutdown_budget(Duration::from_secs(4));
+        let _ = tokio::time::timeout(capture_drain_budget, async {
             let mut tasks = tokio::task::JoinSet::new();
             for channel in routes.channels.iter() {
                 let executor = channel.executor.clone();
@@ -701,15 +749,16 @@ async fn main() {
         })
         .await;
     }
+    let otlp_shutdown_budget = remaining_shutdown_budget(otlp::SHUTDOWN_TIMEOUT);
     tokio::join!(
         async {
             if let Some(exporter) = exporter {
-                exporter.shutdown().await;
+                exporter.shutdown_with_timeout(otlp_shutdown_budget).await;
             }
         },
         async {
             if let Some(logs) = logs {
-                logs.shutdown().await;
+                logs.shutdown_with_timeout(otlp_shutdown_budget).await;
             }
         },
     );
@@ -779,6 +828,30 @@ async fn healthz(
         "model_ready": state.models.get().is_some_and(|routes| routes.ready),
         "last_recall_succeeded": state.telemetry.last_recall_succeeded(),
     }))
+}
+
+const MAX_TIMEOUT_SECONDS: u64 = 86_400;
+
+fn parse_timeout_seconds(
+    name: &str,
+    raw: Option<&std::ffi::OsStr>,
+    default_seconds: u64,
+) -> Result<Duration, String> {
+    let Some(raw) = raw else {
+        return Ok(Duration::from_secs(default_seconds));
+    };
+    let Some(value) = raw.to_str() else {
+        return Err(format!("{name} must be valid UTF-8"));
+    };
+    let seconds = value
+        .parse::<u64>()
+        .map_err(|_| format!("{name} must be an integer between 1 and {MAX_TIMEOUT_SECONDS}"))?;
+    if !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds) {
+        return Err(format!(
+            "{name} must be an integer between 1 and {MAX_TIMEOUT_SECONDS}"
+        ));
+    }
+    Ok(Duration::from_secs(seconds))
 }
 
 /// Default-on feature switches reject misspellings instead of silently enabling a feature.
@@ -865,4 +938,52 @@ fn print_subscription_status() -> Result<i32, String> {
         json!({"provider_access": "unchecked", "channels": channels})
     );
     Ok(exit)
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::parse_timeout_seconds;
+    use std::ffi::OsStr;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStrExt;
+    use std::time::Duration;
+
+    #[test]
+    fn timeout_seconds_parser_keeps_defaults_and_rejects_invalid_values() {
+        assert_eq!(
+            parse_timeout_seconds("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", None, 180).unwrap(),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            parse_timeout_seconds(
+                "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                Some(OsStr::new("4")),
+                180,
+            )
+            .unwrap(),
+            Duration::from_secs(4)
+        );
+        for invalid in ["", "0", "-1", "4.5", " 4", "4 ", "86401", "abc"] {
+            assert!(
+                parse_timeout_seconds(
+                    "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                    Some(OsStr::new(invalid)),
+                    180,
+                )
+                .is_err(),
+                "{invalid:?} should be rejected"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let err = parse_timeout_seconds(
+                "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+                Some(OsStr::from_bytes(b"\xff")),
+                180,
+            )
+            .unwrap_err();
+            assert!(err.contains("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS"), "{err}");
+            assert!(err.contains("UTF-8"), "{err}");
+        }
+    }
 }

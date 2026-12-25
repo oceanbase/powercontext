@@ -155,6 +155,11 @@ Codex runs such a call with the Agent's own arguments only when the hook produce
 cannot start, exits with an error before the hook's code runs, or exceeds the hook's 10-second timeout. The call can
 then still reach only the Scopes that the saved credential is authorized for.
 
+After a transport failure or HTTP 502, 503 or 504, `PreToolUse` can retry the read-only Scope lookup once.
+It waits 300 ms only if more than 800 ms remain in the original HTTP budget. After the wait, it retries only
+if more than 500 ms remain. Both attempts use the same binding keys and deadline. The hook never retries
+the MCP tool call or a binding write.
+
 To keep later sessions in one Git root on an existing Scope, bind that checkout:
 
 ```bash
@@ -604,6 +609,11 @@ enabled. Setup saves consent and updates the installed plugin's `.mcp.json`, whi
 and native MCP. Changing only a Hook URL variable does not change that native endpoint; rerun setup if an upgrade
 replaces `.mcp.json`. Codex's own MCP policy still applies. See
 [Connect to a remote Server](../operate/connect-remote-server.md).
+
+If `PreToolUse` denies a tool call, a timeout or unavailable Server does not establish that a binding is missing.
+Check connectivity first. For `scope_not_found` (404), check the configured Scope and bindings. For
+`scope_binding_target_missing` (409), ask the operator to repair the saved binding. An invalid response is reported
+separately. Denials never include raw response bodies or transport exception messages.
 
 The outer Codex hook timeout is ten seconds. Recall, capture, and flush fail independently and never block Codex when
 the Server is unavailable or rejects authentication. Without an explicit Scope, the plugin resolves the Session

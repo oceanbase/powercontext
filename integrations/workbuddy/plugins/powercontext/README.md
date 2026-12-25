@@ -23,7 +23,9 @@ workspace path only as an external binding key; it never derives a Scope ID.
 The plugin defaults to `http://127.0.0.1:8000`. Its Hook and MCP transport share
 `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` when optional bearer authentication is
 enabled. Prompt capture can be disabled with
-`POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS=false`.
+`POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS=false`, and prompt-time recall with
+`POWERCONTEXT_WORKBUDDY_PROMPT_RECALL=false`. With both off, the Hook sends no
+request.
 
 The Hook fails open on transport, authentication, contract, and capture errors.
 MCP remains available for explicit Memory maintenance and the inspected Handoff

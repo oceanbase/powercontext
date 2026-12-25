@@ -65,3 +65,50 @@ fn subscription_status_omits_configuration_values_on_error() {
         assert!(!error.contains("private-value"));
     }
 }
+
+#[test]
+fn timeout_env_rejects_equal_or_inverted_shutdown_budgets_and_non_utf8_values() {
+    for (drain, exit) in [("1", Some("1")), ("30", None), ("6", Some("5"))] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
+        command
+            .env_clear()
+            .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
+            .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:1")
+            .env("PC_GATEWAY_API_KEY", "test-gateway-key")
+            .env("PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS", drain);
+        if let Some(exit) = exit {
+            command.env("PC_GATEWAY_SHUTDOWN_EXIT_SECONDS", exit);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "drain={drain} exit={exit:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("PC_GATEWAY_SHUTDOWN_EXIT_SECONDS"),
+            "{stderr}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        for name in [
+            "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
+            "PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS",
+            "PC_GATEWAY_SHUTDOWN_EXIT_SECONDS",
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+                .env_clear()
+                .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
+                .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:1")
+                .env("PC_GATEWAY_API_KEY", "test-gateway-key")
+                .env(name, OsStr::from_bytes(b"\xff"))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(name), "{stderr}");
+        }
+    }
+}

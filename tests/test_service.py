@@ -40,6 +40,7 @@ from powercontext.server import cli as server_cli
 from powercontext.server.configuration import server_settings_context
 from powercontext.service import launcher as service_launcher
 from powercontext.service import probe as service_probe
+from powercontext.service.adapters import windows as service_windows
 from powercontext.service.adapters.base import decode_metadata, definition_state, encode_metadata
 from powercontext.service.adapters.launchd import LaunchdUserAdapter
 from powercontext.service.adapters.systemd import SystemdUserAdapter
@@ -127,14 +128,11 @@ def test_windows_support_preserves_native_command_error(tmp_path: Path, monkeypa
         output = message.encode("oem")
     except UnicodeEncodeError:
         pytest.skip("The system OEM code page cannot represent this diagnostic")
-    identity = b'"test\\user","S-1-5-21-1000"\r\n'
-    adapter = WindowsTaskSchedulerAdapter(home=tmp_path, user_account="test\\user", user_sid="S-1-5-21-1000")
+    account, sid = "test\\user", "S-1-5-21-1000"
+    adapter = WindowsTaskSchedulerAdapter(home=tmp_path, user_account=account, user_sid=sid)
+    monkeypatch.setattr(service_windows, "current_windows_user", lambda: (account, sid))
 
     def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        # ``support`` resolves the current user before it queries the task, so
-        # whoami must succeed for this to exercise the scheduler command.
-        if command[0] == "whoami.exe":
-            return subprocess.CompletedProcess(command, 0, identity, b"")
         return subprocess.CompletedProcess(command, 5, b"", output)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -388,7 +386,7 @@ def test_service_controller_installs_and_starts_one_native_registration(tmp_path
     assert adapter.events == ["write", "reload", "enable", "start:True"]
 
 
-def test_service_controller_allows_slow_native_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_service_controller_allows_slow_native_startup(tmp_path: Path) -> None:
     adapter = FakeAdapter(tmp_path)
     clock = 0.0
 
@@ -404,17 +402,13 @@ def test_service_controller_allows_slow_native_startup(tmp_path: Path, monkeypat
             return ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok")
         return ProbeResult(ProbeState.UNREACHABLE, f"cannot reach {endpoint}")
 
-    monkeypatch.setattr("powercontext.service.controller.time.monotonic", monotonic)
-
-    status = ServiceController(adapter, probe=probe, sleep=sleep).install()
+    status = ServiceController(adapter, probe=probe, sleep=sleep, monotonic=monotonic).install()
 
     assert status.ok
     assert clock >= 45.0
 
 
-def test_service_controller_keeps_waiting_while_the_native_job_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_service_controller_keeps_waiting_while_the_native_job_runs(tmp_path: Path) -> None:
     adapter = FakeAdapter(tmp_path)
     clock = 0.0
 
@@ -432,9 +426,7 @@ def test_service_controller_keeps_waiting_while_the_native_job_runs(
             return ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok")
         return ProbeResult(ProbeState.UNREACHABLE, f"cannot reach {endpoint}")
 
-    monkeypatch.setattr("powercontext.service.controller.time.monotonic", monotonic)
-
-    status = ServiceController(adapter, probe=probe, sleep=sleep).install()
+    status = ServiceController(adapter, probe=probe, sleep=sleep, monotonic=monotonic).install()
 
     assert status.ok
     assert clock >= 90.0
@@ -460,17 +452,16 @@ def test_service_controller_stops_waiting_once_the_native_job_stopped(
         adapter.events.append(f"start:{reload_definition}")
         adapter.manager = ManagerState.FAILED
 
-    monkeypatch.setattr("powercontext.service.controller.time.monotonic", monotonic)
     monkeypatch.setattr(adapter, "start", start)
 
     with pytest.raises(ServiceError, match="did not become live"):
-        ServiceController(adapter, probe=probe, sleep=sleep).install()
+        ServiceController(adapter, probe=probe, sleep=sleep, monotonic=monotonic).install()
 
     # The job is gone, so the grace period must not be entered at all.
     assert 60.0 <= clock < 62.0
 
 
-def test_service_controller_gives_up_after_the_grace_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_service_controller_gives_up_after_the_grace_budget(tmp_path: Path) -> None:
     adapter = FakeAdapter(tmp_path)
     clock = 0.0
 
@@ -484,11 +475,9 @@ def test_service_controller_gives_up_after_the_grace_budget(tmp_path: Path, monk
     def probe(endpoint: str) -> ProbeResult:
         return ProbeResult(ProbeState.UNREACHABLE, f"cannot reach {endpoint}")
 
-    monkeypatch.setattr("powercontext.service.controller.time.monotonic", monotonic)
-
     # FakeAdapter.start() leaves the manager ACTIVE, so the port is the only thing missing.
     with pytest.raises(ServiceError, match="did not become live"):
-        ServiceController(adapter, probe=probe, sleep=sleep).install()
+        ServiceController(adapter, probe=probe, sleep=sleep, monotonic=monotonic).install()
 
     # A running job earns a bounded extension, never an unbounded wait.
     assert 180.0 <= clock < 182.0
@@ -1250,6 +1239,27 @@ def test_windows_definition_round_trips_with_task_scheduler_logs(tmp_path: Path)
         r"--stderr " + str(Path(definition.data_dir) / "logs" / "server.stderr.log")
     )
     assert (Path(definition.data_dir) / "logs").is_dir()
+
+
+def test_windows_inspection_accepts_the_previous_priority_without_accepting_other_changes(tmp_path: Path) -> None:
+    adapter = WindowsTaskSchedulerAdapter(
+        config_home=tmp_path,
+        identifier=r"\PowerContext Test",
+        user_account=r"CONTOSO\alice",
+        user_sid="S-1-5-21-100-200-300-1001",
+    )
+    definition = _definition(tmp_path)
+    rendered = adapter.render(definition).decode("utf-16")
+    assert "<Priority>6</Priority>" in rendered
+    legacy = rendered.replace("<Priority>6</Priority>", "<Priority>7</Priority>")
+
+    adapter.write(legacy.encode("utf-16"))
+    assert adapter.inspect().state is RegistrationState.INSTALLED
+    assert adapter.inspect().definition == definition
+
+    changed = legacy.replace("<Hidden>true</Hidden>", "<Hidden>false</Hidden>")
+    adapter.write(changed.encode("utf-16"))
+    assert adapter.inspect().state is RegistrationState.INVALID
 
 
 def test_windows_definition_can_disable_login_trigger(tmp_path: Path) -> None:
