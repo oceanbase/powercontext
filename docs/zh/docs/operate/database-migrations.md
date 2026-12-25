@@ -13,10 +13,10 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 
 `powercontext server db-migrate status/plan/apply/verify` 默认选择 `--bundle server`，并按显式环境文件中的部署配置连接目标数据库。
 
-完整 Server 框架通过两个归一化检查点接入共享迁移链：
+两个已登记的来源版本经过各自的检查点，接入 PowerContext 1.6.4 的共享迁移链。两条路径的开发修订 `000` 均接在 `v1_6_4` 之后。
 
-- **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`
-- **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`
+- **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000`
+- **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000`
 
 应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，最终到达相同的受管目标结构。
 
@@ -116,20 +116,25 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
+| `000` | 未发布 | — | `000` | 在调度租约表中增加可空的依赖恢复状态 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 
 迁移 `v1_6_4` 为 `pc_artifact_processing_intents` 新增 `claim_token`、`claim_expires_at`、`last_report` 和 `report_generation` 四列。现有记录初始没有认领信息和处理报告，报告代次为 0。迁移还会创建空表 `pc_artifact_processing_queue` 和索引 `ix_pc_processing_queue_put`。Leader 会根据处理意图记录将待处理任务放入队列，无需回填队列表。
 
+累积修订 `000` 为 `pc_artifact_processing_leases` 增加可空列 `recovery_state TEXT`。已有调度租约保留原任期，新列为 SQL `NULL`，无需回填。每个共享依赖使用独立的 `dep:v1:` 键。Processing 模式切换、原子记忆和主题记忆维护仅撤销 `global` 和 `artifact:<family>` 的调度租约，包括已停用的组。若旧记录占用保留的 `dep:` 键空间，迁移会在写入前停止。所有实例须使用同一版表结构，不支持新旧版本混跑或原地降级。
+
+即使使用内存队列，依赖中断时也可能在 `pc_artifact_processing_queue` 中留下延期副本。其 `binding_name` 以一个空格和 `deferred:v1:` 开头。只有这些记录用 `report_generation` 编码同时覆盖请求与报告的版本。任务能否执行仍由意图记录决定。调度器会批量清理过期副本。普通消息沿用原格式，无需回填。
+
 即使继续使用默认的内存队列或选择 Redis，已有受管数据库也需要完成整库迁移。请停止所有写入，[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
 
-两条已登记来源路径均从 `v1_6_3` 升级到 `v1_6_4`。CI 升级验收选择 1.3.0 基线。
+两条已登记来源路径均从 `v1_6_4` 升级到 `000`。CI 升级验收选择 1.3.0 基线。
 
 ```mermaid
 flowchart LR
   V13["1.3.0: v1_3_0_000"] --> M1["v1_4_1_001 -> v1_4_1_006"]
   V14["1.4.0: v1_4_0_000"] --> M1
-  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"]
+  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> DRAFT["000"]
 ```
 
 `status` 与 `plan` 在机器字段前输出 `source_migration`、`target_migration` 与 `pending_migrations`；`apply` 与 `verify` 输出 `migration`。
@@ -267,7 +272,7 @@ powercontext server db-migrate verify --bundle topic-memory-recovery --env-file 
 
 - **备份与断点恢复**：SQLite 使用整库原生备份；OceanBase 须额外传入 `--evidence-dir` 与 `--lock-coordination single-host` 并选择支持的备份策略。SQLite 回滚未完成转换，MySQL 兼容 DDL 仅恢复库外证据登记的准确前缀。
 - **旧 Attempts 转换**：当前尝试 metadata 移入预算，`pc_topic_memory_work_blocks` 仅保留终止阻塞与回执；原数值写入 `legacy_source_through`，`source_through` 为 `null`，`budget_source_through` 仅从仍存在的同一额度复制。验证通过后才删除旧 attempts 表。
-- **Lease 一次性撤销**：通过递增 generation、按 UTC 过期 lease 并设置维护窗口 holder，一次性撤销旧 processing lease（中断恢复不重复推进）。
+- 独立的主题记忆维护同时识别四列租约表和带 `recovery_state` 的五列租约表。维护会保留原表结构及全部依赖记录，遇到未知布局则停止。维护通过递增 generation、按 UTC 设置过期时间并指定维护窗口的 holder，一次性撤销旧调度租约，中断恢复时不会重复推进。
 
 <details>
 <summary>展开查看空恢复库初始化与 SQLite Atomic 续建路径</summary>

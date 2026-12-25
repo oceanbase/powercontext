@@ -40,7 +40,7 @@ from typing import Any, ClassVar, Literal
 
 import rfc8785
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, or_, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import Artifact
@@ -63,6 +63,7 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
 )
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.experience_index import ensure_artifact_head_searchable_text
+from powercontext.builtin.persistence.lease_maintenance import lease_layout, scheduling_leases
 from powercontext.builtin.persistence.migrations.atomic_memory_archive import (
     ARCHIVE_TABLE_NAME,
     LEGACY_CITATION_COLUMN,
@@ -96,6 +97,8 @@ from powercontext.builtin.persistence.migrations.atomic_memory_references import
     remove_legacy_collections,
     residual_issues,
 )
+from powercontext.builtin.persistence.migrations.models import MigrationError
+from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
 
 MIGRATION_ID = "powercontext.memory.v1-to-atomic-memory.v1"
 DEFAULT_SNAPSHOT_BUDGET_BYTES = 256 * 1024 * 1024
@@ -1065,6 +1068,13 @@ async def _validate_legacy_bindings(
         )
 
 
+async def _processing_lease_layout(connection: AsyncConnection):
+    try:
+        return await connection.run_sync(lease_layout)
+    except MigrationError as error:
+        raise AtomicMemoryMigrationError((str(error),)) from error
+
+
 async def plan_atomic_memory_migration(
     connection: AsyncConnection,
     *,
@@ -1078,6 +1088,7 @@ async def plan_atomic_memory_migration(
 
     try:
         await ensure_supported_atomic_memory_schema(connection)
+        await _processing_lease_layout(connection)
         inventory = await _inventory(connection, snapshot_budget_bytes=snapshot_budget_bytes)
     except AtomicMemoryMigrationError as error:
         return AtomicMemoryMigrationReport(action="plan", errors=error.errors)
@@ -1442,6 +1453,7 @@ async def apply_atomic_memory_migration(  # noqa: C901 - One ordered offline mai
     started = perf_counter()
     async with database.transaction() as connection:
         await ensure_supported_atomic_memory_schema(connection)
+        lease_format = await _processing_lease_layout(connection)
     async with database.transaction() as connection:
         try:
             inventory = await _inventory(connection, snapshot_budget_bytes=snapshot_budget_bytes)
@@ -1531,14 +1543,23 @@ async def apply_atomic_memory_migration(  # noqa: C901 - One ordered offline mai
             raise AtomicMemoryMigrationError((
                 "cursor, generation, high-water mark or accepted processing work changed",
             ))
-        if "pc_artifact_processing_leases" in tables:
+        if lease_format is not None:
+            leases = ARTIFACT_PROCESSING_LEASES_TABLE
+            expired = datetime(1970, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+            holder = "atomic-memory-v1-maintenance"
             await connection.execute(
-                text(
-                    "UPDATE pc_artifact_processing_leases SET holder_id = 'atomic-memory-v1-maintenance', "
-                    "supervisor_generation = supervisor_generation + 1, lease_expires_at = :expired "
-                    "WHERE holder_id <> 'atomic-memory-v1-maintenance' OR lease_expires_at IS NULL OR lease_expires_at > :expired"
-                ),
-                {"expired": datetime(1970, 1, 1, tzinfo=UTC).replace(tzinfo=None)},
+                update(leases)
+                .where(
+                    scheduling_leases(lease_format),
+                    or_(
+                        leases.c.holder_id != holder,
+                        leases.c.lease_expires_at.is_(None),
+                        leases.c.lease_expires_at > expired,
+                    ),
+                )
+                .values(
+                    holder_id=holder, supervisor_generation=leases.c.supervisor_generation + 1, lease_expires_at=expired
+                )
             )
     # Processing work was compared above; reference conversion intentionally rewrites Sources and Candidates.
     reference_counts, reference_errors = await convert_references(
@@ -1661,6 +1682,7 @@ async def _verify_atomic_memory_migration(  # noqa: C901 - One frozen import ver
 
     try:
         await ensure_supported_atomic_memory_schema(connection)
+        await _processing_lease_layout(connection)
         inventory = await _inventory(connection, snapshot_budget_bytes=snapshot_budget_bytes)
     except AtomicMemoryMigrationError as error:
         return AtomicMemoryMigrationReport(action="verify", errors=error.errors)

@@ -63,6 +63,7 @@ from powercontext.builtin.inference.observability import (
     current_provider_observer,
     provider_name,
 )
+from powercontext.builtin.inference.recovery import model_call
 from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange
 from powercontext.builtin.inference.usage import approved_usage, collect_approved_usage
 from powercontext.builtin.processing_diagnostics import (
@@ -568,59 +569,60 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
         except (PydanticSerializationError, PydanticUserError, ValidationError, UnicodeError) as error:
             raise PydanticAIConfigurationError("serialize") from error
 
-        with self._provider_observations.operation(), _collect_response_evidence() as evidence:
-            run_usage = RunUsage()
-            raw_usage: list[InferenceUsage] = []
-            try:
-                selection = None if self._prompt_key is None else current_prompt(self._prompt_key)
-                # Agent.override uses task-local state; concurrent Scopes never mutate a shared Agent.
-                # A deployment system prompt replaces the built-in instructions even when Auto selects no Artifact.
-                override = (
-                    self._agent.override(instructions=selection.compiled_instructions)
-                    if selection is not None
-                    and (selection.selection == "artifact" or selection.system_prompt_id is not None)
-                    else nullcontext()
-                )
-                exchange = (
-                    nullcontext()
-                    if self._budget is None
-                    else budgeted_exchange(self._budget, operation=self._exchange_operation, stage=self._stage)
-                )
-                with override, exchange, collect_approved_usage() as raw_usage:
-                    result = await asyncio.wait_for(
-                        self._agent.run(
-                            prompt,
-                            deps=value,
-                            usage=run_usage,
-                            usage_limits=UsageLimits(
-                                request_limit=self._limits.max_requests,
-                                output_tokens_limit=self._limits.output_tokens_limit,
-                            ),
-                            metadata=None if selection is None else selection.trace_attributes(),
-                        ),
-                        timeout=self._limits.timeout_seconds,
+        async with model_call("generation", operation=self._exchange_operation):
+            with self._provider_observations.operation(), _collect_response_evidence() as evidence:
+                run_usage = RunUsage()
+                raw_usage: list[InferenceUsage] = []
+                try:
+                    selection = None if self._prompt_key is None else current_prompt(self._prompt_key)
+                    # Agent.override uses task-local state; concurrent Scopes never mutate a shared Agent.
+                    # A deployment system prompt replaces the built-in instructions even when Auto selects no Artifact.
+                    override = (
+                        self._agent.override(instructions=selection.compiled_instructions)
+                        if selection is not None
+                        and (selection.selection == "artifact" or selection.system_prompt_id is not None)
+                        else nullcontext()
                     )
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                mapped = _map_generation_error(
-                    error,
-                    timeout_seconds=self._limits.timeout_seconds,
-                    run_usage=run_usage,
-                    raw_usage=raw_usage,
-                    evidence=evidence,
-                    output_fields=self._output_fields,
-                )
-                if mapped is None or mapped is error:
+                    exchange = (
+                        nullcontext()
+                        if self._budget is None
+                        else budgeted_exchange(self._budget, operation=self._exchange_operation, stage=self._stage)
+                    )
+                    with override, exchange, collect_approved_usage() as raw_usage:
+                        result = await asyncio.wait_for(
+                            self._agent.run(
+                                prompt,
+                                deps=value,
+                                usage=run_usage,
+                                usage_limits=UsageLimits(
+                                    request_limit=self._limits.max_requests,
+                                    output_tokens_limit=self._limits.output_tokens_limit,
+                                ),
+                                metadata=None if selection is None else selection.trace_attributes(),
+                            ),
+                            timeout=self._limits.timeout_seconds,
+                        )
+                except asyncio.CancelledError:
                     raise
-                raise mapped from error
+                except Exception as error:
+                    mapped = _map_generation_error(
+                        error,
+                        timeout_seconds=self._limits.timeout_seconds,
+                        run_usage=run_usage,
+                        raw_usage=raw_usage,
+                        evidence=evidence,
+                        output_fields=self._output_fields,
+                    )
+                    if mapped is None or mapped is error:
+                        raise
+                    raise mapped from error
 
-            usage = (
-                approved_usage(raw_usage)
-                if raw_usage
-                else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
-            )
-            return GenerationResult(output=cast(OutputT, result.output), usage=usage)
+                usage = (
+                    approved_usage(raw_usage)
+                    if raw_usage
+                    else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+                )
+                return GenerationResult(output=cast(OutputT, result.output), usage=usage)
 
 
 class PydanticAIConversationGenerator:
@@ -698,21 +700,28 @@ class PydanticAIConversationGenerator:
             if self._budget is None
             else budgeted_exchange(self._budget, operation=self._exchange_operation)
         )
-        with self._provider_observations.operation(), self._agent.override(instructions=value.instructions), exchange:
-            result, usage = await _run_bounded(
-                lambda run_usage, usage_limits: self._agent.run(
-                    value.message,
-                    deps=value,
-                    message_history=cast("list[ModelMessage]", list(value.history)) or None,
-                    usage=run_usage,
-                    usage_limits=usage_limits,
-                    metadata=None if value.metadata is None else dict(value.metadata),
-                ),
-                self._limits,
+        async with model_call("generation", operation=self._exchange_operation):
+            with (
+                self._provider_observations.operation(),
+                self._agent.override(instructions=value.instructions),
+                exchange,
+            ):
+                result, usage = await _run_bounded(
+                    lambda run_usage, usage_limits: self._agent.run(
+                        value.message,
+                        deps=value,
+                        message_history=cast("list[ModelMessage]", list(value.history)) or None,
+                        usage=run_usage,
+                        usage_limits=usage_limits,
+                        metadata=None if value.metadata is None else dict(value.metadata),
+                    ),
+                    self._limits,
+                )
+            history = tuple(result.all_messages())
+            reply = ConversationReply(
+                output=cast(OutputT, result.output), history=history, transcript=_transcript(history)
             )
-        history = tuple(result.all_messages())
-        reply = ConversationReply(output=cast(OutputT, result.output), history=history, transcript=_transcript(history))
-        return GenerationResult(output=reply, usage=usage)
+            return GenerationResult(output=reply, usage=usage)
 
 
 def _transcript(messages: Sequence[ModelMessage], /) -> tuple[str, ...]:
@@ -857,35 +866,36 @@ class PydanticAIEmbeddingModel:
         if isinstance(extra_body, Mapping) and "input" in extra_body:
             raise PydanticAIConfigurationError("embedding-input-override")
         batches = plan_embedding_batches(self._budget, texts, self._batch_size)
-        vectors: list[tuple[float, ...]] = []
-        usage = InferenceUsage(requests=0)
-        for batch in batches:
-            try:
-                with collect_approved_usage() as raw_usage:
-                    result = await asyncio.wait_for(
-                        self._embedder.embed(batch, input_type=input_type),
-                        timeout=self._limits.timeout_seconds,
+        async with model_call("embedding", batches=len(batches)):
+            vectors: list[tuple[float, ...]] = []
+            usage = InferenceUsage(requests=0)
+            for batch in batches:
+                try:
+                    with collect_approved_usage() as raw_usage:
+                        result = await asyncio.wait_for(
+                            self._embedder.embed(batch, input_type=input_type),
+                            timeout=self._limits.timeout_seconds,
+                        )
+                    batch_usage = (
+                        approved_usage(raw_usage)
+                        if raw_usage
+                        else InferenceUsage(requests=1, input_tokens=result.usage.input_tokens)
                     )
-                batch_usage = (
-                    approved_usage(raw_usage)
-                    if raw_usage
-                    else InferenceUsage(requests=1, input_tokens=result.usage.input_tokens)
-                )
-                usage = combine_inference_usage(usage, batch_usage)
-                vectors.extend(
-                    self._validated_vectors(batch, result.inputs, result.input_type, result.embeddings, input_type)
-                )
-            except Exception as error:
-                mapped = _map_error(error, operation="embed", timeout_seconds=self._limits.timeout_seconds)
-                if mapped is not None and usage.requests:
-                    mapped.usage = usage if mapped.usage is None else combine_inference_usage(usage, mapped.usage)
-                if mapped is not None and mapped is not error:
-                    raise mapped from error
-                raise
-        return EmbeddingResult(
-            vectors=tuple(vectors),
-            usage=usage,
-        )
+                    usage = combine_inference_usage(usage, batch_usage)
+                    vectors.extend(
+                        self._validated_vectors(batch, result.inputs, result.input_type, result.embeddings, input_type)
+                    )
+                except Exception as error:
+                    mapped = _map_error(error, operation="embed", timeout_seconds=self._limits.timeout_seconds)
+                    if mapped is not None and usage.requests:
+                        mapped.usage = usage if mapped.usage is None else combine_inference_usage(usage, mapped.usage)
+                    if mapped is not None and mapped is not error:
+                        raise mapped from error
+                    raise
+            return EmbeddingResult(
+                vectors=tuple(vectors),
+                usage=usage,
+            )
 
     def _validated_vectors(
         self,

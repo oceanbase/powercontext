@@ -80,7 +80,7 @@ class StoredArtifactProcessingBindingState(BaseModel):
 
 
 class ArtifactProcessingLeaseRepository:
-    """Acquire, renew, and validate the fixed global Supervisor Lease."""
+    """Acquire, renew, and fence scheduling terms independently of dependency recovery."""
 
     async def load(
         self,
@@ -91,12 +91,20 @@ class ArtifactProcessingLeaseRepository:
         for_update: bool = False,
     ) -> StoredArtifactProcessingLease | None:
         _require_identifier("supervisor_group", supervisor_group, 64)
+        family = supervisor_group.removeprefix("artifact:")
+        if supervisor_group != GLOBAL_ARTIFACT_PROCESSING_SUPERVISOR_GROUP and (
+            family == supervisor_group or not family or family.strip() != family
+        ):
+            raise InvalidRepositoryArgumentError("supervisor_group", "expected global or artifact:<family>")
         if for_update and connection.dialect.name == "sqlite":
             # FOR UPDATE is omitted by SQLite. Obtain its real write lock
             # BEFORE reading the term, also when the row does not exist yet.
             await connection.execute(
                 update(ARTIFACT_PROCESSING_LEASES_TABLE)
-                .where(ARTIFACT_PROCESSING_LEASES_TABLE.c.supervisor_group == supervisor_group)
+                .where(
+                    ARTIFACT_PROCESSING_LEASES_TABLE.c.supervisor_group == supervisor_group,
+                    ARTIFACT_PROCESSING_LEASES_TABLE.c.recovery_state.is_(None),
+                )
                 .values(holder_id=ARTIFACT_PROCESSING_LEASES_TABLE.c.holder_id)
             )
         statement = select(ARTIFACT_PROCESSING_LEASES_TABLE).where(
@@ -105,6 +113,8 @@ class ArtifactProcessingLeaseRepository:
         if for_update:
             statement = statement.with_for_update()
         row = (await connection.execute(statement)).mappings().one_or_none()
+        if row is not None and (row["recovery_state"] is not None or row["supervisor_group"] != supervisor_group):
+            raise InvalidRepositoryArgumentError("supervisor_group", "invalid scheduling lease identity or state")
         return None if row is None else _decode_lease(row)
 
     async def start_single_process_term(
@@ -130,15 +140,22 @@ class ArtifactProcessingLeaseRepository:
                 )
             )
         else:
-            await connection.execute(
+            result = await connection.execute(
                 update(ARTIFACT_PROCESSING_LEASES_TABLE)
-                .where(ARTIFACT_PROCESSING_LEASES_TABLE.c.supervisor_group == supervisor_group)
+                .where(
+                    ARTIFACT_PROCESSING_LEASES_TABLE.c.supervisor_group == supervisor_group,
+                    ARTIFACT_PROCESSING_LEASES_TABLE.c.recovery_state.is_(None),
+                    ARTIFACT_PROCESSING_LEASES_TABLE.c.holder_id == current.holder_id,
+                    ARTIFACT_PROCESSING_LEASES_TABLE.c.supervisor_generation == current.supervisor_generation,
+                )
                 .values(
                     holder_id=holder_id,
                     supervisor_generation=generation,
                     lease_expires_at=None,
                 )
             )
+            if result.rowcount != 1:
+                raise _leadership_lost(current.fence("single-process"))
         return StoredArtifactProcessingLease(
             supervisor_group=supervisor_group,
             holder_id=holder_id,
@@ -189,6 +206,7 @@ class ArtifactProcessingLeaseRepository:
                 ARTIFACT_PROCESSING_LEASES_TABLE.c.holder_id == current.holder_id,
                 ARTIFACT_PROCESSING_LEASES_TABLE.c.supervisor_generation == current.supervisor_generation,
                 ARTIFACT_PROCESSING_LEASES_TABLE.c.lease_expires_at == current.lease_expires_at,
+                ARTIFACT_PROCESSING_LEASES_TABLE.c.recovery_state.is_(None),
             )
             .values(
                 holder_id=holder_id,
@@ -236,6 +254,7 @@ class ArtifactProcessingLeaseRepository:
                 ARTIFACT_PROCESSING_LEASES_TABLE.c.holder_id == fence.holder_id,
                 ARTIFACT_PROCESSING_LEASES_TABLE.c.supervisor_generation == fence.supervisor_generation,
                 ARTIFACT_PROCESSING_LEASES_TABLE.c.lease_expires_at == current.lease_expires_at,
+                ARTIFACT_PROCESSING_LEASES_TABLE.c.recovery_state.is_(None),
             )
             .values(lease_expires_at=expires_at)
         )
@@ -248,6 +267,31 @@ class ArtifactProcessingLeaseRepository:
             lease_expires_at=expires_at,
         )
 
+    async def revoke(
+        self, connection: AsyncConnection, fence: ArtifactProcessingFence, revoked_holder_id: str, /
+    ) -> None:
+        """Expire this exact term. A successor's lease must survive a late shutdown."""
+
+        _require_identifier("holder_id", revoked_holder_id, 36)
+        await self.require_fence(connection, fence)
+        leases = ARTIFACT_PROCESSING_LEASES_TABLE
+        result = await connection.execute(
+            update(leases)
+            .where(
+                leases.c.supervisor_group == fence.supervisor_group,
+                leases.c.holder_id == fence.holder_id,
+                leases.c.supervisor_generation == fence.supervisor_generation,
+                leases.c.recovery_state.is_(None),
+            )
+            .values(
+                holder_id=revoked_holder_id,
+                supervisor_generation=fence.supervisor_generation + 1,
+                lease_expires_at=datetime(1970, 1, 1, tzinfo=UTC).replace(tzinfo=None),
+            )
+        )
+        if result.rowcount != 1:
+            raise _leadership_lost(fence)
+
     async def require_fence(
         self,
         connection: AsyncConnection,
@@ -257,6 +301,18 @@ class ArtifactProcessingLeaseRepository:
         """Lock and validate the authoritative term inside a publication transaction."""
 
         current = await self.load(connection, fence.supervisor_group, for_update=True)
+        return await self._validate_term(connection, fence, current)
+
+    async def check_read_fence(self, connection: AsyncConnection, fence: ArtifactProcessingFence, /) -> None:
+        """Detect a stale read-only scan. This check never authorizes a write."""
+
+        current = await self.load(connection, fence.supervisor_group)
+        await self._validate_term(connection, fence, current)
+
+    @staticmethod
+    async def _validate_term(
+        connection: AsyncConnection, fence: ArtifactProcessingFence, current: StoredArtifactProcessingLease | None
+    ) -> StoredArtifactProcessingLease:
         if (
             current is None
             or current.holder_id != fence.holder_id

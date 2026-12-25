@@ -34,6 +34,7 @@ class ArtifactProcessingWorkerOutcome(StrEnum):
     CURSOR_CONFLICT = "cursor_conflict"
     HEAD_CONFLICT = "head_conflict"
     LEADERSHIP_LOST = "leadership_lost"
+    DEFERRED = "deferred"
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +120,12 @@ class ArtifactProcessingWorkerCompletion:
     model_usage: ArtifactProcessingModelUsageDelta | None = None
     noop: bool = False
     provider_observations: ProviderObservationReport | None = None
+    # Deferred work carries only control metadata needed to settle the current attempt.
+    reason: str | None = None
+    capability: str | None = None
+    stage: str | None = None
+    attempt_id: str | None = None
+    control_lost: bool = False
 
 
 class ArtifactProcessingWorkerHandle(Protocol):

@@ -29,11 +29,12 @@ from sqlalchemy import Engine, event
 from sqlalchemy.ext.asyncio import create_async_engine
 from typer.testing import CliRunner
 
+from powercontext.builtin.persistence.dependency_recovery import read_states, report
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
 from powercontext.builtin.persistence.migrations import MigrationError
 from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
+from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES
 from powercontext.builtin.persistence.topic_memory_recovery_schema import recovery_resource, recovery_statements
 from powercontext.builtin.records import ArtifactWrite
@@ -495,11 +496,11 @@ def test_upgrade_revokes_an_unfinished_old_worker_without_waiting_for_a_new_supe
 
     async def old_term():
         async with SQLiteProfile.open(config, tables=()) as profile, profile.database.transaction() as connection:
-            return (
-                await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "old-holder")
-            ).fence("single-process")
+            lease = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "old-holder")
+            recovery, _ = await report(connection, "dep:v1:" + "a" * 52, identity="absent", result="shared")
+            return lease.fence("single-process"), recovery
 
-    fence = asyncio.run(old_term())
+    fence, recovery = asyncio.run(old_term())
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute(
             "UPDATE pc_topic_memory_work_attempts SET blocked_at=NULL,blocked_code=NULL,last_error_code=NULL,"
@@ -517,6 +518,8 @@ def test_upgrade_revokes_an_unfinished_old_worker_without_waiting_for_a_new_supe
             async with profile.database.transaction() as connection:
                 with pytest.raises(ArtifactProcessingLeadershipLostError):
                     await ArtifactProcessingLeaseRepository().require_fence(connection, fence)
+                states, _ = await read_states(connection, (recovery.key,))
+                assert states[recovery.key] == recovery
             status = await TopicMemoryRecoveryService(profile.database).status("scope-a")
             assert status.state == "blocked" and status.block is not None
             assert status.block.last_error_code is None and status.block.source_through is None
@@ -585,18 +588,30 @@ def test_initialization_preserves_an_independent_code_database(tmp_path, block_p
 
 @pytest.mark.parametrize("backend", ["seekdb", "oceanbase"])
 @pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("lease_version", ["leases_v0", "leases_v1"])
 def test_real_mysql_recovery_upgrade_preserves_receipt_and_resumes_registered_ddl_prefix(
-    backend, interrupted, short_tmp_path, tmp_path
+    backend, interrupted, lease_version, short_tmp_path, tmp_path
 ):
     async def scenario():
         async with _isolated_database(backend, short_tmp_path) as (config, open_profile):
             async with open_profile(config, tables=()) as profile, profile.database.transaction() as connection:
-                for shape in ("budget_v0", "attempts_v0", "leases_v0"):
+                for shape in ("budget_v0", "attempts_v0", lease_version):
                     for statement in recovery_statements(shape, "mysql"):
                         await connection.exec_driver_sql(statement)
-                old_fence = (
-                    await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "old-holder")
-                ).fence("single-process")
+                # Seed the stopped deployment with its own layout, including the historical four columns.
+                old_fence = ArtifactProcessingFence(
+                    supervisor_group="global",
+                    holder_id="old-holder",
+                    supervisor_generation=7,
+                    lease_mode="single-process",
+                )
+                await connection.exec_driver_sql(
+                    "INSERT INTO pc_artifact_processing_leases (supervisor_group, holder_id, supervisor_generation) "
+                    "VALUES ('global', 'old-holder', 7)"
+                )
+                recovery = None
+                if lease_version == "leases_v1":
+                    recovery, _ = await report(connection, "dep:v1:" + "a" * 52, identity="absent", result="shared")
                 await connection.exec_driver_sql(
                     "INSERT INTO pc_topic_memory_work_budgets VALUES ('scope-a','topic-memory-source-window',0,2,'current',3,9,1000,'')"
                 )
@@ -646,8 +661,18 @@ def test_real_mysql_recovery_upgrade_preserves_receipt_and_resumes_registered_dd
             assert (await asyncio.to_thread(runner.verify)).state == "ready"
             async with open_profile(config, tables=BUILTIN_TABLES) as profile:
                 async with profile.database.transaction() as connection:
-                    with pytest.raises(ArtifactProcessingLeadershipLostError):
-                        await ArtifactProcessingLeaseRepository().require_fence(connection, old_fence)
+                    term = (
+                        await connection.exec_driver_sql(
+                            "SELECT supervisor_generation, holder_id, lease_expires_at FROM pc_artifact_processing_leases "
+                            "WHERE supervisor_group='global'"
+                        )
+                    ).one()
+                    assert term[0] == 8 and term[1] != old_fence.holder_id and term[2] is not None
+                    if recovery is not None:
+                        with pytest.raises(ArtifactProcessingLeadershipLostError):
+                            await ArtifactProcessingLeaseRepository().require_fence(connection, old_fence)
+                        states, _ = await read_states(connection, (recovery.key,))
+                        assert states[recovery.key] == recovery
                 service = TopicMemoryRecoveryService(profile.database)
                 block = await service.get_block("scope-a", "accepted")
                 assert block.source_through is None and block.budget_source_through is None

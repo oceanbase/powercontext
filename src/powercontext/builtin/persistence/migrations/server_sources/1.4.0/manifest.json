@@ -67,6 +67,10 @@
     "v1_6_4": [
       "schemas/sqlite-v1_6_4.json",
       "schemas/mysql-v1_6_4.json"
+    ],
+    "000": [
+      "schemas/sqlite-000.json",
+      "schemas/mysql-000.json"
     ]
   },
   "sqlite_baselines": {
@@ -120,6 +124,9 @@
     ],
     "v1_6_4": [
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
+    ],
+    "000": [
+      "1d463c0e173a87356830b94b4fc463e7c2a7c2f6bff09818e1f630a06ee37b70"
     ]
   },
   "affected_objects": [
@@ -378,6 +385,17 @@
         "seekdb",
         "oceanbase"
       ]
+    },
+    {
+      "id": "processing_lease_namespaces",
+      "revision": "000",
+      "kind": "data",
+      "module": "processing_leases_000.py",
+      "backends": [
+        "sqlite",
+        "seekdb",
+        "oceanbase"
+      ]
     }
   ],
   "domain_readiness": {
@@ -446,6 +464,12 @@
       "source_collection",
       "portable_storage",
       "atomic_memory_evidence_projection"
+    ],
+    "000": [
+      "source_collection",
+      "portable_storage",
+      "atomic_memory_evidence_projection",
+      "processing_lease_namespaces"
     ]
   },
   "retained_fingerprints": {
@@ -472,7 +496,8 @@
     "schemas/mysql-v1_6_0.json",
     "schemas/mysql-v1_5_0_006.json",
     "schemas/mysql-v1_6_3.json",
-    "schemas/mysql-v1_6_4.json"
+    "schemas/mysql-v1_6_4.json",
+    "schemas/mysql-000.json"
   ],
   "mysql_history": "mysql",
   "mysql_schema_extensions": {

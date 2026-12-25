@@ -43,7 +43,11 @@ from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_PROCESSING_TARGETS_TABLE,
     TOPIC_MEMORY_WORK_BLOCKS_TABLE,
 )
-from powercontext.builtin.persistence.topic_memory_budget import exhausted_reason, load_topic_memory_work_budget
+from powercontext.builtin.persistence.topic_memory_budget import (
+    exhausted_reason,
+    load_topic_memory_work_budget,
+    spent_attempts,
+)
 from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, classify_block_code, classify_dream_code
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.processing_observation import project_processing_observation, schedule_observation
@@ -417,7 +421,7 @@ class ProcessingStatusInspector:
             error_code=reason,
             source_after=after,
             target_source_through=through,
-            attempts=budget["attempts"],
+            attempts=spent_attempts(budget),
             requests=budget["requests"],
             tokens=budget["tokens"],
             source_through=budget["attempt_source_through"],

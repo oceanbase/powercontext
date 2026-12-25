@@ -21,7 +21,9 @@ description: "在启动 Supervisor 前迁移已有的 Artifact 后台处理状�
    powercontext server processing-migrate --action plan --env-file .env
    ```
 
-   早期版本写入的数据库可能缺少本版本新增的 intent 列。计划在 `missing_intent_columns` 中列出这些列，并报告 `required: true`。`apply` 在执行其他任何步骤之前补上这些列，根据已有计数器推导请求与 dirty 标记并建立索引，claim 与报告列初始为空；配置不变时不会使任何 Lease 失效。执行这一步期间，迁移阶段为 `intent_columns:` 加上完成后要回到的阶段。如果 `apply` 在这一阶段中断，计划会报告 `required: true`，`verify` 会报告 `intent marker backfill is not complete`，Server 拒绝启动，直到再次运行 `apply` 完成这一步。
+   如果非受管 SDK 数据库仍使用四列的 `pc_artifact_processing_leases` 表，计划会报告 `required: true`。停写后，`apply` 新增可空列 `recovery_state TEXT`，无需回填，也不会改变任期。若表结构未知或已有旧键占用 `dep:` 前缀，升级会停止。
+
+   早期版本写入的数据库可能缺少本版本新增的 intent 列。计划在 `missing_intent_columns` 中列出这些列，并报告 `required: true`。`apply` 补上这些列，根据已有计数器推导请求与 dirty 标记并建立索引，claim 与报告列初始为空；配置不变时不会使任何 Lease 失效。执行这一步期间，迁移阶段为 `intent_columns:` 加上完成后要回到的阶段。如果 `apply` 在这一阶段中断，计划会报告 `required: true`，`verify` 会报告 `intent marker backfill is not complete`，Server 拒绝启动，直到再次运行 `apply` 完成这一步。
 
    如果已有同名列但不是 `apply` 添加的（例如扩展列），计划会在 `unsupported_schema` 中将其列为 `was not added by this migration`；本迁移不会沿用或覆盖这样的列。
 
@@ -62,6 +64,6 @@ description: "在启动 Supervisor 前迁移已有的 Artifact 后台处理状�
 
 1. 修改所有副本的模式配置，重新运行 `plan` 检查迁移计划。
 2. 使用**新的迁移 ID** 执行 `apply`（例如 `global-to-dedicated-1`；切回时同样需要使用新 ID）。
-3. 迁移会推进并作废旧模式的全部 Lease generation，然后再允许新模式启动，同时保留请求计数、dirty 状态、Topic 目标、Cursor 与调度检查时间，不会重复导入旧处理责任。
+3. 迁移会在新模式启动前推进并作废 `global` 和 `artifact:<family>` 的旧调度任期，包括已停用的组。迁移保留 `dep:v1:` 下的独立恢复记录、请求计数、dirty 状态、Topic 目标、Cursor 与调度检查时间，不会重复导入旧处理责任。
 
 SQLite 与 embedded SeekDB 在两种模式下均保留单宿主 `all` 角色，切换模式不会开启进程角色拆分能力；不支持在滚动升级期间混用两种模式。

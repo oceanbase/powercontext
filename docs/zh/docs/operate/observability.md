@@ -84,9 +84,9 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 
 #### Outcome、Error Category 与 Supervisor 事件
 
-- **通用 Outcome**：常用值为 `success`、`failure`、`cancelled`、`noop` 与 `blocked`（准入阻塞）。Worker 控制结果还包括 `cursor_conflict`、`head_conflict`、`leadership_lost`。
+- **通用 Outcome**：常用值为 `success`、`failure`、`cancelled`、`noop` 与 `blocked`（准入阻塞）。Worker 控制结果还包括 `deferred`、`cursor_conflict`、`head_conflict`、`leadership_lost`。`deferred` 表示保留待办，不增加 Scope 失败次数，也不消耗业务尝试次数。
 - **有限 Error Category**：不适用时省略，取值为 `authentication`、`authorization`、`configuration`、`rate_limit`、`dependency`、`unavailable`、`timeout`、`not_found`、`conflict`、`invalid_request`、`internal`、`cancelled`、`blocked`。数据库连接失败且错误码为 `storage_connection_unavailable` 时，类别为 `unavailable`。Server Span 在 `powercontext.error.category` 中使用同一词表；`blocked` 与 `cancelled` 不标记为错误 Span 状态。
-- **Supervisor 生命周期事件**：把 Scope 放入处理队列时输出 `artifact_processing.queued`，登记该 Scope 并启动 attempt 时输出 `artifact_processing.dispatched`，结束输出 `artifact_processing.attempt.completed`（控制冲突时 `outcome=conflict`）；`outcome=leadership_lost` 表示 attempt 提交时已不再持有该 Scope 的登记，Scope 属于另一次 attempt，本次没有改动任何内容；结束登记的失败报告写不进去时以 `WARNING` 输出 `artifact_processing.claim_release_failed`，登记保留到到期，在此之前不重试该 Scope；子进程返回输出 `artifact_processing.worker.returned`，Supervisor 校验持久化确认后输出 `artifact_processing.worker.acknowledged`（业务完成以此为准）。持久阻塞以 `WARNING` 输出 `artifact_processing.worker.blocked`（含 `source_after` 与已知 `source_through`）；子进程取消时 Supervisor 以 `INFO` 输出 `artifact_processing.failed`（`error_code=worker_cancelled`）。
+- **Supervisor 生命周期事件**：把 Scope 放入处理队列时输出 `artifact_processing.queued`，登记该 Scope 并启动 attempt 时输出 `artifact_processing.dispatched`，结束输出 `artifact_processing.attempt.completed`（控制冲突时 `outcome=conflict`）；`outcome=leadership_lost` 表示 attempt 提交时已不再持有该 Scope 的登记，Scope 属于另一次 attempt，本次没有改动任何内容；数据库暂时断连时，Supervisor 保留原执行结果，重连后凭原认领令牌补结算。其他释放失败以 `WARNING` 输出 `artifact_processing.claim_release_failed`，认领可能保留到期；子进程返回输出 `artifact_processing.worker.returned`，Supervisor 校验持久化确认后输出 `artifact_processing.worker.acknowledged`（业务完成以此为准）。持久阻塞以 `WARNING` 输出 `artifact_processing.worker.blocked`（含 `source_after` 与已知 `source_through`）；子进程取消时 Supervisor 以 `INFO` 输出 `artifact_processing.failed`（`error_code=worker_cancelled`）。
 
 #### 领域专用事件
 
@@ -171,7 +171,7 @@ powercontext_server_dependency_state{dependency="artifact_processing_supervisor"
 
 - **Pending 快照机制**：后台每 30 秒独立于 Worker 槽位查询一次 processing intents（超时 2 秒），内存中仅保留 `O(Families)` 聚合快照；重启或 Leader 切换会重置本地观察历史。
 - **本地年龄下界**：`oldest_observed_pending_age_seconds` 仅基于本地最多 1000 个保留 key 计算，用于辅助分析停滞，需结合快照新鲜度、确认进展与启动宽限期综合判断。
-- **Outcome 与直方图桶**：Attempt outcome 为 `success`、`hold`、`noop`、`failure`、`cancelled`、`blocked`、`cursor_conflict`、`head_conflict`、`leadership_lost`；Discovery outcome 为 `success`、`failure`、`cancelled`、`leadership_lost`。耗时桶边界为 `0.005`、`0.01`、`0.025`、`0.05`、`0.1`、`0.25`、`0.5`、`1`、`2.5`、`5`、`10`、`30`、`60`、`+Inf` 秒。
+- **Outcome 与直方图桶**：Attempt outcome 为 `success`、`hold`、`noop`、`failure`、`cancelled`、`blocked`、`deferred`、`cursor_conflict`、`head_conflict`、`leadership_lost`；Discovery outcome 为 `success`、`failure`、`cancelled`、`leadership_lost`。耗时桶边界为 `0.005`、`0.01`、`0.025`、`0.05`、`0.1`、`0.25`、`0.5`、`1`、`2.5`、`5`、`10`、`30`、`60`、`+Inf` 秒。
 
 ### Dashboard 与告警规则
 
@@ -206,6 +206,7 @@ powercontext_server_dependency_state{dependency="artifact_processing_supervisor"
 
 - **标签与重试语义**：`provider` 取 SDK 声明的有限词表或 `other`；`capability` 区分 `generation`（含走生成协议的 rerank/decision）与 `embedding`。重试标记仅来自 `x-stainless-retry-count`（缺失记为 `unknown`），例如 `429 → 429 → 200` 记为 3 次 HTTP 尝试、2 次 `retry` 与 1 次模型成功。
 - **结构化事件与脱敏**：`provider.http.completed`、`provider.operation.completed` 与 `provider.business.completed` 使用 `unit=dependency` 与同一套错误词表，不包含 Provider 响应文本、凭据或 URL；HTTP 200 后解析失败或 MiniMax 业务拒绝仍保留 HTTP 200。
+- **依赖中断**。消费 Source 遇到模型依赖故障时，`processing.dependency.interrupted` 记录 `model_capability`、`stage`、`reason`（`transport`、`429`、`5xx` 或 `shared`）和本机剩余等待秒数 `retry_delay_seconds`。`processing.recovery.failed` 用异常类型标识协调失败。两个事件均不含模型内容、地址、凭据或依赖键。中断后保留 Scope 待办及已提交的请求和 Token 开销。
 - **Worker 聚合上报**：原生 Worker 每次执行最多保留 128 个聚合键并随结果回报父进程（每份报告仅归并一次）；Worker 崩溃或强杀记为 `missing`。后台指标时间反映父进程收到报告的时间，累计计数随父进程重启归零。
 - **Providers 看板与日志下钻**：看板顶部展示窗口增量、进程累计值、成功/失败/取消比例、P50/P95 与 Worker 报告覆盖率（`received / (received + missing)`）。点击趋势点可打开前后 5 分钟的同 `service_target` 调用日志并下钻至调用链。
 
@@ -321,12 +322,12 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 | `readiness_state{state}` | `ready`、`degraded`、`not_ready` 的 one-hot 状态，与 `/health/ready` 共用合并聚合结果 |
 | `dependency_state{dependency,state}` | 合并 Runtime 探测与总体检查（runtime、supervisor、access/auth provider）的 one-hot 状态 |
 | `readiness_evaluated_timestamp_seconds` | 最近一次 aggregate 评估时间（UNIX 秒，可能命中 300 秒/30 秒缓存） |
-| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 逐 Family 的本进程 Supervisor 存活、Leader 持有与发现状态。`artifact_processing_degraded` 在连续 3 次发现失败后置为 `1`，在连续 2 次按调度器 tick 间隔的成功（或一次成功发现填满该 family 的发现容量）后清零。前 2 次失败仍会记录在 `errors_total`、`discovery_duration_seconds` 的 `failure` outcome、`observation.last_failure` 和 `artifact_processing.failed` 日志中，但不会反映到 `artifact_processing_degraded` 或 `/health/ready` |
+| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 逐 Family 的本进程 Supervisor 存活、Leader 持有与发现状态。数据库退避期间以及重连后核实任期前，`artifact_processing_degraded` 为 `1`。其他发现错误在连续 3 次失败后置为 `1`，在连续 2 次按调度器 tick 间隔的成功（或一次成功发现填满该 family 的发现容量）后清零。前 2 次失败仍会记录在 `errors_total`、`discovery_duration_seconds` 的 `failure` outcome、`observation.last_failure` 和 `artifact_processing.failed` 日志中，但不会反映到 `artifact_processing_degraded` 或 `/health/ready` |
 | `artifact_processing_blocked` | Leader 最近一轮扫描中等待重查的被规则阻止的 Scope 数 |
 | `artifact_processing_discovered_timestamp_seconds`、`artifact_processing_unacknowledged_observed_timestamp_seconds` | 最近发现与最近未确认数查询时间（UNIX 秒） |
 | `artifact_processing_last_success_timestamp_seconds` | 最近一次 Supervisor 验证持久化确认的时间 |
 | `artifact_processing_oldest_observed_pending_timestamp_seconds` | 当前 Leader 的扫描首次看到仍待处理请求的最早时间，无观察时为 `0` |
-| `artifact_processing_invocation_duration_seconds{family,outcome}` | 已完成 reap 的调用耗时直方图（`success`/`failure`/`blocked`/`cancelled`/`conflict`/`timeout`） |
+| `artifact_processing_invocation_duration_seconds{family,outcome}` | 已完成 reap 的调用耗时直方图（`success`/`failure`/`blocked`/`deferred`/`cancelled`/`conflict`/`timeout`/`leadership_lost`）。`deferred` 与后续重试分别计入样本 |
 | `model_usage_queue_depth`、`model_usage_queue_capacity` | 父进程用量记账队列深度与容量（按原始记录数，不含在写批次与子进程队列） |
 | `model_usage_dropped_records_total`、`model_usage_write_failures_total` | 丢弃或写入失败的原始用量记录数（含子进程上报） |
 | `model_usage_worker_reports_total{outcome}` | 用量上报的 `received` 与 `missing` 计数 |
