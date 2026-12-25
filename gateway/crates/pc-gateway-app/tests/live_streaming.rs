@@ -127,6 +127,13 @@ async fn capture(State(core): State<Arc<Core>>, Json(request): Json<Value>) -> J
     Json(json!({}))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Legacy,
+    Named,
+    CoreBound,
+}
+
 struct Gateway {
     child: Child,
     servers: Vec<tokio::task::JoinHandle<()>>,
@@ -139,6 +146,7 @@ struct Gateway {
     client: reqwest::Client,
     base: String,
     files: GatewayFiles,
+    route: Route,
 }
 
 impl Drop for Gateway {
@@ -153,18 +161,19 @@ impl Drop for Gateway {
 
 impl Gateway {
     async fn start(early_release: bool, enforcing: bool, capture_delay: Duration) -> Self {
-        Self::start_as(early_release, enforcing, capture_delay, false).await
+        Self::start_as(early_release, enforcing, capture_delay, Route::Legacy).await
     }
 
-    /// With `follow_up_on_bound_target`, Core names the provider endpoint for every send, the upstream URL
-    /// in the gateway's configuration leads elsewhere, and the gateway asks the model a recall question
-    /// before the turn.
+    /// The named route selects a non-default channel. With a Core-bound route, Core names the
+    /// provider endpoint for every send and the gateway asks the model a recall question before
+    /// the turn; the locally configured URL leads elsewhere.
     async fn start_as(
         early_release: bool,
         enforcing: bool,
         capture_delay: Duration,
-        follow_up_on_bound_target: bool,
+        route: Route,
     ) -> Self {
+        let follow_up_on_bound_target = route == Route::CoreBound;
         let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let provider_url = format!(
             "http://{}/v1/chat/completions",
@@ -267,7 +276,7 @@ impl Gateway {
         });
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let configured_url = format!(
+        let unused_url = format!(
             "http://{}/v1/chat/completions",
             listener.local_addr().unwrap()
         );
@@ -291,10 +300,10 @@ impl Gateway {
             .env("PC_GATEWAY_CORE_BASE", &core_base)
             .env(
                 "PC_GATEWAY_UPSTREAM_URL_CHAT",
-                if follow_up_on_bound_target {
-                    &configured_url
-                } else {
+                if route == Route::Legacy {
                     &provider_url
+                } else {
+                    &unused_url
                 },
             )
             .env("PC_GATEWAY_UPSTREAM_API_KEY", "provider-test-key")
@@ -320,6 +329,29 @@ impl Gateway {
             .env("PC_GATEWAY_STEERING", "off")
             .env("PC_GATEWAY_PREFIX_EXTRACTION", "off")
             .env("PC_GATEWAY_SEDIMENT", "on");
+        if route == Route::Named {
+            command
+                .env(
+                    "PC_GATEWAY_CHANNELS",
+                    json!([
+                        {
+                            "id": "default",
+                            "profile": "default-profile",
+                            "upstream_url_chat": unused_url,
+                            "upstream_api_key": "default-test-key"
+                        },
+                        {
+                            "id": "selected",
+                            "profile": "selected-profile",
+                            "upstream_url_chat": provider_url,
+                            "upstream_api_key": "selected-test-key",
+                            "models": {"test-model": "selected-model"}
+                        }
+                    ])
+                    .to_string(),
+                )
+                .env("PC_GATEWAY_DEFAULT_CHANNEL", "default");
+        }
         files.configure(&mut command);
         command.stdout(Stdio::from(
             std::fs::File::create(files.path().join("stdout.jsonl")).unwrap(),
@@ -334,6 +366,7 @@ impl Gateway {
             client,
             base: String::new(),
             files,
+            route,
         };
         let address = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -374,6 +407,11 @@ impl Gateway {
                 "model": "test-model", "stream": true,
                 "messages": [{"role": "user", "content": "say something"}]
             }));
+        let request = if self.route == Route::Named {
+            request.header("X-PowerContext-Channel", "selected")
+        } else {
+            request
+        };
         tokio::spawn(async move { request.send().await.unwrap() })
     }
 
@@ -434,8 +472,8 @@ async fn read_through(response: &mut reqwest::Response, received: &mut String, e
 }
 
 #[tokio::test]
-async fn a_permitted_reply_reaches_the_client_while_the_provider_is_still_writing_it() {
-    let gateway = Gateway::start(true, false, Duration::ZERO).await;
+async fn the_selected_channel_reaches_the_client_before_the_provider_finishes() {
+    let gateway = Gateway::start_as(true, false, Duration::ZERO, Route::Named).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(200, "text/event-stream; charset=utf-8"),
@@ -463,9 +501,24 @@ async fn a_permitted_reply_reaches_the_client_while_the_provider_is_still_writin
         (gateway.captures() == 1).then_some(())
     })
     .await;
-    assert_eq!(gateway.release_checks(), 1);
-    let captured = gateway.core.captures.lock().unwrap()[0].to_string();
-    assert!(captured.contains("say something") && captured.contains("forwarded"));
+    assert_eq!(gateway.unapproved.load(Ordering::SeqCst), 0);
+    let sent = gateway.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["model"], "selected-model");
+    {
+        let checks = gateway.core.checks.lock().unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0]["phase"], "before_send");
+        assert_eq!(checks[1]["phase"], "before_release");
+        assert_eq!(checks[1]["request_binding"], "test-before_send");
+        for check in checks.iter() {
+            assert_eq!(check["target_profile"], "selected-profile");
+        }
+    }
+    let captured = gateway.core.captures.lock().unwrap()[0]["sources"][0].clone();
+    assert_eq!(captured["metadata"]["target_profile"], "selected-profile");
+    let content = captured["content"].as_str().unwrap();
+    assert!(content.contains("say something") && content.contains("forwarded"));
     let call = gateway.call().await;
     assert_eq!(call["early_release"], true);
     assert_eq!(call["terminal"], "release_authorized");
@@ -474,7 +527,8 @@ async fn a_permitted_reply_reaches_the_client_while_the_provider_is_still_writin
 #[tokio::test]
 async fn nothing_is_released_early_without_the_permission_or_when_the_gateway_enforces_checks() {
     for (early_release, enforcing) in [(false, false), (true, true)] {
-        let gateway = Gateway::start(early_release, enforcing, Duration::ZERO).await;
+        let gateway =
+            Gateway::start_as(early_release, enforcing, Duration::ZERO, Route::Named).await;
         let mut turn = gateway.turn();
         gateway.provide([
             Step::Head(200, "text/event-stream"),
@@ -494,6 +548,7 @@ async fn nothing_is_released_early_without_the_permission_or_when_the_gateway_en
             response.text().await.unwrap(),
             [ROLE, TEXT, STOP, DONE].concat()
         );
+        assert_eq!(gateway.release_checks(), 1);
         assert_eq!(gateway.captures(), 1);
         assert_eq!(gateway.call().await["early_release"], false);
     }
@@ -533,7 +588,8 @@ async fn a_client_that_closes_at_the_end_of_the_reply_still_has_its_turn_capture
 
 #[tokio::test]
 async fn a_follow_up_turn_on_a_core_bound_target_is_forwarded_live_and_captured() {
-    let gateway = Gateway::start_as(true, false, Duration::from_millis(300), true).await;
+    let gateway =
+        Gateway::start_as(true, false, Duration::from_millis(300), Route::CoreBound).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(200, "text/event-stream"),
@@ -660,7 +716,7 @@ async fn a_capture_that_hangs_delays_neither_the_reply_nor_the_end_of_the_call()
 
 #[tokio::test]
 async fn a_client_that_leaves_during_the_reply_cancels_the_call() {
-    let gateway = Gateway::start(true, false, Duration::ZERO).await;
+    let gateway = Gateway::start_as(true, false, Duration::ZERO, Route::Named).await;
     let turn = gateway.turn();
     gateway.provide([
         Step::Head(200, "text/event-stream"),

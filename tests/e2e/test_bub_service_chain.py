@@ -118,7 +118,8 @@ class BubStack:
         """Bind the workspace key that one Bub turn presented to `scope_id`, as an operator would."""
         resolved = self.calls("/v1/scope-bindings/resolve", start)
         assert resolved, "bub_scope_resolution_missing"
-        (key,) = resolved[0]["request"]["binding_keys"]
+        key, *_ = resolved[0]["request"]["binding_keys"]
+        assert key["integration"] == "shared"
         self.server.put("/v1/scope-bindings", json={"key": key, "scope_id": scope_id}).raise_for_status()
 
     def remember(self, scope_id: str, text: str) -> None:

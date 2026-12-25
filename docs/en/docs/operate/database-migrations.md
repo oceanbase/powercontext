@@ -15,10 +15,10 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 `powercontext server db-migrate status/plan/apply/verify` default to `--bundle server` and use the configured persistent SQLite, embedded seekDB, or OceanBase MySQL database. Explicit environment files are authoritative; arbitrary bundle paths are not accepted.
 
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
-1.6.3 target (stored compatibility IDs shown below):
+1.6.4 target (stored compatibility IDs shown below):
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4` through a separate frozen source bridge.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -155,7 +155,7 @@ read-only no-op. See [Migrate to Atomic Memory](atomic-memory-migration.md).
 
 ## Migration names and software versions
 
-The target release is **PowerContext 1.6.3**. Schema changes for the next release accumulate
+The target release is **PowerContext 1.6.4**. Schema changes for the next release accumulate
 in the shared unpublished revision `000`. A release PR freezes that draft as `v<major>_<minor>_<patch>`;
 there is no PR number or step suffix. Execution follows `down_revision`, not name sorting.
 Without a schema change, a release keeps the previous database head and adds no revision.
@@ -182,18 +182,26 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_5_0_006` | 1.5.0 | 6 | `v1_5_0_006` | Source collection runner and target tables; remove the write plugin registry |
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
+| `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
-generation counters without changing those counters. For a managed database at `v1_6_0`, stop all writers,
-[back up the database and its maintenance evidence](#backup-choices), then run the full Server migration.
-Restart only after verification succeeds.
+generation counters without changing those counters.
 
-Both registered source paths reach `v1_6_3` after `v1_6_0`. CI selects the 1.3.0 baseline for upgrade acceptance.
+Revision `v1_6_4` adds `claim_token`, `claim_expires_at`, `last_report` and `report_generation` to
+`pc_artifact_processing_intents`. Existing rows start with no claim or report and a report generation of zero.
+The migration creates an empty `pc_artifact_processing_queue` table and the `ix_pc_processing_queue_put` index.
+The Leader queues pending work from the intent rows. No queue backfill is needed.
+
+Existing managed databases require the full Server migration even if you keep the default in-memory queue or use Redis.
+Stop all writers, [back up the database and its maintenance evidence](#backup-choices), then run
+`powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
+
+Both registered source paths reach `v1_6_4` after `v1_6_3`. CI selects the 1.3.0 baseline for upgrade acceptance.
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
@@ -309,7 +317,7 @@ then remain immutable; failures are fixed in the next cumulative migration.
 Published revision identities, resources and checksums remain unchanged. The released 1.5.2 database
 head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development databases and recovery
 plans using the former PR-based Source collection identity must be rebuilt. There is no runtime alias.
-Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3`.
+Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3` and 1.6.4 to `v1_6_4`.
 
 ## Initialization and maintenance ownership
 
@@ -317,13 +325,19 @@ The following inventory identifies the owners of schema changes and projection r
 database contains `pc_schema_revision`, including an unknown revision. Passing a partial domain check does not admit
 that database for Server use. Full profile admission checks the registered Server layout and domain state first.
 
+When reopening initialized storage, Server startup performs one full business-data validation and shares its success
+with the built-in Access and runtime initializers in that startup. Each opener still checks the live schema, maintenance
+and recovery state; runtime configuration must match the validated configuration. The result is bound to that database
+and process and expires after initialization, including failed initialization. A restart or an independent SDK open validates storage again.
+Spawned workers retain the lightweight checks described above. Explicit migration and repair verification retain their full checks.
+
 | Entry point or helper | Managed storage | Unmanaged storage |
 | --- | --- | --- |
 | `SQLiteProfile.open`, `SeekDBProfile.open`, `OceanBaseProfile.open`; `schema.create_tables` | Full profile readiness checks precede use; selected tables must already exist | Retain selected-table creation and domain admission |
 | Runtime composition: Skill distribution, tag families, Scope search, revision metadata and Artifact head columns | Skip compatibility DDL and backfills; the registered Server chain owns these objects | Retain the existing compatibility helpers |
 | Runtime Atomic Memory authority/current indexes and SQLite FTS helpers | Validate current data; repair through `db-migrate --bundle atomic-projection` after layout admission | Retain domain initialization and offline projection repair |
 | Runtime Experience/Skill searchable text and FTS indexes | The registered Server domain step builds and validates projections; startup does not rebuild them | Retain domain initialization and projection recovery |
-| Runtime Topic Memory indexes, recovery tables and retrieval shape | Spawned workers check the retrieval-shape singleton. Other runtimes initialize with `validate_only=True`; partial Topic recovery rejects managed storage | Retain domain initialization; registered partial recovery covers only its declared layouts |
+| Runtime Topic Memory indexes, recovery tables and retrieval shape | Spawned workers check the retrieval-shape singleton. Other runtimes reuse a completed Server check when available or initialize with `validate_only=True`; partial Topic recovery rejects managed storage | Retain domain initialization; registered partial recovery covers only its declared layouts |
 | Processing schema and ownership configuration | Validate at startup; change configuration through `db-migrate --bundle processing` | Retain domain bootstrap and `processing-migrate` |
 | `ServerIdentityRepository.initialize` | Check the identity table without DDL; identity value creation and explicit rotation are ordinary transactions | Retain concurrent-safe identity table initialization |
 | Offline Memory archive | The Server chain registers its structure at `s1401`; runtime admission checks it | Legacy offline Memory conversion owns its archive and conversion receipts |

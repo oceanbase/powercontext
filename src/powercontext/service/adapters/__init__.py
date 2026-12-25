@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 
 from powercontext.service.adapters.base import NativeServiceAdapter, UnsupportedAdapter
+from powercontext.service.model import ServiceDefinition
 
 
 def native_service_adapter() -> NativeServiceAdapter:
@@ -37,4 +39,13 @@ def native_service_adapter() -> NativeServiceAdapter:
     return UnsupportedAdapter(f"personal service installation is not supported on {sys.platform}")
 
 
-__all__ = ["NativeServiceAdapter", "native_service_adapter"]
+def switch_targets(adapter: NativeServiceAdapter, definition: ServiceDefinition) -> Iterator[bytes]:
+    """Yield exact registration formats that may have been recorded before an upgrade."""
+    yield adapter.render(definition)
+    from powercontext.service.adapters.windows import WindowsTaskSchedulerAdapter
+
+    if isinstance(adapter, WindowsTaskSchedulerAdapter):
+        yield adapter.render_legacy_priority(definition)
+
+
+__all__ = ["NativeServiceAdapter", "native_service_adapter", "switch_targets"]

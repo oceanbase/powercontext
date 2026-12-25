@@ -221,6 +221,20 @@ outcome = await runtime.artifact_merge.for_scope("S", "atomic-memory").restorati
 
 签名密钥、有效期及直接恢复重试预算详见[配置](../operate/configuration.md#atomic-memory)。
 
+### 在另一个客户端恢复记忆
+
+假设当前是修订版 2，手机端预览了恢复修订版 1 的效果。用户确认前，电脑端修改了内容，或将记忆标为 `forgotten`。
+这两种操作都会使预览失效。遗忘操作不会改变内容的 `ETag`，但此时恢复会让这条记忆重新生效。
+
+收到 `409 preview_stale` 后，读取 `/state` 并重新预览。向用户展示变更后的状态和预计影响，待用户再次确认后提交新令牌。
+不要去掉令牌重试，也不要自动确认新预览。
+
+本例只恢复一条记忆，可将用户确认的预览中的 `restore[0].source_revision` 与响应中的新引用 `restored[0]` 配对记录。
+如果电脑端已将内容改到修订版 3，恢复修订版 1 的内容会生成修订版 4，而不会退回编号 1。
+发起恢复的客户端需要由应用单独记录，不能从内容来源版本推断。
+
+在仓库根目录运行 `uv run --locked pytest -q tests/e2e/test_atomic_memory_stale_restore.py` 即可验证这两种情况。
+
 ## 旧 Memory API 兼容
 
 旧 Memory 路由仅保留五个兼容入口，由 Server 请求层转换为 Atomic 调用。兼容路由直接返回 `atomic-memory` 的 `ArtifactRef` 与记录结构，不再分配旧集合版本、`entry_version_id` 或 `MemoryCitation`：

@@ -38,7 +38,10 @@ import type {
   WriteRecord,
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
+import { opsApi } from "../src/shared/ops";
+import * as managedOps from "../src/shared/ops";
 import { answerConfirmation } from "./confirmation";
+import { pasteInto } from "./paste";
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
   desktopApi: {
@@ -70,6 +73,7 @@ afterEach(() => {
   vi.useRealTimers();
   globalThis.localStorage?.clear();
   vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 function connectedMemoryState(): DesktopState {
@@ -151,6 +155,376 @@ async function enterMemory(
     name: "Save to current space",
   }) as HTMLButtonElement;
 }
+
+test("preserves a draft written while the local installation runs in the background", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const user = userEvent.setup();
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.spyOn(opsApi, "inspect").mockResolvedValue({ outcome: "succeeded" });
+  vi.spyOn(opsApi, "references").mockResolvedValue({
+    bindingAvailable: true,
+    loginStartChoice: false,
+    operations: [],
+  });
+  vi.spyOn(opsApi, "preflight").mockResolvedValue({
+    outcome: "succeeded",
+    approval: {
+      approvalId: "install-approval",
+      planId: "install-plan",
+      operation: "install",
+      options: { httpPort: 8000 },
+      target: {
+        targetId: "local-target",
+        pythonExecutable: "/fixture/bin/python",
+        packageVersion: "1.0.0",
+        envFile: "/fixture/service.env",
+        startOnLogin: false,
+      },
+      effects: { mayStart: true, preservesData: true },
+    },
+  });
+  vi.spyOn(managedOps, "subscribeOpsProgress").mockResolvedValue(vi.fn());
+  let finishInstall!: (reply: Awaited<ReturnType<typeof opsApi.apply>>) => void;
+  vi.spyOn(opsApi, "apply").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishInstall = resolve;
+      }),
+  );
+  const connect = vi.spyOn(opsApi, "connect").mockResolvedValue(connected);
+  render(
+    <TooltipProvider>
+      <App />
+    </TooltipProvider>,
+  );
+
+  await user.click(
+    await screen.findByRole("button", { name: "Services & Agents" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Install service" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Review plan" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Install PowerContext service" }),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Continue in background" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Memories" }));
+  await enterMemory(user, "Retain my draft");
+  await act(async () =>
+    finishInstall({ operationId: "installed", outcome: "succeeded" }),
+  );
+  expect(connect).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole<HTMLInputElement>("textbox", { name: "Memory content" })
+      .value,
+  ).toBe("Retain my draft");
+});
+
+test.each([
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "succeeded",
+  },
+  { operation: "restart", selected: true, mayStart: true, recovery: "failed" },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "keep-draft",
+  },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "pending-selection",
+  },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "scope-denied",
+  },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "succeeded",
+    reopen: true,
+  },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "scope-denied",
+    reopen: true,
+  },
+  { operation: "restart", selected: false, mayStart: true, recovery: "unused" },
+  { operation: "stop", selected: true, mayStart: false, recovery: "unused" },
+  {
+    operation: "config_apply",
+    selected: true,
+    mayStart: true,
+    recovery: "succeeded",
+  },
+  {
+    operation: "config_apply",
+    selected: true,
+    mayStart: false,
+    recovery: "unused",
+  },
+] as const)(
+  "reports $operation success with $recovery scope recovery when the local service is selected: $selected",
+  async (scenario) => {
+    const { operation, selected, mayStart, recovery } = scenario;
+    const reopen = "reopen" in scenario;
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    if (recovery === "pending-selection")
+      connected.active!.report.supportedOperations.push("get_scope");
+    const endpoint = "http://127.0.0.1:8000";
+    const stopped = operation === "config_apply" && !mayStart;
+    if (selected) {
+      Object.assign(connected.profiles[0], {
+        endpoint: endpoint + "/",
+        authentication: "unauthenticated_loopback",
+        credentialState: "not_required",
+      });
+    }
+    vi.mocked(desktopApi.state).mockResolvedValue(connected);
+    vi.mocked(desktopApi.retryConnection).mockResolvedValue({
+      ...connected,
+      generation: 3,
+      active: {
+        ...connected.active!,
+        generation: 3,
+        scope: recovery === "scope-denied" ? null : connected.active!.scope,
+      },
+    });
+    if (recovery === "failed")
+      vi.mocked(desktopApi.retryConnection).mockRejectedValue({
+        code: "runtime_not_ready",
+      });
+
+    vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        support: "supported",
+        resourceId: "managed-runtime",
+        installationId: "managed-installation",
+        registration: "installed",
+        definition: "current",
+        configuration: "valid",
+        resources: "present",
+        manager: stopped ? "inactive" : "active",
+        managerOwnership: "owned",
+        liveness: stopped ? "unreachable" : "live",
+        endpoint,
+      },
+    });
+    const references = vi.spyOn(opsApi, "references").mockResolvedValue({
+      bindingAvailable: true,
+      loginStartChoice: operation === "config_apply",
+      operations: [],
+    });
+    vi.spyOn(opsApi, "preflight").mockImplementation(
+      async ({ operation: requested }) => ({
+        outcome: "succeeded",
+        approval: {
+          approvalId: "reviewed-approval",
+          planId: "exact-plan",
+          operation: requested,
+          options:
+            requested === "config_apply"
+              ? { startOnLogin: true, restart: true }
+              : {},
+          target: {
+            targetId: "owned-local",
+            endpoint,
+            packageVersion: "1.0.0",
+            pythonExecutable: "/fixture/bin/python",
+            envFile: "/fixture/service.env",
+            startOnLogin: true,
+          },
+          effects: {
+            mayStart: requested !== "stop" && mayStart,
+            preservesData: true,
+          },
+        },
+      }),
+    );
+    vi.spyOn(managedOps, "subscribeOpsProgress").mockResolvedValue(vi.fn());
+    let finishRestart!: () => void;
+    const apply = vi.spyOn(opsApi, "apply").mockImplementation(async () => {
+      if (recovery === "keep-draft" || recovery === "pending-selection") {
+        await new Promise<void>((resolve) => {
+          finishRestart = resolve;
+        });
+      }
+      return { operationId: "service-operation", outcome: "succeeded" };
+    });
+
+    const status = vi.spyOn(opsApi, "operationStatus");
+    const resume = vi.spyOn(opsApi, "resume");
+    if (reopen) {
+      const reference = {
+        bindingStatus: "current",
+        operationId: "service-operation",
+        operation: "restart",
+        options: {},
+      } as const;
+      const interrupted = {
+        operationId: reference.operationId,
+        outcome: "uncertain",
+        status: {
+          operationId: reference.operationId,
+          attempt: 1,
+          phase: "executing",
+          executionState: "finished",
+          outcome: "uncertain",
+          executor: { observation: "exited" },
+          history: [],
+          recoveryActions: ["preflight"],
+        },
+      } satisfies Awaited<ReturnType<typeof opsApi.operationStatus>>;
+      let operationInterrupted = false;
+      apply.mockImplementationOnce(async () => {
+        operationInterrupted = true;
+        return interrupted;
+      });
+      references.mockImplementation(async () => ({
+        bindingAvailable: true,
+        loginStartChoice: false,
+        operations: operationInterrupted ? [reference] : [],
+      }));
+      status.mockResolvedValue(interrupted);
+    }
+
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <App />
+      </TooltipProvider>,
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Services & Agents" }),
+    );
+    const card = await screen.findByRole("region", {
+      name: selected ? "Memory service" : "Local service",
+    });
+    expect(
+      await within(card).findByText(stopped ? "Stopped" : "Running"),
+    ).toBeTruthy();
+    const label = {
+      restart: "Restart service",
+      stop: "Stop service",
+      config_apply: "Change login startup",
+    }[operation];
+    async function openOperation() {
+      await user.click(
+        within(card).getByRole("button", { name: "More actions" }),
+      );
+      await user.click(
+        screen.getByRole("menuitem", {
+          name: operation === "config_apply" ? "Enable start at login" : label,
+        }),
+      );
+    }
+    await openOperation();
+    if (operation === "stop") {
+      expect(
+        screen.getByRole("dialog", {
+          name: "Stop service",
+          description: /stop.*local service/i,
+        }),
+      ).toBeTruthy();
+    }
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    await user.click(await screen.findByRole("button", { name: label }));
+    if (recovery === "keep-draft" || recovery === "pending-selection") {
+      await user.click(
+        screen.getByRole("button", { name: "Continue in background" }),
+      );
+      if (recovery === "pending-selection") {
+        vi.mocked(desktopApi.selectScope).mockImplementationOnce(
+          () => new Promise(() => {}),
+        );
+        await user.click(screen.getByRole("button", { name: "Home" }));
+        await user.click(
+          await screen.findByRole("button", {
+            name: /Current memory space: Original space/,
+          }),
+        );
+        await user.click(
+          await screen.findByRole("menuitem", { name: "Select space by ID" }),
+        );
+        await user.type(
+          screen.getByRole("textbox", { name: "Space ID" }),
+          "space-b{Enter}",
+        );
+        expect(desktopApi.selectScope).toHaveBeenCalledWith(1, "space-b");
+        await act(async () => finishRestart());
+        expect(desktopApi.retryConnection).not.toHaveBeenCalled();
+        return;
+      }
+      await user.click(screen.getByRole("button", { name: "Memories" }));
+      await enterMemory(user, "Keep this draft");
+      finishRestart();
+      expect(await screen.findByText("Discard unsaved input?")).toBeTruthy();
+      await answerConfirmation(user, false);
+      expect(
+        screen.getByRole<HTMLTextAreaElement>("textbox", {
+          name: "Memory content",
+        }).value,
+      ).toBe("Keep this draft");
+      expect(desktopApi.retryConnection).not.toHaveBeenCalled();
+      return;
+    }
+    if (reopen) {
+      await screen.findByRole("button", { name: "Review stop plan" });
+      await user.click(screen.getByRole("button", { name: "Close dialog" }));
+      await openOperation();
+      await user.click(screen.getByRole("button", { name: "Review plan" }));
+      await user.click(
+        await screen.findByRole("button", { name: "Review stop plan" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Stop service" }),
+      );
+      expect(desktopApi.retryConnection).not.toHaveBeenCalled();
+      await user.click(
+        await screen.findByRole("button", { name: "Start service" }),
+      );
+      expect(resume).not.toHaveBeenCalled();
+    }
+    expect(await screen.findByText("Service operation complete")).toBeTruthy();
+    if (recovery === "unused") {
+      expect(desktopApi.retryConnection).not.toHaveBeenCalled();
+    } else {
+      expect(desktopApi.retryConnection).toHaveBeenCalledExactlyOnceWith(
+        1,
+        true,
+      );
+    }
+    expect(
+      !!screen.queryByText(/Could not reopen the previous memory space/),
+    ).toBe(recovery === "failed" || recovery === "scope-denied");
+    await user.click(screen.getByRole("button", { name: "Close dialog" }));
+    if (recovery === "succeeded") {
+      await user.click(screen.getByRole("button", { name: "Home" }));
+      expect(
+        await screen.findByRole("button", {
+          name: /Current memory space: Original space/,
+        }),
+      ).toBeTruthy();
+    }
+  },
+);
 
 test.each(["stale_context", "forbidden"] as const)(
   "removes cached private Memory results after a %s read failure",
@@ -365,7 +739,6 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
     ).disabled,
   ).toBe(false);
   expect(desktopApi.remember).toHaveBeenCalledTimes(1);
-  writeClipboard.mockRestore();
 });
 
 test("editing a remote address requires a fresh credential, service check and space choice", async () => {
@@ -1040,7 +1413,7 @@ test("deleting a saved profile leaves no startup context to restore", async () =
   );
   expect(
     await screen.findByRole("heading", {
-      name: "No available Services & Agents",
+      name: "No service added",
     }),
   ).toBeTruthy();
   expect(desktopApi.remove).toHaveBeenCalledWith(profile.id, profile.revision);
@@ -1295,7 +1668,7 @@ test.each(["switching services", "editing the current service"] as const)(
         name: "Connection name",
       }) as HTMLInputElement;
       await user.clear(name);
-      await user.type(name, "Other service");
+      await pasteInto(user, name, "Other service");
       await user.click(within(dialog).getByRole("button", { name: "Save" }));
       expect(
         await within(dialog).findByText(
@@ -1334,8 +1707,12 @@ async function submitQuickConnect(
   dialog: HTMLElement,
   name: string,
 ) {
-  await user.type(within(dialog).getByLabelText("Connection name"), name);
-  await user.type(within(dialog).getByLabelText("Credential"), "fixture-token");
+  await pasteInto(user, within(dialog).getByLabelText("Connection name"), name);
+  await pasteInto(
+    user,
+    within(dialog).getByLabelText("Credential"),
+    "fixture-token",
+  );
   await user.click(
     within(dialog).getByRole("button", { name: "Confirm and connect" }),
   );
@@ -1478,23 +1855,21 @@ test.each([
       }),
     );
     const dialog = screen.getByRole("dialog");
-    await user.type(
-      within(dialog).getByLabelText("Connection name"),
-      "Memory service",
-    );
-    await user.type(
-      within(dialog).getByLabelText("Credential"),
-      "fixture-token",
-    );
+    await user.click(within(dialog).getByLabelText("Connection name"));
+    await user.paste("Memory service");
+    const credential = within(dialog).getByLabelText(
+      "Credential",
+    ) as HTMLInputElement;
+    await user.click(credential);
+    await user.paste("fixture-token");
     if (outcome === "restricted" || outcome === "dismissed") {
-      const credential = within(dialog).getByLabelText(
-        "Credential",
-      ) as HTMLInputElement;
+      expect(credential.value).toBe("fixture-token");
       fireEvent.change(within(dialog).getByLabelText("Server address"), {
         target: { value: "https://restricted.example.com" },
       });
       expect(credential.value).toBe("");
-      await user.type(credential, "fixture-token-for-restricted-target");
+      await user.click(credential);
+      await user.paste("fixture-token-for-restricted-target");
     }
     expect(
       within(dialog).queryByRole("combobox", {
@@ -1505,8 +1880,19 @@ test.each([
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );
     expect(desktopApi.save).toHaveBeenCalledWith(
-      expect.objectContaining({ caPem: null }),
+      expect.objectContaining({ name: "Memory service", caPem: null }),
     );
+    if (outcome === "restricted" || outcome === "dismissed") {
+      expect(desktopApi.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: "https://restricted.example.com",
+          credential: {
+            secret: "fixture-token-for-restricted-target",
+            storage: "persistent",
+          },
+        }),
+      );
+    }
     expect(
       within(dialog).getByRole<HTMLButtonElement>("button", {
         name: "Connecting…",
@@ -1552,15 +1938,6 @@ test.each([
         screen.queryByRole("button", { name: "View connection" }),
       ).toBeNull();
       expect(desktopApi.selectScope).not.toHaveBeenCalled();
-      expect(desktopApi.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          endpoint: "https://restricted.example.com",
-          credential: {
-            secret: "fixture-token-for-restricted-target",
-            storage: "persistent",
-          },
-        }),
-      );
     } else {
       expect(
         await within(dialog).findByText(
@@ -2113,12 +2490,12 @@ test.each(["retry", "dismiss"] as const)(
     });
     if (action === "retry") {
       await user.clear(address);
-      await user.type(address, "https://elsewhere.example.com");
+      await pasteInto(user, address, "https://elsewhere.example.com");
       await user.click(submit);
       expect(within(retry).getByText("Enter a credential")).toBeTruthy();
       expect(desktopApi.save).toHaveBeenCalledTimes(1);
       await user.clear(address);
-      await user.type(address, connected.profiles[0].endpoint);
+      await pasteInto(user, address, connected.profiles[0].endpoint);
     }
     await user.click(submit);
     expect(desktopApi.save).toHaveBeenNthCalledWith(
@@ -2274,9 +2651,13 @@ test.each([
     expect(
       dialog.queryByRole("button", { name: "Advanced settings" }),
     ).toBeNull();
-    await user.type(dialog.getByLabelText("Connection name"), "Memory service");
+    await pasteInto(
+      user,
+      dialog.getByLabelText("Connection name"),
+      "Memory service",
+    );
     fireEvent.change(address, { target: { value: httpsEndpoint } });
-    await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+    await pasteInto(user, dialog.getByLabelText("Credential"), "fixture-token");
     const advanced = dialog.getByRole("button", { name: "Advanced settings" });
     expect(advanced.getAttribute("aria-expanded")).toBe("false");
     expect(
@@ -2286,7 +2667,7 @@ test.each([
     const caField = dialog.getByRole<HTMLTextAreaElement>("textbox", {
       name: "CA certificate (PEM, optional)",
     });
-    await user.type(caField, "invalid certificate");
+    await pasteInto(user, caField, "invalid certificate");
     await user.click(advanced);
     const connect = dialog.getByRole("button", { name: "Confirm and connect" });
     await user.click(connect);
@@ -2311,7 +2692,11 @@ test.each([
       expect(
         dialog.queryByRole("button", { name: "Advanced settings" }),
       ).toBeNull();
-      await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+      await pasteInto(
+        user,
+        dialog.getByLabelText("Credential"),
+        "fixture-token",
+      );
     }
     await user.click(connect);
 
@@ -2364,7 +2749,6 @@ test("closing the existing-service dialog restores focus without scrolling the p
     ).getByRole("button", { name: "取消" }),
   );
   expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-  focus.mockRestore();
 });
 
 function homeStatistics(scopeId: string): ExactScopeStatistics {
@@ -3000,8 +3384,12 @@ test("clears an invalidation error after reconnecting through Quick Connect", as
       name: "Connect an existing PowerContext service",
     }),
   );
-  await user.type(dialog.getByLabelText("Connection name"), replacement.name);
-  await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+  await pasteInto(
+    user,
+    dialog.getByLabelText("Connection name"),
+    replacement.name,
+  );
+  await pasteInto(user, dialog.getByLabelText("Credential"), "fixture-token");
   await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
 
   await screen.findByText("Connected to Replacement service");
@@ -3611,7 +3999,7 @@ test("clears startup loading when saving a connection edit supersedes an in-flig
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const nameInput = within(dialog).getByLabelText("Connection name");
   await user.clear(nameInput);
-  await user.type(nameInput, "Memory service renamed");
+  await pasteInto(user, nameInput, "Memory service renamed");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await screen.findByText("Memory service renamed");
 
@@ -3890,7 +4278,7 @@ test("does not disconnect a newer service when superseded startup activation cle
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const nameInput = within(dialog).getByLabelText("Connection name");
   await user.clear(nameInput);
-  await user.type(nameInput, "Memory service edited");
+  await pasteInto(user, nameInput, "Memory service edited");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await screen.findByText("Memory service edited");
 
@@ -4234,7 +4622,11 @@ test("preserves the saved profile for credential replacement after startup activ
   const dialog = within(
     screen.getByRole("dialog", { name: "Edit connection" }),
   );
-  await user.type(dialog.getByLabelText("Credential"), "replacement-fixture");
+  await pasteInto(
+    user,
+    dialog.getByLabelText("Credential"),
+    "replacement-fixture",
+  );
   await user.click(dialog.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(desktopApi.save).toHaveBeenCalledWith(
@@ -4396,7 +4788,7 @@ test("first run starts with a simple service decision while disconnected feature
   expect((screen.getByLabelText("Server 地址") as HTMLInputElement).value).toBe(
     "http://127.0.0.1:8000",
   );
-  await user.type(screen.getByLabelText("连接名称"), "本机服务");
+  await pasteInto(user, screen.getByLabelText("连接名称"), "本机服务");
   await user.click(screen.getByRole("button", { name: "确认并连接" }));
   expect(screen.queryByText("请输入 Server 地址")).toBeNull();
   expect(screen.getByText("请输入凭据")).toBeTruthy();
@@ -4626,7 +5018,7 @@ test.each(["deleted", "edited"] as const)(
         name: "Connection name",
       });
       await user.clear(nameInput);
-      await user.type(nameInput, "Renamed service");
+      await pasteInto(user, nameInput, "Renamed service");
       await user.click(
         within(editDialog).getByRole("button", { name: "Save" }),
       );

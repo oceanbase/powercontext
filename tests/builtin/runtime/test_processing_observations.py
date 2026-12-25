@@ -31,14 +31,18 @@ from powercontext.builtin.persistence.processing_intents import (
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.tables import SHARED_TABLES
-from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
+from powercontext.builtin.runtime.artifact_processing import (
+    ArtifactProcessingBinding,
+    ArtifactProcessingSupervisor,
+    ArtifactProcessingSupervisors,
+)
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingBlock,
     ArtifactProcessingBlockedError,
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
-from powercontext.builtin.runtime.processing_observation import schedule_observation
+from powercontext.builtin.runtime.processing_observation import observe_processing, schedule_observation
 from powercontext.builtin.statistics.models import ProcessingObservation
 
 
@@ -504,3 +508,57 @@ def test_scheduling_state_carries_the_stored_failure_or_block_and_local_timing()
         _row(**_PENDING, **{**_HELD, "claim_token": "successor"}), None, _NOW, _NOW.replace(tzinfo=UTC), samples[:1]
     )
     assert (other.state, other.worker_id, other.running_seconds) == ("running", "successor", None)
+
+
+def test_plugin_binding_observation_carries_its_registered_family(tmp_path):
+    async def scenario():
+        async with SQLiteProfile.open(
+            SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'plugin-family.db'}"), tables=SHARED_TABLES
+        ) as profile:
+            started = asyncio.Event()
+
+            class Handle:
+                async def wait(self):
+                    started.set()
+                    await asyncio.Event().wait()
+
+                async def terminate(self):
+                    pass
+
+            class Launcher:
+                async def start(self, assignment):
+                    return Handle()
+
+            async with profile.database.transaction() as connection:
+                await ArtifactProcessingIntentRepository().request(connection, "scope", "plugin:notes")
+            supervisor = ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=[ArtifactProcessingBinding("plugin:notes", "notes", Launcher())],
+                lease_mode="single-process",
+            )
+            # A node that registers the binding but runs nothing for the Scope.
+            other_node = ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=[ArtifactProcessingBinding("plugin:notes", "notes", Launcher())],
+                lease_mode="single-process",
+            )
+            try:
+                await supervisor.start()
+                await asyncio.wait_for(started.wait(), 3)
+                running = await observe_processing(
+                    profile.database, ("scope",), ArtifactProcessingSupervisors((supervisor,))
+                )
+                elsewhere = await observe_processing(
+                    profile.database, ("scope",), ArtifactProcessingSupervisors((other_node,))
+                )
+            finally:
+                await supervisor.close()
+            # The Family of a plugin binding comes from its registration, not from a built-in table.
+            assert [(item.binding, item.family, item.state) for item in running["scope"]] == [
+                ("plugin:notes", "notes", "running")
+            ]
+            assert [(item.binding, item.family, item.state) for item in elsewhere["scope"]] == [
+                ("plugin:notes", "notes", "running")
+            ]
+
+    asyncio.run(scenario())

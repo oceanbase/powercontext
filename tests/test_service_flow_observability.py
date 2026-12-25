@@ -238,6 +238,7 @@ def failure_block_recovery(tmp_path, caplog):
     async def scenario():
         async with _profile(tmp_path, "failure-block-recovery") as profile:
             await _request(profile.database, "memory-source-window", "blocked")
+            blocked_check_seconds = 3600
             policy_blocked = False
             block_checks = 0
             release_recovery = asyncio.Event()
@@ -266,7 +267,7 @@ def failure_block_recovery(tmp_path, caplog):
                     scan_interval_seconds=0.01,
                     retry_base_seconds=3600,
                     retry_jitter=lambda *_: 1,
-                    blocked_check_seconds=3600,
+                    blocked_check_seconds=blocked_check_seconds,
                     tracing=tracing,
                 ) as supervisor:
                     group = ArtifactProcessingSupervisors((supervisor,))
@@ -281,9 +282,10 @@ def failure_block_recovery(tmp_path, caplog):
                     await _wait(lambda: supervisor.family_status["memory"]["blocked"] == 1)
                     assert block_checks == 1
                     blocked = await observation()
-                    # A newer request has the block checked again at once.
                     policy_blocked = False
                     await _request(profile.database, "memory-source-window", "blocked", dirty=False)
+                    # A new request keeps the block in place until its recheck interval has elapsed.
+                    await _elapse(profile.database, "memory-source-window", "blocked", blocked_check_seconds)
                     await _wait(lambda: len(launcher.assignments) == 2)
                     running = await observation()
                     release_recovery.set()

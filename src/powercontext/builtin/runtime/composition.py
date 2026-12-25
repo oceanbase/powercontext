@@ -70,6 +70,7 @@ from powercontext.builtin.inference.usage import (
     UsageReportingStructuredGenerator,
 )
 from powercontext.builtin.persistence.atomic_memory_index import (
+    AtomicMemoryIndex,
     AtomicMemoryIndexCapabilities,
 )
 from powercontext.builtin.persistence.atomic_memory_readiness import (
@@ -77,6 +78,7 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
     ensure_supported_atomic_memory_schema,
 )
 from powercontext.builtin.persistence.bootstrap_receipts import BootstrapReceiptRepository
+from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.experience_index import ensure_artifact_head_searchable_text
 from powercontext.builtin.persistence.lexical_projection import refresh_lexical_projections
 from powercontext.builtin.persistence.processing_migration import (
@@ -139,8 +141,9 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerEntrypoint,
     WorkerInitializerPreparation,
 )
+from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
-from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import (
     canonical_processing_manifest,
     dream_operations,
@@ -240,6 +243,7 @@ class BuiltinConfigurationError(RuntimeError):
                 "provide custom processing bindings or disable built-in background families for a custom Source registry"
             ),
             "artifact-processing-families": "Declared background families must have one matching registration and reconstructible models",
+            "artifact-processing-redis-queue": "The Redis processing queue requires the redis extra: install powercontext[redis]",
             "database": "unsupported built-in database",
             "decision-model": (
                 "decision assistance requires a configured generation or decision model, or injected decision model"
@@ -1161,15 +1165,39 @@ def _topic_memory_provider_available(config: BuiltinConfig) -> bool:
     return True
 
 
+def _redis_processing_queue(runtime: RuntimeConfig, _database: AsyncDatabase) -> ArtifactProcessingQueue:
+    try:
+        # The optional dependency is imported only when the Redis queue is selected.
+        from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
+    except ModuleNotFoundError as error:
+        if error.name is None or error.name.partition(".")[0] != "redis":
+            raise
+        raise BuiltinConfigurationError("artifact-processing-redis-queue") from error
+    return RedisArtifactProcessingQueue(cast(SecretStr, runtime.artifact_processing_queue_redis_url).get_secret_value())
+
+
 # The implementations that runtime.artifact_processing_queue can select.
-_PROCESSING_QUEUES = {"memory": InMemoryArtifactProcessingQueue}
+_PROCESSING_QUEUES: dict[str, Callable[[RuntimeConfig, AsyncDatabase], ArtifactProcessingQueue]] = {
+    "memory": lambda _runtime, _database: InMemoryArtifactProcessingQueue(),
+    "database": lambda _runtime, database: DatabaseArtifactProcessingQueue(database),
+    "redis": _redis_processing_queue,
+}
 
 
-def artifact_processing_queue_options(runtime: RuntimeConfig) -> dict[str, Any]:
-    """The queue settings of one new Supervisor, the same for built-in and plugin-only Supervisors."""
+def open_artifact_processing_queue(runtime: RuntimeConfig, database: AsyncDatabase) -> ArtifactProcessingQueue:
+    """Open a new handle on the configured queue; the caller closes it."""
+
+    return _PROCESSING_QUEUES[runtime.artifact_processing_queue](runtime, database)
+
+
+def artifact_processing_queue_options(runtime: RuntimeConfig, database: AsyncDatabase) -> dict[str, Any]:
+    """The queue settings of one new Supervisor, the same for built-in and plugin-only Supervisors.
+
+    Each call opens a new queue, which the Supervisor closes when it stops.
+    """
 
     return {
-        "queue": _PROCESSING_QUEUES[runtime.artifact_processing_queue](),
+        "queue": open_artifact_processing_queue(runtime, database),
         "queue_limit": runtime.artifact_processing_queue_limit,
         "scan_interval_seconds": runtime.artifact_processing_scan_interval_seconds,
         "pop_interval_seconds": runtime.artifact_processing_pop_interval_seconds,
@@ -1208,7 +1236,7 @@ async def _open_artifact_processing_supervisor(
                     lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
                     leases=contexts.repositories.processing_leases,
                     binding_states=contexts.repositories.processing_binding_states,
-                    **artifact_processing_queue_options(config.runtime),
+                    **artifact_processing_queue_options(config.runtime, contexts.database),
                     tracing=tracing,
                     processing_observer=processing_observer,
                 )
@@ -1308,18 +1336,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     await connection.exec_driver_sql("BEGIN IMMEDIATE")
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
-                    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    if _topic_memory_worker:
-                        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
-                    else:
-                        await atomic_index.validate_current(connection)
-                        await _initialize_archive_aware_topics(
-                            connection,
-                            topic_index,
-                            worker=False,
-                            recovery=_archive_recovery,
-                            validate_only=True,
-                        )
+                    await _validate_managed_runtime_storage(
+                        connection,
+                        config,
+                        atomic_index,
+                        topic_index,
+                        worker=_topic_memory_worker,
+                        recovery=_archive_recovery,
+                    )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1394,16 +1418,10 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
         return
     from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
     from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
-    from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
-        OceanBaseTopicMemoryFTSIndex,
-        OceanBaseTopicMemoryVectorIndex,
-    )
+    from powercontext.builtin.persistence.oceanbase.topic_memory_index import OceanBaseTopicMemoryIndex
 
     experience_index = OceanBaseExperienceFTSIndex()
-    topic_indexes: list[TopicMemoryIndex] = [OceanBaseTopicMemoryFTSIndex()]
-    if embedding_profile is not None:
-        topic_indexes.append(OceanBaseTopicMemoryVectorIndex(embedding_profile))
-    topic_index = CompositeTopicMemoryIndex(*topic_indexes)
+    topic_index = OceanBaseTopicMemoryIndex(embedding_profile)
     atomic_index = OceanBaseAtomicMemoryIndex(embedding_profile)
     tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
     if isinstance(database, OceanBaseConfig):
@@ -1425,14 +1443,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             await ensure_supported_atomic_memory_schema(connection)
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
-                await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                if _topic_memory_worker:
-                    await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
-                else:
-                    await atomic_index.validate_current(connection)
-                    await _initialize_archive_aware_topics(
-                        connection, topic_index, worker=False, recovery=_archive_recovery, validate_only=True
-                    )
+                await _validate_managed_runtime_storage(
+                    connection,
+                    config,
+                    atomic_index,
+                    topic_index,
+                    worker=_topic_memory_worker,
+                    recovery=_archive_recovery,
+                )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1510,6 +1528,36 @@ async def _contexts_lifecycle(contexts: RelationalContexts, /, *, recovery: bool
         yield
     finally:
         await contexts.aclose_usage_recorder()
+
+
+async def _validate_managed_runtime_storage(
+    connection: AsyncConnection,
+    config: BuiltinConfig,
+    atomic_index: AtomicMemoryIndex,
+    topic_index: TopicMemoryIndex,
+    *,
+    worker: bool,
+    recovery: bool,
+) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import startup_data_validated
+
+    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
+    if worker:
+        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+        return
+    if not recovery and await connection.run_sync(
+        startup_data_validated,
+        embedding_profile=atomic_index.capabilities.embedding_profile,
+    ):
+        return
+    await atomic_index.validate_current(connection)
+    await _initialize_archive_aware_topics(
+        connection,
+        topic_index,
+        worker=worker,
+        recovery=recovery,
+        validate_only=True,
+    )
 
 
 async def _initialize_archive_aware_topics(
@@ -1952,6 +2000,7 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                 model_settings=generation_request_settings,
                 name="experience_incubation",
                 prompt_key="experience.incubate",
+                output_check=ExperienceIncubationInput.check_citations,
                 budget=settings.generation_budget("experience.incubate"),
                 operation="experience.incubate",
                 input_renderer=(
@@ -2382,11 +2431,11 @@ async def _open_pydantic_ai_model(
         from powercontext.builtin.inference.claude_cli import ClaudeCliModel
 
         inferred_model = ClaudeCliModel(model_name.split(":", 1)[1])
-    elif model_name.split(":", 1)[0] in {"qwen", "kimi"}:
-        from pydantic_ai.models.openai import OpenAIChatModel
+    elif model_name.startswith(("openai-chat:", "deepseek:", "qwen:", "kimi:")):
+        from powercontext.builtin.inference.openai_chat import OpenAIChatUsageModel
 
         prefix, identifier = model_name.split(":", 1)
-        inferred_model = OpenAIChatModel(identifier, provider=create_provider(prefix))
+        inferred_model = OpenAIChatUsageModel(identifier, provider=create_provider(prefix))
     elif model_name.startswith("gemini-cli:"):
         from pydantic_ai.models.google import GoogleModel
 
