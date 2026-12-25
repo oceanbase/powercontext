@@ -116,10 +116,10 @@
     "@deepseek-ai/cordis": "4.0.1",
     "@types/node": "^24.3.0",
     "@types/react": "^18.3.12",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.2",
     "tsdown": "^0.16.2",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=20"

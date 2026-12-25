@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
-import httpx
 import httpx2
 import pytest
 from filelock import AsyncFileLock
@@ -65,7 +64,7 @@ def test_shared_oauth_contract(  # noqa: C901 - interpret shared actions and ver
         started = asyncio.Event()
         cancelled = asyncio.Event()
 
-        async def token_response(request: httpx.Request) -> httpx.Response:
+        async def token_response(request: httpx2.Request) -> httpx2.Response:
             assert str(request.url) == profile["refresh_url"]
             assert request.method == "POST"
             assert "authorization" not in request.headers
@@ -78,7 +77,7 @@ def test_shared_oauth_contract(  # noqa: C901 - interpret shared actions and ver
                     await asyncio.Future()
                 finally:
                     cancelled.set()
-            return httpx.Response(
+            return httpx2.Response(
                 response["status"],
                 **{key: response[key] for key in ("headers", "json", "text") if key in response},
             )
@@ -86,7 +85,7 @@ def test_shared_oauth_contract(  # noqa: C901 - interpret shared actions and ver
         monkeypatch.setattr(
             grok,
             "AsyncOAuth2Client",
-            partial(grok.AsyncOAuth2Client, transport=httpx.MockTransport(token_response)),
+            partial(grok.AsyncOAuth2Client, transport=httpx2.MockTransport(token_response)),
         )
 
         def resource_response(request: httpx2.Request) -> httpx2.Response:

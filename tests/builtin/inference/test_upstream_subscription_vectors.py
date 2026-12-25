@@ -23,7 +23,6 @@ import sys
 from pathlib import Path
 from urllib.parse import parse_qs
 
-import httpx
 import httpx2
 import pytest
 from pydantic_ai import Agent
@@ -93,9 +92,9 @@ def test_official_coding_refresh_vectors_restore_rotated_tokens(
     forms = []
     resource_tokens = []
 
-    def token_response(request: httpx.Request) -> httpx.Response:
+    def token_response(request: httpx2.Request) -> httpx2.Response:
         forms.append({key: value[0] for key, value in parse_qs(request.content.decode()).items()})
-        return httpx.Response(200, json={**next(responses), **response_metadata})
+        return httpx2.Response(200, json={**next(responses), **response_metadata})
 
     def resource(request: httpx2.Request) -> httpx2.Response:
         resource_tokens.append(request.headers["authorization"])
@@ -135,7 +134,7 @@ def test_official_missing_refresh_token_vectors_do_not_replace_store(
         "token_type": "Bearer",
     })
     path.write_text(original)
-    oauth_http(lambda _: httpx.Response(200, json=_VECTORS[subscription]["malformed_token"]))
+    oauth_http(lambda _: httpx2.Response(200, json=_VECTORS[subscription]["malformed_token"]))
 
     async def run() -> None:
         auth = auth_type(path)
@@ -152,9 +151,9 @@ def test_official_missing_refresh_token_vectors_do_not_replace_store(
 def test_qwen_zero_interval_vector_fails_before_presenting_or_polling(tmp_path: Path, oauth_http) -> None:
     seen = []
 
-    def response(request: httpx.Request) -> httpx.Response:
+    def response(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        return httpx.Response(200, json=_VECTORS["qwen"]["malformed_device"])
+        return httpx2.Response(200, json=_VECTORS["qwen"]["malformed_device"])
 
     oauth_http(response)
 

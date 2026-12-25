@@ -86,7 +86,7 @@ EMBEDDING: EmbeddingBaseline = {
 PARSER_PACKAGES = {
     "markdown-it-py": "4.2.0",
     "rapidocr": "3.10.0",
-    "pillow": "12.3.0",
+    "pillow": "13.0.0",
 }
 FORMAT_PACKAGES = {"defusedxml": "0.7.1", "pypdfium2": "5.15.2"}
 FUTURE_PARSERS = {

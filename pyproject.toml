@@ -52,9 +52,9 @@ builtin = [
     "alembic>=1.16,<2",
     "apscheduler>=3.11,<4",
     "anyio>=4,<5",
-    "authlib>=1.7,<2",
+    "authlib>=1.9.1,<2",
     "cryptography>=46,<51",
-    "filelock>=3.16,<4",
+    "filelock>=4.3,<5",
     "httpx>=0.28,<1",
     "httpx2>=2.7,<3",
     "jieba==0.42.1",
@@ -126,7 +126,7 @@ cli = [
     "typer>=0.16,<1",
 ]
 source-images = [
-    "pillow>=11,<13",
+    "pillow>=13,<14",
 ]
 knowledge-base = [
     "fastembed>=0.7,<1",
@@ -172,7 +172,7 @@ resource-build = [
     "apscheduler>=3.11,<4",
     "anyio>=4,<5",
     "click>=8.1,<9",
-    "filelock>=3.16,<4",
+    "filelock>=4.3,<5",
     "httpx>=0.28,<1",
     "httpx2>=2.7,<3",
     "jsonschema>=4.23,<5",

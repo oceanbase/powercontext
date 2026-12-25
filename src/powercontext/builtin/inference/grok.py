@@ -30,7 +30,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 import httpx2
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.httpx_client import AsyncOAuth2Client
@@ -79,7 +78,11 @@ class GrokCliAuth(httpx2.Auth):
             data, stored = self._read()
             if self._expires_at(stored) <= self._clock() + 60:
                 lock = AsyncFileLock(
-                    self._path.with_name("auth.json.lock"), timeout=30, mode=0o600, run_in_executor=False
+                    self._path.with_name("auth.json.lock"),
+                    timeout=30,
+                    mode=0o600,
+                    run_in_executor=False,
+                    fallback_to_soft=False,
                 )
                 if isinstance(lock, AsyncSoftFileLock):
                     message = "Grok credential renewal requires an OS file lock"
@@ -158,7 +161,7 @@ class GrokCliAuth(httpx2.Auth):
                 "refresh_token": token["refresh_token"],
                 "expires_at": datetime.fromtimestamp(self._clock() + lifetime, UTC).isoformat(),
             }
-        except (OAuthError, httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        except (OAuthError, httpx2.HTTPError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
             message = "Cannot refresh the Grok token; run grok login"
             raise UserError(message) from None
 

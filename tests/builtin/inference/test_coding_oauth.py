@@ -21,7 +21,6 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from urllib.parse import parse_qs
 
-import httpx
 import httpx2
 import pytest
 from pydantic import BaseModel
@@ -47,7 +46,7 @@ def test_device_login_subscription_model_and_persisted_rotation(
     presented = []
     polled = 0
 
-    def oauth_response(request: httpx.Request) -> httpx.Response:
+    def oauth_response(request: httpx2.Request) -> httpx2.Response:
         nonlocal polled
         oauth_requests.append(request)
         assert "authorization" not in request.headers
@@ -62,7 +61,7 @@ def test_device_login_subscription_model_and_persisted_rotation(
         if "device" in request.url.path:
             if subscription == "qwen":
                 assert form["scope"] == ["model:invoke profile:read"]
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "device_code": "synthetic-device",
@@ -77,8 +76,8 @@ def test_device_login_subscription_model_and_persisted_rotation(
             assert form["device_code"] == ["synthetic-device"]
             polled += 1
             if polled == 1:
-                return httpx.Response(400, json={"error": "authorization_pending"})
-            return httpx.Response(
+                return httpx2.Response(400, json={"error": "authorization_pending"})
+            return httpx2.Response(
                 200,
                 json={
                     "access_token": "synthetic-initial",
@@ -89,7 +88,7 @@ def test_device_login_subscription_model_and_persisted_rotation(
             )
         assert form["grant_type"] == ["refresh_token"]
         assert form["refresh_token"] == ["synthetic-refresh"]
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "access_token": "synthetic-renewed",
@@ -125,12 +124,7 @@ def test_device_login_subscription_model_and_persisted_rotation(
             },
         )
 
-    class Client(httpx2.AsyncClient):
-        def __init__(self, **kwargs):
-            super().__init__(**kwargs, transport=httpx2.MockTransport(resource_response))
-
-    monkeypatch.setattr(httpx2, "AsyncClient", Client)
-    oauth_http(oauth_response)
+    oauth_http(oauth_response, resource_response)
 
     async def run() -> None:
         await login(lambda uri, code: presented.append((uri, code)), path=path)
@@ -189,7 +183,7 @@ def test_failed_coding_refresh_preserves_owned_store(response, tmp_path: Path, o
         "token_type": "Bearer",
     })
     path.write_text(original)
-    oauth_http(lambda _: httpx.Response(400 if "error" in response else 200, json=response))
+    oauth_http(lambda _: httpx2.Response(400 if "error" in response else 200, json=response))
 
     async def run() -> None:
         async with httpx2.AsyncClient(
@@ -224,18 +218,13 @@ def test_coding_native_provider_does_not_refresh_or_replay_model_failure(
     })
     path.write_text(original)
     monkeypatch.setenv(f"POWERCONTEXT_{subscription.upper()}_CREDENTIALS_PATH", str(path))
-    oauth_http(lambda _: pytest.fail("model failure must not exchange a refresh grant"))
     requests = []
 
     def response(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         return httpx2.Response(status, json={"error": {"message": "synthetic failure"}})
 
-    class Client(httpx2.AsyncClient):
-        def __init__(self, **kwargs):
-            super().__init__(**kwargs, transport=httpx2.MockTransport(response))
-
-    monkeypatch.setattr(httpx2, "AsyncClient", Client)
+    oauth_http(lambda _: pytest.fail("model failure must not exchange a refresh grant"), response)
 
     async def run() -> None:
         async with AsyncExitStack() as resources:
@@ -275,13 +264,13 @@ def test_coding_workers_serialize_rotation_and_release_cancelled_refresh(
         started = asyncio.Event()
         finish = asyncio.Event()
 
-        async def refresh(request: httpx.Request) -> httpx.Response:
+        async def refresh(request: httpx2.Request) -> httpx2.Response:
             exchanges.append(request)
             assert parse_qs(request.content.decode())["refresh_token"] == ["synthetic-refresh"]
             if len(exchanges) == 1:
                 started.set()
                 await finish.wait()
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "access_token": "synthetic-renewed",

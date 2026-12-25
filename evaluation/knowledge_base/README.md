@@ -99,7 +99,7 @@ requires #2849 to close and a maintainer-confirmed freeze record.
 
 | Format | Parser stack | Runtime dependency and licence |
 | --- | --- | --- |
-| Markdown and standalone images | Existing Markdown-It-Py 4.2.0, RapidOCR 3.10.0, Pillow 12.3.0 and ONNX Runtime 1.32.0 on the checked lock | Markdown-It-Py and mdurl MIT. RapidOCR and its bundled ONNX models Apache-2.0. Pillow MIT-CMU. ONNX Runtime MIT with bundled notices. |
+| Markdown and standalone images | Existing Markdown-It-Py 4.2.0, RapidOCR 3.10.0, Pillow 13.0.0 and ONNX Runtime 1.32.0 on the checked lock | Markdown-It-Py and mdurl MIT. RapidOCR and its bundled ONNX models Apache-2.0. Pillow MIT-CMU. ONNX Runtime MIT with bundled notices. |
 | TXT and CSV | Python standard library codecs and csv | PSF-2.0. |
 | PDF | `pypdfium2==5.15.2` with PDFium 159.0.8149.0 for text, geometry and page rasterization | No additional Python runtime packages. Wrapper Apache-2.0 or BSD-3-Clause, with separate permissive native notices. |
 | DOCX, XLSX, PPTX | Bounded standard-library ZIP reader and `defusedxml==0.7.1` for XML. DOCX requires a fixed renderer/font environment for page count. | No additional Python runtime packages for defusedxml. Its package includes the PSF license. Renderer and fonts are optional deployment dependencies. |
