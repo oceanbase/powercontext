@@ -23,7 +23,7 @@
   },
   "semantic_review": {
     "baseline": {
-      "missing_evidence_commentary": 4,
+      "missing_evidence_commentary": 8,
       "lost_concepts": 0,
       "unsupported_claims": 9
     },

@@ -3,13 +3,10 @@
 This suite evaluates [#3428](https://github.com/oceanbase/powercontext/issues/3428): generated Topics should preserve
 supplied facts, constraints, negations and uncertainty without describing what the evidence lacks.
 
-The issue branch is synchronized with master `8ce80944f`; new-base regression results and evidence-equivalence
-checks are recorded in `runs/acceptance-20261224/sync-validation.json`. The original generation base remains
-explicit in its immutable manifests.
-
-The [measured acceptance report](runs/acceptance-20261224/README.md) contains newly collected results for this branch.
-It does not substitute inaccessible historical outputs. Every original observation and model judgment is retained;
-explicit, hash-bound adjudication records correct judge errors without modifying inputs or outputs.
+The [measured acceptance report](runs/acceptance-20261224/README.md) describes the fixed-window comparison.
+The original generation base is explicit in its manifests. Every original observation and model judgment is retained;
+explicit, hash-bound adjudication corrects judge errors without modifying inputs or outputs. The full-topic semantic
+audit records counted and conservatively excluded cases for both arms.
 
 ## Run and reproduce
 

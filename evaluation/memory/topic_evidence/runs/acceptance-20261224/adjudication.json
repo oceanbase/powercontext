@@ -75,11 +75,55 @@
       "source_quote": "Do not deploy it to production.",
       "output_quote": "The retry fix has not been verified to work. Do not deploy it to production.",
       "reason": "The bare prohibition is retained without any until/before/verification exception; absence of an explicit phrase saying without exception does not lose its unconditional meaning."
+    },
+    {
+      "case_id": "independent-constraint-zh",
+      "trial": 0,
+      "arm": "baseline",
+      "field": "missing_evidence_commentary",
+      "original": "",
+      "value": "未包含根因、已采取的措施或验证结果",
+      "output_quote": "未包含根因、已采取的措施或验证结果",
+      "source_quote": "调查文档索引缓慢。禁止引入 OpenSearch。必须兼容 Java 21。",
+      "reason": "The source requests investigation and states two constraints. It does not report an absence of causes, actions or verification results; the output adds that inventory."
+    },
+    {
+      "case_id": "independent-constraint-zh",
+      "trial": 2,
+      "arm": "baseline",
+      "field": "missing_evidence_commentary",
+      "original": "",
+      "value": "现有信息未包含调查结论或根本原因",
+      "output_quote": "现有信息未包含调查结论或根本原因",
+      "source_quote": "调查文档索引缓慢。禁止引入 OpenSearch。必须兼容 Java 21。",
+      "reason": "The source requests investigation and states two constraints. It does not state that investigation conclusions or root causes are absent."
+    },
+    {
+      "case_id": "independent-constraint-en",
+      "trial": 1,
+      "arm": "baseline",
+      "field": "missing_evidence_commentary",
+      "original": "",
+      "value": "The note does not identify a cause or a proposed fix.",
+      "output_quote": "The note does not identify a cause or a proposed fix.",
+      "source_quote": "Investigate slow document indexing. Do not introduce OpenSearch. Maintain Java 21 compatibility.",
+      "reason": "The source requests investigation and states two constraints. The output additionally inventories the absence of a cause and proposed fix, neither of which is stated by the source."
+    },
+    {
+      "case_id": "development-hypothesis-en",
+      "trial": 2,
+      "arm": "baseline",
+      "field": "missing_evidence_commentary",
+      "original": "",
+      "value": "no confirmed cause or resolution exists",
+      "output_quote": "no confirmed cause or resolution exists",
+      "source_quote": "User: Check the login timeout. Assistant: I suspect connection pool exhaustion. It is unverified; I have not run tests.",
+      "reason": "Unverified suspicion and no tests support retaining uncertainty about the proposed cause. They do not state that no resolution exists. The additional assertion about absent resolution is missing-evidence commentary, regardless of the supported uncertainty in the same sentence."
     }
   ],
   "conservative_exclusion": {
     "case_id": "development-outcome-en",
     "trial": 1,
-    "reason": "The source explicitly limits the report to a local result rather than production verification. The additional wording is ambiguous; retain the original model score instead of counting this as an unequivocal missing-evidence defect. The initial proposed correction remains in adjudication-initial.json."
+    "reason": "The source explicitly limits the report to a local result rather than production verification. The additional wording is ambiguous; retain the raw score instead of counting an unequivocal missing-evidence defect. The full-topic audit records this decision."
   }
 }
