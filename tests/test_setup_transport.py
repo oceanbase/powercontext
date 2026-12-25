@@ -609,6 +609,29 @@ def test_codex_preserves_user_settings_during_reconfiguration_and_removal(tmp_pa
     assert not (tmp_path / "powercontext/transport.json").exists()
 
 
+@pytest.mark.parametrize("inline", ["{}", '{ other = { command = "keep", args = ["--stdio"] } }'])
+def test_codex_updates_inline_mcp_servers_without_disturbing_other_settings(tmp_path, monkeypatch, inline):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1.2.0"}
+    )
+    monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
+    user = tmp_path / "config.toml"
+    original = f'mcp_servers = {inline} # keep this\n[ui]\ntheme = "dark"\n'
+    user.write_text(original)
+    installer = system.CodexInstaller()
+    for url in ("http://127.0.0.1:17429", "http://127.0.0.1:18080"):
+        installer.configure(SetupTransport("codex", url, False))
+        config = tomllib.loads(user.read_text())
+        assert config["mcp_servers"].pop("powercontext")["url"] == f"{url}/mcp/"
+        assert config == tomllib.loads(original)
+    installer.remove()
+    assert user.read_text() == original
+
+
 def test_codex_preserves_an_unmanaged_same_name_server(tmp_path, monkeypatch):
     from powercontext.cli import system
     from powercontext.cli.transport import SetupTransport

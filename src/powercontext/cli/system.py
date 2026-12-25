@@ -633,6 +633,7 @@ def _codex_config_update(record: dict[str, Any] | None = None, server_url: str =
     """Install, update or remove only the setup-owned server, preserving unrelated TOML."""
     import tomlkit
     from tomlkit.exceptions import TOMLKitError
+    from tomlkit.items import InlineTable
 
     _check_codex_files()
     path = _codex_home().absolute() / "config.toml"
@@ -640,20 +641,25 @@ def _codex_config_update(record: dict[str, Any] | None = None, server_url: str =
         text = path.read_bytes().decode() if path.exists() else ""
         config = tomllib.loads(text)
         servers = config.setdefault("mcp_servers", {})
+        document = tomlkit.parse(text)
+        native = document.get("mcp_servers", {})
         connection = _codex_connection(server_url) if record is not None else {}
         if PLUGIN_NAME not in servers:
             if record is None:
                 return {}
             entry = {**connection, **_codex_initial_policy(config, record)}
             servers[PLUGIN_NAME] = entry
-            if text and not text.endswith("\n"):
-                text += "\n"
-            text += tomlkit.dumps({"mcp_servers": {PLUGIN_NAME: entry}})
+            if isinstance(native, InlineTable):
+                # TOML forbids extending an inline table with a later section.
+                native[PLUGIN_NAME] = entry
+                text = document.as_string()
+            else:
+                if text and not text.endswith("\n"):
+                    text += "\n"
+                text += tomlkit.dumps({"mcp_servers": {PLUGIN_NAME: entry}})
         else:
             if not _managed_codex_server(servers[PLUGIN_NAME], path):
                 raise ValueError  # noqa: TRY301
-            document = tomlkit.parse(text)
-            native = document["mcp_servers"]
             if record is None:
                 del native[PLUGIN_NAME]
                 del servers[PLUGIN_NAME]
