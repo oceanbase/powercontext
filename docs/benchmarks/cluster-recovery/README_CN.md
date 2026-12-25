@@ -1,6 +1,6 @@
 # 制品处理故障恢复与 10 万 Scope 测试
 
-[English](README.md) · [逐轮数据](results.jsonl) · [RFC 3481](https://github.com/oceanbase/powercontext/pull/3481)
+[English](README.md) · [逐轮数据](results.jsonl) · [RFC 3481](https://github.com/oceanbase/powercontext/pull/3481) · [百万 Scope 重启测试](million_CN.md)
 
 2026-12-25，Linux，Python 3.14.6。基线为 [master 8ce80944](https://github.com/oceanbase/powercontext/commit/8ce80944f27e3622f902bb17ce3a024eaa5969c8)。运行时压测使用独立的 OceanBase CE 4.3.5.6 实例和合成数据。每轮有 100,000 个不同的 Scope ID，每个 ID 对应一条持久化待办。模型吞吐量和 10 万个并发 Worker 均未测量。
 

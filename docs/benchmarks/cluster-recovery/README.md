@@ -1,6 +1,6 @@
 # Artifact processing recovery with 100,000 Scopes
 
-[中文](README_CN.md) · [Run data](results.jsonl) · [RFC 3481](https://github.com/oceanbase/powercontext/pull/3481)
+[中文](README_CN.md) · [Run data](results.jsonl) · [RFC 3481](https://github.com/oceanbase/powercontext/pull/3481) · [1,000,000-Scope restart test](million.md)
 
 2026-12-25, Linux, Python 3.14.6. The baseline was [master 8ce80944](https://github.com/oceanbase/powercontext/commit/8ce80944f27e3622f902bb17ce3a024eaa5969c8). Runtime benchmarks used an isolated OceanBase CE 4.3.5.6 instance and synthetic data. Each run used 100,000 distinct Scope IDs with one persisted pending intent per ID. Model throughput and 100,000 concurrent workers were outside the test.
 
