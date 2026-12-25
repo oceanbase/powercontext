@@ -143,7 +143,8 @@ def test_frozen_domain_reads_preserve_intents_and_dreams_at_each_revision(source
                         ArtifactProcessingIntentRepository().load(reader, "scope", "topic-memory-source-window")
                     )
                     assert intent is not None
-                    assert intent.model_dump(exclude_unset=True) == expected
+                    assert intent.model_fields_set == set(type(intent).model_fields)
+                    assert intent.model_dump() == expected
             if revision == source_revision:
                 bundle.domains.preflight(connection, revision, backend="sqlite", configuration=configuration)
             else:

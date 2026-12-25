@@ -76,6 +76,8 @@ _DIRTY_BINDING_ADVANCE = (
 class StoredArtifactProcessingIntent(BaseModel):
     """One durable invocation counter and independent domain dirty counter."""
 
+    # load(), scan() and require_claim() populate only the 1.4 intent fields.
+    # Read later columns separately, as schedule() does for claims and reports.
     binding_name: str
     scope_id: str
     pending_sequence: int
