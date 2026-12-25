@@ -205,6 +205,19 @@ def test_conflicting_file_and_process_endpoints_require_choice(tmp_path, monkeyp
     assert prepare_setup_transport("pi", server_url="https://two.example").server_url == "https://two.example"
 
 
+def test_explicit_antigravity_endpoint_conflicts_only_with_its_own_variable(monkeypatch):
+    """The shared variable cannot override the endpoint that setup saves for Antigravity."""
+    from powercontext.cli.transport import prepare_setup_transport
+
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://shared.example")
+    selected = prepare_setup_transport("antigravity", server_url="https://selected.example", json_output=True)
+    assert selected.server_url == "https://selected.example"
+
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", "https://old.example")
+    with pytest.raises(RuntimeError, match="Unset POWERCONTEXT_ANTIGRAVITY_SERVER_URL"):
+        prepare_setup_transport("antigravity", server_url="https://selected.example", json_output=True)
+
+
 def test_explicit_claude_endpoint_rejects_conflicting_runtime_plugin_option(monkeypatch):
     """Do not install credentials for a URL that Claude's runtime option overrides."""
     from powercontext.cli.transport import prepare_setup_transport

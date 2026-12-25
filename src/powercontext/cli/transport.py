@@ -192,6 +192,8 @@ def _explicit_setup_endpoint(host: str, server_url: str) -> str:
     """Honor a chosen URL only when inherited runtime overrides cannot undo it."""
     endpoint = normalize_client_url(server_url).removesuffix("/mcp").rstrip("/")
     keys = _setup_endpoint_environment_names(host)
+    if host == "antigravity":  # At runtime the saved endpoint precedes the shared variable.
+        keys = tuple(key for key in keys if key != "POWERCONTEXT_CLIENT_SERVER_URL")
     if host == "claude-code":
         keys += ("CLAUDE_PLUGIN_OPTION_SERVER_URL",)
     for key in keys:

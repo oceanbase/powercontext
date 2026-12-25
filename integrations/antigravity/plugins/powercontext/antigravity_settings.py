@@ -151,12 +151,15 @@ class AntigravityPluginSettings:
         native_prompt_recall = raw_recall if isinstance(raw_recall, bool) else True
         raw_capture = native.get("capture_prompts")
         native_capture_prompts = raw_capture if isinstance(raw_capture, bool) else True
+        # The MCP tools always use mcp_config.json, and PreToolUse denies their calls when the Hook uses another Server.
+        # The shared variable therefore applies only when no configuration file names a Server.
         resolved_server_url = (
-            _first_environment("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", "POWERCONTEXT_CLIENT_SERVER_URL")
+            _first_environment("POWERCONTEXT_ANTIGRAVITY_SERVER_URL")
             or _optional_text(server_url)
             or _optional_text(native_url)
             or _optional_text(saved.get("server_url") if isinstance(saved.get("server_url"), str) else None)
             or _server_url_from_mcp_configuration()
+            or _first_environment("POWERCONTEXT_CLIENT_SERVER_URL")
             or "http://127.0.0.1:8000"
         )
         return cls(
