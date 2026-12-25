@@ -774,6 +774,9 @@ __all__ = ["OPENCODE_PLUGIN_NAME", "opencode_config_dir", "opencode_executable",
 
 
 class OpenCodeInstaller:
+    def __init__(self, *, connection: Any = None) -> None:
+        self.connection = connection  # Only install needs it.
+
     def install(self, source):
         from powercontext.cli.git_source import retained_checkouts
         from powercontext.cli.memory_protocol import read_plugin_memory_protocol
@@ -848,7 +851,9 @@ class OpenCodeInstaller:
                     # Nothing would remove an OpenCode 1 checkout that no entry loads any more.
                     unused, notes = retained_checkouts(dropped)
                     writes.update(dict.fromkeys(unused))
-                publish(replacements, writes)
+                # A running OpenCode 2 service loads the plugin directory as soon as it appears, and the plugin reads
+                # its connection only then.
+                configure_connection(self.connection, action=lambda: publish(replacements, writes))
             return {
                 "plugin": OPENCODE_PLUGIN_NAME,
                 "plugin_path": str(package if major == 1 else directory),

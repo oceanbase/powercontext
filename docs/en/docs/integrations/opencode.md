@@ -95,6 +95,9 @@ opencode service set env POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS true
 opencode service stop
 ```
 
+A running service reads the saved connection only when it loads the plugin. Running setup again reloads the plugin.
+`powercontext config agent opencode` does not, so stop the service after changing the connection with it.
+
 Each OpenCode session resolves an explicit `POWERCONTEXT_OPENCODE_SCOPE_ID`, its durable Session binding, the
 checkout's cross-host `shared` workspace binding (real Git root path) ahead of OpenCode's legacy directory binding,
 then the Server default. The resolved Scope is fixed to the Session so resume keeps the same boundary. Binding a

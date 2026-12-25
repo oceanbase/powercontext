@@ -27,6 +27,7 @@ from powercontext.cli import authorization, opencode
 from powercontext.cli.guidance import HOST_GUIDANCE
 from powercontext.cli.installation import setup as install_plugin
 from powercontext.cli.system import SetupError
+from powercontext.client.transport_policy import client_config_file, load_client_settings
 
 
 def _package(root: Path, version: str) -> Path:
@@ -50,6 +51,15 @@ def _package(root: Path, version: str) -> Path:
 
 def _snapshot(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _saved_connection() -> tuple[dict[str, object], str | None]:
+    """The connection that the plugin would read if it loaded now."""
+    settings = load_client_settings("opencode")
+    stored = authorization.read_stored_authorization(
+        authorization.credential_path("opencode"), server_url=str(settings.get("server_url"))
+    )
+    return settings, stored.authorization
 
 
 @pytest.fixture(params=["1.18.21", "2.4.1"])
@@ -145,6 +155,8 @@ def test_commit_failure_preserves_whole_installation_and_can_retry(
     if destination == "tui.json" and not version.startswith("1."):
         pytest.skip("OpenCode 2 setup has no PowerContext tui.json entry to drop here")
     before = _snapshot(config)
+    settings = client_config_file()
+    saved = settings.read_bytes() if settings.exists() else None
     real_replace = os.replace
     failed = False
 
@@ -158,9 +170,31 @@ def test_commit_failure_preserves_whole_installation_and_can_retry(
 
     with monkeypatch.context() as fault:
         fault.setattr(os, "replace", fail_once)
+        fault.setattr(authorization, "setup_authorization_value", lambda _host: "Bearer new-token")
         with pytest.raises(SetupError):
-            install_plugin("opencode", source=str(str(package)), ref="unused")
+            install_plugin("opencode", source=str(package), ref="unused", server_url="https://new.example.test")
     assert failed
     assert _snapshot(config) == before
+    assert (settings.read_bytes() if settings.exists() else None) == saved
     install_plugin("opencode", source=str(str(package)), ref="unused")
     _assert_success(config, package, upgrade, version)
+
+
+def test_opencode_2_plugin_appears_only_after_its_connection_is_saved(installation, version: str, monkeypatch) -> None:
+    """A running OpenCode 2 service loads the directory at once, and the plugin reads its connection only then."""
+    if version.startswith("1."):
+        pytest.skip("OpenCode 1 loads plugins only when it starts")
+    config, package, _ = installation
+    real_replace = os.replace
+    loaded = []
+
+    def load_published_plugin(source, target):
+        real_replace(source, target)
+        if Path(target) == config / "plugins/powercontext-opencode":
+            loaded.append(_saved_connection())
+
+    monkeypatch.setattr(os, "replace", load_published_plugin)
+    monkeypatch.setattr(authorization, "setup_authorization_value", lambda _host: "Bearer new-token")
+    install_plugin("opencode", source=str(package), ref="unused", server_url="https://new.example.test")
+
+    assert loaded == [({"server_url": "https://new.example.test", "allow_insecure_http": False}, "Bearer new-token")]

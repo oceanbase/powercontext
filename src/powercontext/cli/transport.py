@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -286,14 +287,22 @@ def existing_native_endpoint(host: str) -> str | None:
 
 
 def configure_connection(
-    settings: SetupTransport, *, dsh_target: DshTarget | None = None, writes: dict[Path, bytes] | None = None
+    settings: SetupTransport,
+    *,
+    dsh_target: DshTarget | None = None,
+    writes: dict[Path, bytes] | None = None,
+    action: Callable[[], object] | None = None,
 ) -> SetupAuthorizationStatus:
-    """Publish the native endpoint, shared settings, and credentials as one connection."""
+    """Publish the native endpoint, shared settings, and credentials as one connection.
+
+    ``action`` runs once they are saved; if it fails, the previous connection is restored.
+    """
     from powercontext.cli.authorization import authorization_updates
     from powercontext.cli.installation import publish
 
     credentials, state = authorization_updates(settings)
-    publish(writes={**(writes or {}), **setup_transport_updates(settings, dsh_target=dsh_target), **credentials})
+    updates = {**(writes or {}), **setup_transport_updates(settings, dsh_target=dsh_target), **credentials}
+    publish(writes=updates, action=action)
     return state
 
 
