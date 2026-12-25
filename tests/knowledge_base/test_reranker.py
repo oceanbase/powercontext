@@ -61,6 +61,99 @@ def test_rerank_posts_the_standard_request_and_returns_ranked_indices(key: str |
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("key", [None, "test-key"])
+def test_rerank_preserves_endpoint_query_and_uses_only_adapter_credentials(key: str | None) -> None:
+    endpoint = f"{_ENDPOINT}?api-version=2026-01-01&tag=a&tag=b"
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        assert request.url == httpx.URL(endpoint)
+        assert request.headers.get("Authorization") == (None if key is None else f"Bearer {key}")
+        assert "Cookie" not in request.headers
+        return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.5}]})
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(provider),
+            params={"api-version": "client-default"},
+            headers={"Authorization": "Bearer other-key"},
+            auth=("other-user", "other-password"),
+            cookies={"session": "other-session"},
+        ) as client:
+            reranker = HTTPReranker(client, endpoint=endpoint, model="ranking-model", api_key=key)
+            assert await reranker.rerank("query", ["passage"], top_k=1) == [(0, 0.5)]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "model", "api_key", "timeout"),
+    [
+        ("/rerank", "rank", None, 0.8),
+        ("ftp://rank.example.test/rerank", "rank", None, 0.8),
+        ("https://user:password@rank.example.test/rerank", "rank", None, 0.8),
+        ("http://rank.example.test/rerank", "rank", "test-key", 0.8),
+        (_ENDPOINT, " ", None, 0.8),
+        (_ENDPOINT, "rank", None, 0),
+        (_ENDPOINT, "rank", None, float("nan")),
+    ],
+)
+def test_reranker_rejects_invalid_configuration(endpoint: str, model: str, api_key: str | None, timeout: float) -> None:
+    async def scenario() -> None:
+        async with httpx.AsyncClient() as client:
+            with pytest.raises(ValueError):
+                HTTPReranker(client, endpoint=endpoint, model=model, api_key=api_key, timeout=timeout)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("endpoint", ["http://127.0.0.1:8000/rerank", "http://[::1]:8000/rerank"])
+def test_reranker_accepts_credentials_on_loopback_http(endpoint: str) -> None:
+    async def scenario() -> None:
+        async with httpx.AsyncClient() as client:
+            HTTPReranker(client, endpoint=endpoint, model="ranking-model", api_key="test-key")
+
+    asyncio.run(scenario())
+
+
+def test_rerank_limits_the_serialized_request_size_before_sending() -> None:
+    passage = "知识库"
+    body = '{"model":"rank","query":"query","documents":["知识库"],"top_n":1}'.encode()
+    sent = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.5}]})
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+            with pytest.raises(ValueError):
+                HTTPReranker(client, endpoint=_ENDPOINT, model="rank", max_request_bytes=0)
+            reranker = HTTPReranker(client, endpoint=_ENDPOINT, model="rank", max_request_bytes=len(body))
+            with pytest.raises(RerankError, match=r"^upstream_error$"):
+                await reranker.rerank("query", [f"{passage}甲"], top_k=1)
+            assert not sent
+            assert await reranker.rerank("query", [passage], top_k=1) == [(0, 0.5)]
+            assert sent == [body]
+
+    asyncio.run(scenario())
+
+
+def test_rerank_truncates_valid_provider_results_after_sorting() -> None:
+    def provider(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["top_n"] == 1
+        return httpx.Response(
+            200,
+            json={"results": [{"index": 0, "relevance_score": 0.5}, {"index": 1, "relevance_score": 0.9}]},
+        )
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+            reranker = HTTPReranker(client, endpoint=_ENDPOINT, model="ranking-model")
+            assert await reranker.rerank("query", ["one", "two"], top_k=1) == [(1, 0.9)]
+
+    asyncio.run(scenario())
+
+
 def test_rerank_caps_top_n_at_the_number_of_passages_and_skips_empty_input() -> None:
     def provider(request: httpx.Request) -> httpx.Response:
         assert json.loads(request.content)["top_n"] == 1
@@ -79,6 +172,7 @@ def test_rerank_caps_top_n_at_the_number_of_passages_and_skips_empty_input() -> 
     ("body", "top_k"),
     [
         (b"not-json", 1),
+        pytest.param(b"[" * 10_000 + b"]" * 10_000, 1, id="deeply-nested-json"),
         (b"[]", 1),
         (b'{"results":{}}', 1),
         (b'{"results":[]}', 1),
@@ -91,6 +185,7 @@ def test_rerank_caps_top_n_at_the_number_of_passages_and_skips_empty_input() -> 
         (b'{"results":[{"index":0,"relevance_score":1e400}]}', 1),
         (b'{"results":[{"index":0,"relevance_score":0.5}]}', 2),
         (b'{"results":[{"index":0,"relevance_score":0.5},{"index":0,"relevance_score":0.4}]}', 2),
+        (b'{"results":[{"index":0,"relevance_score":0.5},{"index":0,"relevance_score":0.4}]}', 1),
     ],
 )
 def test_rerank_rejects_malformed_or_incomplete_provider_results(body: bytes, top_k: int) -> None:
