@@ -40,8 +40,9 @@ POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:gpt-4.1-mini
 Server 无法据此启动的配置（例如未登记的 Family 名称，或缺少对应模型的调度）会被拒绝，声明和日志保持原样，
 原先可用的配置仍可启动。保持无模型配置的部署不受影响，其已记录的声明不会改变。
 
-其他所有变更仍走离线切换：撤回能力（例如移除某个模型）、修改 Supervisor 模式或绑定，以及 OceanBase 上的
-任何变更（单个实例无法证明其他实例已经停止）。备份数据库并停止旧 Server、Worker 和写入，然后依次执行 `plan`、`apply` 和 `verify`。
+其他所有变更仍走离线切换：撤回能力（例如移除某个模型）、修改 Supervisor 模式或绑定，
+以及 OceanBase 上的任何变更（单个实例无法证明其他实例已经停止）。
+备份数据库并停止旧 Server、Worker 和写入，然后依次执行 `plan`、`apply` 和 `verify`。
 每一步都必须加载新配置，来源可以是 `--env-file` 或当前目录下发现的 `.env`；三步必须使用同一个新的 migration ID，因为计划与两者绑定。
 
 ```shell
