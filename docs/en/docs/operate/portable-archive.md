@@ -133,15 +133,17 @@ Format version 1 carries the portable relational representation of these support
 
 | Preserved | Not portable |
 | --- | --- |
-| Scope identity, hierarchy, context/external references, and creation identity | Scope access bindings and host-local default selection |
-| Source journal heads, Source records, and referenced remote Source Definition manifests | Search projections and indexes |
+| Scope identity, processing switch, hierarchy, context/external references, and creation identity | Scope access bindings and host-local default selection |
+| Source journal heads, records, sharing references, tombstones, processing cursors, subscription revisions and watermarks, and referenced remote Source Definition manifests | Search projections and indexes |
 | Accepted Memory evidence: per-Source declaration bindings, the Definition manifests they reference, and exact-revision evidence snapshots | Today's registry declarations, which never replace a saved snapshot |
-| Artifact Revisions, their timestamps/actors/rollback metadata, stable handles, lineage, cross-Scope publication provenance, and heads | Source cursors and scheduler state |
+| Artifact Revisions, their timestamps/actors/rollback metadata, stable handles, lineage, cross-Scope publication provenance, and heads | Scheduler state |
 | Atomic Memory merge relationships and marked merge-input lineage | External Skill registrations and host-local installation state |
-| Candidate versions, decision heads, and their evidence references | Audit events, usage facts, evaluation receipts, and restore receipts |
+| Candidate versions, recorded generation inputs, decision heads, and their evidence references | Audit events, usage facts, evaluation receipts, and restore receipts |
 | Managed Skill package bytes and manifests; Artifact tags | Download locations and host-local Skill paths |
 | Profile policies, Prompt revisions, and Topic Memory publication metadata | Target-specific embedding configuration |
 | Work contracts, task outcomes, Handoff boundaries and receipts stored as Sources | Credentials, bearer tokens, provider secrets, and host-local Skill installation state |
+
+Include the original Scopes of all shared Sources and subscriptions when exporting consumer Scopes. The archive preserves their identities, journal positions and pending delivery intervals. Export and restore reject incomplete dependencies. The archive retains the original grant identifiers. Reads and deliveries check those identifiers against the target deployment. An expired or revoked grant cannot be replaced by a new grant to restore access.
 
 Source records are preserved verbatim as evidence, including capture metadata such as the absolute working directory
 (`cwd`) that agent integrations record with each prompt. Treat a bundle as containing those paths before sharing it.

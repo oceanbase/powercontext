@@ -103,6 +103,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerInitializerPreparation,
     processing_error_code,
 )
+from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_processing_scopes
 from powercontext.builtin.runtime.processing_queue import (
     ArtifactProcessingQueue,
     InMemoryArtifactProcessingQueue,
@@ -1441,9 +1442,19 @@ class ArtifactProcessingSupervisor:
                 limit=limit,
                 upper_sequence=upper,
             )
+            # Keep paused requests durable without filling the queue on every scan.
+            enabled = (
+                await enabled_processing_scopes(
+                    connection, tuple(row.scope_id for row in rows), requested_binding=binding.binding_name
+                )
+                if isinstance(binding.pending_provider, SourceProcessingPendingProvider)
+                else None
+            )
         ready: list[QueuedScope] = []
         for row in rows:
             state.requested_after = row.pending_sequence
+            if enabled is not None and row.scope_id not in enabled:
+                continue
             self._observe_pending(state, row.scope_id, row.requested_generation)
             if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
                 state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
@@ -1554,7 +1565,11 @@ class ArtifactProcessingSupervisor:
                         if row.scope_id not in state.running
                         and row.last_auto_scan_generation != persisted.scan_generation
                     )
-                    eligible = frozenset(candidates)
+                    eligible = (
+                        await enabled_processing_scopes(connection, candidates, admit=True)
+                        if isinstance(binding.pending_provider, SourceProcessingPendingProvider)
+                        else frozenset(candidates)
+                    )
                     if candidates and binding.automatic_scope_filter is not None:
                         eligible &= await binding.automatic_scope_filter(connection, candidates)
                     for row in rows:
@@ -1644,6 +1659,12 @@ class ArtifactProcessingSupervisor:
         try:
             async with self._database.transaction() as connection:
                 # Domain rows first, the intent row last, as content writes lock them.
+                # A Scope can be paused after the message was put.
+                if isinstance(binding.pending_provider, SourceProcessingPendingProvider) and (
+                    scope
+                    not in await enabled_processing_scopes(connection, (scope,), requested_binding=binding.binding_name)
+                ):
+                    return None
                 allowed = binding.invocation_scope_filter
                 if allowed is not None and scope not in await allowed(connection, (scope,)):
                     return None

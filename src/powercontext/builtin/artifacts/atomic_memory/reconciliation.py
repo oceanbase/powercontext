@@ -22,6 +22,7 @@ from functools import cached_property
 from typing import Any, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
@@ -33,6 +34,12 @@ from powercontext.builtin.artifacts.atomic_memory.temporal import (
     source_time_literals,
     text_time_literals,
 )
+from powercontext.builtin.artifacts.generation import (
+    SourceGuide,
+    has_explicit_time,
+    recorded_before,
+    shared_evidence_guide,
+)
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.inference import InvalidInferenceOutputError
 from powercontext.builtin.processing_diagnostics import (
@@ -42,6 +49,11 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
 )
 from powercontext.sources import SourceRef
+
+SHARED_TIME_RULES = """For shared Sources, shared_sources overrides journal_position and new-input tie breaks.
+An existing memory's older_recording_ids list incoming evidence recorded earlier than that memory's supporting
+Sources. If only those IDs contradict the same fact, choose noop and keep the existing memory unless the evidence
+states a later effective or event time. Never infer recency from delivery order."""
 
 RECONCILIATION_DEFAULT_GUIDANCE = """When new or corrected facts change the same enduring fact (same entity, attribute and applicability), prefer revising
 a supplied existing identity over creating an independent memory, including when values have different effective dates.
@@ -102,6 +114,7 @@ class AtomicMemoryComparisonItem(BaseModel):
     description: str | None = None
     original_refs: tuple[AtomicMemoryRead, ...]
     evidence_ids: tuple[str, ...]
+    older_recording_ids: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class AtomicMemoryArtifactEvidence(BaseModel):
@@ -111,6 +124,10 @@ class AtomicMemoryArtifactEvidence(BaseModel):
     evidence_id: str
     artifact_ref: ArtifactRef
     content: AtomicMemoryContent
+    source_chronology: SkipJsonSchema[tuple[dict[str, str | int | None], ...]] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    chronology_refs: SkipJsonSchema[tuple[SourceRef, ...]] = Field(default=(), exclude=True)
 
 
 AtomicMemoryReconciliationEvidence = AtomicMemoryEvidence | AtomicMemoryArtifactEvidence
@@ -122,8 +139,10 @@ class AtomicMemoryReconciliationInput(BaseModel):
     # candidate from the same Sources repeats, so a provider's prompt cache can reuse them; the proposal and the
     # related items change with each request and follow.
     evidence: tuple[AtomicMemoryReconciliationEvidence, ...]
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
     proposal: AtomicMemoryComparisonItem
     related: tuple[AtomicMemoryComparisonItem, ...]
+    backfill_rule: SkipJsonSchema[str | None] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AtomicMemoryReconciliationContent(BaseModel):
@@ -205,7 +224,29 @@ class AtomicMemoryWorkingItem:
         words = analyze_text(f"{self.content.kind}\n{self.content.text}").split()
         return frozenset(words), len(words)
 
-    def comparison(self) -> AtomicMemoryComparisonItem:
+    @cached_property
+    def source_chronology(self) -> tuple[dict[str, str | int | None], ...]:
+        return tuple(
+            timing
+            for item in self.evidence
+            if isinstance(item, AtomicMemoryArtifactEvidence)
+            for timing in item.source_chronology
+        )
+
+    def older_recording_ids(self, sources: Iterable[AtomicMemoryReconciliationEvidence]) -> tuple[str, ...]:
+        """Compare only against this memory, never the most recent date of the whole recall batch."""
+        prior = self.source_chronology
+        if not prior:
+            return ()
+        return tuple(
+            source.evidence_id
+            for source in sources
+            if isinstance(source, AtomicMemoryEvidence)
+            and source.recording is not None
+            and all(recorded_before(source.recording, timing) for timing in prior)
+        )
+
+    def comparison(self, sources: Iterable[AtomicMemoryReconciliationEvidence]) -> AtomicMemoryComparisonItem:
         return AtomicMemoryComparisonItem(
             item_id=self.key,
             kind=self.content.kind,
@@ -213,13 +254,17 @@ class AtomicMemoryWorkingItem:
             description=self.content.description,
             original_refs=self.origins,
             evidence_ids=tuple(item.evidence_id for item in self.evidence),
+            older_recording_ids=self.older_recording_ids(sources),
         )
 
 
 class AtomicMemoryWindowWorkset:
     """Resolve all later comparisons against the window's current in-memory decisions."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, compare_shared: bool = False) -> None:
+        self.compare_shared = compare_shared
+        # Retain the dependencies of comparisons across pages, without their bodies or a new citation.
+        self.chronology_refs: dict[str, SourceRef] = {}
         self.items: dict[str, AtomicMemoryWorkingItem] = {}
         self.aliases: dict[str, str] = {}
         self.origins: dict[str, str] = {}
@@ -228,7 +273,8 @@ class AtomicMemoryWindowWorkset:
     def copy(self) -> AtomicMemoryWindowWorkset:
         """Return an independent workset over the same immutable items."""
 
-        duplicate = AtomicMemoryWindowWorkset()
+        duplicate = AtomicMemoryWindowWorkset(compare_shared=self.compare_shared)
+        duplicate.chronology_refs = dict(self.chronology_refs)
         duplicate.items = dict(self.items)
         duplicate.aliases = dict(self.aliases)
         duplicate.origins = dict(self.origins)
@@ -282,8 +328,12 @@ class AtomicMemoryWindowWorkset:
     ) -> AtomicMemoryReconciliationInput:
         proposal = self.items[self.resolve(proposal_key)]
         evidence = unique_evidence(item for value in (proposal, *related) for item in value.evidence)
+        comparisons = tuple(item.comparison(evidence) for item in related)
         return AtomicMemoryReconciliationInput(
-            proposal=proposal.comparison(), related=tuple(item.comparison() for item in related), evidence=evidence
+            proposal=proposal.comparison(evidence),
+            related=comparisons,
+            evidence=evidence,
+            backfill_rule=SHARED_TIME_RULES if any(item.older_recording_ids for item in comparisons) else None,
         )
 
     def apply(
@@ -298,7 +348,7 @@ class AtomicMemoryWindowWorkset:
         proposal = self.items[key]
         supplied = {item.key: item for item in related}
         targets = tuple(supplied[identifier] for identifier in output.target_ids)
-        if output.action == "noop":
+        if output.action == "noop" or _backfill_only(request, output):
             if not targets:
                 self.items[key] = replace(proposal, retain=False)
                 return key
@@ -488,6 +538,22 @@ def _checked_decision(
                 ),
             )
     return output
+
+
+def _backfill_only(request: AtomicMemoryReconciliationInput, output: AtomicMemoryReconciliationOutput) -> bool:
+    """Keep a published fact when an unpublished proposal cites only older, undated additions."""
+    if not request.backfill_rule or request.proposal.original_refs or len(output.target_ids) != 1:
+        return False
+    target = next(item for item in request.related if item.item_id == output.target_ids[0])
+    # A revision may cite the existing memory alongside the incoming Sources.
+    incoming = set(output.evidence_ids).difference(target.evidence_ids)
+    if not target.original_refs or not incoming or not incoming.issubset(target.older_recording_ids):
+        return False
+    return not any(
+        has_explicit_time(item.recording)
+        for item in request.evidence
+        if isinstance(item, AtomicMemoryEvidence) and item.evidence_id in incoming and item.recording is not None
+    )
 
 
 def _published(item: AtomicMemoryComparisonItem) -> set[tuple[str, str, int]]:

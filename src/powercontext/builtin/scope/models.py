@@ -18,7 +18,16 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from powercontext.builtin.sources import validate_scope_id
 from powercontext.limits import (
@@ -58,6 +67,7 @@ class ScopeDraft(_ScopeValue):
     parent_scope_id: str | None = None
     context_references: tuple[str, ...] = ()
     external_references: tuple[ScopeExternalReference, ...] = ()
+    processing_enabled: StrictBool = True
     idempotency_key: str
 
     @field_validator("title")
@@ -106,6 +116,7 @@ class ScopeMutation(_ScopeValue):
     parent_scope_id: str | None = None
     context_references: tuple[str, ...] = ()
     external_references: tuple[ScopeExternalReference, ...] = ()
+    processing_enabled: StrictBool | None = None
 
     @field_validator("title")
     @classmethod
@@ -148,6 +159,7 @@ class ScopeDescriptor(_ScopeValue):
     parent_scope_id: str | None = None
     context_references: tuple[str, ...] = ()
     external_references: tuple[ScopeExternalReference, ...] = ()
+    processing_enabled: StrictBool = True
     version: StrictInt = Field(ge=1)
 
     @field_validator("scope_id")

@@ -138,6 +138,7 @@ from powercontext.http import (
     ListRemoteSkillTargetsResponse,
     ListScopesRequest,
     ListSourcesRequest,
+    ListSourceSubscriptionsRequest,
     MemoryCapacity,
     MemoryMutationResponse,
     PrepareContextRequest,
@@ -155,7 +156,9 @@ from powercontext.http import (
     ProposeSkillRequest,
     PublishArtifactRequest,
     PublishRemoteSkillRequest,
+    PurgeSourceResponse,
     PutProfilePolicyRequest,
+    PutSourceSubscriptionRequest,
     ReadinessResponse,
     ReconcileRemoteSkillsRequest,
     ReconcileRemoteSkillsResponse,
@@ -198,6 +201,8 @@ from powercontext.http import (
     ServerInfo,
     SetDefaultScopeRequest,
     SetScopeBindingRequest,
+    ShareSourceRequest,
+    ShareSourceResponse,
     SkillArtifact,
     SkillGovernance,
     SkillPackageDownload,
@@ -207,6 +212,9 @@ from powercontext.http import (
     SourceObservationReceipt,
     SourcePage,
     SourceRecord,
+    SourceSubscriptionPage,
+    SourceSubscriptionRevision,
+    StopSourceSubscriptionRequest,
     SubmitSourceObservationRequest,
     TopicMemoryArtifact,
     UnpublishRemoteSkillRequest,
@@ -309,6 +317,7 @@ from powercontext.http._generated.operations import (
     LIST_MEMORY_ENTRIES,
     LIST_REMOTE_SKILL_TARGETS,
     LIST_SCOPES,
+    LIST_SOURCE_SUBSCRIPTIONS,
     LIST_SOURCES,
     PREPARE_BOOTSTRAP_CONTEXT,
     PREPARE_CONTEXT,
@@ -319,7 +328,9 @@ from powercontext.http._generated.operations import (
     PROPOSE_SKILL_PACKAGE,
     PUBLISH_ARTIFACT,
     PUBLISH_REMOTE_SKILL,
+    PURGE_SOURCE,
     PUT_PROFILE_POLICY,
+    PUT_SOURCE_SUBSCRIPTION,
     QUERY_ARTIFACT_TAGS,
     QUERY_CODE,
     RECONCILE_REMOTE_SKILLS,
@@ -351,6 +362,8 @@ from powercontext.http._generated.operations import (
     SEARCH_TOPIC_MEMORY,
     SET_DEFAULT_SCOPE,
     SET_SCOPE_BINDING,
+    SHARE_SOURCE,
+    STOP_SOURCE_SUBSCRIPTION,
     SUBMIT_SOURCE_OBSERVATION,
     UNPUBLISH_REMOTE_SKILL,
     UPDATE_SCOPE,
@@ -728,6 +741,53 @@ class PowerContextClient:
         return await self._request(
             GET_SOURCE,
             path_parameters={"scope_id": scope_id, "source_type": source_type, "source_id": source_id},
+        )
+
+    async def share_source(
+        self, scope_id: str, source_type: str, source_id: str, request: ShareSourceRequest
+    ) -> ShareSourceResponse:
+        """Share an original with one or more Scopes. Check each target's result."""
+        return await self._request(
+            SHARE_SOURCE,
+            request,
+            path_parameters={"scope_id": scope_id, "source_type": source_type, "source_id": source_id},
+        )
+
+    async def purge_source(self, scope_id: str, source_type: str, source_id: str) -> PurgeSourceResponse:
+        """Clear an original and make its references unavailable."""
+        return await self._request(
+            PURGE_SOURCE,
+            path_parameters={"scope_id": scope_id, "source_type": source_type, "source_id": source_id},
+        )
+
+    async def put_source_subscription(
+        self, scope_id: str, source_scope_id: str, request: PutSourceSubscriptionRequest
+    ) -> SourceSubscriptionRevision:
+        """Start or change a subscription at the current originating journal head."""
+        return await self._request(
+            PUT_SOURCE_SUBSCRIPTION,
+            request,
+            path_parameters={"scope_id": scope_id, "source_scope_id": source_scope_id},
+        )
+
+    async def list_source_subscriptions(
+        self, scope_id: str, source_scope_id: str, request: ListSourceSubscriptionsRequest | None = None
+    ) -> SourceSubscriptionPage:
+        """Read one page of revisions for a single consuming and originating Scope pair."""
+        return await self._request(
+            LIST_SOURCE_SUBSCRIPTIONS,
+            ListSourceSubscriptionsRequest() if request is None else request,
+            path_parameters={"scope_id": scope_id, "source_scope_id": source_scope_id},
+        )
+
+    async def stop_source_subscription(
+        self, scope_id: str, source_scope_id: str, request: StopSourceSubscriptionRequest
+    ) -> SourceSubscriptionRevision:
+        """Stop new automatic deliveries after the returned boundary."""
+        return await self._request(
+            STOP_SOURCE_SUBSCRIPTION,
+            request,
+            path_parameters={"scope_id": scope_id, "source_scope_id": source_scope_id},
         )
 
     async def create_artifact(self, scope_id: str, request: CreateArtifactRequest) -> ArtifactCreated:

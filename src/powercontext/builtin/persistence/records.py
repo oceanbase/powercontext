@@ -57,7 +57,7 @@ from powercontext.builtin.persistence.rollback import (
     prepare_profile_command,
     require_matching_source,
 )
-from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
+from powercontext.builtin.persistence.sources import SourceRepository, StoredSource, _source_writer_slots
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
     ARTIFACT_REVISION_COLUMNS,
@@ -151,6 +151,7 @@ class RelationalRecordService:
         topic_memory_list_reader: ArtifactListReader | None = None,
     ) -> None:
         self._database = database
+        self._capture_slots = _source_writer_slots(database.engine)
         self._sources = sources
         self._artifacts = artifacts
         self._family_writers = family_writers
@@ -263,7 +264,8 @@ class RelationalRecordService:
         """Capture one ordered integration batch with a shared journal and pending transition."""
 
         sources = tuple([await CONTENT_SOURCE_ADAPTER.resolve(capture) for capture in captures])
-        return await self._store_sources(scope_id, sources)
+        async with self._capture_slots:
+            return await self._store_sources(scope_id, sources)
 
     async def _store_sources(self, scope_id: str, sources: Sequence[ContentSource]) -> tuple[SourceRecord, ...]:
         if not sources:
@@ -924,6 +926,12 @@ def _source_record(
         content=content,
         metadata=metadata,
         position=stored.journal_position,
+        storage_kind="scope_reference" if stored.origin_ref else "inline",
+        origin_scope_id=stored.origin_scope_id,
+        origin_ref=stored.origin_ref,
+        reference_state="active" if stored.origin_ref else None,
+        subject_id=stored.subject_id,
+        purpose=stored.purpose,
         content_digest=_content_digest(content),
         handoff_receipt=isinstance(stored.value, ContentSource) and stored.value.handoff_receipt,
     )

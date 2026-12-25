@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext._logging import log_safely
@@ -286,11 +286,25 @@ class DreamService:
             if record is None:
                 return False
             intent = await self.processing.guard(connection)
+            uses_sources = record.request is not None and bool(record.request.sources)
+            shares_source_queue = work.artifact_family not in {"skill", "handoff", "prompt"}
             yield_to_sources = (
-                intent.consecutive_dream_attempts >= 4
+                shares_source_queue
+                and intent.consecutive_dream_attempts >= 4
                 and intent.dirty_generation > intent.clean_generation
-                and work.artifact_family not in {"skill", "handoff", "prompt"}
             )
+            if shares_source_queue and (uses_sources or yield_to_sources):
+                # A pause can win after dispatch. Keep the Run queued without spending an attempt.
+                enabled = await connection.scalar(
+                    select(SCOPES_TABLE.c.processing_enabled)
+                    .where(SCOPES_TABLE.c.scope_id == work.scope_id)
+                    .with_for_update()
+                )
+                if enabled is False:
+                    if uses_sources:
+                        await self._complete_invocation(connection)
+                        return True
+                    yield_to_sources = False
             if yield_to_sources and work.artifact_family == "topic-memory":
                 from powercontext.builtin.runtime.topic_memory_scope import topic_memory_processing_block
 

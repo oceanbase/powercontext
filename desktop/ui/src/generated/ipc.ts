@@ -445,7 +445,11 @@ export type ReplaceTopicMemoryArtifactRequest = { content: TopicMemoryWriteConte
 export type ResolvedUsagePeriod = { preset: StatsPeriod, start_date: string, end_date: string, timezone: Timezone, };
 export type Role = "leader" | "standby";
 export type SchemaVersion = "powercontext.prompt.v1";
-export type ScopeDescriptor = { scope_id: string, title: string, summary: string, parent_scope_id?: string | null, context_references: Array<string>, external_references: Array<ScopeExternalReference>, version: number, };
+export type ScopeDescriptor = {
+/**
+ * Allow Source-driven Artifact processing, subject to the configured family policies.
+ */
+processing_enabled?: boolean, scope_id: string, title: string, summary: string, parent_scope_id?: string | null, context_references: Array<string>, external_references: Array<ScopeExternalReference>, version: number, };
 export type ScopeExternalReference = { kind: string, value: string, };
 export type ScopePage = { items: Array<ScopeDescriptor>, next_cursor?: string | null, };
 export type ScopeQueryField = "scope_id" | "title" | "summary" | "external_reference_value" | "binding_external_id";

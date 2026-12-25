@@ -197,10 +197,25 @@ class DreamRepository:
         binding: str | None = None,
     ) -> DreamRecord | None:
         operations = (operation,) if isinstance(operation, str) else operation
-        if not operations:
-            return None
-        statement = select(RUNS.c.payload).where(
-            RUNS.c.scope_id == scope_id,
+        pending = await self.next_pending_by_scope(
+            connection, (scope_id,), operations, through_generation=through_generation, binding=binding
+        )
+        return pending.get(scope_id)
+
+    async def next_pending_by_scope(
+        self,
+        connection: AsyncConnection,
+        scope_ids: tuple[str, ...],
+        operations: tuple[str, ...],
+        *,
+        binding: str | None,
+        through_generation: int | None = None,
+    ) -> dict[str, DreamRecord]:
+        """Use the same head of each binding's queue for discovery and execution."""
+        if not operations or not scope_ids:
+            return {}
+        statement = select(RUNS.c.scope_id, RUNS.c.payload).where(
+            RUNS.c.scope_id.in_(scope_ids),
             RUNS.c.operation.in_(operations),
             RUNS.c.status.in_(("queued", "running")),
         )
@@ -208,14 +223,20 @@ class DreamRepository:
             statement = statement.where(RUNS.c.request_generation <= through_generation)
         # A Tag operation can belong to any existing Family binding. Pending
         # admission is bounded per Scope; filter the exact owner before claiming.
-        rows = await connection.scalars(statement.order_by(RUNS.c.accepted_at, RUNS.c.run_id))
-        for payload in rows:
-            record = _decode(payload)
-            if record.request is None:
-                raise DreamError("dream_request_unavailable")
-            if binding is None or binding_for_request(record.request) == binding:
-                return record
-        return None
+        statement = statement.order_by(RUNS.c.scope_id, RUNS.c.accepted_at, RUNS.c.run_id)
+        pending: dict[str, DreamRecord] = {}
+        async with connection.stream(statement) as rows:
+            async for scope_id, payload in rows:
+                if scope_id in pending:
+                    continue
+                record = _decode(payload)
+                if record.request is None:
+                    raise DreamError("dream_request_unavailable")
+                if binding is None or binding_for_request(record.request) == binding:
+                    pending[scope_id] = record
+                    if len(pending) == len(scope_ids):
+                        break
+        return pending
 
     async def claim(
         self,

@@ -5385,9 +5385,371 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "404": {"$ref": "#/components/responses/NotFound"},
+                    "410": {
+                        "description": "The original Source or the original behind the reference was purged.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
+                    },
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
+                },
+            }
+        },
+        "/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share": {
+            "post": {
+                "tags": ["sources"],
+                "summary": "Share one original Source with consuming Scopes",
+                "description": "Requires "
+                "admin "
+                "and "
+                "read "
+                "on "
+                "the "
+                "originating "
+                "Scope. "
+                "Each "
+                "target "
+                "requires "
+                "contribute "
+                "permission "
+                "and "
+                "commits "
+                "independently. "
+                "Retry "
+                "the "
+                "original "
+                "identity "
+                "and "
+                "same "
+                "targets "
+                "after "
+                "a "
+                "lost "
+                "response.",
+                "operationId": "share_source",
+                "x-powercontext-access": {"resolver": "share_source_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_type",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ShareSourceRequest"}}},
+                },
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/ShareSourceResponse"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge": {
+            "post": {
+                "tags": ["sources"],
+                "summary": "Purge an original Source body",
+                "description": "An "
+                "administrator "
+                "of "
+                "the "
+                "originating "
+                "Scope "
+                "may "
+                "clear "
+                "an "
+                "eligible "
+                "original. "
+                "Repeated "
+                "calls "
+                "are "
+                "idempotent. "
+                "The "
+                "tombstone "
+                "retains "
+                "the "
+                "identity "
+                "and "
+                "prevents "
+                "reading "
+                "any "
+                "dependent "
+                "reference.",
+                "operationId": "purge_source",
+                "x-powercontext-access": {"resolver": "path_scope_admin_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_type",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/PurgeSourceResponse"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}": {
+            "put": {
+                "tags": ["sources"],
+                "summary": "Create or revise a Source subscription",
+                "description": "Requires "
+                "admin "
+                "and "
+                "read "
+                "on "
+                "the "
+                "originating "
+                "Scope "
+                "and "
+                "contribute "
+                "on "
+                "the "
+                "consumer. "
+                "Starts "
+                "after "
+                "the "
+                "current "
+                "origin "
+                "journal "
+                "head. "
+                "Only "
+                "eligible "
+                "originals "
+                "marked "
+                "publish_to_subscribers "
+                "are "
+                "distributed.",
+                "operationId": "put_source_subscription",
+                "x-powercontext-access": {"resolver": "put_source_subscription_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/PutSourceSubscriptionRequest"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "The subscription was revised or replayed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/SourceSubscriptionRevision"}}
+                        },
+                    },
+                    "201": {
+                        "description": "The subscription was created.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/SourceSubscriptionRevision"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+            "get": {
+                "tags": ["sources"],
+                "summary": "List revisions for a pair of Scopes",
+                "description": "Returns "
+                "revisions "
+                "in "
+                "descending "
+                "order. "
+                "The "
+                "distribution "
+                "watermark "
+                "counts "
+                "examined "
+                "origin "
+                "positions, "
+                "independent "
+                "of "
+                "processing "
+                "progress "
+                "in "
+                "the "
+                "consuming "
+                "Scope.",
+                "operationId": "list_source_subscriptions",
+                "x-powercontext-access": {"resolver": "path_scope_read_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {"name": "before_revision", "in": "query", "schema": {"type": "integer", "minimum": 1}},
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/SourceSubscriptionPage"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+        },
+        "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop": {
+            "post": {
+                "tags": ["sources"],
+                "summary": "Stop a Source subscription",
+                "description": "An "
+                "administrator "
+                "of "
+                "either "
+                "Scope "
+                "may "
+                "stop "
+                "delivery "
+                "after "
+                "the "
+                "current "
+                "origin "
+                "journal "
+                "head. "
+                "Authorized "
+                "pending "
+                "deliveries "
+                "through "
+                "that "
+                "boundary "
+                "continue. "
+                "Existing "
+                "references "
+                "are "
+                "retained.",
+                "operationId": "stop_source_subscription",
+                "x-powercontext-access": {"resolver": "stop_source_subscription_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/StopSourceSubscriptionRequest"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/SourceSubscriptionRevision"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
                 },
             }
         },
@@ -8103,6 +8465,20 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "ScopeDescriptor": {
                 "properties": {
+                    "processing_enabled": {
+                        "type": "boolean",
+                        "description": "Allow "
+                        "Source-driven "
+                        "Artifact "
+                        "processing, "
+                        "subject "
+                        "to "
+                        "the "
+                        "configured "
+                        "family "
+                        "policies.",
+                        "default": True,
+                    },
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "title": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "summary": {"type": "string", "maxLength": 2000, "minLength": 1, "pattern": ".*\\S.*"},
@@ -8144,6 +8520,20 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "CreateScopeRequest": {
                 "properties": {
+                    "processing_enabled": {
+                        "type": "boolean",
+                        "description": "Allow "
+                        "Source-driven "
+                        "Artifact "
+                        "processing, "
+                        "subject "
+                        "to "
+                        "the "
+                        "configured "
+                        "family "
+                        "policies.",
+                        "default": True,
+                    },
                     "title": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "summary": {"type": "string", "maxLength": 2000, "minLength": 1, "pattern": ".*\\S.*"},
                     "parent_scope_id": {
@@ -8173,6 +8563,10 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "UpdateScopeRequest": {
                 "properties": {
+                    "processing_enabled": {
+                        "type": "boolean",
+                        "description": "Omit to preserve the current processing setting.",
+                    },
                     "expected_version": {"type": "integer", "minimum": 1.0},
                     "title": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "summary": {"type": "string", "maxLength": 2000, "minLength": 1, "pattern": ".*\\S.*"},
@@ -16184,8 +16578,185 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["content"],
             },
+            "SourceDeliveryStatus": {"type": "string", "enum": ["delivered", "existing", "failed"]},
+            "SourceSubscriptionRule": {
+                "type": "string",
+                "enum": ["all", "related"],
+                "description": "Related requires subject_id and matches the original's related_subject_ids metadata.",
+            },
+            "SourceSubscriptionRevisionRule": {"type": "string", "enum": ["all", "related", "stopped"]},
+            "SourceShareTarget": {
+                "properties": {
+                    "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
+                    "subject_id": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "pattern": ".*\\S.*",
+                        "nullable": True,
+                    },
+                    "purpose": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "minLength": 1,
+                        "pattern": ".*\\S.*",
+                        "nullable": True,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["scope_id"],
+            },
+            "ShareSourceRequest": {
+                "properties": {
+                    "targets": {
+                        "items": {"$ref": "#/components/schemas/SourceShareTarget"},
+                        "type": "array",
+                        "maxItems": 100,
+                        "minItems": 1,
+                    }
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["targets"],
+            },
+            "SourceShareResult": {
+                "properties": {
+                    "scope_id": {"type": "string"},
+                    "status": {"$ref": "#/components/schemas/SourceDeliveryStatus"},
+                    "source_ref": {"$ref": "#/components/schemas/SourceTypeReference", "nullable": True},
+                    "journal_position": {"type": "integer", "minimum": 1.0, "nullable": True},
+                    "reason": {
+                        "type": "string",
+                        "description": "Stable reason code for a failed delivery.",
+                        "nullable": True,
+                    },
+                },
+                "type": "object",
+                "required": ["scope_id", "status"],
+            },
+            "ShareSourceResponse": {
+                "properties": {
+                    "results": {"items": {"$ref": "#/components/schemas/SourceShareResult"}, "type": "array"}
+                },
+                "type": "object",
+                "required": ["results"],
+            },
+            "PurgeSourceResponse": {
+                "properties": {"source_state": {"type": "string", "enum": ["purged"]}},
+                "type": "object",
+                "required": ["source_state"],
+            },
+            "PutSourceSubscriptionRequest": {
+                "properties": {
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Zero for the first subscription, otherwise the current revision.",
+                    },
+                    "rule": {"$ref": "#/components/schemas/SourceSubscriptionRule"},
+                    "subject_id": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "pattern": ".*\\S.*",
+                        "nullable": True,
+                    },
+                    "purpose": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "minLength": 1,
+                        "pattern": ".*\\S.*",
+                        "nullable": True,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["expected_revision", "rule"],
+            },
+            "StopSourceSubscriptionRequest": {
+                "properties": {"expected_revision": {"type": "integer", "minimum": 1.0}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["expected_revision"],
+            },
+            "ListSourceSubscriptionsRequest": {
+                "properties": {
+                    "before_revision": {"type": "integer", "minimum": 1.0},
+                    "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 50},
+                },
+                "additionalProperties": False,
+                "type": "object",
+            },
+            "SourceSubscriptionRevision": {
+                "properties": {
+                    "target_scope_id": {"type": "string"},
+                    "source_scope_id": {"type": "string"},
+                    "revision": {"type": "integer", "minimum": 1.0},
+                    "rule": {"$ref": "#/components/schemas/SourceSubscriptionRevisionRule"},
+                    "subject_id": {"type": "string", "nullable": True},
+                    "purpose": {"type": "string", "nullable": True},
+                    "start_after": {"type": "integer", "minimum": 0.0},
+                    "stop_after": {"type": "integer", "minimum": 0.0, "nullable": True},
+                    "distribution_watermark": {"type": "integer", "minimum": 0.0},
+                    "blocked_position": {"type": "integer", "minimum": 0.0, "nullable": True},
+                    "blocked_reason": {"type": "string", "nullable": True},
+                    "conflict_count": {"type": "integer", "minimum": 0.0},
+                    "last_conflict_position": {"type": "integer", "minimum": 1.0, "nullable": True},
+                    "last_conflict_reason": {"type": "string", "nullable": True},
+                },
+                "type": "object",
+                "required": [
+                    "target_scope_id",
+                    "source_scope_id",
+                    "revision",
+                    "rule",
+                    "start_after",
+                    "distribution_watermark",
+                    "conflict_count",
+                ],
+            },
+            "SourceSubscriptionPage": {
+                "properties": {
+                    "items": {"items": {"$ref": "#/components/schemas/SourceSubscriptionRevision"}, "type": "array"},
+                    "next_before_revision": {"type": "integer", "minimum": 1.0, "nullable": True},
+                },
+                "type": "object",
+                "required": ["items"],
+            },
             "SourceRecord": {
                 "properties": {
+                    "storage_kind": {
+                        "type": "string",
+                        "enum": ["inline", "scope_reference"],
+                        "description": "References resolve their original without storing another copy of its body.",
+                        "default": "inline",
+                    },
+                    "origin_scope_id": {
+                        "type": "string",
+                        "description": "Scope owning the original, only present for references.",
+                        "nullable": True,
+                    },
+                    "origin_ref": {"$ref": "#/components/schemas/SourceTypeReference", "nullable": True},
+                    "reference_state": {
+                        "type": "string",
+                        "enum": ["active"],
+                        "description": "Resolved "
+                        "state "
+                        "of "
+                        "a "
+                        "readable "
+                        "reference. "
+                        "Unavailable "
+                        "references "
+                        "have "
+                        "no "
+                        "public "
+                        "body.",
+                        "nullable": True,
+                    },
+                    "subject_id": {"type": "string", "nullable": True},
+                    "purpose": {"type": "string", "nullable": True},
                     "receipt_identity": {
                         "$ref": "#/components/schemas/HandoffReceiptIdentity",
                         "description": "Server-owned "

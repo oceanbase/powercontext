@@ -209,6 +209,67 @@ def test_stable_handle_binding_requires_scope_admin(tmp_path: Path, backend: str
     asyncio.run(scenario())
 
 
+def test_sharing_requires_recheckable_grants_before_acceptance(tmp_path):
+    async def scenario():
+        async with _server(tmp_path, "casbin") as (_, client, _):
+            origin = await _scope(client)
+            created = await client.post(
+                "/v1/scopes", json={"title": "Inbox", "summary": "Tasks", "idempotency_key": "inbox"}
+            )
+            target = created.json()["scope_id"]
+            source = await client.post(f"/v1/scopes/{origin}/sources", json={"content": "Team decision"})
+            original = f"/v1/scopes/{origin}/sources/content/{source.json()['source_id']}"
+            subscription = f"/v1/scopes/{target}/source-subscriptions/{origin}"
+            share = await client.post(original + "/share", json={"targets": [{"scope_id": target}]})
+            assert share.json()["results"][0]["status"] == "failed"
+            response = await client.put(subscription, json={"expected_revision": 0, "rule": "all"})
+            assert response.status_code == 503, response.text
+            assert (await client.get(subscription)).json()["items"] == []
+            assert (await client.get(f"/v1/scopes/{target}/sources")).json()["items"] == []
+
+    asyncio.run(scenario())
+
+
+def test_sharing_separates_origin_read_delivery_and_administration(tmp_path):
+    async def scenario():
+        async with _server(tmp_path) as (_, client, _):
+            origin = await _scope(client)
+            created = await client.post(
+                "/v1/scopes", json={"title": "Inbox", "summary": "Tasks", "idempotency_key": "inbox"}
+            )
+            target = created.json()["scope_id"]
+            source = await client.post(f"/v1/scopes/{origin}/sources", json={"content": "Team decision"})
+            original = f"/v1/scopes/{origin}/sources/content/{source.json()['source_id']}"
+            subscription = f"/v1/scopes/{target}/source-subscriptions/{origin}"
+            targets = {"targets": [{"scope_id": target}]}
+            publisher = {"Authorization": "Bearer publisher"}
+            recipient = {"Authorization": "Bearer recipient"}
+            await _grant(client, origin, "publisher", "scope.admin")
+            await _grant(client, target, "publisher", "scope.contributor")
+            await _grant(client, target, "recipient", "scope.viewer")
+            assert (await client.post(original + "/share", headers=publisher, json=targets)).status_code == 403
+
+            await _grant(client, origin, "publisher", "scope.viewer")
+            delivery = await client.post(original + "/share", headers=publisher, json=targets)
+            reference = delivery.json()["results"][0]["source_ref"]
+            local = f"/v1/scopes/{target}/sources/content/{reference['source_id']}"
+            assert (await client.get(original, headers=recipient)).status_code == 403
+            assert (await client.get(local, headers=recipient)).json()["content"] == "Team decision"
+            request = {"expected_revision": 0, "rule": "all"}
+            assert (await client.put(subscription, headers=publisher, json=request)).status_code == 201
+            assert (await client.get(subscription, headers=recipient)).status_code == 200
+            stop = {"expected_revision": 1}
+            assert (await client.post(subscription + "/stop", headers=recipient, json=stop)).status_code == 403
+
+            await _grant(client, target, "recipient", "scope.admin")
+            assert (await client.post(subscription + "/stop", headers=recipient, json=stop)).status_code == 200
+            assert (await client.post(original + "/purge", headers=recipient)).status_code == 403
+            assert (await client.post(original + "/purge", headers=publisher)).status_code == 200
+            assert (await client.get(local, headers=recipient)).status_code == 410
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("backend", ["builtin", "casbin"])
 def test_deployment_prompt_assignment_requires_server_admin(tmp_path: Path, backend: str) -> None:
     async def scenario() -> None:

@@ -239,17 +239,21 @@ def parse_one_pass_entries(reply: str) -> tuple[OnePassEntry, ...]:
     return tuple({item.query: item for item in items}.values())[:ONE_PASS_MAX_ENTRIES]
 
 
-def render_existing_memories(labels: Mapping[str, AtomicMemoryWorkingItem]) -> str:
+def render_existing_memories(
+    labels: Mapping[str, AtomicMemoryWorkingItem], evidence: Sequence[AtomicMemoryEvidence]
+) -> str:
     """Render step 2's message; an empty list still asks for the operations."""
 
     return _message(
-        {"existing_memories": [_memory(label, item) for label, item in labels.items()]},
+        {"existing_memories": [_memory(label, item, evidence) for label, item in labels.items()]},
         "Step 2: return the final memory operations.",
     )
 
 
 def render_recheck(
-    created: Mapping[str, AtomicMemoryWorkingItem], unseen: Mapping[str, Mapping[str, AtomicMemoryWorkingItem]]
+    created: Mapping[str, AtomicMemoryWorkingItem],
+    unseen: Mapping[str, Mapping[str, AtomicMemoryWorkingItem]],
+    evidence: Sequence[AtomicMemoryEvidence],
 ) -> str:
     """Render step 3 for created memories that recalled memories step 2 did not show."""
 
@@ -257,8 +261,8 @@ def render_recheck(
         {
             "recheck": [
                 {
-                    **_memory(label, item),
-                    "existing_memories": [_memory(memory, value) for memory, value in unseen[label].items()],
+                    **_memory(label, item, evidence),
+                    "existing_memories": [_memory(memory, value, evidence) for memory, value in unseen[label].items()],
                 }
                 for label, item in created.items()
             ]
@@ -501,12 +505,16 @@ def _validate_created(
     validate_extraction_output(extraction_input, AtomicMemoryExtractionOutput(candidates=(candidate,)))
 
 
-def _memory(label: str, item: AtomicMemoryWorkingItem) -> dict[str, str | None]:
+def _memory(label: str, item: AtomicMemoryWorkingItem, sources: Sequence[AtomicMemoryEvidence]) -> dict[str, object]:
+    chronology = item.source_chronology
+    older = item.older_recording_ids(sources)
     return {
         "id": label,
         "kind": item.content.kind,
         "text": item.content.text,
         "description": item.content.description,
+        **({"source_chronology": chronology} if chronology else {}),
+        **({"older_recording_ids": older} if older else {}),
     }
 
 

@@ -46,6 +46,10 @@ from powercontext.builtin.artifacts.experience import (
     ExperienceSearchHit,
     ExperienceSearchOutcome,
 )
+from powercontext.builtin.artifacts.experience.incubation import (
+    TASK_OUTCOME_SOURCE_KIND,
+    LLMExperienceCandidatePipeline,
+)
 from powercontext.builtin.artifacts.handoff import (
     ActivateHandoff,
     Handoff,
@@ -155,7 +159,12 @@ from powercontext.builtin.persistence.family_management import (
     PromptManagementWriter,
     SkillManagementWriter,
 )
-from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess
+from powercontext.builtin.persistence.generation_sources import (
+    GenerationSourceAccess,
+    check_processing_inputs,
+    guard_generation,
+    require_processing_enabled,
+)
 from powercontext.builtin.persistence.handoff import (
     RelationalHandoffBackend,
     RelationalHandoffEvidenceResolver,
@@ -223,11 +232,13 @@ from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
 from powercontext.builtin.scope import ScopeApplication
 from powercontext.builtin.scope.subject_sources import SubjectSourceService
 from powercontext.builtin.source_eligibility import is_generation_eligible, require_source_eligible
+from powercontext.builtin.source_sharing import SourceSharingService
 from powercontext.builtin.sources import (
     BUILTIN_SOURCE_REGISTRY,
     EXTERNAL_SKILL_SNAPSHOT_SOURCE_ADAPTER,
     SKILL_PACKAGE_UPLOAD_SOURCE_ADAPTER,
     SKILL_USAGE_SOURCE_ADAPTER,
+    ContentSource,
     ExternalSkillImportMode,
     ExternalSkillSnapshotCapture,
     ExternalSkillSnapshotSource,
@@ -773,6 +784,7 @@ class RelationalContexts:
             prompt_service=self.prompts,
         )
         self.subject_sources = SubjectSourceService(database, self.repositories.sources)
+        self.source_sharing = SourceSharingService(database, self.repositories.sources)
         self.tags = RelationalTagService(
             database,
             self.repositories.artifacts,
@@ -1186,6 +1198,7 @@ class RelationalContexts:
 
         scope = validate_scope_id(scope_id)
         async with self.database.transaction() as connection:
+            await require_processing_enabled(connection, scope, for_update=True)
             pending = await self.repositories.processing_pending.request_flush(
                 connection,
                 scope,
@@ -1896,6 +1909,7 @@ class _RelationalTriggers:
     async def activate_handoff(self, request: ActivateHandoff, /) -> HandoffActivation:
         async with self._lock:
             async with self._services.database.transaction() as connection:
+                scope_version = await require_processing_enabled(connection, self._services.scope_id)
                 try:
                     (source,) = await self._services.generation_sources().require_for_generation(
                         connection,
@@ -1930,8 +1944,18 @@ class _RelationalTriggers:
                     draft=None,
                 )
 
-            draft = await self._services.handoff().prepare(transition.actions[0])
+            action = transition.actions[0]
+            draft = await self._services.handoff().prepare(action)
             async with self._services.database.transaction() as connection:
+                inputs = tuple(c.source_ref for c in action.evidence if isinstance(c, HandoffSourceCitation))
+                await check_processing_inputs(
+                    connection,
+                    self._services.scope_id,
+                    self._services.repositories.sources,
+                    (request.boundary_source, *inputs),
+                    expected_version=scope_version,
+                    for_update=True,
+                )
                 await self._services.repositories.cursors.save(
                     connection,
                     self._services.scope_id,
@@ -2012,6 +2036,9 @@ class _RelationalExperienceIncubator:
             async with self._services.database.transaction() as connection:
                 if processing is not None:
                     await processing.start(connection)
+                scope_id = self._services.scope_id
+                source_repo = self._services.repositories.sources
+                version = await require_processing_enabled(connection, scope_id)
                 state_row = await self._services.repositories.cursors.load(
                     connection,
                     self._services.scope_id,
@@ -2027,6 +2054,12 @@ class _RelationalExperienceIncubator:
                     state,
                 )
                 rows = () if not transition.actions else await self._sources(connection, transition.actions[0])
+                if rows:
+                    model_rows = await source_repo.with_predecessors(
+                        connection, scope_id, rows, through=transition.actions[0].through, limit=limit
+                    )
+                else:
+                    model_rows = ()
                 if not transition.actions and processing is not None:
                     await processing.complete(connection, remaining_work=False)
             if not transition.actions:
@@ -2038,15 +2071,13 @@ class _RelationalExperienceIncubator:
                     candidate_count=0,
                 )
 
-            pipeline = self._services.experience_pipeline
-            if pipeline is None:
-                raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
             action = transition.actions[0]
             eligible_rows = tuple(row for row in rows if is_generation_eligible(row.value))
             if not eligible_rows:
                 async with commit_lock, self._services.database.transaction() as connection:
                     if processing is not None:
                         await processing.guard(connection)
+                    await require_processing_enabled(connection, scope_id, expected_version=version, for_update=True)
                     await self._services.repositories.cursors.save(
                         connection,
                         self._services.scope_id,
@@ -2063,17 +2094,38 @@ class _RelationalExperienceIncubator:
                     source_count=0,
                     candidate_count=0,
                 )
-            plans = await pipeline.incubate(tuple(row.value for row in eligible_rows))
+            pipeline = self._services.experience_pipeline
+            if pipeline is None:
+                raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
+            # The built-in pipeline projects only Task Outcomes. Custom pipelines
+            # receive all eligible Sources and therefore depend on the entire input.
+            if type(pipeline) is LLMExperienceCandidatePipeline:
+                model_rows = tuple(
+                    row
+                    for row in model_rows
+                    if isinstance(row.value, ContentSource)
+                    and row.value.metadata.get("kind") == TASK_OUTCOME_SOURCE_KIND
+                )
+            input_refs = tuple(row.ref for row in model_rows)
+            async with guard_generation(self._services.database, scope_id, source_repo, input_refs, version):
+                plans = await pipeline.incubate(tuple(row.value for row in model_rows))
             selection = current_prompt("experience.incubate")
             prompt_refs = () if selection is None or selection.artifact is None else (selection.artifact,)
-            _validate_experience_plans(plans, eligible_rows)
+            _validate_experience_plans(plans, model_rows)
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:
                 if processing is not None:
                     await processing.guard(connection)
+                await check_processing_inputs(
+                    connection, scope_id, source_repo, input_refs, expected_version=version, for_update=True
+                )
                 review = self._services.review(connection)
-                for candidate in await review.propose_experience_batch(plans, artifacts=prompt_refs):
+                generated = await review.propose_experience_batch(plans, artifacts=prompt_refs)
+                await self._services.repositories.candidates.bind_inputs(
+                    connection, scope_id, generated, source_repo, input_refs
+                )
+                for candidate in generated:
                     candidate_ids.append(candidate.candidate_id)
                     candidates.append(candidate)
                 for proposal in await self._services.recurrence_ledger().record_window(connection, eligible_rows):

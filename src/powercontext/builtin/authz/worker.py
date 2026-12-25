@@ -32,6 +32,7 @@ from powercontext.builtin.authz.models import AccessAction, CandidateOwnerAttest
 from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService, BuiltinAuthorizationProvider
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.source_sharing_authority import configure_sharing_authority
 
 
 class HostSecuritySpec(BaseModel):
@@ -49,13 +50,15 @@ def build_host_access(security: dict[str, Any] | None, database: AsyncDatabase) 
         return None
     spec = HostSecuritySpec.model_validate(security)
     repository = RelationalAccessRepository(database)
-    return AccessControlService(
+    access = AccessControlService(
         BuiltinAuthorizationProvider(repository, deployment_id=spec.deployment_id),
         relationships=repository,
         audit=repository,
         deployment_id=spec.deployment_id,
         static_scope_principal=spec.static_scope_principal,
     )
+    configure_sharing_authority(database.engine, access=access, principal=None)
+    return access
 
 
 class WorkerSecuritySpec(BaseModel):
@@ -202,4 +205,5 @@ async def open_worker_security(
         deployment_id=spec.deployment_id,
         static_scope_principal=spec.principal if spec.static_preset else None,
     )
+    configure_sharing_authority(database.engine, access=access, principal=spec.principal)
     yield WorkerSecurity(access, spec.principal)

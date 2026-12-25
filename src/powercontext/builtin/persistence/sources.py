@@ -16,11 +16,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import builtins
+import json
 import logging
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
-from contextlib import suppress
+from contextlib import AbstractAsyncContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from hashlib import sha256
 from typing import Any, Literal, cast
 
@@ -31,10 +35,12 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import AliasChoices, AliasGenerator, BaseModel, ConfigDict, JsonValue, TypeAdapter
 from referencing import Registry
 from referencing.exceptions import Unresolvable
-from sqlalchemy import bindparam, func, insert, select, tuple_, update
+from sqlalchemy import ColumnElement, Table, and_, bindparam, func, insert, literal, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncTransaction
+from sqlalchemy.pool import QueuePool
 
+from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.experience import EXPERIENCE_INCUBATION_CURSOR_NAME
 from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
@@ -50,10 +56,22 @@ from powercontext.builtin.persistence.errors import (
 )
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.source_definitions import SourceDefinitionManifestRepository
+from powercontext.builtin.persistence.source_references import (
+    ReferenceEnvelope,
+    Row,
+    invalid_reference,
+    origin_key,
+    reference_id,
+    resolve_origins,
+    shareable,
+)
 from powercontext.builtin.persistence.tables import (
+    ARTIFACT_LINEAGE_SOURCES_TABLE,
     SOURCE_JOURNAL_HEADS_TABLE,
+    SOURCE_SHARING_COLUMNS,
     SOURCES_TABLE,
 )
+from powercontext.builtin.sharing_errors import SourceSharingError
 from powercontext.builtin.sources.content import CONTENT_SOURCE_NAME, ContentSource
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
 from powercontext.errors import InvalidSourceReferenceError, SourceDefinitionNotFoundError
@@ -65,6 +83,7 @@ from powercontext.sources import (
     SourceDefinitionManifest,
     SourceDefinitionRegistry,
     SourceEvidence,
+    SourceMaterialization,
     SourceObservation,
     SourceRef,
     SourceSequenceLocator,
@@ -80,14 +99,14 @@ SOURCE_PROCESSING_BINDINGS = (
     PROFILE_SOURCE_WINDOW_BINDING,
 )
 _SOURCE_LOOKUP_KEYS_PER_STATEMENT = 400  # Two bind values per key, including SQLite's 999-variable builds.
+_BOUND_KEYS_PER_STATEMENT = 300  # Up to three bind values per key across Scopes.
 _VALIDATORS: dict[str, Any] = {}
 
 # These statements retain structure only; every transaction supplies its own
 # Scope, exact identities and allocated position.
-_SOURCE_SELECTION = select(SOURCES_TABLE).where(
-    SOURCES_TABLE.c.scope_id == bindparam("requested_scope_id"),
-    tuple_(SOURCES_TABLE.c.source_type, SOURCES_TABLE.c.source_id).in_(bindparam("source_keys", expanding=True)),
-)
+_BINDING = SOURCE_EVIDENCE_BINDINGS_TABLE
+_BINDING_LABELS = tuple((column.name, f"evidence_{column.name}") for column in _BINDING.c)
+_BINDING_COLUMNS = tuple(_BINDING.c[name].label(label) for name, label in _BINDING_LABELS)
 _JOURNAL_HEAD_LOCK = (
     select(SOURCE_JOURNAL_HEADS_TABLE.c.position)
     .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == bindparam("requested_scope_id"))
@@ -98,6 +117,57 @@ _JOURNAL_HEAD_ADVANCE = (
     .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == bindparam("requested_scope_id"))
     .values(position=bindparam("next_position"))
 )
+
+
+def _sources_with_bindings(*conditions: ColumnElement[bool]):
+    """Limit evidence reads without losing journal positions in the outer join."""
+    source = SOURCES_TABLE.c
+    joined = SOURCES_TABLE.outerjoin(
+        _BINDING,
+        and_(
+            source.scope_id == _BINDING.c.scope_id,
+            source.source_type == _BINDING.c.source_type,
+            source.source_id == _BINDING.c.source_id,
+            *conditions,
+        ),
+    )
+    return select(SOURCES_TABLE, *_BINDING_COLUMNS).select_from(joined)
+
+
+def _joined_binding(row: Row) -> Row | None:
+    if row["evidence_source_id"] is None:
+        return None
+    return {name: row[label] for name, label in _BINDING_LABELS}
+
+
+@cache
+def _source_selection(table: Table, single_type: bool):
+    c = table.c
+    keys = bindparam("source_keys", expanding=True)
+    match = (
+        (c.source_type == bindparam("requested_type")) & c.source_id.in_(keys)
+        if single_type
+        else tuple_(c.source_type, c.source_id).in_(keys)
+    )
+    return select(table).where(c.scope_id == bindparam("requested_scope_id"), match)
+
+
+async def _source_batches(
+    connection: AsyncConnection, table: Table, scope_id: str, keys: Sequence[tuple[str, str]]
+) -> AsyncGenerator[Sequence[Row], None]:
+    """Bind the common type once for content deliveries. Mixed batches still match complete identities."""
+
+    for start in range(0, len(keys), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
+        batch = keys[start : start + _SOURCE_LOOKUP_KEYS_PER_STATEMENT]
+        kind = batch[0][0]
+        single_type = all(key[0] == kind for key in batch)
+        params: dict[str, Any] = {"requested_scope_id": scope_id}
+        if single_type:
+            params.update(requested_type=kind, source_keys=[key[1] for key in batch])
+        else:
+            params["source_keys"] = batch
+        rows = await connection.execute(_source_selection(table, single_type), params)
+        yield rows.mappings().all()
 
 
 def _source_validator(manifest: SourceDefinitionManifest) -> Any:
@@ -133,6 +203,14 @@ class StoredSource(BaseModel):
     value: Source
     journal_position: int
     saved_at: datetime | None = None
+
+    origin_scope_id: str | None = None
+    origin_ref: SourceRef | None = None
+    origin_journal_position: int | None = None
+    subject_id: str | None = None
+    purpose: str | None = None
+    unavailable: bool = False
+    share_frozen: bool = False
 
     def validate_locator(self, ref: SourceRef, /) -> None:
         """Reject a position that names another journal entry instead of redirecting."""
@@ -222,7 +300,7 @@ class SourceRepository:
         prepared = tuple(self._encode(source, saved_at=saved_at) for source in sources)
 
         position = await _lock_journal_head(connection, scope_id)
-        existing = await self._existing_many(connection, scope_id, tuple(item.ref for item in prepared))
+        existing = await self._existing_many(connection, scope_id, tuple(item.ref for item in prepared), for_write=True)
         results: list[tuple[StoredSource, bool]] = []
         new_rows = []
         new_sources: list[_PreparedSource] = []
@@ -234,6 +312,7 @@ class SourceRepository:
             if stored is not None:
                 if (
                     isinstance(source, ContentSource)
+                    and not stored.share_frozen
                     and source.handoff_receipt
                     and isinstance(stored.value, ContentSource)
                     and not stored.value.handoff_receipt
@@ -323,7 +402,7 @@ class SourceRepository:
         row = await self._find_row(connection, scope_id, ref)
         if row is None:
             raise RepositoryNotFoundError("source", (scope_id, ref))
-        stored = self.decode_source(row)
+        (stored,) = await self.resolve_rows(connection, scope_id, [row], require_available=True)
         stored.validate_locator(ref)
         return stored
 
@@ -356,32 +435,220 @@ class SourceRepository:
         return tuple(decoded[(ref.source_type, ref.source_id)] for ref in ordered)
 
     async def _existing_many(
-        self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef]
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef], *, for_write: bool = False
     ) -> dict[tuple[str, str], StoredSource]:
         keys = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
         decoded: dict[tuple[str, str], StoredSource] = {}
-        for offset in range(0, len(keys), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
-            rows = (
-                (
-                    await connection.execute(
-                        _SOURCE_SELECTION,
-                        {
-                            "requested_scope_id": scope_id,
-                            "source_keys": keys[offset : offset + _SOURCE_LOOKUP_KEYS_PER_STATEMENT],
-                        },
-                    )
-                )
-                .mappings()
-                .all()
-            )
-            for row in rows:
-                try:
-                    stored = self.decode_source(row)
-                except RepositoryNotFoundError:
-                    ref = SourceRef(source_type=str(row["source_type"]), source_id=str(row["source_id"]))
-                    raise RepositoryNotFoundError("source", (scope_id, ref)) from None
+        async for rows in _source_batches(connection, SOURCES_TABLE, scope_id, keys):
+            if for_write:
+                for row in rows:
+                    if row["origin_scope_id"] is not None or row["source_state"] != "active":
+                        ref = SourceRef(source_type=row["source_type"], source_id=row["source_id"])
+                        raise StoredPayloadConflictError("source", (scope_id, ref))
+            for stored in await self.resolve_rows(connection, scope_id, rows, require_available=True):
                 decoded[(stored.ref.source_type, stored.ref.source_id)] = stored
         return decoded
+
+    @staticmethod
+    async def bindings(
+        connection: AsyncConnection, scope_id: str, keys: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], Row]:
+        result = {}
+        async for rows in _source_batches(connection, SOURCE_EVIDENCE_BINDINGS_TABLE, scope_id, keys):
+            for row in rows:
+                result[(row["source_type"], row["source_id"])] = row
+        return result
+
+    @staticmethod
+    def _verify_digest(source: Source, material: dict[str, JsonValue], binding: Row) -> None:
+        if binding["material_digest"] != _source_material_digest(source, material):
+            raise invalid_reference()
+
+    def verified_original(self, row: Row, binding: Row | None) -> StoredSource:
+        """Compare the retained bytes, without reserializing with today's defaults."""
+        stored = self.decode_source(row)
+        material = json.loads(row["payload"])
+        if material.get("encoding") == "powercontext-source-v1":
+            material = material["value"]
+        if (
+            not binding
+            or binding["definition_name"] != stored.ref.source_type
+            or binding["definition_version"] != stored.value.definition_version
+        ):
+            raise invalid_reference()
+        self._verify_digest(stored.value, material, binding)
+        return stored
+
+    async def resolve_rows(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        rows: Sequence[Row],
+        /,
+        *,
+        require_available: bool = False,
+        for_update: bool = False,
+    ) -> tuple[StoredSource, ...]:
+        """Resolve references in batches. Keep physical positions for invalidated inputs."""
+        origins = await resolve_origins(connection, scope_id, rows, for_update=for_update)
+        results: list[StoredSource] = []
+        for row in rows:
+            resolved = origins.get(row["source_id"]) if row["origin_scope_id"] is not None else None
+            material = row if resolved is None else resolved[1]
+            if material is None or material["source_state"] == "purged":
+                if require_available:
+                    if material is None:
+                        raise SourceSharingError(403, "authority_revoked")
+                    raise SourceSharingError(410, "source_purged")
+                ref = SourceRef(source_type=row["source_type"], source_id=row["source_id"])
+                # An internal placeholder is never returned by public reads.
+                value = ContentSource(
+                    name=ref.source_id, content="", working_note=True, materialization=SourceMaterialization.CAPTURED
+                )
+                results.append(
+                    StoredSource(ref=ref, value=value, journal_position=row["journal_position"], unavailable=True)
+                )
+            elif resolved is None:
+                if row["source_state"] != "active" or row["origin_key"] is not None:
+                    raise invalid_reference()
+                try:
+                    results.append(self.decode_source(row))
+                except RepositoryNotFoundError:
+                    ref = SourceRef(source_type=row["source_type"], source_id=row["source_id"])
+                    raise RepositoryNotFoundError("source", (scope_id, ref)) from None
+            else:
+                envelope, _, binding = resolved
+                original = self.verified_original(material, binding)
+                if not isinstance(original.value, ContentSource) or not shareable(original.value):
+                    raise invalid_reference()
+                ref = SourceRef(source_type="content", source_id=row["source_id"])
+                context = {
+                    "origin_scope_id": material["scope_id"],
+                    "origin_source_type": original.ref.source_type,
+                    "origin_source_id": original.ref.source_id,
+                    "origin_journal_position": original.journal_position,
+                    "origin_saved_at": original.saved_at.isoformat() if original.saved_at else None,
+                    "subject_id": envelope.subject_id,
+                    "purpose": envelope.purpose,
+                }
+                value = original.value.model_copy(
+                    update={"name": ref.source_id, "metadata": {**original.value.metadata, "scope_reference": context}}
+                )
+                results.append(
+                    StoredSource(
+                        ref=ref,
+                        value=value,
+                        journal_position=row["journal_position"],
+                        saved_at=original.saved_at,
+                        origin_scope_id=material["scope_id"],
+                        origin_ref=original.ref,
+                        origin_journal_position=original.journal_position,
+                        subject_id=envelope.subject_id,
+                        purpose=envelope.purpose,
+                    )
+                )
+        return tuple(results)
+
+    async def check_inputs(
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef], /, *, for_update: bool = False
+    ) -> bool:
+        """Recheck the actual model inputs, including uncited context."""
+        identities = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
+        rows, _ = await self._historical_rows(connection, scope_id, identities, for_update=for_update)
+        if len(rows) != len(identities):
+            raise invalid_reference()
+        inputs = await self.resolve_rows(connection, scope_id, tuple(rows.values()), for_update=for_update)
+        return all(not item.unavailable for item in inputs)
+
+    async def input_dependencies(
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef], /
+    ) -> builtins.list[dict[str, Any]]:
+        rows = await self.get_many(connection, scope_id, refs)
+        keys = tuple((row.ref.source_type, row.ref.source_id) for row in rows)
+        bindings = await self.bindings(connection, scope_id, keys)
+        dependencies = []
+        for key, item in zip(keys, rows, strict=True):
+            binding = bindings.get(key)
+            digest = (
+                binding["material_digest"]
+                if binding
+                else _source_material_digest(item.value, item.value.model_dump(mode="json", by_alias=True))
+            )
+            dependencies.append({
+                "ref": item.ref.model_dump(mode="json"),
+                "origin_scope_id": item.origin_scope_id or scope_id,
+                "origin_ref": (item.origin_ref or item.ref).model_dump(mode="json"),
+                "material_digest": digest,
+            })
+        return dependencies
+
+    async def shared_lineage(
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[ArtifactRef], /, *, limit: int | None = None
+    ) -> dict[tuple[str, str, int], tuple[StoredSource, ...]]:
+        """Resolve current, readable shared evidence for the exact revisions being compared."""
+        lineage = ARTIFACT_LINEAGE_SOURCES_TABLE.c
+        source = SOURCES_TABLE.c
+        identity = (lineage.family, lineage.artifact_id, lineage.revision)
+        keys = tuple(dict.fromkeys((ref.family, ref.artifact_id, ref.revision) for ref in refs))
+        by_revision: dict[tuple[str, str, int], builtins.list[str]] = {}
+        records: dict[str, Row] = {}
+        for offset in range(0, len(keys), _BOUND_KEYS_PER_STATEMENT):
+            query = (
+                select(*identity, SOURCES_TABLE)
+                .select_from(ARTIFACT_LINEAGE_SOURCES_TABLE)
+                .join(
+                    SOURCES_TABLE,
+                    and_(
+                        lineage.scope_id == source.scope_id,
+                        lineage.source_type == source.source_type,
+                        lineage.source_id == source.source_id,
+                    ),
+                )
+                .where(
+                    lineage.scope_id == scope_id,
+                    tuple_(*identity).in_(keys[offset : offset + _BOUND_KEYS_PER_STATEMENT]),
+                    source.origin_scope_id.is_not(None),
+                )
+                .order_by(lineage.family, lineage.artifact_id, lineage.revision.desc(), lineage.ordinal)
+                .limit(limit)
+            )
+            for row in (await connection.execute(query)).mappings():
+                key = (row["family"], row["artifact_id"], row["revision"])
+                by_revision.setdefault(key, []).append(row["source_id"])
+                records[row["source_id"]] = row
+        resolved = await self.resolve_rows(connection, scope_id, tuple(records.values()))
+        readable = {item.ref.source_id: item for item in resolved if not item.unavailable}
+        return {key: tuple(readable[i] for i in ids if i in readable) for key, ids in by_revision.items()}
+
+    async def with_predecessors(
+        self, connection: AsyncConnection, scope_id: str, rows: Sequence[StoredSource], /, *, through: int, limit: int
+    ) -> tuple[StoredSource, ...]:
+        """Fill only spare window slots, resolving explicit one-hop local context."""
+        result = list(rows)
+        if len(result) >= limit:
+            return tuple(result)
+        candidates = _context_candidates(scope_id, rows)
+        if not candidates:
+            return tuple(result)
+        matched, _ = await self._historical_rows(connection, scope_id, tuple(("content", k) for k in candidates))
+        pending = [
+            matched[("content", k)]
+            for k in candidates
+            if ("content", k) in matched and matched[("content", k)]["journal_position"] <= through
+        ]
+        for context in await self.resolve_rows(connection, scope_id, pending):
+            origin, key, before = candidates[context.ref.source_id]
+            if (
+                context.unavailable
+                or not shareable(context.value)
+                or (context.origin_scope_id or scope_id, (context.origin_ref or context.ref).source_id) != (origin, key)
+                or (context.origin_journal_position or context.journal_position) >= before
+            ):
+                continue
+            result.append(context)
+            if len(result) >= limit:
+                break
+        return tuple(result)
 
     async def preload(
         self,
@@ -421,7 +688,7 @@ class SourceRepository:
         return await self.historical_evidence(connection, scope_id, refs)
 
     async def historical_evidence(
-        self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef], /
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef], /, *, verify_history: bool = False
     ) -> tuple[SourceEvidence, ...]:
         """Check retained material without loading today's native Definition.
 
@@ -434,18 +701,32 @@ class SourceRepository:
         identities = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
         if not identities:
             return ()
-        by_ref, bindings = await self._historical_rows(connection, scope_id, identities)
+        from powercontext.builtin.persistence.migrations.pinned import pinned_columns
+
+        # Frozen evidence steps also run before the sharing DDL. A partial
+        # layout must still fail, never reinterpret a reference as an original.
+        columns = pinned_columns(connection, SOURCES_TABLE) if verify_history else None
+        by_ref, bindings = await self._historical_rows(
+            connection,
+            scope_id,
+            identities,
+            pre_sharing=columns is not None and columns.isdisjoint(SOURCE_SHARING_COLUMNS),
+        )
         manifests = await SourceDefinitionManifestRepository().evidence_many(
             connection, ((binding["definition_name"], binding["definition_version"]) for binding in bindings.values())
+        )
+        origins = await resolve_origins(
+            connection, scope_id, tuple(by_ref.values()), bindings=bindings, verify_history=verify_history
         )
         materials: list[SourceEvidence] = []
         fingerprints: dict[tuple[str, str], str | None] = {}
         for ref in identities:
             reference = SourceRef(source_type=ref[0], source_id=ref[1])
-            row = by_ref.get(ref)
-            if row is None:
-                raise RepositoryNotFoundError("source", (scope_id, reference))
-            source, material, verifiable = self._historical_material(reference, row, bindings.get(ref), manifests)
+            row, original_ref = _evidence_origin(scope_id, reference, by_ref.get(ref), origins)
+            if row["source_state"] == "purged":
+                materials.append(_purged_evidence(row, reference, bindings.get(ref)))
+                continue
+            source, material, verifiable = self._historical_material(original_ref, row, bindings.get(ref), manifests)
             if not verifiable:
                 fingerprints[ref] = None  # Deliberately unverifiable, not a fingerprint mismatch.
             if isinstance(source, SourceObservation):
@@ -461,6 +742,8 @@ class SourceRepository:
                 ):
                     continue
                 material = {key: value for key, value in material.items() if key != "handoff_receipt"}
+                if original_ref != reference:
+                    self._verify_digest(source, material, bindings[ref])
             materials.append(
                 SourceEvidence(
                     source_ref=reference,
@@ -473,36 +756,61 @@ class SourceRepository:
         return self._bound_evidence(tuple(materials), fingerprints, bindings, manifests)
 
     @staticmethod
-    async def _historical_rows(connection: AsyncConnection, scope_id: str, identities: tuple[tuple[str, str], ...]):
-        """Join accepted material and its immutable binding in the caller's read transaction."""
-        by_ref: dict[tuple[str, str], Mapping[Any, Any]] = {}
-        bindings: dict[tuple[str, str], Mapping[str, Any]] = {}
-        table = SOURCE_EVIDENCE_BINDINGS_TABLE
-        joined = SOURCES_TABLE.outerjoin(
-            table,
-            (SOURCES_TABLE.c.scope_id == table.c.scope_id)
-            & (SOURCES_TABLE.c.source_type == table.c.source_type)
-            & (SOURCES_TABLE.c.source_id == table.c.source_id),
-        )
-        for offset in range(0, len(identities), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
-            rows = (
-                await connection.execute(
-                    select(SOURCES_TABLE, *(column.label(f"evidence_{column.name}") for column in table.c))
-                    .select_from(joined)
-                    .where(
-                        SOURCES_TABLE.c.scope_id == scope_id,
-                        tuple_(SOURCES_TABLE.c.source_type, SOURCES_TABLE.c.source_id).in_(
-                            identities[offset : offset + _SOURCE_LOOKUP_KEYS_PER_STATEMENT]
-                        ),
-                    )
-                )
-            ).mappings()
-            for row in rows:
-                identity = (row["source_type"], row["source_id"])
-                by_ref[identity] = row
-                if row["evidence_source_id"] is not None:
-                    bindings[identity] = {column.name: row[f"evidence_{column.name}"] for column in table.c}
+    async def _historical_rows(
+        connection: AsyncConnection,
+        scope_id: str,
+        identities: tuple[tuple[str, str], ...],
+        *,
+        for_update: bool = False,
+        pre_sharing: bool = False,
+    ):
+        keys = tuple((scope_id, kind, identity) for kind, identity in identities)
+        rows = await SourceRepository.bound_rows(connection, keys, for_update=for_update, pre_sharing=pre_sharing)
+        by_ref = {(kind, identity): row for (_, kind, identity), (row, _) in rows.items()}
+        bindings = {
+            (kind, identity): binding for (_, kind, identity), (_, binding) in rows.items() if binding is not None
+        }
         return by_ref, bindings
+
+    @staticmethod
+    async def bound_rows(
+        connection: AsyncConnection,
+        keys: Sequence[tuple[str, str, str]],
+        *,
+        for_update: bool = False,
+        pre_sharing: bool = False,
+    ) -> dict[tuple[str, str, str], tuple[Row, Row | None]]:
+        """Join accepted material and its immutable binding by complete Source identity."""
+        result: dict[tuple[str, str, str], tuple[Row, Row | None]] = {}
+        source = SOURCES_TABLE.c
+        selection = _sources_with_bindings()
+        if pre_sharing:
+            selection = selection.with_only_columns(
+                source.scope_id,
+                source.source_type,
+                source.source_id,
+                source.journal_position,
+                source.payload,
+                literal(None).label("origin_scope_id"),
+                literal("active").label("source_state"),
+                *_BINDING_COLUMNS,
+            )
+        for offset in range(0, len(keys), _BOUND_KEYS_PER_STATEMENT):
+            # Older SQLite versions scan the entire journal for row-value IN.
+            # Each disjunct here can seek directly on the composite primary key.
+            groups: dict[tuple[str, str], builtins.list[str]] = {}
+            for scope, kind, identity in keys[offset : offset + _BOUND_KEYS_PER_STATEMENT]:
+                groups.setdefault((scope, kind), []).append(identity)
+            predicates = [
+                and_(source.scope_id == scope, source.source_type == kind, source.source_id.in_(ids))
+                for (scope, kind), ids in groups.items()
+            ]
+            statement = selection.where(or_(*predicates))
+            rows = (await connection.execute(statement.with_for_update() if for_update else statement)).mappings()
+            for row in rows:
+                key = (row["scope_id"], row["source_type"], row["source_id"])
+                result[key] = row, _joined_binding(row)
+        return result
 
     def _historical_material(
         self,
@@ -874,11 +1182,38 @@ class SourceRepository:
         if source_types is not None:
             predicates.append(SOURCES_TABLE.c.source_type.in_(source_types))
         statement = select(SOURCES_TABLE).where(*predicates).order_by(SOURCES_TABLE.c.journal_position)
-        if limit is not None:
-            statement = statement.limit(limit)
-        async with connection.stream(statement.execution_options(yield_per=1)) as result:
-            async for row in result.mappings():
-                yield self.decode_source(row)
+        async for stored in self._visible_page(connection, scope_id, statement, after, limit):
+            yield stored
+
+    async def _visible_page(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        statement,
+        after: int,
+        limit: int | None,
+    ) -> AsyncGenerator[StoredSource, None]:
+        # Never hold a streaming cursor open across a second query on MySQL.
+        # Hidden rows consume physical positions, not the caller's page limit.
+        remaining = limit
+        while remaining is None or remaining > 0:
+            size = min(64, remaining or 64)
+            page = statement.where(SOURCES_TABLE.c.journal_position > after).limit(size)
+            rows = (await connection.execute(page)).mappings().all()
+            if not rows:
+                return
+            if any(row["origin_scope_id"] is not None or row["source_state"] != "active" for row in rows):
+                items = iter(await self.resolve_rows(connection, scope_id, rows))
+            else:
+                items = (self.decode_source(row) for row in rows)
+            for item in items:
+                if not item.unavailable:
+                    yield item
+                    if remaining is not None:
+                        remaining -= 1
+            if len(rows) < size:
+                return
+            after = rows[-1]["journal_position"]
 
     async def list_window(
         self,
@@ -911,7 +1246,7 @@ class SourceRepository:
             .mappings()
             .all()
         )
-        return tuple(self.decode_source(row) for row in rows)
+        return await self.resolve_rows(connection, scope_id, rows)
 
     async def journal_position(self, connection: AsyncConnection, scope_id: str, /) -> int:
         """Return the current high watermark for one scope."""
@@ -984,6 +1319,7 @@ class SourceRepository:
             value=source,
             journal_position=int(row["journal_position"]),
             saved_at=saved_at,
+            share_frozen=bool(row.get("share_frozen")),
         )
 
     async def _retain_native_header(
@@ -1241,6 +1577,14 @@ def _dump_source(
         raise InvalidStoredPayloadError("source", name, "value is not JSON serializable") from error
 
 
+def _source_writer_slots(engine: AsyncEngine) -> AbstractAsyncContextManager[object]:
+    """Queue competing journal writers before checkout, leaving room for discovery and delivery."""
+
+    pool = engine.pool
+    slots = pool.size() if engine.dialect.name == "mysql" and isinstance(pool, QueuePool) else 0
+    return asyncio.Semaphore(slots) if slots else nullcontext()
+
+
 async def _lock_journal_head(connection: AsyncConnection, scope_id: str) -> int:
     """Create and lock one scope allocator before reading Source identity."""
 
@@ -1290,3 +1634,56 @@ async def _mark_plugin_bindings_dirty(
     from powercontext.builtin.plugins.families import source_bindings
 
     await intents.mark_dirty_many(connection, scope_id, source_bindings(scope_id), increment=increment)
+
+
+def _context_candidates(scope_id: str, rows: Sequence[StoredSource]) -> dict[str, tuple[str, str, int]]:
+    seen = {
+        ((item.origin_scope_id or scope_id), (item.origin_ref or item.ref).source_id)
+        for item in rows
+        if item.ref.source_type == "content"
+    }
+    candidates: dict[str, tuple[str, str, int]] = {}
+    for item in rows:
+        if not isinstance(item.value, ContentSource) or item.unavailable:
+            continue
+        raw = item.value.metadata.get("context_ref")
+        if not isinstance(raw, dict) or raw.get("source_type") != "content" or set(raw) != {"source_type", "source_id"}:
+            continue
+        key = raw["source_id"]
+        if not isinstance(key, str) or not key.strip():
+            continue
+        origin = item.origin_scope_id or scope_id
+        if (origin, key) in seen:
+            continue
+        local = key if item.origin_scope_id is None else reference_id(origin_key(origin, "content", key))
+        candidates[local] = (origin, key, item.origin_journal_position or item.journal_position)
+    return candidates
+
+
+def _purged_evidence(row: Row, ref: SourceRef, binding: Row | None) -> SourceEvidence:
+    if not binding or row["payload"] or ref.source_type != CONTENT_SOURCE_NAME:
+        raise invalid_reference()
+    return SourceEvidence(
+        source_ref=ref,
+        materialization=SourceMaterialization.CAPTURED,
+        material_digest=binding["material_digest"],
+        definition_name=binding["definition_name"],
+        definition_version=binding["definition_version"],
+        verification="historical_binding_only",
+    )
+
+
+def _evidence_origin(
+    scope_id: str,
+    reference: SourceRef,
+    row: Row | None,
+    origins: Mapping[str, tuple[ReferenceEnvelope, Row | None, Row | None]],
+) -> tuple[Row, SourceRef]:
+    if row is None:
+        raise RepositoryNotFoundError("source", (scope_id, reference))
+    if row["origin_scope_id"] is None:
+        return row, reference
+    _, original, _ = origins[reference.source_id]
+    if original is None:
+        raise SourceSharingError(403, "authority_revoked")
+    return original, SourceRef(source_type=original["source_type"], source_id=original["source_id"])

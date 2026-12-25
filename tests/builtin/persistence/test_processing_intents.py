@@ -59,12 +59,13 @@ def test_dirty_batches_preserve_scope_binding_and_increment_boundaries() -> None
         ):
             for scope_id in ("scope-a", "scope-b"):
                 await intents.mark_dirty_many(connection, scope_id, (BINDING, "other-binding"), increment=2)
-            await intents.mark_dirty_many(connection, "scope-a", (BINDING, BINDING), increment=3)
+            await intents.mark_dirty_many(connection, "scope-a", (BINDING, "fresh", BINDING, "fresh"), increment=3)
             await intents.mark_dirty_many(connection, "scope-b", ("other-binding",), increment=5)
             await intents.mark_dirty_many(connection, "scope-a", (), increment=7)
             for scope_id, binding, expected in (
                 ("scope-a", BINDING, 5),
                 ("scope-a", "other-binding", 2),
+                ("scope-a", "fresh", 3),
                 ("scope-b", BINDING, 2),
                 ("scope-b", "other-binding", 7),
             ):
@@ -72,6 +73,36 @@ def test_dirty_batches_preserve_scope_binding_and_increment_boundaries() -> None
                 assert stored is not None
                 assert stored.dirty_generation == expected
                 assert stored.requested_generation == stored.clean_generation == stored.handled_generation == 0
+
+    asyncio.run(scenario())
+
+
+def test_shared_invalidation_visits_each_scope_binding_once_and_registers_missing_work() -> None:
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            original = await intents.mark_dirty(connection, "a", BINDING)
+            request = await intents.request(connection, "a", BINDING)
+            cleared = await intents.acknowledge(
+                connection, "a", BINDING, request.requested_generation, clean_generation=1
+            )
+            assert cleared.clean_generation == cleared.dirty_generation == 1
+            requested = await intents.request(connection, "b", BINDING)
+            unrelated = await intents.mark_dirty(connection, "outside", BINDING)
+            await intents.mark_dirty_scopes(connection, ["b", "a", "b"], [BINDING, "another", BINDING])
+            for scope in ("a", "b"):
+                stored = await intents.load(connection, scope, BINDING)
+                assert stored is not None
+                assert stored.pending_sequence == (original if scope == "a" else requested).pending_sequence
+                assert stored.dirty_generation == stored.clean_generation + 1
+                assert stored.requested_generation == 1 and stored.handled_generation == int(scope == "a")
+                added = await intents.load(connection, scope, "another")
+                assert added is not None and added.dirty_generation == 1
+            assert await intents.load(connection, "outside", BINDING) == unrelated
+            assert await intents.load(connection, "outside", "another") is None
 
     asyncio.run(scenario())
 

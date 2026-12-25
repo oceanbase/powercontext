@@ -377,6 +377,10 @@ class ScopeDescriptor(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    processing_enabled: Annotated[
+        StrictBool,
+        Field(description="Allow Source-driven Artifact processing, subject to the configured family policies."),
+    ] = True
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     title: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     summary: Annotated[StrictStr, Field(max_length=2000, min_length=1, pattern=".*\\S.*")]
@@ -406,6 +410,10 @@ class CreateScopeRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    processing_enabled: Annotated[
+        StrictBool,
+        Field(description="Allow Source-driven Artifact processing, subject to the configured family policies."),
+    ] = True
     title: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     summary: Annotated[StrictStr, Field(max_length=2000, min_length=1, pattern=".*\\S.*")]
     parent_scope_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1, pattern=".*\\S.*")] = None
@@ -418,6 +426,9 @@ class UpdateScopeRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    processing_enabled: Annotated[
+        StrictBool | None, Field(description="Omit to preserve the current processing setting.")
+    ] = None
     expected_version: Annotated[StrictInt, Field(ge=1)]
     title: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     summary: Annotated[StrictStr, Field(max_length=2000, min_length=1, pattern=".*\\S.*")]
@@ -4070,6 +4081,105 @@ class ReplaceMemoryArtifactEntry(BaseModel):
     text: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
 
 
+class SourceDeliveryStatus(StrEnum):
+    DELIVERED = "delivered"
+    EXISTING = "existing"
+    FAILED = "failed"
+
+
+class SourceSubscriptionRule(StrEnum):
+    ALL = "all"
+    RELATED = "related"
+
+
+class SourceSubscriptionRevisionRule(StrEnum):
+    ALL = "all"
+    RELATED = "related"
+    STOPPED = "stopped"
+
+
+class SourceShareTarget(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    subject_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1, pattern=".*\\S.*")] = None
+    purpose: Annotated[StrictStr | None, Field(max_length=512, min_length=1, pattern=".*\\S.*")] = None
+
+
+class ShareSourceRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    targets: Annotated[list[SourceShareTarget], Field(max_length=100, min_length=1)]
+
+
+class SourceState(StrEnum):
+    PURGED = "purged"
+
+
+class PurgeSourceResponse(BaseModel):
+    source_state: SourceState
+
+
+class PutSourceSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expected_revision: Annotated[
+        StrictInt, Field(description="Zero for the first subscription, otherwise the current revision.", ge=0)
+    ]
+    rule: SourceSubscriptionRule
+    subject_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1, pattern=".*\\S.*")] = None
+    purpose: Annotated[StrictStr | None, Field(max_length=512, min_length=1, pattern=".*\\S.*")] = None
+
+
+class StopSourceSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expected_revision: Annotated[StrictInt, Field(ge=1)]
+
+
+class ListSourceSubscriptionsRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    before_revision: Annotated[StrictInt | None, Field(ge=1)] = None
+    limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50
+
+
+class SourceSubscriptionRevision(BaseModel):
+    target_scope_id: StrictStr
+    source_scope_id: StrictStr
+    revision: Annotated[StrictInt, Field(ge=1)]
+    rule: SourceSubscriptionRevisionRule
+    subject_id: StrictStr | None = None
+    purpose: StrictStr | None = None
+    start_after: Annotated[StrictInt, Field(ge=0)]
+    stop_after: Annotated[StrictInt | None, Field(ge=0)] = None
+    distribution_watermark: Annotated[StrictInt, Field(ge=0)]
+    blocked_position: Annotated[StrictInt | None, Field(ge=0)] = None
+    blocked_reason: StrictStr | None = None
+    conflict_count: Annotated[StrictInt, Field(ge=0)]
+    last_conflict_position: Annotated[StrictInt | None, Field(ge=1)] = None
+    last_conflict_reason: StrictStr | None = None
+
+
+class SourceSubscriptionPage(BaseModel):
+    items: list[SourceSubscriptionRevision]
+    next_before_revision: Annotated[StrictInt | None, Field(ge=1)] = None
+
+
+class StorageKind(StrEnum):
+    INLINE = "inline"
+    SCOPE_REFERENCE = "scope_reference"
+
+
+class ReferenceState(StrEnum):
+    ACTIVE = "active"
+
+
 class Kind10(StrEnum):
     SEQUENCE = "sequence"
 
@@ -6251,7 +6361,32 @@ class ReplaceSkillArtifactRequest(BaseModel):
     reason: Annotated[StrictStr | None, Field(max_length=1024, min_length=1, pattern=".*\\S.*")] = None
 
 
+class SourceShareResult(BaseModel):
+    scope_id: StrictStr
+    status: SourceDeliveryStatus
+    source_ref: SourceTypeReference | None = None
+    journal_position: Annotated[StrictInt | None, Field(ge=1)] = None
+    reason: Annotated[StrictStr | None, Field(description="Stable reason code for a failed delivery.")] = None
+
+
+class ShareSourceResponse(BaseModel):
+    results: list[SourceShareResult]
+
+
 class SourceRecord(BaseModel):
+    storage_kind: Annotated[
+        StorageKind, Field(description="References resolve their original without storing another copy of its body.")
+    ] = StorageKind.INLINE
+    origin_scope_id: Annotated[
+        StrictStr | None, Field(description="Scope owning the original, only present for references.")
+    ] = None
+    origin_ref: SourceTypeReference | None = None
+    reference_state: Annotated[
+        ReferenceState | None,
+        Field(description="Resolved state of a readable reference. Unavailable references have no public body."),
+    ] = None
+    subject_id: StrictStr | None = None
+    purpose: StrictStr | None = None
     receipt_identity: Annotated[
         HandoffReceiptIdentity | None,
         Field(

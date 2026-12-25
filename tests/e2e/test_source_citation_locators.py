@@ -82,6 +82,20 @@ def test_locators_survive_upgrade_reopen_http_and_mcp(tmp_path):
         connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN last_report")
         connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN report_generation")
         connection.execute("DROP TABLE pc_artifact_processing_queue")
+        connection.execute("DROP TABLE pc_sources_subscriptions")
+        connection.execute("DROP INDEX ix_pc_sources_origin")
+        connection.execute("DROP INDEX uq_pc_sources_scope_origin")
+        for name in (
+            "origin_scope_id",
+            "origin_source_type",
+            "origin_source_id",
+            "origin_key",
+            "source_state",
+            "share_frozen",
+        ):
+            connection.execute(f"ALTER TABLE pc_sources DROP COLUMN {name}")
+        connection.execute("ALTER TABLE pc_candidate_versions DROP COLUMN input_sources")
+        connection.execute("ALTER TABLE pc_scopes DROP COLUMN processing_enabled")
         connection.execute("DROP TABLE pc_source_collect_targets")
         connection.execute("DROP TABLE pc_source_runners")
         connection.execute(write_plugins["create"])

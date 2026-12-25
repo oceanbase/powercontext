@@ -301,10 +301,12 @@ class ScopeReadSnapshot:
         await security.authorize(self.connection, self.scope_id, context, "read")
         await security.authorize(self.connection, self.scope_id, context, "read", artifact)
         rows = await work_records(self.connection, self.scope_id, artifact)
-        sources = [self._records._sources.decode_source(row) for row in rows]
+        sources = await self._records._sources.resolve_rows(self.connection, self.scope_id, rows)
         receipts = {}
         results = []
         for value in sources:
+            if value.unavailable or value.origin_ref is not None:
+                continue
             kind = value.value.metadata.get("kind")
             try:
                 if kind == "handoff-receipt":

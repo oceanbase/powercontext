@@ -23,7 +23,42 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
-from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE, SOURCE_JOURNAL_HEADS_TABLE
+from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE, SCOPES_TABLE, SOURCE_JOURNAL_HEADS_TABLE
+
+
+async def enabled_processing_scopes(
+    connection: AsyncConnection,
+    scope_ids: tuple[str, ...],
+    *,
+    admit: bool = False,
+    requested_binding: str | None = None,
+) -> frozenset[str]:
+    """Filter a bounded page. Only previously requested work can include explicit Dreams."""
+    if not scope_ids:
+        return frozenset()
+    table = SCOPES_TABLE
+    statement = (
+        select(table.c.scope_id, table.c.processing_enabled)
+        .where(table.c.scope_id.in_(scope_ids))
+        .order_by(table.c.scope_id)
+    )
+    # Dispatch only inspects already-admitted requests. The worker checks the switch again.
+    rows = await connection.execute(statement.with_for_update() if admit else statement)
+    paused = tuple(scope_id for scope_id, enabled in rows if not enabled)
+    enabled = frozenset(scope_ids).difference(paused)
+    if not paused or requested_binding is None:
+        return enabled
+
+    # An explicit Dream over existing Artifacts shares the worker, but consumes no Source window.
+    from powercontext.builtin.dream.bindings import operations_for_binding
+    from powercontext.builtin.persistence.dream import DreamRepository
+
+    pending = await DreamRepository().next_pending_by_scope(
+        connection, paused, operations_for_binding(requested_binding), binding=requested_binding
+    )
+    return enabled.union(
+        scope for scope, record in pending.items() if record.request is not None and not record.request.sources
+    )
 
 
 async def enabled_profile_scopes(connection: AsyncConnection, scope_ids: tuple[str, ...]) -> frozenset[str]:
@@ -56,6 +91,11 @@ class SourceProcessingPendingProvider:
     async def reconcile(self, after_scope_id: str | None, limit: int, *, fence: ArtifactProcessingFence) -> str | None:
         heads = SOURCE_JOURNAL_HEADS_TABLE
         statement = select(heads.c.scope_id, heads.c.position).order_by(heads.c.scope_id).limit(limit)
+        statement = statement.where(
+            ~select(SCOPES_TABLE.c.scope_id)
+            .where(SCOPES_TABLE.c.scope_id == heads.c.scope_id, SCOPES_TABLE.c.processing_enabled.is_(False))
+            .exists()
+        )
         if after_scope_id is not None:
             statement = statement.where(heads.c.scope_id > after_scope_id)
         if self._family == "profile":
