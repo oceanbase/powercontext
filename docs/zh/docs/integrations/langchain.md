@@ -134,7 +134,7 @@ def gateway_agent(thread_id: str, scope_id: str):
 
 - **鉴权与会话标识**：`PC_GATEWAY_KEY` 填写 gateway 的 `PC_GATEWAY_API_KEY`。`X-PowerContext-Conversation-ID` 应为每个会话提供稳定 ID（例如 checkpointer 的 thread ID，长度 1～256 个可见 ASCII 字符，切勿所有会话共用同一 ID）。组合部署（`PC_GATEWAY_CORE_UDS`）在同一会话中每条用户消息仅准备一次，并在后续工具循环中复用该结果；未携带会话头时，若请求包含完整历史（以 system 消息与一条用户消息开头，`ChatOpenAI` 在未启用 `use_previous_response_id=True` 时默认发送完整历史），gateway 可从历史前缀推导会话用于当前进程内重放。使用显式会话头可区分同前缀会话并在 gateway 重启后保持会话连续性。独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）须设置 `PC_GATEWAY_INJECTION=on` 才会注入。详见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
 - **Scope 选择**：`X-PowerContext-Scope-ID` 指定 gateway 准备与采集使用的 Scope；请传入该 thread 原先使用的 Scope，确保 gateway 能召回之前采集的 Memory，并在同一会话内保持一致。未携带该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。任何可访问 gateway 的客户端均可选择 gateway 凭据有权访问的任意 Scope，详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
-- **使用 Responses 路由**。建议开启 `use_responses_api=True`。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
+- **使用 Responses 路由**。建议开启 `use_responses_api=True`。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
 
 ### Core 与 gateway 环境配置
 

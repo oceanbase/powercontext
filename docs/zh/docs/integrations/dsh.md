@@ -420,7 +420,7 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 gateway 按 DSH 发来的内容转发工具定义，缺少这个开关时，上游会像
 [使用自定义的 Responses API provider](#使用自定义的-responses-api-provider)所述那样失败。
 
-DSH 始终发起流式请求，建议使用 Responses API。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
+DSH 始终发起流式请求，建议使用 Responses API。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
 
 ### 3. 关闭插件的提示词召回和采集
 

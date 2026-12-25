@@ -114,7 +114,7 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 使用 `/model` 或 `pi --provider powercontext-gateway --model approved-model` 选中该模型。
 
 - **容量与压缩阈值**。在 `disabled` 模式下，输入上限取决于可用内存或 `PC_GATEWAY_MAX_BODY_BYTES`。开启隐私检查后，包含注入上下文与指引的完整请求受 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量) 限制，最多 1 MiB。到达时超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`。Pi 每次发送完整历史。Pi 在每轮结束后检查上下文是否超过 `contextWindow - compaction.reserveTokens`（默认预留 16384）。示例中的 `80000` 会在约 63,616 token（约 254 KB）时触发压缩。`128000` 则约为 111,616 token（约 446 KB）。这些为推算值，设置过小会导致频繁压缩。
-- **使用 Responses API**。Pi 始终发起流式请求。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
+- **使用 Responses API**。Pi 始终发起流式请求。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
 - **组合部署转发**：在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 会携带客户端自身凭据转发 Core API 请求，因此 `POWERCONTEXT_PI_BASE_URL` 可直接指向 gateway 地址。
 
 ### 3. 关闭 package 的提示词召回和采集

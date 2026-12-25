@@ -16,6 +16,7 @@
 
 import asyncio
 import json
+import logging
 
 import pytest
 from pydantic import SecretStr
@@ -47,7 +48,9 @@ def test_gateway_content_scan_needs_no_target_or_model_budget():
 
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
 @pytest.mark.parametrize("context_format", ["legacy", "markdown"])
-def test_prepare_checks_final_rendered_block_without_reuse_opt_in(mode, context_format):
+def test_prepare_checks_final_rendered_block_without_reuse_opt_in(mode, context_format, caplog):
+    caplog.set_level(logging.INFO)
+
     async def scenario():
         # This forbidden value is introduced by the renderer, not stored in the memory.
         marker = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1" if context_format == "legacy" else "## Memory"
@@ -76,6 +79,11 @@ def test_prepare_checks_final_rendered_block_without_reuse_opt_in(mode, context_
             else:
                 prepared = await scoped.prepare(request)
                 assert prepared.status == "ready" and prepared.content is not None and marker in prepared.content
+            observations = [r for r in caplog.records if getattr(r, "event", None) == "context.privacy.observed"]
+            expected = [(mode, "prepared_context", "forbidden_content")] if mode in ("shadow", "advisory") else []
+            assert [(r.mode, r.stage, r.reason) for r in observations] == expected
+            logged = repr([vars(r) for r in observations])
+            assert marker not in logged and "Alpha constraint" not in logged
 
     asyncio.run(scenario())
 

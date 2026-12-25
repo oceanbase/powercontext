@@ -118,7 +118,7 @@ Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务�
 
 - **会话识别**：OpenCode 会在每个模型请求的 `x-opencode-session-id` 头中发送会话 ID，因此通过 UDS 连接 Core 的 gateway 默认会自动为每轮准备并注入上下文；独立部署的 gateway 须设置 `PC_GATEWAY_INJECTION=on` 才会注入。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
 - **Scope 选择**：gateway 在 `X-PowerContext-Scope-ID` 指定的 Scope 中准备和采集，未携带时使用 `PC_GATEWAY_DEFAULT_SCOPE`。插件按[上一节](#让-gateway-使用-session-的-scope)自动发送该请求头。
-- **Provider 选择**。OpenCode 始终发送流式请求。请配置 `@ai-sdk/openai`，指向网关的 `/gateway/v1` 以使用 Responses 路由。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
+- **Provider 选择**。OpenCode 始终发送流式请求。请配置 `@ai-sdk/openai`，指向网关的 `/gateway/v1` 以使用 Responses 路由。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
 - **上游与隐私模式**。在网关设置上游地址与凭据。Core 在召回时检查 Scope 权限，按[隐私模式](../operate/context-protection.md)检查内容。修改模式后请重启网关。Responses 请求在 `enforcing` 模式下需要 `store: false`。
 
 ## 验证安装

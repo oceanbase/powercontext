@@ -473,6 +473,8 @@ class PrivacyPolicy:
                 return self.decision(phase, "withhold", "content_field_unsupported")
             if value.get("stream") is True and (
                 (profile is not None and not profile.allow_streaming)
+                # Gateway scans cannot check a native Chat SSE reply before delivery.
+                or (profile is None and self.enforcing and protocol == "openai-chat")
                 or protocol not in {"openai-chat", "openai-responses"}
             ):
                 return self.decision(phase, "withhold", "streaming_unsupported")

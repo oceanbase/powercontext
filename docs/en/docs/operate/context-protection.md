@@ -26,6 +26,8 @@ The trusted deployment sets the privacy mode. Client requests cannot disable it.
 
 `shadow` and `advisory` retain separate configuration values and diagnostic mode names, with identical execution behavior. Restart Gateway after changing the Core privacy mode; live mode changes and cache migration are not supported.
 
+To see what would have been blocked, look for `context.privacy.observed` in the Core server log at `INFO`. The `stage` field distinguishes the original input (`input`) from a newly rendered recall block (`prepared_context`). The event includes the mode and reason codes, never the matched text.
+
 In ordinary (`disabled`) mode, Gateway prepares when needed, injects and calls the model without calling `/v1/context/check`. It returns the response directly.
 
 In privacy modes, Gateway first renders all non-recall provider-visible input, including history, tools, steering and protocol conversion. It checks that input **before recall, embedding or query disambiguation**. Core separately checks the final rendered recall block before returning it. Gateway then injects the exact block using the fixed separator and sends the request. There is no third scan of the combined request. Internal requests and prefix extraction follow the same mode rules for their own complete input, even when they do not recall context.
@@ -34,7 +36,9 @@ In `enforcing`, a rejected or unavailable input check prevents recall and model 
 
 Separate scans cover each part's complete logical text, including decoding and text assembly within that part. They do not promise arbitrary forbidden-string matching across the boundary between the recall block, the fixed two-newline separator and original input. This is an explicit boundary of the separate-scan contract.
 
-In `disabled` mode the Gateway forwards supported streams as they arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for replay. In `enforcing` mode the Gateway checks complete output before delivery. See [streamed replies](deploy-server.md#streamed-replies).
+In `disabled` mode the Gateway forwards supported streams as they arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for replay.
+
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model (HTTP 400 `streaming_unsupported`). For Chat, omit `stream` or set `stream: false`. For streaming Responses, the Gateway buffers the full reply and replays it only after the output check passes. See [streamed replies](deploy-server.md#streamed-replies).
 
 ## Stateless content API
 

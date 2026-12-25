@@ -16,19 +16,24 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
+from powercontext._logging import log_safely
 from powercontext.builtin.inference.model_payload import PrivacyProtocol
 from powercontext.builtin.inference.privacy import (
     InferenceProtectionConfig,
     PrivacyCoverage,
+    PrivacyDecision,
     PrivacyMode,
     PrivacyPolicy,
 )
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.errors import PowerContextError
+
+logger = logging.getLogger(__name__)
 
 MAX_CHECK_BODY_BYTES = 1_048_576
 _ALLOWED_HEADERS = frozenset({"content-type", "anthropic-version", "anthropic-beta"})
@@ -116,6 +121,25 @@ def _bounded_payload_bodies(request: CheckContextRequest, config: InferenceProte
     return body, upstream_body
 
 
+def log_privacy_observation(assessment: PrivacyDecision, *, stage: Literal["input", "prepared_context"]) -> None:
+    """Record only findings that observation mode lets through."""
+    if assessment.mode not in ("shadow", "advisory") or assessment.decision == "allow":
+        return
+    log_safely(
+        logger,
+        logging.INFO,
+        "Context privacy observation",
+        extra={
+            "event": "context.privacy.observed",
+            "operation": "check_context" if stage == "input" else "prepare_context",
+            "unit": "stage",
+            "stage": stage,
+            "mode": assessment.mode,
+            "reason": ",".join(assessment.reason_codes),
+        },
+    )
+
+
 async def check_context(request: CheckContextRequest, *, config: InferenceProtectionConfig) -> ContextCheckResult:
     """Inspect supplied bytes without issuing or checking execution credentials."""
     body, upstream_body = _bounded_payload_bodies(request, config)
@@ -140,6 +164,8 @@ async def check_context(request: CheckContextRequest, *, config: InferenceProtec
                     assessed = original
         except Exception:
             assessed = policy.decision(request.phase, "withhold", "inspection_failed")
+        if request.phase == "before_send":
+            log_privacy_observation(assessed, stage="input")
     decision = assessed.decision if policy.enforcing else "allow"
     if policy.enforcing and decision == "allow" and not assessed.coverage.complete:
         decision = "withhold"

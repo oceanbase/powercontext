@@ -254,7 +254,9 @@ On Responses, the text becomes the first content block of the developer message 
 
 For a background request on `/gateway/v1/responses`, omit `stream` or set it to `false`. Combining `background: true` with `stream: true` returns HTTP 400 before the Gateway contacts the provider. A `queued` or `in_progress` response creates no completed-turn Source.
 
-In `disabled` mode the Gateway forwards supported streams as they arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for replay. In `enforcing` mode the Gateway checks complete output before delivery.
+In `disabled` mode the Gateway forwards supported streams as they arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for replay.
+
+In `enforcing` mode the Gateway rejects native Chat requests with `stream: true` before calling the model (HTTP 400 `streaming_unsupported`). For Chat, omit `stream` or set `stream: false`. For streaming Responses, the Gateway buffers the full reply and replays it only after the output check passes.
 
 If a client disconnects before the stream is complete, the Gateway cancels the call and skips capture. Once the client has received the terminal event, a disconnect does not undo completion. Remaining work such as capture can hold the model concurrency permit for up to 20 seconds after the connection closes, subject to any earlier request or shutdown drain deadline. A truncated provider stream ends abnormally. For a live reply that exceeds the retention budget, forwarding can continue with terminal and usage tracking, without capturing the turn.
 

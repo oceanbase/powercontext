@@ -15,6 +15,7 @@
 """Stateless scans cover actual protocol content without target or reuse approval."""
 
 import json
+import logging
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -115,8 +116,10 @@ async def test_null_error_does_not_hide_incomplete_output(protocol):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-async def test_send_and_release_honor_privacy_mode(mode):
+async def test_send_and_release_honor_privacy_mode(mode, caplog):
+    caplog.set_level(logging.INFO)
     config = _config(mode=mode)
+    assert (await _check(_send(), config=config)).decision == "allow"
     send = await _check(_send("synthetic-forbidden-value"), config=config)
     release = await _check(_release("synthetic-forbidden-value"), config=config)
     assert send.mode == release.mode == mode
@@ -127,6 +130,10 @@ async def test_send_and_release_honor_privacy_mode(mode):
         assert release.reason_codes == ("response_observation_skipped",)
     assert release.coverage.complete is (mode == "enforcing")
     assert "synthetic-forbidden-value" not in send.model_dump_json() + release.model_dump_json()
+    observations = [r for r in caplog.records if getattr(r, "event", None) == "context.privacy.observed"]
+    expected = [(mode, "input", "forbidden_content")] if mode in ("shadow", "advisory") else []
+    assert [(r.mode, r.stage, r.reason) for r in observations] == expected
+    assert "synthetic-forbidden-value" not in repr([vars(r) for r in observations])
 
 
 @pytest.mark.anyio
@@ -184,6 +191,19 @@ def test_old_approval_fields_and_authority_headers_are_rejected():
         ModelJsonPayload(headers={"content-type": "application/json", "authorization": "private"}, body="{}")
     with pytest.raises(ValidationError):
         CHECK_CONTEXT_REQUEST.validate_python({**_release().model_dump(), "completion": "incomplete"})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
+async def test_only_enforcing_withholds_native_chat_streams_before_send(mode):
+    request = _send(
+        payload=_payload({"model": "test", "messages": [{"role": "user", "content": "hi"}], "stream": True})
+    )
+    result = await _check(request, config=_config(mode=mode))
+    if mode == "enforcing":
+        assert result.decision == "withhold" and result.reason_codes == ("streaming_unsupported",)
+    else:
+        assert result.decision == "allow"
 
 
 @pytest.mark.anyio

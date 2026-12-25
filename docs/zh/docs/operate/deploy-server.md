@@ -242,7 +242,9 @@ Gateway 启动时从 `/v1/capabilities` 读取 `context_protection.mode`。即�
 
 向 `/gateway/v1/responses` 发送后台请求时，请省略 `stream` 或将其设为 `false`。同时设置 `background: true` 和 `stream: true` 时，Gateway 会在联系上游之前返回 HTTP 400。`queued` 或 `in_progress` 状态的响应不会生成已完成回合的 Source。
 
-在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
+在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。
+
+在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。使用 Chat 时，请省略 `stream` 或设置 `stream: false`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
 
 客户端在流结束前断开时，Gateway 取消调用并跳过沉淀。客户端已收到终止事件后，断开连接不会撤销完成状态。连接关闭后，回合沉淀等收尾工作最多再占用模型并发名额 20 秒。如果请求总期限或停机排空期限先到，收尾工作随即停止。如果上游在回复中途停止，Gateway 会异常结束连接。实时回复超出保留预算时仍可继续转发，只跟踪终止状态和用量，跳过回合沉淀。
 

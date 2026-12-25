@@ -211,7 +211,12 @@ from powercontext.builtin.runtime.bootstrap_context import (
     BootstrapCandidate,
     build_bootstrap_context,
 )
-from powercontext.builtin.runtime.context_check import CheckContextRequest, ContextCheckResult, check_context
+from powercontext.builtin.runtime.context_check import (
+    CheckContextRequest,
+    ContextCheckResult,
+    check_context,
+    log_privacy_observation,
+)
 from powercontext.builtin.runtime.decision_model import DecisionModel
 from powercontext.builtin.runtime.diagnostic_text import (
     code_text,
@@ -1343,6 +1348,7 @@ class ScopedContextApplication:
                 decision = policy.inspect_text(context.content)
             except Exception:
                 decision = policy.decision("before_send", "withhold", "inspection_failed")
+            log_privacy_observation(decision, stage="prepared_context")
             if policy.enforcing and (decision.decision != "allow" or not decision.coverage.complete):
                 raise InferencePrivacyError(
                     "before_send",

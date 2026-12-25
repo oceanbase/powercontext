@@ -180,7 +180,7 @@ openclaw gateway restart
 
 ### 路由、容量与环境配置
 
-- **使用 Responses 路由**。使用 `openai-responses`。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
+- **使用 Responses 路由**。使用 `openai-responses`。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，原生 Chat 请求若指定 `stream: true`，网关会在调用模型前返回 HTTP 400 `streaming_unsupported`。对于流式 Responses 请求，网关会缓冲完整回复，待输出检查通过后再重放。
 - **控制 `contextWindow` 触发提前压缩**。在 `disabled` 模式下，输入上限取决于可用内存或 `PC_GATEWAY_MAX_BODY_BYTES`。开启隐私检查后，包含注入上下文与指引的完整请求受 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量) 限制，最多 1 MiB。到达时超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`。由于 OpenClaw 每次发送完整会话历史，建议将 `contextWindow` 设得足够低。OpenClaw 在每轮结束后、下一轮前于上下文超过 `contextWindow` 减去至少 20000 token 预留时触发压缩。示例中的 `128000` 会在约 108,000 token（约 432 KB）时触发压缩。
 - **隐私模式**。OpenClaw 向自定义 provider 发送请求时不提供 `store` 字段，无法满足 `enforcing` 对 Responses 的 `store: false` 要求。请选择 `disabled`、`shadow` 或 `advisory`，修改模式后重启网关。
 - **环境变量与鉴权**：设置 `PC_GATEWAY_UPSTREAM_URL_RESPONSES`、`PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 和 `PC_GATEWAY_SEDIMENT=on`。Core 启用鉴权时，将 `PC_GATEWAY_CORE_TOKEN` 设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在目标 Scope 上授予 `scope.contributor`（包含 `scope.read`；仅 `scope.viewer` 无法写入采集内容）。

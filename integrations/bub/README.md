@@ -125,7 +125,9 @@ export BUB_API_KEY="$PC_GATEWAY_API_KEY"
 Bub streams every model call. The `openai` provider uses Responses. The `openai-compatible` provider and
 `"api_format": "chat"` in `BUB_CLIENT_ARGS` use Chat Completions. With privacy scans disabled, the Gateway forwards
 supported streams as they arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams
-live and buffers Responses for replay. In `enforcing` mode the Gateway checks complete output before delivery.
+live and buffers Responses for replay. In `enforcing` mode use the `openai` provider without `"api_format": "chat"`
+and avoid `openai-compatible`. The Gateway rejects streamed Chat requests before calling the model (HTTP 400
+`streaming_unsupported`). It buffers Responses and replays them only after the output check passes.
 With `PC_GATEWAY_SEDIMENT=on`, the Gateway captures completed turns.
 
 ### Choose the privacy mode
