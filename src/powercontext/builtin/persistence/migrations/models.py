@@ -20,7 +20,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import DBAPIError
 
 from powercontext.builtin.persistence.database import storage_error_code
@@ -50,6 +50,10 @@ def migration_storage_error(error: Exception) -> MigrationError | None:
     return MigrationError(code, messages[code])
 
 
+PendingOperation = Literal["processing_configuration", "embedding_enablement"]
+BackupState = Literal["completed", "user_confirmed", "skipped", "not_required"]
+
+
 class MigrationPlan(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -77,6 +81,20 @@ class MigrationPlan(BaseModel):
     service: dict[str, Any] | None = None
     execution_mode: Literal["offline"] = "offline"
     readiness_scope: Literal["registered_bundle", "server"] = "registered_bundle"
+    pending_operation: PendingOperation | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def result(
+        self, *, changed: bool, backup_state: BackupState = "not_required", backup_ref: str | None = None
+    ) -> MigrationResult:
+        """Carry the inspected scope through writes, verification and read-only retries."""
+        return MigrationResult(
+            revision=self.target_revision,
+            changed=changed,
+            backup_state=backup_state,
+            backup_ref=backup_ref,
+            readiness_scope=self.readiness_scope,
+            pending_operation=self.pending_operation,
+        )
 
 
 class MigrationResult(BaseModel):
@@ -86,5 +104,6 @@ class MigrationResult(BaseModel):
     revision: str
     changed: bool
     backup_ref: str | None = None
-    backup_state: Literal["completed", "user_confirmed", "skipped", "not_required"] = "not_required"
+    backup_state: BackupState = "not_required"
     readiness_scope: Literal["registered_bundle", "server"] = "registered_bundle"
+    pending_operation: PendingOperation | None = Field(default=None, exclude_if=lambda value: value is None)

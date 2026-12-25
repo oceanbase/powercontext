@@ -213,7 +213,7 @@ export function opsErrorCodeMessage(
       case "provider_unavailable":
         return "模型服务暂时返回错误，请稍后重试或检查模型服务状态。";
       case "database_processing_migration_required":
-        return "无法在该工作空间直接启用首个生成模型：当前无模型模式下已存在记忆数据，需要离线执行 `powercontext server processing-migrate` 后才能启用生成模型。已保留原有无模型配置，基础记忆读写和检索仍可正常使用。";
+        return "该模型变更会移除此工作空间已在使用的处理能力（例如移除生成模型）。Server 会在下次启动时自行采纳新增的能力，但移除需要离线切换：请先执行 `powercontext server processing-migrate`。已保留原有配置，记忆的读写和检索仍可正常使用。";
       case "database_configuration_mismatch":
         return "当前数据库配置与所选模型参数不一致，请核对配置或按提示完成离线迁移。";
       case "database_migration_required":
@@ -271,7 +271,7 @@ export function opsErrorCodeMessage(
     case "provider_unavailable":
       return "The model provider returned a temporary server error. Try again later.";
     case "database_processing_migration_required":
-      return "Cannot enable the first generation model on this model-free SQLite workspace while Memories already exist. Run `powercontext server processing-migrate` offline first. Previous model-free settings were preserved so basic memory read and search keep working.";
+      return "This model change removes processing capabilities that this workspace already uses (for example, removing its generation model). The Server adopts added capabilities at its next start, but a removal needs the offline switch: run `powercontext server processing-migrate` first. Previous settings were preserved, so memory read and search keep working.";
     case "database_configuration_mismatch":
       return "Database settings do not match the requested model configuration. Check your settings or run offline migration.";
     case "database_migration_required":

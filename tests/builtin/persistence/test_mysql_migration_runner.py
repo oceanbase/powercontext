@@ -29,12 +29,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import AnyHttpUrl, SecretStr, ValidationError
 from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -1005,6 +1005,127 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
     } == original_evidence
 
 
+def _processing_declaration(backend: _BackendTarget) -> tuple[str, dict[str, Any]]:
+    """The migration ID and the Processing declaration a managed database stores."""
+
+    def inspect(connection, _identity, _guard):
+        migration_id, manifest = connection.exec_driver_sql(
+            "SELECT migration_id,config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
+        ).one()
+        return migration_id, json.loads(manifest)
+
+    return backend.connections().run(inspect)
+
+
+def _widened(config: SeekDBConfig | OceanBaseConfig) -> ServerSettings:
+    """The settings of a deployment that configured its first generation model."""
+    from powercontext.builtin.runtime.config import InferenceConfig
+
+    return ServerSettings(
+        database=config,
+        inference=InferenceConfig(
+            generation_model="openai-chat:test-model", generation_base_url=AnyHttpUrl("http://127.0.0.1:9/v1")
+        ),
+    )
+
+
+@pytest.mark.parametrize("processing_first", [False, True])
+def test_mysql_first_embedding_and_generation_use_one_configuration(backend: _BackendTarget, processing_first: bool):
+    _apply(_full_server_runner(backend), policy="manual")
+    settings = _widened(backend.config)
+    inference = settings.inference.model_copy(
+        update={"embedding_model": "openai:fixture", "embedding_profile_id": "fixture", "embedding_dimension": 3}
+    )
+    settings = settings.model_copy(update={"inference": inference})
+
+    def runner(bundle):
+        return deployment_runner(
+            settings,
+            bundle=bundle,
+            evidence_dir=backend.evidence_directory,
+            lock_coordination="single-host" if isinstance(backend.config, OceanBaseConfig) else None,
+            migration_id="add-generation",
+        )
+
+    database, processing = runner("server"), runner("processing")
+    first, second = (processing, database) if processing_first else (database, processing)
+    pending = "embedding_enablement" if processing_first else "processing_configuration"
+    assert _apply(first, policy="manual").pending_operation == pending
+    assert first.verify().pending_operation == pending
+    assert bool(_processing_declaration(backend)[1]["capabilities"]) == processing_first
+    assert _apply(second, policy="manual").readiness_scope == "server"
+    assert database.verify().readiness_scope == processing.verify().readiness_scope == "server"
+    assert _processing_declaration(backend)[0] == "add-generation"
+
+
+@pytest.mark.parametrize("backend", ("seekdb",), indirect=True)
+def test_embedded_seekdb_adopts_a_capability_widening_at_startup(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+
+    prepare_server_storage(ServerSettings(database=backend.config))
+    assert _processing_declaration(backend)[1]["capabilities"] == []
+
+    # A first generation model only adds capabilities, so the embedded engine records them at its next start.
+    widened = _widened(backend.config)
+    prepare_server_storage(widened)
+
+    migration_id, declaration = _processing_declaration(backend)
+    assert migration_id.startswith("startup-") and {"experience", "memory", "profile"} <= set(
+        declaration["capabilities"]
+    )
+    # Startup keeps its evidence beside the database: no operator selects a directory for an embedded engine.
+    target = cast(SeekDBConfig, backend.config).path.resolve()
+    (recorded,) = (target.with_name(target.name + ".pc-migration-state") / "processing_configuration").glob(
+        "*/maintenance.json"
+    )
+    evidence = json.loads(recorded.read_text())
+    # No operator is present to declare a backup, and this switch has no recovery point of its own.
+    assert (evidence["state"], evidence["backup_policy"], evidence["backup_state"]) == ("complete", "skip", "skipped")
+
+    # The next start finds the declaration adopted and records nothing new.
+    prepare_server_storage(widened)
+    assert _processing_declaration(backend) == (migration_id, declaration)
+    assert json.loads(recorded.read_text()) == evidence
+
+
+@pytest.mark.parametrize("backend", ("oceanbase",), indirect=True)
+def test_oceanbase_keeps_a_capability_widening_for_the_offline_switch(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.builtin.persistence.processing_migration import ProcessingSchemaNotReadyError
+    from powercontext.builtin.runtime.composition import open_builtin_runtime
+
+    _apply(_full_server_runner(backend), policy="manual")
+    model_free = ServerSettings(database=backend.config)
+    prepare_server_storage(model_free)
+    before = _processing_declaration(backend)
+    assert before[1]["capabilities"] == []
+    recorded = {path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")}
+    widened = _widened(backend.config)
+
+    # Storage admission checks the layout, the Embedding profile and the schema of a shared database. It records
+    # nothing: one instance cannot prove that every other instance stopped for the switch. The runtime open is
+    # what compares the configured Processing declaration with the one the database stores.
+    prepare_server_storage(widened)
+
+    async def start() -> None:
+        async with open_builtin_runtime(
+            BuiltinConfig(
+                runtime=widened.runtime,
+                database=widened.database,
+                handoff_report=widened.handoff_report,
+                inference=widened.inference,
+                external_skills=widened.external_skills,
+            )
+        ):
+            pytest.fail("a shared database keeps a capability widening for the offline switch")
+
+    with pytest.raises(ProcessingSchemaNotReadyError, match="completed maintenance manifest"):
+        asyncio.run(start())
+
+    assert _processing_declaration(backend) == before
+    assert {path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")} == recorded
+
+
 def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
     backend: _BackendTarget, monkeypatch, capsys
 ) -> None:
@@ -1624,3 +1745,114 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
     # A recovery acknowledgement belongs to the interrupted operation only.
     # A later invocation must not resend its already-consumed token.
     assert not _apply(_full_server_runner(backend), policy="manual").changed
+
+
+def test_native_recovers_interrupted_fresh_vector_initialization(backend: _BackendTarget):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+
+    profile = EmbeddingProfile(profile_id="native-initialization", model="fixture", dimension=3)
+    configuration = {
+        "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
+        "embedding_enabled": True,
+        "embedding_profile": profile.model_dump(mode="json"),
+    }
+
+    def runner(acknowledgement=None):
+        return MySQLMigrationRunner(
+            backend.connections(acknowledge_previous_run=acknowledgement),
+            server_bundle(embedding_profile=profile),
+            evidence_directory=backend.evidence_directory,
+            configuration=configuration,
+        )
+
+    original = runner()
+    _interrupt_after_ddl(original, "CREATE TABLE pc_server_storage_profile", policy="skip")
+    recovery = original.plan(backup_policy="skip")
+    assert recovery.state == "recovery_required"
+    assert "embedding_enablement" not in recovery.domain_steps
+    assert _apply(runner((recovery.coordination or {}).get("pending_run_id")), policy="skip").changed
+    assert runner().verify().state == "ready"
+
+
+def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarget):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+    from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
+
+    original = _full_server_runner(backend)
+    _apply(original, policy="skip")
+    from fastapi.testclient import TestClient
+
+    from powercontext.builtin.runtime.composition import open_builtin_contexts
+    from powercontext.builtin.scope import ScopeDraft
+    from powercontext.server.factory import create_server_app
+    from powercontext.server.settings import McpConfig
+    from tests.builtin.runtime.test_vector_online_backfill import BlockingEmbedding, wait_ready
+
+    async def seed():
+        async with open_builtin_contexts(BuiltinConfig(database=backend.config)) as contexts:
+            async with contexts.database.transaction() as connection:
+                assert "pc_vector_backfill_state" not in (await connection.exec_driver_sql("SHOW TABLES")).scalars()
+            scope = await contexts.scopes.create(
+                ScopeDraft(title="Native backfill", summary="Fixture", idempotency_key="native-backfill")
+            )
+            await contexts.records.create_atomic_memories(
+                scope.scope_id, ({"kind": "fact", "text": "Historical native knowledge"},)
+            )
+            return scope.scope_id
+
+    scope_id = asyncio.run(seed())
+    profile = EmbeddingProfile(profile_id="enablement", model="fixture", dimension=3)
+    target = MySQLMigrationRunner(
+        backend.connections(),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration={
+            "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
+            "embedding_enabled": True,
+            "embedding_profile": profile.model_dump(mode="json"),
+        },
+    )
+    plan = target.plan(backup_policy="skip")
+    assert plan.revisions == ()
+    assert plan.domain_steps == ("embedding_enablement",)
+    # Exercise recovery after vector DDL has committed but before publication.
+    _interrupt_after_ddl(target, "CREATE VECTOR INDEX", policy="skip")
+    recovery = target.plan(backup_policy="skip")
+    target = MySQLMigrationRunner(
+        backend.connections(acknowledge_previous_run=(recovery.coordination or {}).get("pending_run_id")),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration=target.configuration,
+    )
+    assert _apply(target, policy="skip").changed
+    # Acknowledgement belongs only to the interrupted run. Subsequent invocations
+    # must not reuse its token after recovery has closed that run.
+    target = MySQLMigrationRunner(
+        backend.connections(),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration=target.configuration,
+    )
+    assert not _apply(target, policy="skip").changed
+    assert target.verify().state == "ready"
+
+    def verify(connection, _identity, _guard):
+        check_server_schema(connection)
+        assert connection.exec_driver_sql("SELECT count(*) FROM pc_vector_backfill_state").scalar_one() == 0
+        assert connection.exec_driver_sql("SELECT shape FROM pc_topic_memory_retrieval_shape").scalar_one() == "hybrid"
+
+    backend.connections().run(verify)
+
+    model = BlockingEmbedding()
+    model.profile = profile
+    model.release.set()
+    settings = ServerSettings(database=backend.config, mcp=McpConfig(enabled=False))
+    with TestClient(create_server_app(settings=settings, embedding_model=model)) as client:
+        wait_ready(client)
+        assert model.started.is_set()
+        response = client.post(
+            "/v1/memory/search",
+            json={"scope_id": scope_id, "query": "Historical", "mode": "vector"},
+        )
+        assert response.status_code == 200, response.text
+        assert len(response.json()["hits"]) == 1

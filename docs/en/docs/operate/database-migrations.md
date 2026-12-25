@@ -125,14 +125,14 @@ are complete. Retry `powercontext archive restore <bundle> --yes` with the same 
 recovery path can open an incomplete projection set, after validating the registered layout and the configured vector
 profile; it does not start workers. Recovery without a pending restore receipt still performs full readiness checks.
 
-Ordinary Server startup checks readiness without repairing an existing database. Empty local persistent SQLite/seekDB storage initializes through the same revision chain; OceanBase requires an explicit maintenance job first. In-memory SQLite remains transient runtime storage. A changed schema or inconsistent projection requires maintenance, not restart-based repair.
+Ordinary Server startup checks readiness and can adopt the [Processing capability increases](#processing-configuration-maintenance) described below. Empty local persistent SQLite/seekDB storage initializes through the same revision chain; OceanBase requires an explicit maintenance job first. In-memory SQLite remains transient runtime storage. A changed schema or inconsistent projection requires maintenance, not restart-based repair.
 
 Server identity initialization checks registered tables without issuing DDL on managed storage. Creating the initial
 identity value and explicitly rotating a stopped clone's identity retain their existing transactional behavior.
 
 Vector maintenance requires the exact historical embedding profile: profile ID, model, dimension, distance and normalization. For existing Atomic data it preserves historical embeddings and Topic retrieval shape without calling an embedding provider; older Memory conversion regenerates Atomic embeddings as described above. The registered SQLite transition adds and backfills Atomic Memory's vec0 helper and transactional triggers; native backends retain the registered vector columns and HNSW parameters. `pc_server_storage_profile` stores the complete embedding configuration, not another revision or recovery journal. Generic storage readers validate this declaration, and Server startup uses the configured or injected model's actual profile. Missing managed helpers and profile changes are rejected before startup repair or writes.
 
-Empty persistent SQLite/seekDB Server storage with vectors initializes through the selected profile of the same chain. Existing unmanaged storage requires explicit maintenance, state-based normalization and verification of the registered checkpoint requirements. Changing configuration cannot bypass admission, enable vectors on no-vector managed storage, or implicitly add vector/Code objects. Enabling embedded Code on an already managed database without its tables requires a separately registered configuration transition; startup and the standalone Code CLI reject it. The catalog retains twelve combinations of the 1.3.0 source, three backends, vectors enabled or disabled, and Code enabled or disabled. Embedded seekDB requires exactly `pylibseekdb==1.4.0.post2`, which includes the recovered-transaction lock fix. Automatic CI and publication require all twelve configurations, including both embedded seekDB Code configurations; none are waived. Main workflow dispatch with `upgrade_selection=seekdb-code` runs a diagnostic subset and cannot authorize publication. The 1.4.0 bridge remains registered but is outside CI upgrade acceptance; passing this gate does not certify that path. Code cases build an index with each installed source release, preserve its cache files and embedded graph rows, and query the original fingerprint and symbols after the upgrade. Vector cases preserve nonempty historical Atomic and Topic embeddings, verify semantic reads and new writes through the installed target, reject profile drift, and compare fresh/upgraded storage. SQLite also tests missing-helper rejection and backup restoration. A successful no-vector case does not establish vector support; each configuration needs passing evidence for the actual target artifact before upgrade support can be claimed.
+Empty persistent SQLite/seekDB Server storage with vectors initializes through the selected profile of the same chain. Existing unmanaged storage requires explicit maintenance, state-based normalization and verification of the registered checkpoint requirements. To enable vectors on an existing managed database for the first time, [prepare vector storage offline](vector-backfill.md). Enabling embedded Code on an already managed database without its tables requires a separately registered configuration transition; startup and the standalone Code CLI reject it. The catalog retains twelve combinations of the 1.3.0 source, three backends, vectors enabled or disabled, and Code enabled or disabled. Embedded seekDB requires exactly `pylibseekdb==1.4.0.post2`, which includes the recovered-transaction lock fix. Automatic CI and publication require all twelve configurations, including both embedded seekDB Code configurations; none are waived. Main workflow dispatch with `upgrade_selection=seekdb-code` runs a diagnostic subset and cannot authorize publication. The 1.4.0 bridge remains registered but is outside CI upgrade acceptance; passing this gate does not certify that path. Code cases build an index with each installed source release, preserve its cache files and embedded graph rows, and query the original fingerprint and symbols after the upgrade. Vector cases preserve nonempty historical Atomic and Topic embeddings, verify semantic reads and new writes through the installed target, reject profile drift, and compare fresh/upgraded storage. SQLite also tests missing-helper rejection and backup restoration. A successful no-vector case does not establish vector support; each configuration needs passing evidence for the actual target artifact before upgrade support can be claimed.
 
 `--bundle artifacts` retains the partial Artifact prototype chain starting at `p0001`; `--bundle topic-memory-recovery` covers only registered Topic recovery layouts. Both report `server_ready=false`. Neither establishes full Server readiness, and their revisions cannot be stamped as full Server revisions.
 
@@ -384,12 +384,40 @@ invalidation together. Reopen the plan after an interruption and resume with the
 backup policy, and evidence directory; the original maintenance window and recovery point are retained.
 Successful retry does not invalidate leases again. Full Server validators run before and after the change.
 An already matching configuration is a read-only no-op. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration.
+validate the original migration evidence and recorded revision checksums before accepting work. Atomic Memory
+projection maintenance inspects the stored embedding profile and rejects vector storage before creating a plan, backup
+or maintenance journal, even when embedding settings are omitted from the command configuration. Processing
+configuration maintenance accepts vector storage only with the Embedding settings that created the vectors; a missing
+or different profile stops it with `embedding_profile_mismatch` before anything is written.
+
+When you first add Embedding and Generation together without changing the Supervisor mode or bindings,
+keep the same environment file throughout.
+Stop writers, back up the database, and run `db-migrate` through `plan`, `apply` and `verify`. Then run the
+Processing switch above with a new migration ID. Review a fresh plan for each operation. For the offline switch on
+embedded seekDB or OceanBase, take a manual backup, use `--backup manual` in both `plan` and `apply`, and add
+`--backup-confirmed` to `apply`.
+[Online backfill](vector-backfill.md) starts after the Server starts.
+
+If another operation remains pending, success returns `state=ready`, `readiness_scope=registered_bundle` and
+`server_ready=false`. Check `pending_operation` for the next step.
+
+- `processing_configuration` means the schema and any configured vector storage are ready. When only capabilities increase
+  and the mode and bindings stay unchanged, database migration preserves the Processing declaration and leases.
+  The Processing switch invalidates old leases.
+- `embedding_enablement` means the Processing switch is complete and `db-migrate` must still prepare vector
+  storage. You can switch Processing first only on a managed database at the current revision. The switch
+  validates the actual storage layout without creating vector tables or computing embeddings.
+
+On SQLite and embedded seekDB, one process owns the database. Once database maintenance is complete, a Server
+start can adopt a pure capability increase under a generated `startup-` migration ID. If you add Generation alone,
+the Embedding settings stay unchanged. Until the next start, `db-migrate status`, `plan` and `verify` report
+`blocked` with `incompatible_processing_configuration` and exit with code 1. The message explains that starting
+the Server records the change. This also applies to databases that already store vectors.
+
+SQLite takes the usual backup. Embedded seekDB has no recovery point for this step.
+Before recording the change, the Server composes the configured runtime and checks the Worker identity.
+If either check fails, the declaration and journal stay unchanged. Withdrawing a capability, changing the mode
+or bindings, and any change on OceanBase still need the offline switch above.
 
 ## Atomic Memory projection maintenance
 

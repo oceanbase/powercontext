@@ -41,7 +41,9 @@ from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle, sqlite_inventory
 from .locking import local_migration_lock
 from .models import MigrationError, MigrationPlan, MigrationResult, digest, migration_storage_error
 from .server_baselines import recognize_sqlite_server_baseline
+from .server_readiness import pending_processing_widening
 from .sources import MigrationSources
+from .vector_enablement import EmbeddingEnablement
 
 _VERSION_DDL = (
     "CREATE TABLE pc_schema_revision (version_num VARCHAR(32) NOT NULL, "
@@ -69,6 +71,7 @@ class _MaintenanceEvidence(BaseModel):
     retained_objects: tuple[str, ...] = ()
     backup_history: list[dict[str, Any]] = []
     compatibility_checksum: str | None = None
+    embedding_enablement: EmbeddingEnablement | None = None
 
     @model_validator(mode="after")
     def consistent_recovery_point(self) -> Self:
@@ -166,6 +169,17 @@ class SQLiteMigrationRunner:
         self._compatibility_steps: tuple[str, ...] = ()
         self.embedding_factory = embedding_factory
         self.inspected_inode: tuple[int, int] | None = None
+        self._vector_target: MigrationBundle | None = None
+        self._preserved_processing: dict[str, Any] | None = None
+
+    @property
+    def _domain_configuration(self):
+        from .vector_enablement import source_configuration
+
+        configuration = self.configuration
+        if self._preserved_processing is not None:
+            configuration = {**configuration, "processing_manifest": self._preserved_processing}
+        return source_configuration(configuration) if self._vector_target is not None else configuration
 
     def plan(
         self,
@@ -176,6 +190,8 @@ class SQLiteMigrationRunner:
     ) -> MigrationPlan:
         """Inspect without creating a database, parent, lock or external evidence."""
         self.inspected_inode = None
+        self._preserved_processing = None
+        self._plan_configuration_digest = self.configuration_digest
         self.bundle.assert_unchanged()
         if self.bundle.readiness_scope == "server":
             from .connections import BackendIdentity
@@ -212,7 +228,7 @@ class SQLiteMigrationRunner:
         plan = self.plan(backup_policy=policy)
         if plan.state != "ready":
             raise MigrationError(plan.state, "Inspect and explicitly apply the registered bundle before verification.")
-        return MigrationResult(revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope)
+        return plan.result(changed=False)
 
     def admit_snapshot(self, snapshot: Path) -> MigrationPlan:
         """Check a private SQLite snapshot using this target's original recovery identity.
@@ -220,11 +236,18 @@ class SQLiteMigrationRunner:
         The caller must copy a stable main file and WAL, exclude SHM, and keep
         source identities stable throughout this check. Only the snapshot is
         opened by SQLite. This entry cannot initialize, migrate or recover data.
+        A capability widening that the one process of the database adopts at
+        startup is checked against the declaration the snapshot already stores.
         """
+        from powercontext.builtin.persistence.processing_migration import (
+            persisted_processing_manifest,
+            widens_capabilities,
+        )
+
         from .connections import BackendIdentity
         from .locking import assert_no_local_migration
         from .mysql import require_completed_domain_maintenance
-        from .vector_profile import read_embedding_profile
+        from .vector_profile import read_embedding_profile, require_matching_embedding_profile
 
         if self.bundle.readiness_scope != "server":
             raise MigrationError("unsupported_target", "Admission requires the complete Server bundle.")
@@ -238,9 +261,16 @@ class SQLiteMigrationRunner:
         )
         with self._connect(read_only=True, snapshot=snapshot) as connection:
             profile = self.bundle.vector_profile.profile if self.bundle.vector_profile is not None else None
-            if read_embedding_profile(connection) != profile:
-                raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
-            plan = self._inspect(connection, backup_policy="skip", service=None, shared_database=False)
+            stored = read_embedding_profile(connection)
+            require_matching_embedding_profile(stored, profile)
+            configured = self.configuration
+            persisted = persisted_processing_manifest(connection)
+            if widens_capabilities(persisted, configured.get("processing_manifest")):
+                self.configuration = {**configured, "processing_manifest": persisted}
+            try:
+                plan = self._inspect(connection, backup_policy="skip", service=None, shared_database=False)
+            finally:
+                self.configuration = configured
             if plan.state != "ready":
                 raise MigrationError("migration_required", "Explicit full Server maintenance is required.")
         assert_no_local_migration(self.database)
@@ -266,9 +296,7 @@ class SQLiteMigrationRunner:
         }
         initial = self.plan(**options)
         if initial.state == "ready":
-            return MigrationResult(
-                revision=self.bundle.head, changed=False, readiness_scope=self.bundle.readiness_scope
-            )
+            return initial.result(changed=False)
         self._require_acceptance(initial, plan_id, accepted, maintenance_confirmed, backup_confirmed, accept_no_backup)
         with local_migration_lock(self.database):
             if self.plan(**options) != initial:
@@ -290,7 +318,7 @@ class SQLiteMigrationRunner:
                         connection, self.bundle, self.configuration, embedding_factory=self.embedding_factory
                     )
                 self.bundle.domains.preflight(
-                    connection, initial.source_revision, backend="sqlite", configuration=self.configuration
+                    connection, initial.source_revision, backend="sqlite", configuration=self._domain_configuration
                 )
                 version_exists = (
                     connection.exec_driver_sql("SELECT name FROM sqlite_schema WHERE name='pc_schema_revision'").first()
@@ -303,21 +331,32 @@ class SQLiteMigrationRunner:
                             command.stamp(self._config(connection), initial.source_revision)
                 connection.commit()
                 self._upgrade(connection)
+                if self._vector_target is not None:
+                    from .vector_enablement import prepare_sqlite_vectors
+
+                    evidence["embedding_enablement"]["source_release_checksums"] = dict(self.bundle.checksums)
+                    self._write_evidence(evidence)
+                    self._begin(connection)
+                    target = self._vector_target
+                    prepare_sqlite_vectors(connection, target)
+                    self.bundle, self._vector_target = target, None
+                    self._verify_schema(connection, self.bundle.head)
+                    connection.commit()
                 self._begin(connection)
                 self._verify_schema(connection, self.bundle.head)
                 connection.commit()
                 evidence["state"] = "complete"
                 evidence["release_checksums"] = self.bundle.checksums
+                if evidence.get("embedding_enablement") is not None:
+                    evidence["embedding_enablement"]["completed"] = True
                 inventory = sqlite_inventory(connection)
                 evidence["retained_objects"] = [
                     name for name in self.bundle.retained_objects if any(row[1] == name for row in inventory)
                 ]
                 self._write_evidence(evidence)
         ref = evidence.get("backup")
-        return MigrationResult(
-            revision=self.bundle.head,
+        return initial.result(
             changed=True,
-            readiness_scope=self.bundle.readiness_scope,
             backup_state=evidence["backup_state"],
             backup_ref=ref["location"] if ref else evidence.get("manual_ref"),
         )
@@ -411,16 +450,49 @@ class SQLiteMigrationRunner:
         if len(revisions) > 1:
             raise MigrationError("incompatible_schema", "Multiple revision heads are unsupported.")
         revision = revisions[0] if revisions else None
+        evidence = self._evidence()
         self.bundle = self.sources.select(
-            evidence=self._evidence(), revision=revision, initialized=initialized, inventory=inventory
+            evidence=evidence, revision=revision, initialized=initialized, inventory=inventory
         )
         self.bundle.assert_unchanged()
+        self._vector_target = None
+        self._preserved_processing = None
+        self._plan_configuration_digest = self.configuration_digest
+        # An active migration without enablement intent can be a fresh vector
+        # initialization with the version table committed before its first revision.
+        if (
+            initialized
+            and self.bundle.readiness_scope == "server"
+            and (
+                evidence is None or evidence["state"] == "complete" or evidence.get("embedding_enablement") is not None
+            )
+        ):
+            from .vector_enablement import full_text_bundle
+            from .vector_profile import read_embedding_profile, require_matching_embedding_profile
+
+            configured = None if self.bundle.vector_profile is None else self.bundle.vector_profile.profile
+            stored = read_embedding_profile(connection)
+            if stored is None and configured is not None:
+                self._vector_target = self.bundle
+                self.bundle = full_text_bundle(self.bundle)
+            else:
+                require_matching_embedding_profile(stored, configured)
+            if configured is not None and revision is not None:
+                self._preserved_processing, self._plan_configuration_digest = pending_processing_widening(
+                    connection,
+                    self.configuration.get("processing_manifest"),
+                    self.configuration_digest,
+                    enabling=self._vector_target is not None,
+                    recorded_digest=evidence["configuration_digest"]
+                    if evidence and evidence.get("embedding_enablement")
+                    else None,
+                )
         fingerprint = digest(
             sqlite_inventory(connection, exclude=_CONTROL_NAMES | frozenset(self.bundle.retained_objects))
         )
         if initialized:
             self._verify_schema(connection, revision)
-            if self.bundle.pending(revision) and self._evidence() is None:
+            if (self.bundle.pending(revision) or self._vector_target is not None) and evidence is None:
                 raise MigrationError(
                     "recovery_required",
                     "The original external maintenance evidence is missing; do not back up partial state.",
@@ -449,11 +521,15 @@ class SQLiteMigrationRunner:
             self._verify_retained(inventory, revision)
             self._verify_integrity(connection)
             if not self._compatibility_steps:
-                self.bundle.domains.validate(connection, revision, backend="sqlite", configuration=self.configuration)
+                self.bundle.domains.validate(
+                    connection, revision, backend="sqlite", configuration=self._domain_configuration
+                )
         else:
             revision = None
         if not self._compatibility_steps:
-            self.bundle.domains.preflight(connection, revision, backend="sqlite", configuration=self.configuration)
+            self.bundle.domains.preflight(
+                connection, revision, backend="sqlite", configuration=self._domain_configuration
+            )
         return self._plan(revision, fingerprint, initialized=initialized, **options)
 
     def _plan(  # noqa: C901 -- Bind source, recovery and backup choices to one plan.
@@ -469,12 +545,16 @@ class SQLiteMigrationRunner:
         pending = self.bundle.pending(revision)
         domain_steps = self.bundle.domains.pending(revision, "sqlite")
         adopt = not initialized and revision is not None
-        state = "migration_required" if pending or adopt else "ready"
+        state = "migration_required" if pending or adopt or self._vector_target is not None else "ready"
         if not initialized and revision is None:
             state = "uninitialized"
         evidence = self._evidence()
         if evidence:
-            verify_release_checksums(evidence["release_checksums"], self.bundle.checksums)
+            from .vector_enablement import verify_enablement_history
+
+            verify_enablement_history(evidence, self._vector_target or self.bundle) if evidence.get(
+                "embedding_enablement"
+            ) else verify_release_checksums(evidence["release_checksums"], self.bundle.checksums)
             if evidence["state"] != "complete":
                 if evidence.get("compatibility_checksum"):
                     from .historical import checksum
@@ -483,9 +563,15 @@ class SQLiteMigrationRunner:
                         raise MigrationError(
                             "recovery_required", "Keep the original historical conversion definitions."
                         )
+                expected_checksum = self.bundle.checksum
+                transition = evidence.get("embedding_enablement")
+                if transition is not None and not transition["completed"]:
+                    from .vector_enablement import full_text_bundle
+
+                    expected_checksum = full_text_bundle(self._vector_target or self.bundle).checksum
                 if (
-                    evidence["bundle_checksum"] != self.bundle.checksum
-                    or evidence["configuration_digest"] != self.configuration_digest
+                    evidence["bundle_checksum"] != expected_checksum
+                    or evidence["configuration_digest"] != self._plan_configuration_digest
                 ):
                     raise MigrationError("recovery_required", "Keep the original bundle and configuration.")
                 pristine = self._pristine_preparation(evidence, revision, fingerprint)
@@ -508,10 +594,11 @@ class SQLiteMigrationRunner:
             "readiness_scope": self.bundle.readiness_scope,
             "schema_fingerprint": fingerprint,
             "bundle_checksum": self.bundle.checksum,
-            "configuration_digest": self.configuration_digest,
+            "configuration_digest": self._plan_configuration_digest,
             "state": state,
             "revisions": pending,
-            "domain_steps": tuple(step.id for step in domain_steps),
+            "domain_steps": tuple(step.id for step in domain_steps)
+            + (("embedding_enablement",) if self._vector_target is not None else ()),
             "domain_validators": self.bundle.domains.readiness.get(self.bundle.head, ()),
             "adopt_baseline": adopt,
             "backup_policy": backup_policy,
@@ -527,6 +614,8 @@ class SQLiteMigrationRunner:
 
             fields["compatibility_steps"] = self._compatibility_steps
             fields["compatibility_checksum"] = checksum()
+        if self._preserved_processing is not None:
+            fields.update(readiness_scope="registered_bundle", pending_operation="processing_configuration")
         return MigrationPlan.model_validate({"plan_id": digest(fields), **fields})
 
     def _database_id(self) -> str:
@@ -585,8 +674,15 @@ class SQLiteMigrationRunner:
                 "release_checksums": previous.get("release_checksums", {}) if previous else {},
                 "retained_objects": previous.get("retained_objects", []) if previous else [],
                 "compatibility_checksum": plan.compatibility_checksum,
+                "embedding_enablement": previous.get("embedding_enablement") if previous else None,
             }
         )
+        if self._vector_target is not None and evidence.get("embedding_enablement") is None:
+            evidence["embedding_enablement"] = {
+                "target_profile": self.configuration["embedding_profile"],
+                "source_release_checksums": dict(evidence["release_checksums"]),
+                "completed": False,
+            }
         self._write_evidence(evidence)
         if plan.source_revision is None:
             evidence["backup_state"] = "not_required"
@@ -672,7 +768,7 @@ class SQLiteMigrationRunner:
 
     def _config(self, connection):
         config = self.bundle.config(connection)
-        config.attributes["configuration"] = self.configuration
+        config.attributes["configuration"] = self._domain_configuration
         return config
 
     def _upgrade(self, connection: Connection) -> None:
@@ -691,7 +787,7 @@ class SQLiteMigrationRunner:
                     command.upgrade(self._config(connection), revision)
             if self.bundle.vector_profile is not None:
                 self.bundle.vector_profile.sqlite_upgrade(connection, revision)
-            self.bundle.domains.apply(connection, revision, backend="sqlite", configuration=self.configuration)
+            self.bundle.domains.apply(connection, revision, backend="sqlite", configuration=self._domain_configuration)
             self._verify_schema(connection, revision)
             connection.commit()
             current = revision
@@ -711,7 +807,7 @@ class SQLiteMigrationRunner:
 
             verify(connection, self.bundle, revision)
         self._verify_integrity(connection)
-        self.bundle.domains.validate(connection, revision, backend="sqlite", configuration=self.configuration)
+        self.bundle.domains.validate(connection, revision, backend="sqlite", configuration=self._domain_configuration)
 
     def _verify_retained(self, inventory: list[list[Any]], revision: str | None) -> None:
         verify_retained_objects(inventory, revision, bundle=self.bundle, evidence=self._evidence())

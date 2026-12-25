@@ -544,6 +544,7 @@ async def open_builtin_runtime(  # noqa: C901
     handoff_verification_keys: tuple[bytes, ...] = (),
     recall_effort_sink: RecallEffortSink | None = None,
     dispatch_processing: bool = True,
+    _run_vector_backfill: bool = False,
     _archive_recovery: bool = False,
 ) -> AsyncIterator[BuiltinRuntime]:
     """Open the selected database, inference adapters, and built-in runtime.
@@ -729,6 +730,35 @@ async def open_builtin_runtime(  # noqa: C901
                 handoff_verification_keys=handoff_verification_keys,
             )
         )
+        readiness = contexts.vector_readiness.snapshot
+        if (
+            configured_embedding is not None
+            and not _archive_recovery
+            and (readiness.atomic_memory.pending or readiness.topic_memory.pending)
+        ):
+            from .vector_backfill import VectorBackfillManager
+            from .vector_backfill_config import resolve_vector_backfill_config
+            from .vector_backfill_projection import BackfillProjections
+
+            backfill_config = resolve_vector_backfill_config(config.database.kind, config.runtime)
+            topic_index = contexts.topic_memory_index
+            if not isinstance(topic_index, CompositeTopicMemoryIndex):
+                raise BuiltinConfigurationError("database")
+            topic_vector = next(index for index in topic_index.indexes if index.capabilities.vector)
+            backfill = VectorBackfillManager(
+                contexts.database,
+                BackfillProjections(contexts.atomic_memory_index, topic_vector),
+                lambda: _backfill_embedding_model(configured_embedding),
+                contexts.vector_readiness,
+                config=backfill_config,
+                usage_reporter=contexts.model_usage_reporter,
+                embedding_batch_size=config.inference.embedding_batch_size,
+                embedding_budget=config.inference.embedding_budget,
+            )
+            if _run_vector_backfill:
+                await resources.enter_async_context(backfill.running())
+            else:
+                await backfill.prepare(read_only=True)
         contexts.experience_auto_approve_scopes = config.runtime.experience_auto_approve_scopes
         contexts.skill_auto_approve_scopes = config.runtime.skill_auto_approve_scopes
         contexts.approval_security = auto_approval_security
@@ -764,12 +794,12 @@ async def open_builtin_runtime(  # noqa: C901
             artifact_processing_bindings,
             injected_embedding_model=embedding_model,
             injected_token_estimator=token_estimator,
-            injected_pipelines={
-                "memory": candidate_pipeline,
-                "experience": experience_pipeline if experience_pipeline is not None else dream_generator,
-                "profile": profile_generator,
-                "skill": dream_generator,
-            },
+            injected_pipelines=_injected_family_pipelines(
+                candidate_pipeline=candidate_pipeline,
+                experience_pipeline=experience_pipeline,
+                dream_generator=dream_generator,
+                profile_generator=profile_generator,
+            ),
             injected_memory_write_gate=memory_write_gate,
             worker_security=worker_security,
             worker_initializer=worker_initializer,
@@ -1001,52 +1031,52 @@ def _validate_processing_source_registry(
         raise BuiltinConfigurationError("artifact-processing-source-registry")
 
 
-def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one registration per Family
+def _automatic_schedules(runtime: RuntimeConfig) -> dict[str, float | None]:
+    """The automatic processing interval of each Family that is scheduled by one; None leaves it unscheduled."""
+
+    return {
+        "memory": runtime.memory_schedule_seconds,
+        "topic-memory": runtime.topic_memory_schedule_seconds,
+        "experience": runtime.experience_schedule_seconds,
+        "profile": runtime.profile_schedule_enabled or None,
+        "skill": None,
+        "handoff": None,
+        "prompt": None,
+    }
+
+
+def _validate_processing_bindings(  # noqa: C901 - one rule set for the preflight and for the open
     config: BuiltinConfig,
-    contexts: RelationalContexts,
     bindings: Sequence[ArtifactProcessingBinding],
     *,
     injected_embedding_model: EmbeddingModel | None = None,
     injected_token_estimator: TokenEstimator | None = None,
     injected_pipelines: Mapping[str, object | None] | None = None,
     injected_memory_write_gate: MemoryWriteGate | None = None,
-    worker_security: dict[str, Any] | None = None,
-    worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
-    worker_entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
-    worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None,
     source_registry: SourceDefinitionRegistry = BUILTIN_SOURCE_REGISTRY,
-    worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None,
-) -> tuple[ArtifactProcessingBinding, ...]:
+) -> None:
+    """Refuse a Processing configuration the runtime could not register. Nothing here needs storage.
+
+    A Server start runs it before storage records a capability widening, and ``config validate`` through the
+    preflight, so a configuration that only the open would refuse leaves no declaration behind.
+    """
+
     from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
     from powercontext.builtin.artifacts.topic_memory.generation import (
         TopicMemoryGenerationError,
         topic_memory_stage_budget,
         validate_topic_memory_stage_capacity,
     )
-    from powercontext.builtin.runtime.topic_memory_processing import (
-        TopicMemoryWorkerSpec,
-        run_topic_memory_worker,
-        validate_topic_memory_provider_settings,
-    )
+    from powercontext.builtin.runtime.topic_memory_processing import validate_topic_memory_provider_settings
 
-    configured = list(bindings)
-    _validate_processing_registrations(configured)
+    _validate_processing_registrations(bindings)
     capabilities = processing_capabilities(config)
     canonical = {**FAMILY_BINDINGS, "topic-memory": TOPIC_MEMORY_SOURCE_WINDOW_BINDING}
-    registered = {binding.artifact_family for binding in configured}
+    registered = {binding.artifact_family for binding in bindings}
     declared = set(capabilities)
     if declared - (set(canonical) | registered):
         raise BuiltinConfigurationError("artifact-processing-families")
-    automatic = {
-        "memory": config.runtime.memory_schedule_seconds,
-        "topic-memory": config.runtime.topic_memory_schedule_seconds,
-        "experience": config.runtime.experience_schedule_seconds,
-        "profile": config.runtime.profile_schedule_enabled or None,
-        "skill": None,
-        "handoff": None,
-        "prompt": None,
-    }
-    for family, schedule in automatic.items():
+    for family, schedule in _automatic_schedules(config.runtime).items():
         if schedule is not None and family not in declared | registered:
             if (
                 family == "topic-memory"
@@ -1062,9 +1092,9 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
             }[family]
             raise BuiltinConfigurationError(issue)
     if config.runtime.artifact_processing_role == "api":
-        return tuple(configured)
-    _validate_processing_source_registry(config, configured, source_registry)
-    injected_pipelines = injected_pipelines or {}
+        return
+    _validate_processing_source_registry(config, bindings, source_registry)
+    pipelines = injected_pipelines or {}
     for family in capabilities:
         if family in registered:
             continue
@@ -1073,13 +1103,12 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
         if (
             injected_embedding_model is not None
             or injected_token_estimator is not None
-            or injected_pipelines.get(family) is not None
+            or pipelines.get(family) is not None
             or (family == "memory" and injected_memory_write_gate is not None)
         ):
             raise BuiltinConfigurationError("artifact-processing-child-resources")
         if isinstance(config.database, SQLiteConfig) and not config.database.is_persistent:
             raise BuiltinConfigurationError("topic-memory-database")
-        prefix = family.replace("-", "_")
         if family == "topic-memory":
             validate_topic_memory_provider_settings(config.inference)
             try:
@@ -1088,9 +1117,70 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                     max_requests=config.inference.generation_max_requests,
                     model_settings=config.inference.generation_model_settings,
                 )
-                validate_topic_memory_stage_capacity(budget, contexts.token_estimator)
+                # The estimator the contexts would use when the host injects none.
+                validate_topic_memory_stage_capacity(budget, injected_token_estimator or character_token_estimator())
             except TopicMemoryGenerationError as error:
                 raise BuiltinConfigurationError("topic-memory-generation-budget") from error
+
+
+def _injected_family_pipelines(
+    *,
+    candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None,
+    experience_pipeline: ExperienceCandidatePipeline | None,
+    dream_generator: DreamGenerator | None,
+    profile_generator: ProfileGenerator | None,
+) -> dict[str, object | None]:
+    """What the host supplied for each Family that a Worker would otherwise reconstruct from the models."""
+
+    return {
+        "memory": candidate_pipeline,
+        "experience": experience_pipeline if experience_pipeline is not None else dream_generator,
+        "profile": profile_generator,
+        "skill": dream_generator,
+    }
+
+
+def _artifact_processing_bindings(
+    config: BuiltinConfig,
+    contexts: RelationalContexts,
+    bindings: Sequence[ArtifactProcessingBinding],
+    *,
+    injected_embedding_model: EmbeddingModel | None = None,
+    injected_token_estimator: TokenEstimator | None = None,
+    injected_pipelines: Mapping[str, object | None] | None = None,
+    injected_memory_write_gate: MemoryWriteGate | None = None,
+    worker_security: dict[str, Any] | None = None,
+    worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
+    worker_entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
+    worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None,
+    source_registry: SourceDefinitionRegistry = BUILTIN_SOURCE_REGISTRY,
+    worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None,
+) -> tuple[ArtifactProcessingBinding, ...]:
+    """Register one binding per Family that gets a spawned Worker, after the declaration is validated."""
+
+    from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+    from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWorkerSpec, run_topic_memory_worker
+
+    _validate_processing_bindings(
+        config,
+        bindings,
+        injected_embedding_model=injected_embedding_model,
+        injected_token_estimator=injected_token_estimator,
+        injected_pipelines=injected_pipelines,
+        injected_memory_write_gate=injected_memory_write_gate,
+        source_registry=source_registry,
+    )
+    if config.runtime.artifact_processing_role == "api":
+        return tuple(bindings)
+    canonical = {**FAMILY_BINDINGS, "topic-memory": TOPIC_MEMORY_SOURCE_WINDOW_BINDING}
+    registered = {binding.artifact_family for binding in bindings}
+    automatic = _automatic_schedules(config.runtime)
+    configured = list(bindings)
+    for family in processing_capabilities(config):
+        if family in registered:
+            continue
+        prefix = family.replace("-", "_")
+        if family == "topic-memory":
             entrypoint = partial(
                 run_topic_memory_worker, TopicMemoryWorkerSpec(config=config, worker_security=worker_security)
             )
@@ -1262,6 +1352,7 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
         embedding_model=embedding_model,
         observer=observer,
         capabilities=contexts.topic_memory_index.capabilities,
+        vector_readiness=contexts.vector_readiness,
     )
     artifact_search.register(topic_memory_searcher, embedding_purpose=ModelUsagePurpose.TOPIC_MEMORY_RECALL)
     artifact_search.register(
@@ -1413,6 +1504,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                 cursor_secret=cursor_secret,
                 tracing=tracing,
             )
+            await _load_vector_readiness(contexts, managed=managed)
             async with _contexts_lifecycle(contexts, recovery=_archive_recovery):
                 yield contexts
         return
@@ -1514,8 +1606,37 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             cursor_secret=cursor_secret,
             tracing=tracing,
         )
+        await _load_vector_readiness(contexts, managed=managed)
         async with _contexts_lifecycle(contexts, recovery=_archive_recovery):
             yield contexts
+
+
+async def _load_vector_readiness(contexts, *, managed):
+    from powercontext.builtin.persistence.atomic_memory_index import atomic_memory_profile_fingerprint
+    from powercontext.builtin.persistence.topic_memory_index import topic_memory_embedding_profile_fingerprint
+    from powercontext.builtin.persistence.vector_backfill import (
+        VECTOR_FAMILIES,
+        BackfillState,
+        VectorBackfillError,
+        VectorBackfillRepository,
+    )
+
+    profile = contexts.atomic_memory_index.capabilities.embedding_profile
+    # Workers that only validate the storage profile never perform vector recall.
+    if not managed or profile is None or contexts.atomic_memory.embedding_model is None:
+        return
+    fingerprints = {
+        "atomic-memory": atomic_memory_profile_fingerprint(profile),
+        "topic-memory": topic_memory_embedding_profile_fingerprint(profile),
+    }
+    async with contexts.database.transaction() as connection:
+        for family in VECTOR_FAMILIES:
+            state = await VectorBackfillRepository().get(connection, family)
+            if state is not None and state.profile_fingerprint != fingerprints[family]:
+                raise VectorBackfillError("embedding_profile_mismatch")
+            contexts.vector_readiness.publish(
+                state or BackfillState(family=family, profile_fingerprint=fingerprints[family], status="running")
+            )
 
 
 @asynccontextmanager
@@ -1540,6 +1661,10 @@ async def _validate_managed_runtime_storage(
     recovery: bool,
 ) -> None:
     from powercontext.builtin.persistence.migrations.server_readiness import startup_data_validated
+    from powercontext.builtin.persistence.vector_backfill_admission import (
+        admit_pending_vectors,
+        pending_vector_families,
+    )
 
     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
     if worker:
@@ -1550,14 +1675,18 @@ async def _validate_managed_runtime_storage(
         embedding_profile=atomic_index.capabilities.embedding_profile,
     ):
         return
-    await atomic_index.validate_current(connection)
-    await _initialize_archive_aware_topics(
-        connection,
-        topic_index,
-        worker=worker,
-        recovery=recovery,
-        validate_only=True,
+    pending = await connection.run_sync(
+        lambda sync: pending_vector_families(sync, atomic_index.capabilities.embedding_profile)
     )
+    with admit_pending_vectors(pending):
+        await atomic_index.validate_current(connection)
+        await _initialize_archive_aware_topics(
+            connection,
+            topic_index,
+            worker=worker,
+            recovery=recovery,
+            validate_only=True,
+        )
 
 
 async def _initialize_archive_aware_topics(
@@ -2350,10 +2479,23 @@ def _composed_model_settings(
 async def preflight_builtin_runtime(
     config: BuiltinConfig,
     *,
+    candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
+    experience_pipeline: ExperienceCandidatePipeline | None = None,
+    profile_generator: ProfileGenerator | None = None,
+    dream_generator: DreamGenerator | None = None,
+    embedding_model: EmbeddingModel | None = None,
+    token_estimator: TokenEstimator | None = None,
     decision_request_sanitizer: DecisionRequestProjectionSanitizer | None = None,
     memory_write_gate: MemoryWriteGate | None = None,
+    artifact_processing_bindings: Sequence[ArtifactProcessingBinding] = (),
+    source_registry: SourceDefinitionRegistry | None = None,
 ) -> None:
-    """Validate Runtime composition without opening persistence or making requests."""
+    """Validate Runtime composition without opening persistence or making requests.
+
+    What a host would inject into ``open_builtin_runtime`` can be passed here as well. The Processing registration
+    is then checked against the same resources, so this refuses what that open would refuse, before storage
+    records a declaration the runtime cannot start with.
+    """
 
     async with AsyncExitStack() as resources:
         generated_pipelines = await _generation_pipelines(
@@ -2383,6 +2525,20 @@ async def preflight_builtin_runtime(
             config.inference.generation_model is None and config.inference.decision_model is None
         ):
             raise BuiltinConfigurationError("decision-model")
+        _validate_processing_bindings(
+            config,
+            artifact_processing_bindings,
+            injected_embedding_model=embedding_model,
+            injected_token_estimator=token_estimator,
+            injected_pipelines=_injected_family_pipelines(
+                candidate_pipeline=candidate_pipeline,
+                experience_pipeline=experience_pipeline,
+                dream_generator=dream_generator,
+                profile_generator=profile_generator,
+            ),
+            injected_memory_write_gate=memory_write_gate,
+            source_registry=source_registry or BUILTIN_SOURCE_REGISTRY,
+        )
 
 
 def _validate_generation_endpoint(
@@ -2796,6 +2952,18 @@ def _usage_reporting_embedding_model(model: EmbeddingModel | None) -> EmbeddingM
     if model is None or isinstance(model, UsageReportingEmbeddingModel):
         return model
     return UsageReportingEmbeddingModel(model)
+
+
+def _backfill_embedding_model(model: EmbeddingModel) -> EmbeddingModel:
+    """Let the backfill manager own retries while retaining the online request limits."""
+
+    from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
+
+    if isinstance(model, UsageReportingEmbeddingModel):
+        return UsageReportingEmbeddingModel(_backfill_embedding_model(model._delegate))
+    if isinstance(model, PydanticAIEmbeddingModel):
+        return model._for_backfill()
+    return model
 
 
 def _embedding_provider_settings(settings: InferenceConfig, dimension: int) -> dict[str, JsonValue]:

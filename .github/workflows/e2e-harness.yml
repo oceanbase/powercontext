@@ -308,7 +308,7 @@ jobs:
           POWERCONTEXT_TEST_MIGRATION_OCEANBASE_URL: >-
             mysql+aoceanbase://root%40test:powercontext-e2e@127.0.0.1:2881/pc_migration_probe_server_recovery?charset=utf8mb4
         run: |
-          # Four cases upgrade the complete Server schema; the fifth checks refusal.
+          # Four cases upgrade the complete Server schema; two check refusals.
           # Cover the observed multi-minute initializations, cleanup and JUnit output.
           python scripts/oceanbase_ci.py run --container recall-effort-oceanbase \
             --timeout 1800 --output .powercontext/recall-effort-ci/full-server-maintenance-process -- uv run --locked pytest -vv -s -rs \
@@ -317,6 +317,7 @@ jobs:
             tests/builtin/persistence/test_mysql_migration_runner.py::test_mysql_registered_projection_repair_preserves_authority_and_revision \
             tests/builtin/persistence/test_mysql_migration_runner.py::test_mysql_topic_bundle_refuses_managed_server_storage \
             tests/builtin/persistence/test_mysql_migration_runner.py::test_mysql_managed_identity_initialization_requires_no_ddl \
+            tests/builtin/persistence/test_mysql_migration_runner.py::test_oceanbase_keeps_a_capability_widening_for_the_offline_switch \
             -o faulthandler_timeout=0 --durations=0 \
             -k oceanbase --junitxml=.powercontext/recall-effort-ci/full-server-maintenance.xml
           uv run --locked python - <<'PY'
@@ -330,8 +331,8 @@ jobs:
               Path(".powercontext/recall-effort-ci/full-server-maintenance.xml"),
           )
           cases = [case for report in reports for case in ElementTree.parse(report).iter("testcase")]
-          if len(cases) != 13 or any(case.find(tag) is not None for case in cases for tag in ("skipped", "failure", "error")):
-              raise SystemExit("All thirteen native full Server recovery and maintenance scenarios must pass without skips.")
+          if len(cases) != 14 or any(case.find(tag) is not None for case in cases for tag in ("skipped", "failure", "error")):
+              raise SystemExit("All fourteen native full Server recovery and maintenance scenarios must pass without skips.")
           PY
 
       - name: Collect the database log

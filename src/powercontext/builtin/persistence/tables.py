@@ -1544,6 +1544,29 @@ LEXICAL_PROJECTION_VERSIONS_TABLE = Table(
     Column("analyzer_version", String(64), nullable=False),
 )
 
+VECTOR_BACKFILL_STATE_TABLE = Table(
+    "pc_vector_backfill_state",
+    SHARED_METADATA,
+    Column("family", identity_string(MAX_ARTIFACT_FAMILY_LENGTH), primary_key=True),
+    Column("profile_fingerprint", identity_string(64), nullable=False),
+    Column("status", identity_string(16), nullable=False),
+    Column("cursor_json", Text),
+    Column("progress_json", Text, nullable=False),
+    Column("last_error_code", identity_string(64)),
+    Column("verified_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql")),
+    Column("updated_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
+    CheckConstraint("family IN ('atomic-memory', 'topic-memory')", name="ck_pc_vector_backfill_family"),
+    CheckConstraint("status IN ('running', 'verifying', 'failed', 'completed')", name="ck_pc_vector_backfill_status"),
+    CheckConstraint(
+        "(status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)",
+        name="ck_pc_vector_backfill_verified",
+    ),
+    CheckConstraint(
+        "(status = 'failed' AND last_error_code IS NOT NULL) OR (status <> 'failed' AND last_error_code IS NULL)",
+        name="ck_pc_vector_backfill_error",
+    ),
+)
+
 BUILTIN_TABLES = (
     SCOPE_TABLES
     + SHARED_TABLES

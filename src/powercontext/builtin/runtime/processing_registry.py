@@ -42,6 +42,20 @@ RECOMMENDED_PROCESSING_SCHEDULE_SECONDS = {
 }
 RECOMMENDED_PROFILE_CRON = "0 2 * * *"
 RECOMMENDED_PROFILE_TIMEZONE = "Asia/Shanghai"
+# The binding that schedules each Family this release registers. Topic Memory runs its own Worker, and the memory
+# binding's processor publishes the Atomic Memory Family; both keep their names so cursors and accepted request
+# generations stay where earlier releases stored them.
+PROCESSING_BINDINGS = {
+    SOURCE_WINDOW_TRIGGER_NAME: "memory",
+    TOPIC_MEMORY_SOURCE_WINDOW_BINDING: "topic-memory",
+    EXPERIENCE_INCUBATION_CURSOR_NAME: "experience",
+    PROFILE_SOURCE_WINDOW_BINDING: "profile",
+    SKILL_DREAM_BINDING: "skill",
+    HANDOFF_DREAM_BINDING: "handoff",
+    PROMPT_DREAM_BINDING: "prompt",
+}
+# A declaration that names another Family has no Worker to run it. Storage refuses it before recording it.
+REGISTERED_PROCESSING_FAMILIES = frozenset(PROCESSING_BINDINGS.values())
 
 
 def processing_capabilities(config: BuiltinConfig) -> tuple[str, ...]:
@@ -103,16 +117,6 @@ def canonical_processing_manifest(config: BuiltinConfig) -> dict[str, Any]:
     return {
         "mode": runtime.artifact_processing_supervisor_mode,
         "capabilities": list(processing_capabilities(config)),
-        "bindings": {
-            # Internal legacy alias preserves cursor and accepted request generations.
-            # The memory binding's processor now publishes the atomic-memory Family.
-            SOURCE_WINDOW_TRIGGER_NAME: "memory",
-            TOPIC_MEMORY_SOURCE_WINDOW_BINDING: "topic-memory",
-            EXPERIENCE_INCUBATION_CURSOR_NAME: "experience",
-            PROFILE_SOURCE_WINDOW_BINDING: "profile",
-            SKILL_DREAM_BINDING: "skill",
-            HANDOFF_DREAM_BINDING: "handoff",
-            PROMPT_DREAM_BINDING: "prompt",
-        },
+        "bindings": dict(PROCESSING_BINDINGS),
         "legacy_automatic_bindings": sorted(automatic),
     }

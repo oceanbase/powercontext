@@ -373,6 +373,16 @@ def _projection_differences(
         differing.append("embedding")
     elif profile is not None and connection.dialect.name == "sqlite" and len(row["embedding"]) != profile.dimension * 4:
         differing.append("embedding_dimension")
+    from powercontext.builtin.persistence.vector_backfill_admission import permits_missing_vectors
+
+    if (
+        permits_missing_vectors("atomic-memory")
+        and profile is not None
+        and all(row[name] is None for name in ("embedding", "embedding_input_hash", "profile_fingerprint"))
+    ):
+        differing = [
+            name for name in differing if name not in {"embedding", "embedding_input_hash", "profile_fingerprint"}
+        ]
     return differing
 
 
