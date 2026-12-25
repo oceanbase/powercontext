@@ -1,0 +1,35 @@
+tests/test_dashboard_artifact_processing.py
+  s_0030ea3c43626b::t_e2a073c3b02951 521-552
+  s_0030ea3c43626b::t_7356f4deef04b3 510-520,553-554
+docs/zh/docs/operate/observability.md
+  s_0030ea3c43626b::t_e2a073c3b02951 348-351
+  s_0030ea3c43626b::t_6764df84b26aab 331,334-347
+docs/en/docs/operate/observability.md
+  s_0030ea3c43626b::t_e2a073c3b02951 672-676
+  s_0030ea3c43626b::t_e5af8a5cae910b 657-671,677
+src/powercontext/server/dashboard/labels.en.json
+  s_0030ea3c43626b::t_bf82c821b41ed3 443-448,1124-1129
+src/powercontext/server/dashboard/labels.json
+  s_0030ea3c43626b::t_1deacd17c59632 443-448,1124-1129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "be20dfb59833688d64b2e73ef1f9a06059689651",
+  "prompts": {},
+  "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_59902d46f2d7ad": 34,
+    "t_95ad08b25250e9": 34,
+    "t_e2a073c3b02951": 34
+  }
+}

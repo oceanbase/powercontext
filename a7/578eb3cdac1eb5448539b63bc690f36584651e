@@ -1,0 +1,26 @@
+tests/test_ci_package_cache.py
+  s_2ef0feea0a110d::t_36a6d491725eba 102-105,154-172,181,188,193-194,266-273,275-276,282-284,288,291,293-295,298-303
+  s_2ef0feea0a110d::t_ba940199df3dc7 468-506
+  s_2ef0feea0a110d::t_2a2d6a366566bd 289
+deploy/ci-package-cache/README.md
+  s_2ef0feea0a110d::t_aeb1464131459b 3-7,32-34,39,44-46,61-68
+  s_2ef0feea0a110d::t_c82bd58099f2ab 69
+scripts/ci_package_cache.py
+  s_2ef0feea0a110d::t_973c6fd643b828 58-64,68-83,195-198,206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "a7578eb3cdac1eb5448539b63bc690f36584651e",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

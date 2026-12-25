@@ -1,0 +1,14 @@
+release/upgrade-support.json
+  h_d8db45f291afbe 6-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c659621cc2b4a0dd85648c9d2ac11987abfb308b",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}

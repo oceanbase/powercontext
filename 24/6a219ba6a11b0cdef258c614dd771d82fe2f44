@@ -1,0 +1,28 @@
+.github/workflows/master.yml
+  h_d8db45f291afbe 1949,1983,1990
+tests/e2e/test_knowledge_base.py
+  h_d8db45f291afbe 36-45,53,57
+tests/e2e/test_knowledge_base_changes.py
+  h_d8db45f291afbe 26,31
+tests/e2e/test_knowledge_base_context.py
+  h_d8db45f291afbe 20,25
+tests/e2e/test_knowledge_base_dashboard.py
+  h_d8db45f291afbe 26,33,67
+tests/e2e/test_knowledge_base_ocr.py
+  h_d8db45f291afbe 24,30
+tests/e2e/test_knowledge_base_retries.py
+  h_d8db45f291afbe 20,25,143,207,296,403
+tests/e2e/test_knowledge_base_spaces.py
+  h_d8db45f291afbe 24,29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "246a219ba6a11b0cdef258c614dd771d82fe2f44",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}

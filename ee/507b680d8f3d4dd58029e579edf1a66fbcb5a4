@@ -1,0 +1,23 @@
+docs/zh/development/ci-scope.md
+  s_2ef0feea0a110d::t_20a1b75700f4d0 46
+.github/workflows/master.yml
+  s_2ef0feea0a110d::t_730147802c4d12 1888,1895,1898-1905,1909-1921,1928-1942,1945-1950
+docs/en/development/ci-scope.md
+  s_2ef0feea0a110d::t_20a1b75700f4d0 46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "ee507b680d8f3d4dd58029e579edf1a66fbcb5a4",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

@@ -1,0 +1,84 @@
+desktop/src-tauri/src/transport/operations.json
+  s_52cdcb31682ac0::t_335d66ad23c12a 2
+docs/zh/docs/operate/deploy-server.md
+  s_52cdcb31682ac0::t_658842ec451c28 389-395
+desktop/ui/src/generated/operations.ts
+  s_52cdcb31682ac0::t_335d66ad23c12a 18
+src/powercontext/http/_generated/schema.py
+  s_52cdcb31682ac0::t_58af8abb2417a4 463-472,480,485
+  s_52cdcb31682ac0::t_cb1f81e25fce76 473-476
+docs/en/docs/operate/observability.md
+  s_52cdcb31682ac0::t_2ed8a8fa4e38c1 296
+  s_52cdcb31682ac0::t_658842ec451c28 286-290,294-295,297-305
+  s_52cdcb31682ac0::t_985c41ae36de74 306
+src/powercontext/http/_generated/operations.py
+  s_52cdcb31682ac0::t_58af8abb2417a4 656,660
+tests/test_observability_health.py
+  s_52cdcb31682ac0::t_6c2243a7385404 26,146-153,157-162
+  s_52cdcb31682ac0::t_e3e43d6c7ea654 72-73,84-85,93
+  s_52cdcb31682ac0::t_c7d1d5f2329484 101-106,126-127,135-136
+  s_52cdcb31682ac0::t_2e22132ac6f5dc 154-156
+  s_52cdcb31682ac0::t_62e41fe9e2ecc0 17-21,25,27,107-125,128-134,137-145,163-164
+release/notes/api-readiness.md
+  s_52cdcb31682ac0::t_41f7d40e54da51 1-8,13-20,24
+  s_52cdcb31682ac0::t_c61126c9d8dc56 9-12,21-23
+openapi/powercontext.yaml
+  s_52cdcb31682ac0::t_658842ec451c28 541-547,551,560
+docs/zh/docs/operate/observability.md
+  s_52cdcb31682ac0::t_658842ec451c28 259-262,266-267,269-276
+  s_52cdcb31682ac0::t_2ed8a8fa4e38c1 268
+  s_52cdcb31682ac0::t_1ec32a51a7d316 277
+docs/en/docs/operate/deploy-server.md
+  s_52cdcb31682ac0::t_658842ec451c28 411-418
+docs/en/docs/operate/troubleshoot.md
+  s_52cdcb31682ac0::t_658842ec451c28 143-148
+  s_52cdcb31682ac0::t_c61126c9d8dc56 138-142,149-151
+  s_52cdcb31682ac0::t_2ed8a8fa4e38c1 331-332
+tests/test_runtime_readiness_observations.py
+  s_52cdcb31682ac0::t_318d4e809bc00a 25-28
+  s_52cdcb31682ac0::t_a6905d460a4b7c 20-24,36-49,212-213,215,232-270
+  s_52cdcb31682ac0::t_2d129e31b2e0b0 219,227-228
+src/powercontext/server/factory.py
+  s_52cdcb31682ac0::t_ab48bd6807b3b4 488
+  s_52cdcb31682ac0::t_53497dbdaa4a8e 23,31,94,487,489,679,684,703,708-709,711-712
+src/powercontext/server/authentication.py
+  s_52cdcb31682ac0::t_b300910b68b6a8 145,196-201
+  s_52cdcb31682ac0::t_51ce437510f448 19
+desktop/ui/src/generated/api.d.ts
+  s_52cdcb31682ac0::t_335d66ad23c12a 234-237,7220,7230
+src/powercontext/server/app.py
+  s_52cdcb31682ac0::t_3f62fe25310f67 1007,1845-1856,1876-1877
+  s_52cdcb31682ac0::t_51ce437510f448 1001-1002,1838-1839,1844
+  s_52cdcb31682ac0::t_ab48bd6807b3b4 1547,1832-1837
+tests/test_server_authentication.py
+  s_52cdcb31682ac0::t_7dd22ef195ad4f 1-67
+tests/test_access_http.py
+  s_52cdcb31682ac0::t_cf77142468bfe7 280-284
+  s_52cdcb31682ac0::t_f54b7adc071430 18,23,51,60,273-279,285-308,310-330
+  s_52cdcb31682ac0::t_97df3535b2f17a 309
+  s_52cdcb31682ac0::t_2c40c8bba29505 331-332
+src/powercontext/server/cli.py
+  s_52cdcb31682ac0::t_53497dbdaa4a8e 1059
+src/powercontext/builtin/runtime/application.py
+  s_52cdcb31682ac0::t_2d129e31b2e0b0 4695-4696,4698-4700,4702,4716-4717
+docs/zh/docs/operate/troubleshoot.md
+  s_52cdcb31682ac0::t_658842ec451c28 139-143
+  s_52cdcb31682ac0::t_c61126c9d8dc56 134-138,144-145
+  s_52cdcb31682ac0::t_2ed8a8fa4e38c1 316
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "c431d2d9a40714cc6a9b1f69c772f519ef7bd66d",
+  "prompts": {},
+  "sessions": {
+    "s_52cdcb31682ac0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23625-e3f3-7df1-9579-27c067e66238",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+scripts/ci_egress_acceptance.py
+  s_2ef0feea0a110d::t_5dc58a4cd11c02 14
+  s_2ef0feea0a110d::t_b94c37036fd612 4-5
+  s_2ef0feea0a110d::t_2979ce4ec55a04 1-3,6-13,15-88
+.github/workflows/ci-egress-acceptance.yml
+  s_2ef0feea0a110d::t_2979ce4ec55a04 1-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "e8e4599b12f4f9c91b2142c2f0a45391e3aff297",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

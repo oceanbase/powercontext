@@ -1,0 +1,41 @@
+pyproject.toml
+  s_471b172c78cd7e::t_3c30a038212cb1 81
+docs/en/docs/operate/deploy-server.md
+  s_471b172c78cd7e::t_864758f71d7817 324
+docs/zh/docs/workflows/repository-code.md
+  s_471b172c78cd7e::t_864758f71d7817 72
+tests/release_upgrades/README.md
+  s_471b172c78cd7e::t_864758f71d7817 79-80
+docs/en/docs/workflows/repository-code.md
+  s_471b172c78cd7e::t_864758f71d7817 80
+docker/README.md
+  s_471b172c78cd7e::t_864758f71d7817 14-16
+docs/zh/docs/operate/deploy-server.md
+  s_471b172c78cd7e::t_864758f71d7817 302
+docs/zh/docs/operate/database-migrations.md
+  s_471b172c78cd7e::t_864758f71d7817 109,485
+docs/en/docs/operate/database-migrations.md
+  s_471b172c78cd7e::t_864758f71d7817 129,625
+e2e/bub/uv.lock
+  s_471b172c78cd7e::t_84368b040a9b33 1776
+evaluation/uv.lock
+  s_471b172c78cd7e::t_280a075a59350f 1932
+uv.lock
+  s_471b172c78cd7e::t_49484893e19edd 3702
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "569138a602dca18c3de4bbd17af3a8ecf95c1adf",
+  "prompts": {},
+  "sessions": {
+    "s_471b172c78cd7e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c36-ca9d-7273-8ff9-652abc201e1c",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

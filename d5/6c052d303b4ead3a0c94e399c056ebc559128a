@@ -1,0 +1,39 @@
+website/README.md
+  s_42423b8243f642::t_c8127689c0e92f 28-31,42-43
+  s_42423b8243f642::t_28a2312db3997a 44
+website/src/app/fonts/fraunces/LICENSE
+  s_42423b8243f642::t_fb14c901c11f2d 1-20,22-93
+  s_42423b8243f642::t_12024a4617e63b 21
+website/src/app/fonts/fallbacks.css
+  s_42423b8243f642::t_306f863da98210 1-45
+website/src/app/fonts/README.md
+  s_42423b8243f642::t_306f863da98210 9-14,21-23
+  s_42423b8243f642::t_497bab79e681f2 78-79
+  s_42423b8243f642::t_8bb010f9c9976f 1-8,15-20,24-77,80-90
+website/tests/fonts.test.ts
+  s_42423b8243f642::t_e9562b1116ee57 1-86
+website/src/app/fonts.ts
+  s_42423b8243f642::t_306f863da98210 18,26-27,38-39,49-50
+  s_42423b8243f642::t_c8127689c0e92f 17,21-25,32-37,44-48
+website/src/app/fonts/ibm-plex-sans/LICENSE
+  s_42423b8243f642::t_d805b3825bbcef 1-20,22-93
+  s_42423b8243f642::t_12024a4617e63b 21
+website/src/app/fonts/jetbrains-mono/LICENSE
+  s_42423b8243f642::t_62af09bbf779cf 1-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "d56c052d303b4ead3a0c94e399c056ebc559128a",
+  "prompts": {},
+  "sessions": {
+    "s_42423b8243f642": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2356e-499e-77d1-9cf6-f19c2367d281",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

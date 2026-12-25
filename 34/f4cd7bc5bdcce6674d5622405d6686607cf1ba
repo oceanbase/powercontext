@@ -1,0 +1,30 @@
+.github/scripts/kb_click_diagnostic.py
+  s_2ef0feea0a110d::t_6dc343f55b2184 222-224
+  s_2ef0feea0a110d::t_aa02b7bd264bf5 1-27,29-47,49-54,56-70,72-74,77-81,83-85,87-101,103-106,119-129,140-141,143-157,159-162,166-172,176-184,195-198,200,202-213,216-220,226-229,231-236,239-244,246-258,263-274,276-277,282-286
+  s_2ef0feea0a110d::t_439ab8a8dbec7d 48,82,102
+  s_2ef0feea0a110d::t_a1c524eed145e9 28,55,71,107-118,131-139,278-281
+  s_2ef0feea0a110d::t_182c65f5b6cce8 158,163-165,173-175
+  s_2ef0feea0a110d::t_dc17ef6d300c34 75-76,86,130,142,185-194,214-215,221,225,237-238,259-262
+  s_2ef0feea0a110d::t_9a53b3b81a78b6 199,201,230,245,275
+.github/workflows/kb-checkbox-diagnostic.yml
+  s_2ef0feea0a110d::t_d68aa524b4df65 1-62,64-71
+  s_2ef0feea0a110d::t_3bd2f146743e95 63
+.github/scripts/kb_click_events.js
+  s_2ef0feea0a110d::t_b97525ef22e5cd 1-150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "34f4cd7bc5bdcce6674d5622405d6686607cf1ba",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

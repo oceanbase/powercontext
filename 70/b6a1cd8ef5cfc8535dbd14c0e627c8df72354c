@@ -1,0 +1,25 @@
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_7f765d4c7223be::t_08d441e2a9fcf4 807-809,814-819,832,837-838,843-844,873-875,1090-1091,1093-1114,1116,1118,1121-1125,1146,1155,1165,1192,1196
+plugins/knowledge-base/pc_knowledge_base/store.py
+  s_7f765d4c7223be::t_a51205b6791af6 452-465,470-478,487-492,495
+plugins/knowledge-base/pc_knowledge_base/content.py
+  s_7f765d4c7223be::t_8e57b507810d8c 537,545,556-557,561,574-575,702-707,713,717-718,721,723,732-733,811,841,911,913-917,920
+tests/knowledge_base/test_retrieval_optimization.py
+  s_7f765d4c7223be::t_bdc513e55296cb 22,27-28,32,34,39,320-321,356-378,380-382,384-387,452-547
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "70b6a1cd8ef5cfc8535dbd14c0e627c8df72354c",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}

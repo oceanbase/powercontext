@@ -1,0 +1,38 @@
+src/powercontext/builtin/persistence/oceanbase/fulltext_index.py
+  s_f0617d74e9afa8::t_fc987eb080487b 41
+docs/en/docs/operate/database-migrations.md
+  s_f0617d74e9afa8::t_fc987eb080487b 508-509
+release/upgrade-support.json
+  s_f0617d74e9afa8::t_7698ca11ac01e6 6-7
+tests/builtin/persistence/test_mysql_migration_schema.py
+  s_f0617d74e9afa8::t_a33ab333807668 213-229
+src/powercontext/builtin/code/seekdb.py
+  s_f0617d74e9afa8::t_fc987eb080487b 232
+tests/builtin/persistence/test_topic_memory_oceanbase.py
+  s_f0617d74e9afa8::t_f5cafc512fb600 264,266
+docs/zh/docs/operate/database-migrations.md
+  s_f0617d74e9afa8::t_fc987eb080487b 418-419
+src/powercontext/builtin/persistence/migrations/mysql_compatibility.py
+  s_f0617d74e9afa8::t_96de28675b24e0 36,177,181,412,471
+src/powercontext/builtin/persistence/migrations/mysql_schema.py
+  s_f0617d74e9afa8::t_96de28675b24e0 285-286,552-564,567-569,582-583
+  s_f0617d74e9afa8::t_a4c6af7ee45162 545-551,565-566,571-581,584-587
+tests/builtin/persistence/test_mysql_migration_runner.py
+  s_f0617d74e9afa8::t_fd77bb96d415c3 51,519,803
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "c0f7c88bc41bc72ec52fa58f6fd7afd4a4ff1dd1",
+  "prompts": {},
+  "sessions": {
+    "s_f0617d74e9afa8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b85-a8c0-7130-a95a-cf6ed396a927",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}

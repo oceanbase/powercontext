@@ -1,0 +1,85 @@
+plugins/knowledge-base/pc_knowledge_base/models.py
+  s_7f765d4c7223be::t_35ccad371a1522 95
+docs/zh/docs/workflows/knowledge-base.md
+  s_7f765d4c7223be::t_ef2d12aba0359e 185
+tests/knowledge_base/test_link_expansion.py
+  s_7f765d4c7223be::t_9daf1401142104 1-88
+docs/en/docs/workflows/knowledge-base.md
+  s_7f765d4c7223be::t_ef2d12aba0359e 209-210
+plugins/knowledge-base/pc_knowledge_base/content.py
+  s_7f765d4c7223be::t_83be877e0bd888 1517-1521,1523,1525-1529,1534-1535,1557-1560,1562,1564-1568,1573-1578
+  s_7f765d4c7223be::t_6af746263dcd4b 1561,1563,1613-1615
+  s_7f765d4c7223be::t_f3a3b182fe26b1 1097,1110,1121-1122,1124,1129,1132-1135,1137-1141,1143-1145
+  s_7f765d4c7223be::t_9f9c37ea6d0385 497,499-500,502,504-506,1088-1092,1094-1096,1109,1118,1175,1686,1711,1769,1771,1792,1805-1806,1860-1861
+  s_7f765d4c7223be::t_eda684cc0341c4 1093,1126-1128
+  s_7f765d4c7223be::t_275420f01fe2a5 1380-1396,1398-1402,1405-1406,1411,1425,1439,1477-1480,1510-1511,1579-1588
+  s_7f765d4c7223be::t_34ba07f666fd88 1077-1080,1084,1123
+  s_7f765d4c7223be::t_0f3d16a4e19cda 1403-1404,1536-1556,1569-1570,1572
+  s_7f765d4c7223be::t_5b932c211cfd98 1515-1516,1522,1524,1530-1533,1571
+  s_7f765d4c7223be::t_36ffed0b8c0513 1589-1590
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_7f765d4c7223be::t_9daf1401142104 1369-1374,1395-1397
+  s_7f765d4c7223be::t_7c02e7f472b2e9 1402-1407
+  s_7f765d4c7223be::t_d992e9913ecebe 758
+  s_7f765d4c7223be::t_99fcb4c526c4f0 46,769
+  s_7f765d4c7223be::t_b470fd7937f772 903-934,1401,1408-1410,1412-1416,1418-1421,1680-1700
+  s_7f765d4c7223be::t_35ccad371a1522 28-29,94-104,106-108,1295,1346-1347,1359-1363,1365-1367,1394,1400,1417
+  s_7f765d4c7223be::t_ef2d12aba0359e 105,1296-1297,1351-1352,1364
+plugins/knowledge-base/pc_knowledge_base/store.py
+  s_7f765d4c7223be::t_7c02e7f472b2e9 812-820
+  s_7f765d4c7223be::t_35ccad371a1522 801-802
+  s_7f765d4c7223be::t_02740de4bb6731 40,143,811,821,838-841,886,894-900
+  s_7f765d4c7223be::t_9daf1401142104 793-795
+tests/knowledge_base/test_link_revision_updates.py
+  s_7f765d4c7223be::t_0db903f16cd1fb 1-79,81-98
+  s_7f765d4c7223be::t_d2dca49912639d 80
+tests/knowledge_base/test_heading_revision.py
+  s_7f765d4c7223be::t_0f201b03139a3f 61-64
+  s_7f765d4c7223be::t_dbdf41aa1d79bd 1-60,65-89,94-95
+  s_7f765d4c7223be::t_bad10da5f4ee61 90-93
+tests/knowledge_base/test_lookup_costs.py
+  s_7f765d4c7223be::t_f0f4adfbe9f886 1-148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "29e9ed2b930889399c9e7642b9fbcfbaf44200f6",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_02740de4bb6731": 3,
+    "t_0db903f16cd1fb": 3,
+    "t_0f201b03139a3f": 3,
+    "t_0f3d16a4e19cda": 3,
+    "t_275420f01fe2a5": 3,
+    "t_34ba07f666fd88": 3,
+    "t_35ccad371a1522": 5,
+    "t_5b932c211cfd98": 3,
+    "t_68f989c21925ac": 5,
+    "t_6af746263dcd4b": 3,
+    "t_7c02e7f472b2e9": 3,
+    "t_83a6075dd57d79": 3,
+    "t_83be877e0bd888": 3,
+    "t_99fcb4c526c4f0": 3,
+    "t_9daf1401142104": 5,
+    "t_9f9c37ea6d0385": 3,
+    "t_b470fd7937f772": 3,
+    "t_bad10da5f4ee61": 3,
+    "t_c3e3127f89f72a": 2,
+    "t_d2dca49912639d": 3,
+    "t_d992e9913ecebe": 3,
+    "t_dbdf41aa1d79bd": 3,
+    "t_eda684cc0341c4": 3,
+    "t_ef2d12aba0359e": 5,
+    "t_f3a3b182fe26b1": 3
+  }
+}

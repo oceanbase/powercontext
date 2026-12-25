@@ -1,0 +1,21 @@
+docs/en/docs/get-started/agent-install.md
+  s_ae46c8d4beb665::t_15fd5230ddc6d1 47-48,104-111,134,146,308,331,355-362,386-395,447
+docs/zh/docs/get-started/agent-install.md
+  s_ae46c8d4beb665::t_69f4d3ebbe6e40 47-48,104-111,134,146,308,331,355-362,386-395,447
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "1650b2b355e4769d61f2bb157759fc0372299309",
+  "prompts": {},
+  "sessions": {
+    "s_ae46c8d4beb665": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24165-dc90-7b33-8a3a-8c542171e954",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

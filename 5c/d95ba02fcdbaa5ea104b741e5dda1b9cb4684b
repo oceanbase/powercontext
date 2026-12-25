@@ -1,0 +1,37 @@
+docs/en/docs/workflows/knowledge-base.md
+  s_b6b2183ddf44ca::t_aa9fee4429b873 198-199
+docs/zh/docs/workflows/knowledge-base.md
+  s_b6b2183ddf44ca::t_aea80c5d292902 179-180
+plugins/knowledge-base/pc_knowledge_base/models.py
+  s_7f765d4c7223be::t_4e028db14e1d82 93
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_b6b2183ddf44ca::t_4bb7368b159dc5 782,920-958,968,1069-1071
+plugins/knowledge-base/pc_knowledge_base/store.py
+  s_b6b2183ddf44ca::t_0644c39ae4c611 576-578,599-602,617,654,683
+tests/knowledge_base/test_retrieval_optimization.py
+  s_b6b2183ddf44ca::t_5e49e77ca74add 550-582
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5cd95ba02fcdbaa5ea104b741e5dda1b9cb4684b",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_b6b2183ddf44ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f1e-1de6-7fe1-b6ce-1d9d5a917c3e",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}

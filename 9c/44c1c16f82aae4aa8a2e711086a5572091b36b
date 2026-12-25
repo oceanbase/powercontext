@@ -1,0 +1,296 @@
+.claude/skills/blog-figures/SKILL.md
+  h_231a34833395a1 1-169
+.claude/skills/blog-figures/scripts/figure.py
+  h_231a34833395a1 1-303
+.env.example
+  h_231a34833395a1 88-91
+.github/workflows/deploy-docs.yml
+  h_231a34833395a1 49
+.github/workflows/desktop-candidate.yml
+  h_231a34833395a1 115
+.github/workflows/desktop.yml
+  h_231a34833395a1 61,191,283
+.github/workflows/master.yml
+  h_231a34833395a1 1486,1687
+.github/workflows/release.yml
+  h_231a34833395a1 135,355
+.github/workflows/upgrade-release.yml
+  h_231a34833395a1 119
+AGENTS.md
+  h_231a34833395a1 163-165
+desktop/VALIDATION.md
+  h_231a34833395a1 3995-4028
+desktop/src-tauri/src/connections/compatibility.json
+  h_231a34833395a1 2106-2127
+desktop/src-tauri/src/transport/operations.json
+  h_231a34833395a1 2
+desktop/src-tauri/src/transport/wire.rs
+  h_231a34833395a1 2883,2895
+desktop/ui/src/generated/api.d.ts
+  h_231a34833395a1 6001,6007
+desktop/ui/src/generated/operations.ts
+  h_231a34833395a1 18
+docs/en/blog/posts/building-durable-project-context.md
+  h_231a34833395a1 32-48,68-92,114-131,148-156,176-189,226-248,274-287
+docs/en/blog/posts/deepseek-harness-powercontext-plugin.md
+  h_231a34833395a1 55-67,88-102,193-216
+docs/en/blog/posts/harbor-context-evaluation-harness.md
+  h_231a34833395a1 29-54,64-92,106-139,153-187
+docs/en/blog/posts/magpie-gateway-powercontext-memory.md
+  h_231a34833395a1 57-74,106-124,146-175,187-213,260-276,334-344
+docs/en/blog/posts/power-system-agent-memory.md
+  h_231a34833395a1 59-98,200-220,261-285,331-356,409-431,437-474
+docs/en/blog/posts/three-days-four-thousand-evaluations.md
+  h_231a34833395a1 35-65,79-114,122-156,168-189,203-231
+docs/en/blog/publishing.md
+  h_231a34833395a1 66,68,86
+docs/en/docs/integrations/deepagents.md
+  h_231a34833395a1 129-130,139,145-148,156,168-183,201-204,206-207
+docs/en/docs/integrations/dify.md
+  h_231a34833395a1 32-34
+docs/en/docs/integrations/hermes.md
+  h_231a34833395a1 228-229,231-253
+docs/en/docs/integrations/langchain.md
+  h_231a34833395a1 134-135,144,150-153,161-166,169-174,191-194,196-197
+docs/en/docs/integrations/langgraph.md
+  h_231a34833395a1 174,180-183,198-214,232-235,237-239
+docs/en/docs/integrations/openclaw.md
+  h_231a34833395a1 222,235-249,260-263,265-271
+docs/en/docs/integrations/pi.md
+  h_231a34833395a1 166,175-194
+docs/en/docs/integrations/pydantic-ai.md
+  h_231a34833395a1 161-166,170-185,208-211,213-215
+docs/en/docs/operate/configuration.md
+  h_231a34833395a1 67-71,177-178
+docs/en/docs/workflows/manage-artifact-tags.md
+  h_231a34833395a1 116-118,126-128
+docs/en/docs/workflows/review-dream-revisions.md
+  h_231a34833395a1 90-91
+docs/en/index.md
+  h_231a34833395a1 7-8
+docs/en/rfcs/1467_artifact_tags.md
+  h_231a34833395a1 242
+docs/en/rfcs/1715_multi_artifact_dreaming.md
+  h_231a34833395a1 127
+docs/zh/blog/posts/building-durable-project-context.md
+  h_231a34833395a1 32-48,68-92,114-131,148-156,176-189,226-248,274-287
+docs/zh/blog/posts/deepseek-harness-powercontext-plugin.md
+  h_231a34833395a1 53-65,82-96,181-204
+docs/zh/blog/posts/harbor-context-evaluation-harness.md
+  h_231a34833395a1 29-54,64-92,106-139,153-187
+docs/zh/blog/posts/magpie-gateway-powercontext-memory.md
+  h_231a34833395a1 57-74,106-124,146-175,187-213,260-276,334-344
+docs/zh/blog/posts/power-system-agent-memory.md
+  h_231a34833395a1 65-104,206-226,267-291,336-361,414-436,443-480
+docs/zh/blog/posts/three-days-four-thousand-evaluations.md
+  h_231a34833395a1 35-65,79-114,122-156,168-189,203-231
+docs/zh/blog/publishing.md
+  h_231a34833395a1 66-68,84
+docs/zh/docs/integrations/deepagents.md
+  h_231a34833395a1 121-122,131,137-140,148,155-156,158,160-161,166-172,187-188,190,192-193
+docs/zh/docs/integrations/dify.md
+  h_231a34833395a1 32-34
+docs/zh/docs/integrations/hermes.md
+  h_231a34833395a1 216-240,242-243
+docs/zh/docs/integrations/langchain.md
+  h_231a34833395a1 125-126,135,141-144,149-150,152,154,159-165,180-181,183,185-186
+docs/zh/docs/integrations/langgraph.md
+  h_231a34833395a1 160,166-169,183-184,186,188,193-199,214-215,217,219-220
+docs/zh/docs/integrations/openclaw.md
+  h_231a34833395a1 204,217-229,240-241,243,245-252
+docs/zh/docs/integrations/pi.md
+  h_231a34833395a1 157,166-181
+docs/zh/docs/integrations/pydantic-ai.md
+  h_231a34833395a1 151-156,160-161,163,165,170-176,196-197,199,201-202
+docs/zh/docs/operate/configuration.md
+  h_231a34833395a1 57-62,163-164
+docs/zh/docs/workflows/manage-artifact-tags.md
+  h_231a34833395a1 111-113,120
+docs/zh/docs/workflows/review-dream-revisions.md
+  h_231a34833395a1 12,90-91
+docs/zh/index.md
+  h_231a34833395a1 7-8
+docs/zh/rfcs/1467_artifact_tags.md
+  h_231a34833395a1 232
+docs/zh/rfcs/1715_multi_artifact_dreaming.md
+  h_231a34833395a1 301
+integrations/bub/README.md
+  h_231a34833395a1 167-169,171-183
+integrations/dify/plugin/powercontext_dify/contract.json
+  h_231a34833395a1 1776,1785,1814,3008,5182,5187
+integrations/dify/plugin/tools/pc_experience_generate.yaml
+  h_231a34833395a1 1338,1345,1577
+integrations/dify/plugin/tools/pc_review_get.yaml
+  h_231a34833395a1 1235,1242,1472
+integrations/dify/plugin/tools/pc_review_list.yaml
+  h_231a34833395a1 1348,1355,1587
+integrations/dify/plugin/tools/pc_skill_generate.yaml
+  h_231a34833395a1 1363,1370,1602
+openapi/powercontext.yaml
+  h_231a34833395a1 4787,6196,6432,6486,13918,13923,13932,13937,13947,13978,13994,14018,15224
+release/upgrade-support.json
+  h_231a34833395a1 6-7
+src/powercontext/builtin/artifacts/atomic_memory/search.py
+  h_231a34833395a1 36,75
+src/powercontext/builtin/catalog_changes/models.py
+  h_231a34833395a1 27,49,54,58,63
+src/powercontext/builtin/catalog_changes/service.py
+  h_231a34833395a1 51,67,78,162-168,180,258,314
+src/powercontext/builtin/persistence/records.py
+  h_231a34833395a1 100-107,109,148,168,649-650
+src/powercontext/builtin/persistence/tags.py
+  h_231a34833395a1 41,54,57,126-127,136-137,182-186,195,225
+src/powercontext/builtin/plugins/executor.py
+  h_231a34833395a1 45,63-64,186-187
+src/powercontext/builtin/plugins/host.py
+  h_231a34833395a1 315-316,466-467
+src/powercontext/builtin/plugins/host_protocol.py
+  h_231a34833395a1 26-27,70-71
+src/powercontext/builtin/plugins/writer.py
+  h_231a34833395a1 62,66,236-241,673,721-722,735-736,742,805-810,823
+src/powercontext/builtin/portability/bundle.py
+  h_231a34833395a1 128,547,550,632-634,658,902,1804,1971-1975,2005,2087,2096,2101-2103,2128
+src/powercontext/builtin/runtime/artifact_merge.py
+  h_231a34833395a1 345,373-374
+src/powercontext/builtin/runtime/atomic_memory.py
+  h_231a34833395a1 118,371-372,380-381,408-410,418-426,645,747,857,903
+src/powercontext/builtin/runtime/composition.py
+  h_231a34833395a1 515,1338-1339,1424-1425
+src/powercontext/builtin/runtime/config.py
+  h_231a34833395a1 55-61,178-185
+src/powercontext/builtin/runtime/relational.py
+  h_231a34833395a1 257,521-522,540-541,589-590,625,714-715,727,758,812
+src/powercontext/builtin/tags.py
+  h_231a34833395a1 31-35,78-84,120,125,143
+src/powercontext/cli/archive.py
+  h_231a34833395a1 56,166-168,172-174,179-181,184-186,191-195,209
+src/powercontext/http/_generated/models.py
+  h_231a34833395a1 3747,3755,3762,3784,3800,3827,4774-4775,4784,4893,5030,5052
+src/powercontext/http/_generated/schema.py
+  h_231a34833395a1 5439,7127,7368,7392,15384,15392-15394,15401,15410-15422,15429,15463,15491,15527,16776,16781,16795
+src/powercontext/limits.py
+  h_231a34833395a1 17-18,48-61
+src/powercontext/server/app.py
+  h_231a34833395a1 25,960-965,1522,1540,3232,3236-3237,3520,3567-3588,3614,4670-4673,5094-5097,7809,7821-7826
+src/powercontext/server/factory.py
+  h_231a34833395a1 376-377,487
+src/powercontext/server/plugins.py
+  h_231a34833395a1 78,245-246,275-276,303-304,725-726,767
+tests/builtin/plugins/test_plugin_writer.py
+  h_231a34833395a1 433-478
+tests/e2e/test_blog_site.py
+  h_231a34833395a1 28,57,79-114,123-124,129,136-137,173-185,188-189,192-196
+tests/test_archive_cli.py
+  h_231a34833395a1 30,32,420-468
+tests/test_tag_limits.py
+  h_231a34833395a1 1-427
+website/README.md
+  h_231a34833395a1 15-27
+website/package.json
+  h_231a34833395a1 18,27,31
+website/pnpm-lock.yaml
+  h_231a34833395a1 15-17,42-44,54-56,110-132,1329-1332,1394-1404,1585-1587,1591-1593,1603-1605,1963-1965,1969-1971,1975-1985,2094-2096,2205-2207,2351-2353,2456-2458,2517-2535,2569,3457-3458,3563-3571,3719-3729,3734-3749,3805-3814,4419-4422,4427-4428,4431-4438,4553-4556,4670-4675,4902-4903,5005-5009
+website/pnpm-workspace.yaml
+  h_231a34833395a1 21-23
+website/scripts/redirect-docs.ts
+  h_231a34833395a1 19,41-64
+website/src/app/(default)/api/layout.tsx
+  h_231a34833395a1 18,23,25
+website/src/app/(default)/layout.tsx
+  h_231a34833395a1 23,54
+website/src/app/(localized)/[lang]/(documentation)/development/[[...slug]]/page.tsx
+  h_231a34833395a1 24,42
+website/src/app/(localized)/[lang]/(documentation)/docs/[[...slug]]/page.tsx
+  h_231a34833395a1 24,44
+website/src/app/(localized)/[lang]/(documentation)/docs/changelog/page.tsx
+  h_231a34833395a1 17-18,20-22,24,26,29-31,36,38,43-67,71-73,76-109,111-114,118-121,126-127
+website/src/app/(localized)/[lang]/(documentation)/layout.tsx
+  h_231a34833395a1 20,44,48-51,80,82
+website/src/app/(localized)/[lang]/(documentation)/rfcs/[[...slug]]/page.tsx
+  h_231a34833395a1 24,43
+website/src/app/(localized)/[lang]/benchmarks/page.tsx
+  h_231a34833395a1 17,22-26,28-30,33,41-49,51,53-57,61-69,71,73-77,97-111,113-124,128-131,133-156,166,168-170,173-203,206-229,232-302,304-305,307-325,327-336,338-343,345-352,354-370,373-389,391-400
+website/src/app/(localized)/[lang]/blog/[[...slug]]/page.tsx
+  h_231a34833395a1 22-28,30,79-112,116,123-125,143,147-180,187-190,193-219,221-223,225-226
+website/src/app/(localized)/[lang]/layout.tsx
+  h_231a34833395a1 22,42
+website/src/app/(localized)/[lang]/modules/layout.tsx
+  h_231a34833395a1 19,35,37
+website/src/app/chrome.css
+  h_231a34833395a1 1-546
+website/src/app/fonts.ts
+  h_231a34833395a1 1-42
+website/src/app/global.css
+  h_231a34833395a1 18,22-23,57,75,90-92,106,121,144,149
+website/src/app/sitemap.ts
+  h_231a34833395a1 40
+website/src/app/sunbeam.css
+  h_231a34833395a1 1-87
+website/src/components/benchmark-charts.tsx
+  h_231a34833395a1 17,19-20,99,101,124,148,152,154,157,173-176,178-179,181-197,199-215,217-220,224-233
+website/src/components/benchmark-leaderboards.tsx
+  h_231a34833395a1 19,61,63-64,88,97,106,128,131,137,156,161,178,192,195,198,253,258,281-283
+website/src/components/benchmark-motion.tsx
+  h_231a34833395a1 1-88
+website/src/components/benchmark-section-nav.tsx
+  h_231a34833395a1 1-66
+website/src/components/benchmarks.module.css
+  h_231a34833395a1 1-221
+website/src/components/blog.tsx
+  h_231a34833395a1 19,24-37,39-41,44-48,50,52,54-69,73,75-80,83-116,118-130,135,137-145,147
+website/src/components/content-page-actions.tsx
+  h_231a34833395a1 17,20,24-27,34,41-57
+website/src/components/copy-page-button.tsx
+  h_231a34833395a1 1-77
+website/src/components/docs-search-dialog.tsx
+  h_231a34833395a1 34,37-38,41,44,46-47,49,52,55,57-58,60,72-79,82-84,87,99-114,138-139,144,146-154,167,169,179-180
+website/src/components/docs-shell.tsx
+  h_231a34833395a1 17-19,22,25-40,43-54
+website/src/components/editorial.module.css
+  h_231a34833395a1 1-854
+website/src/components/editorial.tsx
+  h_231a34833395a1 1-108
+website/src/components/figure-defs.tsx
+  h_231a34833395a1 1-49
+website/src/components/figures.module.css
+  h_231a34833395a1 17-496
+website/src/components/github-star-button.tsx
+  h_231a34833395a1 23,49,54
+website/src/components/github-stars.tsx
+  h_231a34833395a1 19,23,46
+website/src/components/home-page.tsx
+  h_231a34833395a1 57
+website/src/components/home/home-hero.tsx
+  h_231a34833395a1 19-20,26,42-74,88,95
+website/src/components/home/home-sections.tsx
+  h_231a34833395a1 19,255,309,332
+website/src/components/home/home.css
+  h_231a34833395a1 27-33,35-44,48-49,55-57,68-70,72,74-75,82,118,167,171-203,321,1112
+website/src/components/mdx.tsx
+  h_231a34833395a1 55,59-64
+website/src/components/segmented-nav.tsx
+  h_231a34833395a1 1-52
+website/src/components/site-footer.tsx
+  h_231a34833395a1 17,20,49-53,57-91
+website/src/lib/blog-html.ts
+  h_231a34833395a1 1-66
+website/src/lib/blog-source.ts
+  h_231a34833395a1 17,19,23-30
+website/src/lib/releases.ts
+  h_231a34833395a1 29-31
+website/src/lib/site.tsx
+  h_231a34833395a1 51-53
+website/tests/blog-html.test.ts
+  h_231a34833395a1 1-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "9c44c1c16f82aae4aa8a2e711086a5572091b36b",
+  "prompts": {},
+  "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    }
+  }
+}

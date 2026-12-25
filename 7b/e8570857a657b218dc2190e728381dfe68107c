@@ -1,0 +1,26 @@
+src/powercontext/builtin/persistence/database.py
+  s_0030ea3c43626b::t_aa33f97cc75f52 29,539-542,546
+release/upgrade-support.json
+  s_0030ea3c43626b::t_aa33f97cc75f52 6
+tests/test_database_migration_cli.py
+  s_0030ea3c43626b::t_fb9806dec44f4f 789,821
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7be8570857a657b218dc2190e728381dfe68107c",
+  "prompts": {},
+  "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_aa33f97cc75f52": 5
+  }
+}

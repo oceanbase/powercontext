@@ -1,0 +1,21 @@
+.github/workflows/desktop.yml
+  s_2ef0feea0a110d::t_e2d091f8ad56ad 285
+  s_2ef0feea0a110d::t_dcad8d96701e76 286-287
+  s_2ef0feea0a110d::t_51b4fa6b78233a 288
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "77e4bd2b765deda439191ee754015348881dce4f",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

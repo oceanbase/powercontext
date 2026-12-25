@@ -1,0 +1,22 @@
+.github/scripts/kb_click_diagnostic.py
+  s_2ef0feea0a110d::t_8d2f312b0f1a7f 15,44-47,52-56,102-112,120,126,142,182-186,191-196,232,262-263,281
+  s_2ef0feea0a110d::t_1ee7ff52a2907f 48-51
+.github/workflows/kb-checkbox-diagnostic.yml
+  s_2ef0feea0a110d::t_5d4b9dc287806e 60,63-64,70-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "38f2ad696a8d2d48d620f05487b551775723a83f",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

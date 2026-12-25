@@ -1,0 +1,23 @@
+docs/zh/development/ci-scope.md
+  s_2ef0feea0a110d::t_6eda6f5a8d62f1 46
+.github/workflows/master.yml
+  s_2ef0feea0a110d::t_f596be190b12c1 1944-1953
+docs/en/development/ci-scope.md
+  s_2ef0feea0a110d::t_6eda6f5a8d62f1 46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "9169828cdc8286b73157d76122f4f75b42d27320",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

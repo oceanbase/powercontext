@@ -1,0 +1,27 @@
+tests/test_system_cli.py
+  s_52cdcb31682ac0::t_edd40c160c77c0 2201-2203,2209,2215-2219,2229-2233,2239-2240
+  s_52cdcb31682ac0::t_1ff70e340ccacd 2204-2208,2210-2214,2220-2228,2234-2238
+src/powercontext/cli/system.py
+  s_52cdcb31682ac0::t_e21362b367dad3 50,1162-1165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "09b9b8bf29a675d58e3c10fb5976e138e363c39c",
+  "prompts": {},
+  "sessions": {
+    "s_52cdcb31682ac0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23625-e3f3-7df1-9579-27c067e66238",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_1ff70e340ccacd": 24,
+    "t_e21362b367dad3": 24,
+    "t_edd40c160c77c0": 24
+  }
+}

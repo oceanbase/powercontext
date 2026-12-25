@@ -1,0 +1,424 @@
+src/powercontext/http/_generated/models.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 3252,6858-6863
+tests/builtin/runtime/test_model_usage_recorder.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 991-994
+website/tests/fonts.test.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-86
+docs/en/docs/develop/interfaces.md
+  s_52cdcb31682ac0::t_f10cafb9eb374f 335-337
+docs/zh/docs/operate/observability.md
+  s_52cdcb31682ac0::t_f10cafb9eb374f 272-276,278-279
+tests/test_runtime_readiness_observations.py
+  s_52cdcb31682ac0::t_100533c405bfae 41,275-298
+  s_52cdcb31682ac0::t_d3f70e9cb00f85 18,20,38,299-303
+desktop/src-tauri/src/connections/compatibility.json
+  s_52cdcb31682ac0::t_9e4006c4c48531 2005-2030
+  s_52cdcb31682ac0::t_0ef119aa17d1af 2031-2046
+.github/ci-paths.toml
+  s_52cdcb31682ac0::t_9e4006c4c48531 18,28-33,124,267-269
+  s_52cdcb31682ac0::t_ab90f9ec2ed7e8 270
+integrations/openclaw/plugins/memory-powercontext/src/lifecycle.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 33
+integrations/opencode/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+desktop/src-tauri/tauri.macos.conf.json
+  s_52cdcb31682ac0::t_9e4006c4c48531 35
+integrations/hermes/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+integrations/zcode/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+src/powercontext/service/model.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 21,99-100,149-154,187,231-232,347-349
+  s_52cdcb31682ac0::t_472a8c32468f23 350-352
+integrations/agent-plugin/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+tests/e2e/test_reviewed_generation.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 27,32,36,62-67,69-77,79,104,124,126-173,209-249
+  s_52cdcb31682ac0::t_3b51317137f791 250-251
+integrations/cindy/src/worker.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 20-21
+tests/test_integration_lifecycle.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 127-129,153,156
+src/powercontext/builtin/runtime/application.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 3960,4757-4769
+  s_52cdcb31682ac0::t_100533c405bfae 4494,4590,4699-4703,4706-4712,4724-4725
+integrations/claude-code/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+tests/e2e/gateway_core_process.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-85
+website/README.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 28-31,42-44,47-59
+  s_52cdcb31682ac0::t_6f29292c553116 60
+desktop/scripts/check_macos_deployment_target.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-107
+docs/en/docs/workflows/create-and-export-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 57
+integrations/dsh/plugins/powercontext/tests/runtime/runtime.test.mjs
+  s_52cdcb31682ac0::t_9e4006c4c48531 450-481
+integrations/agent-plugin/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+.github/workflows/desktop-candidate.yml
+  s_52cdcb31682ac0::t_9e4006c4c48531 128-131
+integrations/pi/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+integrations/codex/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+integrations/kimi-code/plugins/powercontext/shared/recall-query.mjs
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-43
+integrations/opencode/plugins/powercontext/lib/tui.js
+  s_52cdcb31682ac0::t_9e4006c4c48531 2513,2571
+integrations/pi/plugins/powercontext/src/recall-query.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-43
+desktop/ui/tests/overview-state.test.tsx
+  s_52cdcb31682ac0::t_9e4006c4c48531 18,22-26,51,55,63-159,191,221,243-246,248,262-407
+  s_52cdcb31682ac0::t_1e8f5f16a09d04 408
+integrations/workbuddy/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+integrations/pi/plugins/powercontext/src/tools.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 754-755,776-777
+src/powercontext/builtin/runtime/relational.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 27,274,351-353,417-459,461-463,470,686-689,1647-1648,1654-1657,1729-1731,2041-2043
+pyproject.toml
+  s_52cdcb31682ac0::t_9e4006c4c48531 202
+scripts/generate_api.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 197,418-419,425-431
+docs/zh/development/ci-scope.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 23,77,83,87-120,227,253
+.env.example
+  s_52cdcb31682ac0::t_9e4006c4c48531 122-125
+tests/e2e/gateway_process_fixture.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-349
+desktop/README.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 31,151-155,181-182
+docs/zh/development/desktop-delivery-plan.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 38,149-151,156-163
+integrations/dify/ACCEPTANCE.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 31
+.github/actions/setup-playwright/action.yml
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-39
+docs/zh/docs/integrations/codex.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 202-205
+integrations/hermes/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+integrations/kimi-code/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+integrations/workbuddy/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+release/upgrade-support.json
+  s_52cdcb31682ac0::t_9e4006c4c48531 6-7
+.github/workflows/gateway.yml
+  s_52cdcb31682ac0::t_9e4006c4c48531 132,135
+docs/zh/docs/integrations/dsh.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 127-162,608-609,623-625
+  s_52cdcb31682ac0::t_9e94d50ce025e3 626
+src/powercontext/service/environment.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 86-88,90-93,153-157,249-252,281-282
+  s_52cdcb31682ac0::t_2b17b34a30e260 283-284
+integrations/dsh/plugins/powercontext/lib/index.js
+  s_52cdcb31682ac0::t_9e4006c4c48531 4285-4304
+  s_52cdcb31682ac0::t_b7e8abca4d8dd9 4305-4306
+integrations/opencode/plugins/powercontext/src/config.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 26-27,42,115
+website/src/app/fonts/fallbacks.css
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-45
+integrations/codex/plugins/powercontext/README.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 15-17
+docs/zh/docs/integrations/opencode.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 93,98,112-136
+tests/test_ci_pipeline.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 400-422
+integrations/dify/plugin/tools/pc_skill_generate.yaml
+  s_52cdcb31682ac0::t_9e4006c4c48531 23-31,166,172-176,392-397
+integrations/zcode/plugins/powercontext/shared/recall-query.mjs
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-43
+.github/workflows/AGENTS.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 14-26
+src/powercontext/builtin/runtime/config.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 273-274
+src/powercontext/http/_generated/operations.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 2623,2706
+integrations/codex/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+integrations/minimax/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+integrations/minimax/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+website/src/app/fonts/ibm-plex-sans/LICENSE
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-93
+docs/en/docs/integrations/dsh.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 160-196,707-708,722-724
+  s_52cdcb31682ac0::t_dc4a23005a376e 725
+src/powercontext/builtin/runtime/composition.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 248,565,752-754,1104-1105
+  s_52cdcb31682ac0::t_100533c405bfae 947
+integrations/claude-code/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+tests/e2e/zcode_acceptance/protocol.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 219-220,242
+evaluation/skills/skill-up/skill-lock.json
+  s_52cdcb31682ac0::t_9e4006c4c48531 4,6,9-10,17
+integrations/kimi-code/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+integrations/openclaw/plugins/memory-powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+src/powercontext/builtin/persistence/candidates.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 436-438,479,501-509,522,527-531,533-536,540,549-555,563
+integrations/dsh/plugins/dsh-pet/src/index.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 22
+src/powercontext/server/dashboard/templates/components/review-inspection.html
+  s_52cdcb31682ac0::t_9e4006c4c48531 26
+.github/workflows/desktop.yml
+  s_52cdcb31682ac0::t_9e4006c4c48531 181,187,194-196,202-203
+integrations/zcode/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+integrations/dsh/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+integrations/pi/plugins/powercontext/src/invoke.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 203
+desktop/ui/src/app/style.css
+  s_52cdcb31682ac0::t_9e4006c4c48531 838-870,956-964,2479-2480
+src/powercontext/server/dashboard/labels.json
+  s_52cdcb31682ac0::t_9e4006c4c48531 317
+src/powercontext/builtin/portability/bundle.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 2523
+.github/ci-examples/README.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 15-20
+integrations/dsh/plugins/dsh-pet/lib/index.js
+  s_52cdcb31682ac0::t_9e4006c4c48531 2207,2220
+tests/e2e/test_homepage_browser.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-244
+src/powercontext/builtin/runtime/family_processing.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 257-258
+docs/en/development/desktop-delivery-plan.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 39,157-171
+integrations/dify/plugin/tools/pc_review_get.yaml
+  s_52cdcb31682ac0::t_9e4006c4c48531 66-70,265-270
+integrations/pi/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+src/powercontext/builtin/review/service.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 143,396-397,458,467-469,487,498,502-512
+integrations/cindy/plugins/powercontext-hooks/node/worker.cjs
+  s_52cdcb31682ac0::t_9e4006c4c48531 2211-2213,2226
+desktop/README.zh.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 33,130-132,147
+AGENTS.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 29
+integrations/dify/plugin/tools/pc_experience_generate.yaml
+  s_52cdcb31682ac0::t_9e4006c4c48531 23-31,141,147-151,367-372
+integrations/dsh/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+integrations/dsh/plugins/powercontext/src/recall.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 23-24
+website/src/app/fonts/README.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-90
+website/src/app/fonts/fraunces/LICENSE
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-93
+tests/test_desktop_macos_bundle.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 15,21,138-227
+integrations/opencode/plugins/powercontext/tests/plugin.spec.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 30,73-81,699-773
+  s_52cdcb31682ac0::t_0a284e8e2fa808 774
+tests/test_ops_installer.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 178-203
+integrations/dsh/plugins/powercontext/tests/recall-query.spec.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 19
+website/src/components/home/home.css
+  s_52cdcb31682ac0::t_9e4006c4c48531 2066-2073
+docs/en/docs/workflows/create-and-review-experience.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 43,47,110
+desktop/ui/src/generated/api.d.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 1609,1669,3432-3433,5693,9575,9668
+evaluation/zcode_guidance/skill-lock.json
+  s_52cdcb31682ac0::t_9e4006c4c48531 4,6,9-10
+integrations/codex/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+integrations/lifecycle/recall-query.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-40
+tests/e2e/test_candidate_review_authority.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 315-379
+website/src/app/fonts.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 17-18,21-27,32-39,44-50
+integrations/dsh/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+integrations/dsh/plugins/powercontext/tests/runtime/fixture.mjs
+  s_52cdcb31682ac0::t_9e4006c4c48531 132-153,385,398-399,424
+tests/e2e/test_opencode_service_chain.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 400-433
+integrations/openclaw/plugins/memory-powercontext/src/recall-query.spec.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 19
+integrations/pi/plugins/powercontext/src/prepared-context.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 19-21
+integrations/dsh/plugins/powercontext/src/companion-memory.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 21-22
+tests/e2e/test_gateway_process_fixture.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-224
+tests/test_service_environment.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 29,32-37,43-44,383-494
+integrations/dsh/plugins/powercontext/src/recall-query.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-43
+integrations/hermes/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+website/src/app/fonts/jetbrains-mono/LICENSE
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-93
+integrations/dsh/plugins/powercontext/tests/runtime/README.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 57-59
+docs/zh/docs/workflows/experience-and-skill-lifecycle.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 9,40
+src/powercontext/http/_generated/schema.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 3974-3981,3991,4086-4093,4101,8438-8453,14555
+tests/test_ci_changes.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 46-48,53,55-68,132,199-200,290-310
+  s_52cdcb31682ac0::t_eb68c43294d328 311-312
+integrations/opencode/plugins/powercontext/src/recall-query.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-43
+docs/en/docs/operate/configuration.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 585-598
+integrations/dify/catalog.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 93-96,105-108
+integrations/agent-plugin/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+integrations/opencode/plugins/powercontext/tests/recall-query.spec.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 19
+integrations/claude-code/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+integrations/zcode/plugins/powercontext/hooks/user_prompt_submit.mjs
+  s_52cdcb31682ac0::t_9e4006c4c48531 24,81
+docs/zh/docs/workflows/create-and-export-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 57
+src/powercontext/builtin/review/models.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 75
+src/powercontext/server/dashboard/routes.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 841-843
+tests/e2e/test_scheduled_experience_incubation.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 20,30,54,60,62,138-156,168,172-176,178,184,191,219,221,229-232,250-252,264-271,290-292
+desktop/ui/src/app/Overview.tsx
+  s_52cdcb31682ac0::t_9e4006c4c48531 23,31-32,638-647,712-722,1214-1215,1228,1292,1389,1436,1438,1442-1445,1501-1509,1519,1523,1525-1528,1533-1537,1543,1546-1548,1550,1555,1562,1570-1579,1583-1618,1622,1624,1626,1628,1630-1640,1642-1683,1685,1691
+integrations/dify/plugin/tools/pc_review_list.yaml
+  s_52cdcb31682ac0::t_9e4006c4c48531 151-155,372-377
+integrations/openclaw/plugins/memory-powercontext/src/recall-query.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 1-43
+integrations/opencode/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+scripts/generate_integration_lifecycle.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 99-104,123-126,170
+tests/test_ops_database_admission.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 25,198-206
+docs/en/docs/operate/observability.md
+  s_52cdcb31682ac0::t_f10cafb9eb374f 300-304
+website/src/components/home/testimonial-wall.tsx
+  s_52cdcb31682ac0::t_9e4006c4c48531 40-44,54,77,80
+docs/en/docs/get-started/configure-models.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 105
+integrations/hermes/plugins/powercontext/commands.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 896,935-936
+docs/en/development/ci-scope.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 23,77,83,87-118,223,249
+integrations/minimax/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+integrations/dify/plugin/references/artifacts.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 5,7-11
+integrations/openclaw/plugins/memory-powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 8,10
+integrations/opencode/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+src/powercontext/builtin/review/generation.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 68
+docs/en/docs/integrations/codex.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 244-248
+docs/zh/docs/operate/configuration.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 531-544
+docs/zh/docs/get-started/configure-models.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 97
+docs/zh/docs/workflows/create-and-review-experience.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 44,46,50,112
+integrations/kimi-code/plugins/powercontext/hooks/user_prompt_submit.mjs
+  s_52cdcb31682ac0::t_9e4006c4c48531 22,71
+integrations/pi/plugins/powercontext/tests/tools.spec.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 464-466
+integrations/kimi-code/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+integrations/opencode/plugins/powercontext/lib/index.js
+  s_52cdcb31682ac0::t_9e4006c4c48531 2168,2226,2475-2477,2490,2653-2655,2843-2844,2848,3205,3227,3337-3363,3376
+docs/en/docs/integrations/opencode.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 103,108,124-147
+integrations/workbuddy/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+docs/en/docs/workflows/experience-and-skill-lifecycle.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 9,43
+src/powercontext/server/dashboard/labels.en.json
+  s_52cdcb31682ac0::t_9e4006c4c48531 317
+src/powercontext/server/mapping.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 1055,1063-1065
+integrations/opencode/plugins/powercontext/src/index.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 26-27,48-52,86-88,289-290,295,618,641-642,751-774,790
+desktop/vite.config.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 32-39
+integrations/openclaw/plugins/memory-powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+src/powercontext/builtin/authz/worker.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 106-133
+.github/workflows/master.yml
+  s_52cdcb31682ac0::t_9e4006c4c48531 1727,1741-1765,1980-1981
+integrations/opencode/plugins/powercontext/lib/tui.d.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 52-53
+src/powercontext/server/database_admission.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 112
+src/powercontext/server/factory.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 58,308-317
+src/powercontext/server/dashboard/templates/review.html
+  s_52cdcb31682ac0::t_9e4006c4c48531 102
+src/powercontext/server/mcp.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 151-152
+integrations/opencode/plugins/powercontext/tests/config.spec.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 43-48
+src/powercontext/service/launcher.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 141-147,149-158
+integrations/dify/plugin/powercontext_dify/contract.json
+  s_52cdcb31682ac0::t_9e4006c4c48531 1379-1389,2354
+integrations/opencode/plugins/powercontext/README.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 34-35,56-59
+integrations/pi/plugins/powercontext/tests/recall-query.spec.ts
+  s_52cdcb31682ac0::t_9e4006c4c48531 19
+website/src/components/home/hero-demo.tsx
+  s_52cdcb31682ac0::t_9e4006c4c48531 105-117,288-290
+docs/zh/docs/develop/interfaces.md
+  s_52cdcb31682ac0::t_f10cafb9eb374f 316-318
+docs/zh/docs/operate/troubleshoot.md
+  s_52cdcb31682ac0::t_f10cafb9eb374f 135-136
+integrations/zcode/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 4
+integrations/pi/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_9e4006c4c48531 20
+tests/test_service.py
+  s_52cdcb31682ac0::t_9e4006c4c48531 2072-2153
+openapi/powercontext.yaml
+  s_52cdcb31682ac0::t_9e4006c4c48531 3321-3323,3335,3440-3442,3454,7950-7953,13251
+desktop/src-tauri/src/transport/operations.json
+  s_52cdcb31682ac0::t_2b858f739c21e8 2
+desktop/ui/src/generated/operations.ts
+  s_52cdcb31682ac0::t_1f739a2c62651b 18
+evaluation/skills/skill-up/vendor/powercontext-project-context/SKILL.md
+  s_52cdcb31682ac0::t_bfa1c3cc1c25e1 20
+evaluation/skills/skill-up/vendor/powercontext-project-context/references/experience-skill.md
+  s_52cdcb31682ac0::t_34fee0e5b6303d 4
+evaluation/skills/skill-up/vendor/powercontext-project-context/references/experience-skills.md
+  s_52cdcb31682ac0::t_5cb8b714df6b0f 8,10
+uv.lock
+  s_52cdcb31682ac0::t_eae85d9c5b8b83 3579-3581,3825
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "b9fef0920807094c094cf05319d2c534668b16a7",
+  "prompts": {},
+  "sessions": {
+    "s_52cdcb31682ac0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23625-e3f3-7df1-9579-27c067e66238",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}

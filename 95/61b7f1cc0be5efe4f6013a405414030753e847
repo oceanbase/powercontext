@@ -1,0 +1,24 @@
+docs/en/docs/workflows/knowledge-base.md
+  s_7f765d4c7223be::t_e5b7ce8a0f227d 165
+docs/zh/docs/workflows/knowledge-base.md
+  s_7f765d4c7223be::t_ac274942dd971f 148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9561b7f1cc0be5efe4f6013a405414030753e847",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_e5c6f1df206813": 3
+  }
+}

@@ -1,0 +1,28 @@
+tests/knowledge_base/test_revision_evidence.py
+  s_7f765d4c7223be::t_fa2a1eb6170e78 258-260,269-280,293-295,307
+  s_7f765d4c7223be::t_cdb0dd178bb1bb 296,299-300,308-309
+plugins/knowledge-base/pc_knowledge_base/content.py
+  s_7f765d4c7223be::t_fa2a1eb6170e78 31,589-593,1074-1080,1093-1094,1105-1106,1131-1132,1136-1138,1141,1309-1315,1325,1430
+  s_7f765d4c7223be::t_82ed3fed3a3b0c 1316-1317
+  s_7f765d4c7223be::t_4f919dc83a67cf 1318-1319
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b4ce7efbc33db9d4b16cef44f08ac91b785d3323",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_82ed3fed3a3b0c": 2,
+    "t_fa2a1eb6170e78": 2
+  }
+}

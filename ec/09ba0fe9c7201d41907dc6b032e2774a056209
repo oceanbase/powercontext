@@ -1,0 +1,26 @@
+.github/scripts/kb_click_events.js
+  s_2ef0feea0a110d::t_f575aa282d6179 20-21,25,27,65-67,77,86,90,119,121,123-126,148-150
+  s_2ef0feea0a110d::t_1b582ad325a3f0 105-106,110-118,120,122,127
+.github/workflows/kb-checkbox-diagnostic.yml
+  s_2ef0feea0a110d::t_1b582ad325a3f0 60,64
+.github/scripts/kb_click_diagnostic.py
+  s_2ef0feea0a110d::t_1b582ad325a3f0 41-42,96,98-101,104-106,108,119-122,246-247,249,251-252,260,266,279,282,305-306,317,322-323,337,339-342
+  s_2ef0feea0a110d::t_f575aa282d6179 97,102-103,107,111-118,228
+  s_2ef0feea0a110d::t_74516bd1e6859d 109-110,256,265,267-269,271-277
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "ec09ba0fe9c7201d41907dc6b032e2774a056209",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

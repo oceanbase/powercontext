@@ -1,0 +1,46 @@
+tests/test_integration_manifest.py
+  s_d4e1f9003cdf4f::t_28d084f684fec9 288-290
+  s_d4e1f9003cdf4f::t_12e0d4086d60f1 282,295
+  s_d4e1f9003cdf4f::t_a1084e3dd96c44 21,27,39,268-281,283-287,291-294,296-304
+  s_d4e1f9003cdf4f::t_13301555b4509e 305-306
+docs/zh/docs/integrations/minimax.md
+  s_d4e1f9003cdf4f::t_10b8daa15a037a 21-24,26
+  s_d4e1f9003cdf4f::t_53b3eab3ee2d74 25
+src/powercontext/cli/config_wizard.py
+  s_d4e1f9003cdf4f::t_7fe159116ba835 874-879,1377,1531-1552
+  s_d4e1f9003cdf4f::t_40b448a67ddd3e 1553-1554
+docs/zh/docs/integrations/index.md
+  s_d4e1f9003cdf4f::t_35b27603e7fb58 17,20-32,35-36,49-52,133-135,155
+  s_d4e1f9003cdf4f::t_e6350902a33fb6 139
+  s_d4e1f9003cdf4f::t_a32b4e7814bb02 136
+tests/test_config_wizard.py
+  s_d4e1f9003cdf4f::t_8b54835d6bf8a2 354,356,359-360,362-378,382-384
+  s_d4e1f9003cdf4f::t_9d4160a812f048 379-381
+  s_d4e1f9003cdf4f::t_fad41c07a2dd42 355,357-358
+  s_d4e1f9003cdf4f::t_f33fc949e1b031 361
+docs/zh/docs/get-started/agent-install.md
+  s_d4e1f9003cdf4f::t_e6350902a33fb6 31,39,43-62,68,285-286,288-292,519-526,533-535,537
+docs/en/docs/integrations/minimax.md
+  s_d4e1f9003cdf4f::t_10b8daa15a037a 21-24,26
+  s_d4e1f9003cdf4f::t_53b3eab3ee2d74 25
+docs/en/docs/integrations/index.md
+  s_d4e1f9003cdf4f::t_35b27603e7fb58 20,23-35,38-39,52-55,155-158,161,178
+docs/en/docs/get-started/agent-install.md
+  s_d4e1f9003cdf4f::t_e6350902a33fb6 31,39,43-62,68,285-286,288-292,519-526,533-535,537
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "03256346e4e45ad11297bed1d6864d9e7959e230",
+  "prompts": {},
+  "sessions": {
+    "s_d4e1f9003cdf4f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a16-2987-7ec1-a56e-d8be2ec7d80b",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

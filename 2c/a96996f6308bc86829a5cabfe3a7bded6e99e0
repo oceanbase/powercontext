@@ -1,0 +1,81 @@
+src/powercontext/server/database_migration.py
+  s_eae2c39c74bc00::t_a97a01f1543bef 31,433-435
+tests/test_database_migration_cli.py
+  s_eae2c39c74bc00::t_3dd423f95b5c1a 22,25,29-30,34,781-782,793-803,805-806,808,810-820,824-826
+  s_eae2c39c74bc00::t_68fffd33794255 804,809,827
+  s_eae2c39c74bc00::t_1ef5c15017c215 807
+  s_eae2c39c74bc00::t_9b2766b51c2585 821-823
+  s_eae2c39c74bc00::t_8aca62188bafa5 783-792
+tests/e2e/test_worker_logging.py
+  s_eae2c39c74bc00::t_759e6f8c9f0e25 56,500,509-510,668
+  s_eae2c39c74bc00::t_186c139c77ee8f 45,58,494-499,501-505,539,663-667,669-670,702,711-712,723-724
+  s_eae2c39c74bc00::t_3c69577ce41315 43-44,57,506-508,511-531,540
+src/powercontext/_logging.py
+  s_eae2c39c74bc00::t_9b2766b51c2585 67-70
+  s_eae2c39c74bc00::t_2a012db2c7ea81 82
+src/powercontext/builtin/persistence/migrations/sqlite.py
+  s_eae2c39c74bc00::t_a97a01f1543bef 41,376-377
+src/powercontext/builtin/runtime/artifact_processing.py
+  s_eae2c39c74bc00::t_2a012db2c7ea81 70,74,2060,2245,2314,2324,2334
+  s_eae2c39c74bc00::t_3c69577ce41315 1459
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_eae2c39c74bc00::t_d4b87adf9eb85b 160-163
+src/powercontext/builtin/persistence/migrations/connections.py
+  s_eae2c39c74bc00::t_a97a01f1543bef 50,372-374
+docs/en/docs/operate/database-migrations.md
+  s_eae2c39c74bc00::t_d4b87adf9eb85b 506-511
+src/powercontext/builtin/processing_diagnostics.py
+  s_eae2c39c74bc00::t_a3da8870bad25f 373
+  s_eae2c39c74bc00::t_2a012db2c7ea81 361-372,374-384,406,468
+  s_eae2c39c74bc00::t_759e6f8c9f0e25 396
+src/powercontext/builtin/persistence/database.py
+  s_eae2c39c74bc00::t_a97a01f1543bef 23,28,31,512,518-533
+src/powercontext/builtin/persistence/migrations/models.py
+  s_eae2c39c74bc00::t_a97a01f1543bef 24-26,42-50
+  s_eae2c39c74bc00::t_3dbdec01f13fa4 51-52
+src/powercontext/builtin/persistence/migrations/domains.py
+  s_eae2c39c74bc00::t_a97a01f1543bef 28,206-207
+tests/builtin/persistence/test_database_migration_domains.py
+  s_eae2c39c74bc00::t_369553ac8bf0f7 320-322,340-350
+  s_eae2c39c74bc00::t_3dd423f95b5c1a 28-31,36-38,86,236,313-314,327,329,339,351,353-359,361,364-372,375-376,380-384,386-402
+  s_eae2c39c74bc00::t_0598439020a0d5 315-319,323-326,328,330-338,352,362-363,373-374,385
+  s_eae2c39c74bc00::t_9b2766b51c2585 360,377-379
+docs/zh/docs/operate/database-migrations.md
+  s_eae2c39c74bc00::t_d4b87adf9eb85b 301-302
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2ca96996f6308bc86829a5cabfe3a7bded6e99e0",
+  "prompts": {},
+  "sessions": {
+    "s_eae2c39c74bc00": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2648c-479f-7d83-89e1-4a26443a7583",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_0598439020a0d5": 1,
+    "t_186c139c77ee8f": 1,
+    "t_1ef5c15017c215": 1,
+    "t_2a012db2c7ea81": 1,
+    "t_369553ac8bf0f7": 1,
+    "t_3c69577ce41315": 1,
+    "t_3dd423f95b5c1a": 1,
+    "t_438f7e82de7cfc": 1,
+    "t_46f48646a4c95d": 1,
+    "t_68fffd33794255": 1,
+    "t_759e6f8c9f0e25": 1,
+    "t_8aca62188bafa5": 1,
+    "t_9b2766b51c2585": 1,
+    "t_a3da8870bad25f": 1,
+    "t_a97a01f1543bef": 1,
+    "t_c50a6363253db9": 1,
+    "t_d4b87adf9eb85b": 1,
+    "t_f1d87fe8054c8b": 1
+  }
+}

@@ -1,0 +1,16 @@
+desktop/VALIDATION.md
+  h_231a34833395a1 4042-4069
+desktop/src-tauri/src/connections/compatibility.json
+  h_231a34833395a1 2149-2170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "1da093e5e7e05b1935799f8f6dcbb6b33e34af0a",
+  "prompts": {},
+  "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    }
+  }
+}

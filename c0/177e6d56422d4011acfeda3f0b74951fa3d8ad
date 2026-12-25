@@ -1,0 +1,36 @@
+tests/e2e/worker_timeout_diagnostics.py
+  s_25e13d587f1093::t_8cb497d92d8e2e 22,62,113,118
+tests/builtin/runtime/test_artifact_processing.py
+  s_25e13d587f1093::t_8cb497d92d8e2e 86-92,303
+.github/workflows/master.yml
+  s_25e13d587f1093::t_ef4be8c308507e 861-863
+tests/test_ci_pytest_diagnostics.py
+  s_25e13d587f1093::t_8cb497d92d8e2e 153
+tests/builtin/runtime/test_worker_result_lifecycle.py
+  s_25e13d587f1093::t_e9d390c629dd01 20-21,23,40,112-174,189,194
+  s_25e13d587f1093::t_7dbbfd02583ad4 49-52
+  s_25e13d587f1093::t_1b4570fbd28aa0 1-19,22,24-39,41-48,53-111,175-176,183,185,200,205,207,209
+  s_25e13d587f1093::t_8568f226dd879a 177-182,184,186-188,190-193,195-199,201-204,206,208
+src/powercontext/builtin/runtime/artifact_processing.py
+  s_25e13d587f1093::t_ef4be8c308507e 372,2133-2135
+  s_25e13d587f1093::t_42957ca349a49a 39,276-280,298-299,358-371,373-377,412-413,415-417,422-423,440,442-443,449-454,469,472,474-488
+  s_25e13d587f1093::t_8cb497d92d8e2e 406-410,444-446
+  s_25e13d587f1093::t_121b48e82e4641 380-382,384-387,389,391-394,396-404,414,418-421
+  s_25e13d587f1093::t_daa30c00a1f390 378-379,405,411
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "c0177e6d56422d4011acfeda3f0b74951fa3d8ad",
+  "prompts": {},
+  "sessions": {
+    "s_25e13d587f1093": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23603-74e8-7713-85aa-c94d42459a5c",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}

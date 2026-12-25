@@ -1,0 +1,68 @@
+plugins/knowledge-base/pc_knowledge_base/service.py
+  h_d8db45f291afbe 1088,1290-1291
+  s_7f765d4c7223be::t_72e4dd1d1a49e8 1114
+  s_7f765d4c7223be::t_8c29a02e7b5b8d 1114
+  s_7f765d4c7223be::t_9391d06762c7f6 1114
+  s_7f765d4c7223be::t_d74529496e36fa 1114
+  s_7f765d4c7223be::t_ba9b5783961234 1114
+plugins/knowledge-base/pc_knowledge_base/store.py
+  h_d8db45f291afbe 20,141-203,202-203,359,379-390,540-541,670-673
+tests/knowledge_base/test_retrieval_optimization.py
+  h_d8db45f291afbe 738-807
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c992adf467bad0da67e909543646f47aeb0656c7",
+  "prompts": {},
+  "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    },
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    },
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_96469a3cb53df0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26480-0537-7193-b381-4a93fd3bda45",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_b6b2183ddf44ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f1e-1de6-7fe1-b6ce-1d9d5a917c3e",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}

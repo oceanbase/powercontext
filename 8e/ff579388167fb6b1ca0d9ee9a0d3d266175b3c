@@ -1,0 +1,31 @@
+integrations/codex/plugins/powercontext/README.md
+  s_608daf1eb5517b::t_23d0a312c73366 15-17
+integrations/dify/plugin/references/artifacts.md
+  s_608daf1eb5517b::t_23d0a312c73366 5,7
+docs/en/docs/integrations/codex.md
+  s_608daf1eb5517b::t_23d0a312c73366 244-248
+integrations/dify/plugin/tools/pc_experience_generate.yaml
+  s_608daf1eb5517b::t_23d0a312c73366 23-31
+integrations/dify/plugin/tools/pc_skill_generate.yaml
+  s_608daf1eb5517b::t_23d0a312c73366 23-31
+integrations/dify/catalog.py
+  s_608daf1eb5517b::t_23d0a312c73366 93-96,105-108
+docs/zh/docs/integrations/codex.md
+  s_608daf1eb5517b::t_23d0a312c73366 202-205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "8eff579388167fb6b1ca0d9ee9a0d3d266175b3c",
+  "prompts": {},
+  "sessions": {
+    "s_608daf1eb5517b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}

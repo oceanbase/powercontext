@@ -1,0 +1,21 @@
+docs/en/docs/get-started/quickstart.md
+  s_d4e1f9003cdf4f::t_e2392a8f6cd062 17
+docs/zh/docs/get-started/quickstart.md
+  s_d4e1f9003cdf4f::t_e2392a8f6cd062 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "4885ed79472feb43bcea2fdef0da0e826dac126c",
+  "prompts": {},
+  "sessions": {
+    "s_d4e1f9003cdf4f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a16-2987-7ec1-a56e-d8be2ec7d80b",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
