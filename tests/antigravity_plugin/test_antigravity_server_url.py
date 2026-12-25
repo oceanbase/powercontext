@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -28,12 +29,13 @@ from typing import Any
 
 import pytest
 
-from powercontext.cli.antigravity import AntigravityInstaller
-from powercontext.cli.installation import PluginSource
+from powercontext.cli.antigravity import AntigravityInstaller, antigravity_plugin_dir
+from powercontext.cli.installation import PluginSource, SetupError, setup
 from powercontext.cli.native_transport import resolve_host_transport
 from powercontext.cli.transport import SetupTransport
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+_PLUGIN = "integrations/antigravity/plugins/powercontext"
 _SETUP_URL = "http://127.0.0.1:18001"
 _SHARED_URL = "http://127.0.0.1:18002"
 _HOST_URL = "http://127.0.0.1:18003"
@@ -171,3 +173,40 @@ def test_antigravity_variable_moves_only_the_hook(monkeypatch: pytest.MonkeyPatc
     assert _hook_url(plugin, tmp_path) == _HOST_URL
     with pytest.raises(ValueError, match="Antigravity Hook and MCP URLs differ"):
         resolve_host_transport("antigravity")
+
+
+def _older_source(directory: Path) -> str:
+    """Copy the plugin with the metadata of v1.6.4, whose Hooks read the shared variable before the saved Server."""
+
+    shutil.copytree(_REPOSITORY_ROOT / _PLUGIN, directory / _PLUGIN)
+    metadata = {"powercontext": {"memoryProtocol": "atomic-artifact-v1"}}
+    (directory / _PLUGIN / ".powercontext.json").write_text(json.dumps(metadata), encoding="utf-8")
+    return str(directory)
+
+
+def test_setup_refuses_a_variable_that_the_selected_plugin_reads_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", _SHARED_URL)
+    with pytest.raises(SetupError, match="Unset POWERCONTEXT_CLIENT_SERVER_URL"):
+        setup("antigravity", _older_source(tmp_path / "older"), server_url=_SETUP_URL)
+    assert not antigravity_plugin_dir().exists()
+
+    setup("antigravity", str(_REPOSITORY_ROOT), server_url=_SETUP_URL)
+    _assert_hook_and_doctor_use(antigravity_plugin_dir(), tmp_path, _SETUP_URL)
+
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", _HOST_URL)
+    with pytest.raises(SetupError, match="Unset POWERCONTEXT_ANTIGRAVITY_SERVER_URL"):
+        setup("antigravity", str(_REPOSITORY_ROOT), server_url=_SETUP_URL)
+
+
+def test_older_installed_plugin_keeps_the_conflict_diagnostics(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    setup("antigravity", _older_source(tmp_path / "older"), server_url=_SETUP_URL)
+    assert resolve_host_transport("antigravity")[0] == _SETUP_URL
+
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", _SHARED_URL)
+    with pytest.raises(ValueError, match="Antigravity Hook and MCP URLs differ"):
+        resolve_host_transport("antigravity")
+    connection = SetupTransport(host="antigravity", server_url=_SETUP_URL, allow_insecure_http=False)
+    with pytest.raises(SetupError, match="Unset POWERCONTEXT_CLIENT_SERVER_URL"):
+        AntigravityInstaller().configure(connection)

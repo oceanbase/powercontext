@@ -190,19 +190,35 @@ def setup_environment() -> dict[str, str]:
 
 def _explicit_setup_endpoint(host: str, server_url: str) -> str:
     """Honor a chosen URL only when inherited runtime overrides cannot undo it."""
+    from powercontext.cli.installation import installers
+
     endpoint = normalize_client_url(server_url).removesuffix("/mcp").rstrip("/")
     keys = _setup_endpoint_environment_names(host)
-    if host == "antigravity":  # At runtime the saved endpoint precedes the shared variable.
-        keys = tuple(key for key in keys if key != "POWERCONTEXT_CLIENT_SERVER_URL")
     if host == "claude-code":
         keys += ("CLAUDE_PLUGIN_OPTION_SERVER_URL",)
+    if getattr(installers()[host], "checks_shared_server_url", False):
+        keys = tuple(key for key in keys if key != "POWERCONTEXT_CLIENT_SERVER_URL")
+    _reject_endpoint_overrides(endpoint, keys)
+    return endpoint
+
+
+def reject_shared_server_url(endpoint: str) -> None:
+    """Refuse a chosen endpoint for a plugin that reads POWERCONTEXT_CLIENT_SERVER_URL before the saved one."""
+    from powercontext.cli.installation import SetupError
+
+    try:
+        _reject_endpoint_overrides(endpoint, ("POWERCONTEXT_CLIENT_SERVER_URL",))
+    except ValueError as error:
+        raise SetupError(str(error)) from error
+
+
+def _reject_endpoint_overrides(endpoint: str, keys: tuple[str, ...]) -> None:
     for key in keys:
         if os.environ.get(key) and normalize_client_url(os.environ[key]).removesuffix("/mcp").rstrip("/") != endpoint:
             raise ValueError(  # noqa: TRY003
                 f"{key} conflicts with --server-url and would override the installed endpoint at runtime. "
                 f"Unset {key} or set it to the selected URL, then rerun setup."
             )
-    return endpoint
 
 
 def _saved_setup_endpoints(host: str, native_endpoint: str | None) -> list[tuple[str, str]]:
