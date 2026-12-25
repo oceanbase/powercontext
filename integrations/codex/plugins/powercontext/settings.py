@@ -117,10 +117,14 @@ class _McpEndpointSettingsSource(PydanticBaseSettingsSource):
             servers = {}
         if isinstance(servers, dict):
             if "powercontext" not in servers:
-                return {"server_url": _server_url_from_mcp_configuration()}
+                return {"server_url": _server_url_from_mcp_configuration(), "managed_mcp": False}
             entry = servers["powercontext"]
             if isinstance(entry, dict) and isinstance(entry.get("url"), str):
-                return {"server_url": _http_base_url(entry["url"], allow_insecure_http=True)}
+                grants = entry.get("http_headers_helper_env_vars", [])
+                return {
+                    "server_url": _http_base_url(entry["url"], allow_insecure_http=True),
+                    "managed_mcp": isinstance(grants, list) and "POWERCONTEXT_MCP_BINDING" in grants,
+                }
         raise ValueError("Invalid Codex PowerContext MCP configuration")  # noqa: TRY003
 
 
@@ -150,6 +154,7 @@ class CodexPluginSettings(BaseSettings):
     )
 
     server_url: str = Field(default="", repr=False)
+    managed_mcp: bool = Field(default=False, exclude=True, repr=False)
     allow_insecure_http: bool | None = None
     authorization: SecretStr | None = Field(default=None, repr=False)
     scope_id: str | None = None
@@ -177,6 +182,7 @@ class CodexPluginSettings(BaseSettings):
             host="codex",
             host_environment="POWERCONTEXT_CODEX_ALLOW_INSECURE_HTTP",
             explicit=self.allow_insecure_http,
+            saved=_home_transport(self.server_url) if self.managed_mcp else None,
         )
         _http_base_url(f"{self.server_url}/mcp", allow_insecure_http=self.allow_insecure_http)
         return self
@@ -270,6 +276,28 @@ def host_bounded_http_budget(configured_seconds: float) -> float:
 
 def _codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+
+
+def _home_transport(server_url: str) -> dict[str, Any]:
+    """A shared clients.json may have been written from a different Codex home."""
+    parsed = urlsplit(server_url)
+    if parsed.scheme != "http" or _is_loopback_host(parsed.hostname or ""):
+        return {}
+    path = _codex_home() / "powercontext" / "transport.json"
+    try:
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            return {}
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if (
+        not isinstance(saved, dict)
+        or saved.get("managed_by") != "powercontext setup codex"
+        or type(saved.get("version")) is not int
+        or saved["version"] != 1
+    ):
+        return {}
+    return saved if saved.get("server_url") == server_url else {}
 
 
 def _server_url_from_mcp_configuration() -> str:

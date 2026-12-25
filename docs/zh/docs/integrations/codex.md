@@ -25,6 +25,8 @@ powercontext doctor codex
 
 `setup` 会将仓库注册为 Codex marketplace，安装 PowerContext 插件，预构建插件 Python 环境并创建用户数据目录。该命令可安全重复执行，并应与 Server 使用相同的 `--ref`。
 
+请使用 Codex CLI 0.174.0 或更高版本以支持 `http_headers_helper_env_vars`，并使用 PowerContext 插件 1.2.0 或更高版本以支持各 Codex 目录独立配置。如果 setup 或 `powercontext config agent codex` 检测到旧版插件，请先升级插件再配置连接。若 `$CODEX_HOME/config.toml` 为符号链接，安装和卸载都会停止。
+
 ### 运行环境与启动超时配置
 
 - **Python 与 `uv` 环境**：插件 Hook 通过 `PATH` 中的 `uv` 运行。setup 会在首次会话前构建 Python 环境，可能需要访问软件包索引。请使用与 Codex 相同的 `UV_PYTHON` 运行 setup，或在启动 Codex 时不设置该变量，避免 `SessionStart` 重建环境。插件更新后，若 `powercontext doctor codex` 将 `plugin_runtime` 报告为 `degraded`，请重新运行 setup 准备 Hook 环境。
@@ -35,7 +37,7 @@ powercontext doctor codex
 
 ### 首次会话 Hook 信任
 
-配置完成后开启新的 Codex 会话。发送第一条消息前，运行 `/hooks` 检查 PowerContext Hook 并按提示授予信任：
+配置完成后重启 Codex。发送第一条消息前，运行 `/hooks` 检查 PowerContext Hook 并按提示授予信任。
 
 - `SessionStart`：解析会话 Scope，并按配置加载启动上下文。
 - `UserPromptSubmit`：准备有界历史上下文，并独立将用户输入采集为 Source（若模型流量经过 gateway，请关闭此自动召回，见[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway)）；同时在开启召回或采集且 Scope 已解析时向模型提供每轮指引（仅当任务实际完成或明确中断时调用 `record_task_outcome`）。
@@ -48,7 +50,7 @@ powercontext doctor codex
 
 ### 安装与连接诊断
 
-`powercontext doctor codex --json` 通过 `mcp_tools` 报告基础 MCP 连接状态，通过 `mcp_full_profile` 报告完整工具覆盖（含 Memory、Scope 与 Handoff）。缺失工具会按名称列出并使完整度降级（基础读写仍可用），鉴权或基础连接失败会导致检查不通过。
+`powercontext doctor codex --json` 通过 `mcp_tools` 报告基础 MCP 连接状态，通过 `mcp_full_profile` 报告完整工具覆盖（含 Memory、Scope 与 Handoff）。缺失工具会按名称列出并使完整度降级（基础读写仍可用），鉴权或基础连接失败会导致检查不通过。doctor 会标明哪些缺失的工具被 Codex 策略明确禁用或排除在允许列表之外。
 
 ## 理解自动恢复、Memory 和 Handoff
 
@@ -295,7 +297,7 @@ powercontext setup codex
 powercontext doctor codex
 ```
 
-- **凭据落盘与校验**：`setup` 将与 URL 绑定的凭据写入 `$CODEX_HOME/powercontext/credentials.json`（默认 `~/.codex/powercontext/credentials.json`），并配置原生 MCP 的 `http_headers_helper` 读取该文件（命令中仅含本地路径和 Server 地址），各平台新会话无需重复导出变量。若 URL 不匹配、格式损坏或 POSIX 权限过宽，helper 拒绝发送；Prompt Hook 读取同一记录（`POWERCONTEXT_CODEX_AUTHORIZATION` 优先但不改写文件）。切勿将 token 写入 `config.toml`、`.mcp.json`、Server URL 或静态 MCP header。
+- setup 将**与 URL 绑定的凭据**写入 `$CODEX_HOME/powercontext/credentials.json`（默认 `~/.codex/powercontext/credentials.json`）。原生 MCP 的 `http_headers_helper` 和 Prompt Hook 读取同一记录，若 URL 不匹配、格式损坏或 POSIX 权限过宽，则拒绝使用已保存的凭据。新会话无需重复导出变量。显式设置的 `POWERCONTEXT_CODEX_AUTHORIZATION` 优先于已保存的凭据，Hook 可使用该值，助手仅在 Codex 授权后可使用。切勿将 token 写入 `config.toml`、`$CODEX_HOME/.env`、`.mcp.json`、Server URL 或静态 MCP 请求头。
 - **Windows 与凭据轮换**：Windows 上 `setup` 同步维护当前用户的授权环境以兼容 Codex Desktop（变更后需重启 Codex）。不带 token 重跑 `setup` 保留已有凭据，传入新 token 则轮换；切换 Server 地址且未提供新 token 时，旧凭据仅绑定原地址，不发往新地址。
 
 在 Linux 或 macOS 上验证新会话不依赖进程环境变量：
@@ -304,6 +306,8 @@ powercontext doctor codex
 unset POWERCONTEXT_CODEX_AUTHORIZATION
 powercontext doctor codex
 ```
+
+若 doctor 报告宿主无法使用已保存的凭据，请升级 Codex 和插件，重新运行 setup 并重启 Codex。
 
 如果 Server 未开启鉴权且未配置凭据，插件按匿名模式运行；如果开启鉴权而凭据缺失或错误，Hook 会自动降级放行并记录 `authentication_failed` 诊断，MCP 工具不可用但不阻塞会话。
 
@@ -334,7 +338,9 @@ powercontext setup codex
 更换地址时，运行 `powercontext setup codex --server-url <server-url>`，然后重启 Codex。
 原生 MCP 与 Hook 共用 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）中 `[mcp_servers.powercontext]` 下的 `url`。凭据助手会先核对该 URL，再提供已保存的凭据。
 使用多个 Codex 目录时，请为每个 `CODEX_HOME` 分别指定对应的 Server URL 运行 setup。
-CLI 还会将地址及针对该地址的 HTTP 授权保存到 `~/.config/powercontext/clients.json` 的 `hosts.codex` 中。各 Codex 目录默认共享此文件。已保存的明文 HTTP 授权仅对匹配的地址生效。连接不同的远程 Server 时，建议使用 HTTPS。
+CLI 将客户端设置保存到 `~/.config/powercontext/clients.json` 的 `hosts.codex` 中。Hook 和凭据助手从 `$CODEX_HOME/powercontext/transport.json` 读取当前 Codex 目录的明文 HTTP 授权。授权仅对匹配的地址生效。远程 Server 建议使用 HTTPS。
+
+setup 自动在 `$CODEX_HOME/.env` 中维护不含密钥的 `POWERCONTEXT_MCP_BINDING` 标记，Codex 在启动时加载它。如果项目、Profile 或命令行重新指定该 MCP 服务的 URL，即使地址相同，Codex 也会停止向助手传递标记，助手会阻止 MCP 请求。Hook 仍使用当前 Codex 目录中的地址。移除覆盖配置并重启 Codex 即可恢复 MCP。
 
 setup 保留原安装源和插件的 `.mcp.json`。仅当用户级 MCP 条目不存在时，Hook 才回退到 `.mcp.json`。
 如果已有自行维护的同名 MCP 配置，请先检查并移走该配置。Hook 为 MCP 数据操作绑定 Scope。
@@ -351,7 +357,7 @@ setup 保留原安装源和插件的 `.mcp.json`。仅当用户级 MCP 条目不
 powercontext setup codex --remove
 ```
 
-该命令会清理 setup 生成的 MCP 配置，保留用户自定义条目。直接在 Codex 中禁用或卸载插件后，用户级 MCP 注册仍然生效。
+该命令会清理 setup 生成的 MCP 配置、HTTP 授权文件和绑定标记，保留 `$CODEX_HOME/.env` 中的其他配置及用户自定义的 MCP 服务。直接在 Codex 中禁用或卸载插件后，用户级 MCP 注册仍然生效。
 若需一并禁用，请在 `[mcp_servers.powercontext]` 下设置 `enabled = false`，然后重启 Codex。
 如需完整卸载，即使插件已移除，也可以运行上述命令。若仍有手动编辑过的条目，请先检查，确认后运行
 `codex mcp remove powercontext` 删除。

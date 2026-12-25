@@ -33,6 +33,7 @@ from tests.install_support import stub_installer
 def isolate_client_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr("powercontext.cli.system._require_codex_grants", lambda: None)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("powercontext.cli.system._run_codex_json", lambda *_args: {"installed": []})
     monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))
@@ -484,7 +485,7 @@ def test_codex_setup_updates_native_mcp_endpoint_without_touching_headers(tmp_pa
     from powercontext.cli.transport import SetupTransport
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    path = tmp_path / "plugins/cache/powercontext/powercontext/0.1.0/.mcp.json"
+    path = tmp_path / "plugins/cache/powercontext/powercontext/1.2.0/.mcp.json"
     path.parent.mkdir(parents=True)
     original = {
         "mcpServers": {
@@ -500,7 +501,7 @@ def test_codex_setup_updates_native_mcp_endpoint_without_touching_headers(tmp_pa
         "powercontext.cli.system._run_codex_json",
         lambda *args: {
             "installed": [
-                {"name": "powercontext", "installed": True, "marketplaceName": "powercontext", "version": "0.1.0"}
+                {"name": "powercontext", "installed": True, "marketplaceName": "powercontext", "version": "1.2.0"}
             ]
         },
     )
@@ -509,7 +510,77 @@ def test_codex_setup_updates_native_mcp_endpoint_without_touching_headers(tmp_pa
     assert json.loads(path.read_text()) == original
     changed = tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]
     assert changed["url"] == "http://192.0.2.10:8000/mcp/"
-    assert changed["env_http_headers"] == original["mcpServers"]["powercontext"]["env_http_headers"]
+    assert "env_http_headers" not in changed
+    assert "POWERCONTEXT_MCP_BINDING" in changed["http_headers_helper_env_vars"]
+    assert json.loads((tmp_path / "powercontext/transport.json").read_text())["allow_insecure_http"] is True
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_codex_protects_linked_config_and_unowned_transport(tmp_path, monkeypatch, linked):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"version": "1.2.0"})
+    monkeypatch.setattr(system, "_codex_path_executable", lambda: "/usr/bin/codex")
+    monkeypatch.setattr(system, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(system, "_run_codex_json", lambda *_args: pytest.fail("unexpected plugin change"))
+    user = tmp_path / "config.toml"
+    original = tmp_path / "powercontext/transport.json"
+    original.parent.mkdir()
+    original.write_bytes(b"{}")
+    if linked:
+        original.unlink()
+        original = tmp_path / "user.toml"
+        original.write_bytes(b"# custom settings")
+        try:
+            user.symlink_to(original)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    before = original.read_bytes()
+    installer = system.CodexInstaller()
+    for action in (
+        lambda: installer.install(installation.PluginSource("local")),
+        lambda: installer.configure(SetupTransport("codex", "http://127.0.0.1:17429", False)),
+        installer.remove,
+    ):
+        with pytest.raises(installation.SetupError, match="config.toml" if linked else "transport file"):
+            action()
+        assert original.read_bytes() == before
+        assert user.is_symlink() is linked
+        assert not (tmp_path / ".env").exists()
+
+
+def test_codex_rejects_incompatible_disabled_plugin_before_reconfiguration(tmp_path, monkeypatch):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"version": "1.1.0", "enabled": False})
+    with pytest.raises(installation.SetupError, match=r"1\.2\.0"):
+        system.CodexInstaller().configure(SetupTransport("codex", "http://127.0.0.1:17429", False))
+    assert not (tmp_path / "codex/config.toml").exists()
+    assert not (tmp_path / "clients.json").exists()
+
+
+def test_codex_replaces_legacy_direct_headers_without_resetting_tool_policy(tmp_path, monkeypatch):
+    from powercontext.cli import system
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"version": "1.2.0"})
+    user = tmp_path / "config.toml"
+    command = f'python -I -m powercontext.cli.codex_headers --codex-config "{user}" --server-url http://localhost'
+    user.write_text(
+        '[mcp_servers.powercontext]\nurl = "http://localhost/mcp/"\n'
+        f"http_headers_helper = {json.dumps(command)}\n"
+        'disabled_tools = ["remember_memory"]\n'
+        'env_http_headers = {Authorization = "POWERCONTEXT_CODEX_AUTHORIZATION"}\n'
+    )
+    system.CodexInstaller().configure(SetupTransport("codex", "http://127.0.0.1:17429", False))
+    server = tomllib.loads(user.read_text())["mcp_servers"]["powercontext"]
+    assert "env_http_headers" not in server
+    assert "POWERCONTEXT_MCP_BINDING" in server["http_headers_helper_env_vars"]
+    assert server["disabled_tools"] == ["remember_memory"]
 
 
 def test_codex_preserves_user_settings_during_reconfiguration_and_removal(tmp_path, monkeypatch):
@@ -518,9 +589,13 @@ def test_codex_preserves_user_settings_during_reconfiguration_and_removal(tmp_pa
     from powercontext.cli.transport import SetupTransport
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1"})
+    monkeypatch.setattr(
+        system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1.2.0"}
+    )
     monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
     user = tmp_path / "config.toml"
+    marker = tmp_path / ".env"
+    marker.write_bytes(b"# other\r\nSETTING=unchanged")
     original = b'# keep this\r\n[mcp_servers.other]\r\ncommand = "keep"\r\n'
     user.write_bytes(original)
     installer = system.CodexInstaller()
@@ -530,6 +605,8 @@ def test_codex_preserves_user_settings_during_reconfiguration_and_removal(tmp_pa
         assert configured_native_endpoint("codex") == url
     installer.remove()
     assert user.read_bytes() == original
+    assert marker.read_bytes() == b"# other\r\nSETTING=unchanged"
+    assert not (tmp_path / "powercontext/transport.json").exists()
 
 
 def test_codex_preserves_an_unmanaged_same_name_server(tmp_path, monkeypatch):
@@ -537,7 +614,9 @@ def test_codex_preserves_an_unmanaged_same_name_server(tmp_path, monkeypatch):
     from powercontext.cli.transport import SetupTransport
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1"})
+    monkeypatch.setattr(
+        system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1.2.0"}
+    )
     monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
     user = tmp_path / "config.toml"
     original = '[mcp_servers.powercontext]\ncommand = "custom"\n'
@@ -554,7 +633,9 @@ def test_codex_keeps_user_tool_policy_when_switching_ports(tmp_path, monkeypatch
     from powercontext.cli.transport import SetupTransport
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    monkeypatch.setattr(system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1"})
+    monkeypatch.setattr(
+        system, "_installed_codex_plugin", lambda: {"marketplaceName": "powercontext", "version": "1.2.0"}
+    )
     installer = system.CodexInstaller()
     installer.configure(SetupTransport("codex", "http://127.0.0.1:17429", False))
     user = tmp_path / "config.toml"
@@ -571,7 +652,7 @@ def test_codex_inherits_plugin_policy_once_and_handles_native_edits(tmp_path, mo
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(
-        system, "_installed_codex_plugin", lambda: {"version": "1.1.0", "marketplaceName": "example", "enabled": True}
+        system, "_installed_codex_plugin", lambda: {"version": "1.2.0", "marketplaceName": "example", "enabled": True}
     )
     monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
     user = tmp_path / "config.toml"
@@ -599,7 +680,7 @@ def test_codex_inherits_plugin_policy_once_and_handles_native_edits(tmp_path, mo
         'default_tools_approval_mode = "prompt"\n'
         f"url = {json.dumps(entry['url'])}\n"
         f"http_headers_helper = {json.dumps(entry['http_headers_helper'])}\n"
-        '[mcp_servers.powercontext.env_http_headers]\nAuthorization = "POWERCONTEXT_CODEX_AUTHORIZATION"\n'
+        f"http_headers_helper_env_vars = {json.dumps(entry['http_headers_helper_env_vars'])}\n"
         '[mcp_servers.powercontext.tools.search_memory]\napproval_mode = "prompt"\n'
     )
     installer.configure(SetupTransport("codex", "http://127.0.0.1:18080", False))
@@ -620,7 +701,7 @@ def test_codex_refuses_unsupported_plugin_override_before_shadowing_it(tmp_path,
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(
-        system, "_installed_codex_plugin", lambda: {"version": "1.1.0", "marketplaceName": "powercontext"}
+        system, "_installed_codex_plugin", lambda: {"version": "1.2.0", "marketplaceName": "powercontext"}
     )
     user = tmp_path / "config.toml"
     original = '[plugins."powercontext@powercontext".mcp_servers.powercontext]\ncustom_policy = "restrict"\n'
@@ -635,7 +716,7 @@ def test_codex_setup_preserves_disabled_server_after_reenabling_plugin(tmp_path,
     from powercontext.cli import system
     from powercontext.cli.transport import SetupTransport
 
-    record = {"version": "1.1.0", "marketplaceName": "powercontext", "enabled": False}
+    record = {"version": "1.2.0", "marketplaceName": "powercontext", "enabled": False}
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(system, "_installed_codex_plugin", lambda: record)
     installer = system.CodexInstaller()

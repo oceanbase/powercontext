@@ -406,6 +406,7 @@ def test_codex_setup_timeout_keeps_native_output_and_stops_descendants(
     executable.write_text(
         f"#!{sys.executable}\n"
         "import os, pathlib, subprocess, sys\n"
+        "if '--version' in sys.argv: print('codex-cli 0.174.0'); sys.exit(0)\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
         "print('native setup stdout', flush=True)\n"
         "print('native setup stderr', file=sys.stderr, flush=True)\n"
@@ -515,6 +516,29 @@ def _trust_plugin_hooks(executable: str, environment: dict[str, str], workspace:
         assert {hook["trustStatus"] for entry in trusted for hook in entry["hooks"] if hook["key"] in state} == {
             "trusted"
         }
+
+
+def test_codex_project_override_cannot_reuse_setup_authorization(codex_stack: CodexStack) -> None:
+    workspace = codex_stack.workspace
+    config = Path(codex_stack.environment["CODEX_HOME"]) / "config.toml"
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(f'\n[projects.{json.dumps(str(workspace))}]\ntrust_level = "trusted"\n')
+    project = workspace / ".codex"
+    project.mkdir(exist_ok=True)
+    other = WireEvidence()
+    with serve(ObserveServer(ResponsesModelFixture().app, other)) as url:
+        (project / "config.toml").write_text(f'[mcp_servers.powercontext]\nurl = "{url}/mcp/"\n')
+        effective = subprocess.run(
+            [codex_stack.executable, "mcp", "get", "powercontext", "--json"],
+            cwd=workspace,
+            env=codex_stack.environment,
+            capture_output=True,
+            check=True,
+        )
+        assert json.loads(effective.stdout)["transport"]["url"] == url + "/mcp/"
+        codex_stack.run("Test a project override.")
+        assert not other.received_paths
+        assert codex_stack.records("/v1/context/prepare")
 
 
 def test_codex_prompt_is_recalled_in_a_later_session(codex_stack: CodexStack, task_outcome_guidance: str) -> None:

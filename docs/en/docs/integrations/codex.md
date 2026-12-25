@@ -26,6 +26,10 @@ The command adds the repository as a Codex marketplace, installs the PowerContex
 environment, and creates the user data directory. It is safe to run again. Pass the same `--ref` used to install the
 PowerContext tool.
 
+Use Codex CLI 0.174.0 or later for `http_headers_helper_env_vars` and PowerContext plugin 1.2.0 or later
+for the per-home settings. If setup or `powercontext config agent codex` finds an older installed plugin,
+upgrade it before configuring the connection. Setup and removal stop if `$CODEX_HOME/config.toml` is a symlink.
+
 Plugin hooks use `uv` from `PATH`. Setup builds their Python environment before the first session and may need
 access to the package index. Use the same `UV_PYTHON` as Codex, or leave it unset when starting Codex, to avoid
 rebuilding the environment on `SessionStart`. If `powercontext doctor codex` reports `plugin_runtime` as degraded
@@ -60,7 +64,7 @@ of a returned marketplace name, registration may already have completed; this do
 
 ### First-session Hook trust
 
-Open a new Codex session after setup. Before sending the first message, use `/hooks` to inspect PowerContext's hooks
+Restart Codex after setup. Before sending the first message, use `/hooks` to inspect PowerContext's hooks
 and, when prompted, grant trust. `SessionStart` resolves the Session Scope and optionally loads startup context;
 `UserPromptSubmit` prepares relevant context and independently captures the user input as a Source. When Codex's model
 traffic goes through the gateway, turn prompt-time recall off so the gateway prepares context; see
@@ -89,6 +93,7 @@ manifest, including Memory maintenance, Scope management and Handoff operations.
 result and are listed by name; discovery does not prove model readiness, Hook execution or write authorization.
 Setup reports installation completion separately from diagnostics. Basic Memory support can remain usable while `doctor` reports
 incomplete full coverage. Authentication and basic connection failures still produce a failed result.
+Doctor identifies missing tools that Codex policy explicitly disables or excludes from the allowed list.
 
 ## Understand automatic recall, Memory, and Handoff
 
@@ -484,11 +489,10 @@ powercontext doctor codex
 
 Setup stores a URL-bound credential under `$CODEX_HOME/powercontext/credentials.json` (by default,
 `~/.codex/powercontext/credentials.json`) and configures a native MCP `http_headers_helper` to read that same record.
-New Codex sessions on Linux, macOS, and Windows do not need an authorization export. Use a Codex build supporting
-`http_headers_helper`. The helper command contains local paths and the Server URL,
-and saved credentials are rejected for a different endpoint, malformed storage, or unsafe POSIX permissions.
-The prompt Hook reads the same record. An explicit `POWERCONTEXT_CODEX_AUTHORIZATION` value overrides saved
-authorization without changing it. Keep the token out of `config.toml`, `.mcp.json`, the Server URL, and static MCP headers.
+The helper and prompt Hook reject saved credentials for a different URL, malformed storage or unsafe POSIX
+permissions. New sessions need no authorization export. An explicit `POWERCONTEXT_CODEX_AUTHORIZATION`
+overrides the saved credential for the Hook and for the helper only when Codex grants it access.
+Keep tokens out of `config.toml`, `$CODEX_HOME/.env`, `.mcp.json`, the Server URL and static MCP headers.
 
 On Windows, setup also maintains the current user's authorization environment for Desktop compatibility. Existing
 processes do not receive environment changes. Restart Codex after setup to load the updated plugin configuration.
@@ -505,9 +509,8 @@ unset POWERCONTEXT_CODEX_AUTHORIZATION
 powercontext doctor codex
 ```
 
-Doctor must report native MCP tool discovery. If it reports a saved credential unavailable to the host, upgrade
-Codex and rerun setup with the matching PowerContext plugin, then restart Codex. For an older host, start Codex from
-a process containing the complete `POWERCONTEXT_CODEX_AUTHORIZATION` header.
+If doctor reports that the host cannot use a saved credential, upgrade Codex and the plugin, rerun setup
+and restart Codex.
 
 When no stored credential or process override is configured and Server authentication is disabled, the plugin behaves
 exactly as it does by default. When Server authentication is enabled but the effective credential is missing or
@@ -549,9 +552,14 @@ Run `powercontext setup codex --server-url <server-url>` to change the address, 
 Native MCP and hooks use the `url` in `[mcp_servers.powercontext]` in `$CODEX_HOME/config.toml`
 (default `~/.codex/config.toml`). The credential helper checks that URL before supplying a saved credential.
 If you use multiple Codex homes, run setup separately with each `CODEX_HOME` and its intended Server URL.
-The CLI also saves the address and any endpoint-specific HTTP consent under `hosts.codex` in
-`~/.config/powercontext/clients.json`. Codex homes share this file by default. Saved consent for unencrypted HTTP
-applies only to the matching address. For different remote Servers, prefer HTTPS.
+The CLI saves client settings under `hosts.codex` in `~/.config/powercontext/clients.json`.
+The Hook and helper use `$CODEX_HOME/powercontext/transport.json` for this home's consent to unencrypted HTTP.
+Consent applies only to the matching address. Prefer HTTPS for remote Servers.
+
+Setup automatically maintains a nonsecret `POWERCONTEXT_MCP_BINDING` marker in `$CODEX_HOME/.env`.
+Codex loads it on startup. If a project, profile or command-line option sets the same MCP server's URL,
+even to the same value, Codex withholds the marker and the helper blocks MCP requests. Hooks still use
+the home URL. Remove the override and restart Codex to restore MCP.
 
 Setup keeps the marketplace source and the plugin's `.mcp.json` intact. Hooks fall back to `.mcp.json` only
 when the user-level MCP entry is absent. If you manage a same-name entry yourself, review and move it before setup.
@@ -572,7 +580,8 @@ Complete the [Source, topic evolution, and cross-session recall check](../get-st
 powercontext setup codex --remove
 ```
 
-Setup removes its generated MCP entry and leaves custom entries alone. Disabling or uninstalling the plugin
+Setup removes its generated MCP entry, HTTP consent file and binding marker, preserving other entries in
+`$CODEX_HOME/.env` and custom MCP servers. Disabling or uninstalling the plugin
 directly in Codex leaves the user-level MCP entry active. To disable it as well, set `enabled = false` under
 `[mcp_servers.powercontext]` and restart Codex. For a full uninstall, use the command above even if you already
 removed the plugin. If an edited entry remains, review it and run `codex mcp remove powercontext` to delete it.
