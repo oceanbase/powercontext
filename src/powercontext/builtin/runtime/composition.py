@@ -496,8 +496,42 @@ def _artifact_merge_application(contexts: RelationalContexts, config: RuntimeCon
     )
 
 
-def _validate_protected_inference(protection: InferenceProtectionConfig, *dependencies: object) -> None:
-    if protection.mode == "enforcing" and any(dependency is not None for dependency in dependencies):
+def _validate_protected_inference(
+    protection: InferenceProtectionConfig,
+    *,
+    candidate_pipeline: object | None,
+    experience_pipeline: object | None,
+    experience_generator: object | None,
+    profile_generator: object | None,
+    skill_generator: object | None,
+    dream_generator: object | None,
+    handoff_pipeline: object | None,
+    embedding_model: object | None,
+    memory_reranker: object | None,
+    decision_model: object | None,
+    memory_write_gate: object | None,
+) -> None:
+    """Refuse what a host injects where enforcing protection must see every model call.
+
+    The open and the preflight both name every dependency, so neither can leave one out.
+    """
+
+    if protection.mode == "enforcing" and any(
+        dependency is not None
+        for dependency in (
+            candidate_pipeline,
+            experience_pipeline,
+            experience_generator,
+            profile_generator,
+            skill_generator,
+            dream_generator,
+            handoff_pipeline,
+            embedding_model,
+            memory_reranker,
+            decision_model,
+            memory_write_gate,
+        )
+    ):
         raise BuiltinConfigurationError("inference-protection-injected-provider")
 
 
@@ -585,17 +619,17 @@ async def open_builtin_runtime(  # noqa: C901
     async with AsyncExitStack() as resources:
         _validate_protected_inference(
             config.inference.protection,
-            candidate_pipeline,
-            experience_pipeline,
-            experience_generator,
-            profile_generator,
-            skill_generator,
-            dream_generator,
-            handoff_pipeline,
-            embedding_model,
-            memory_reranker,
-            decision_model,
-            memory_write_gate,
+            candidate_pipeline=candidate_pipeline,
+            experience_pipeline=experience_pipeline,
+            experience_generator=experience_generator,
+            profile_generator=profile_generator,
+            skill_generator=skill_generator,
+            dream_generator=dream_generator,
+            handoff_pipeline=handoff_pipeline,
+            embedding_model=embedding_model,
+            memory_reranker=memory_reranker,
+            decision_model=decision_model,
+            memory_write_gate=memory_write_gate,
         )
         configured_source_registry = source_registry or BUILTIN_SOURCE_REGISTRY
         resources.enter_context(bind_provider_observer(provider_observer or current_provider_observer()))
@@ -1225,7 +1259,9 @@ def _topic_memory_provider_available(config: BuiltinConfig) -> bool:
     return True
 
 
-def _redis_processing_queue(runtime: RuntimeConfig, _database: AsyncDatabase) -> ArtifactProcessingQueue:
+def _redis_queue_class() -> Callable[[str], ArtifactProcessingQueue]:
+    """The Redis queue of the optional extra, which opens on the URL it is given; refuse a missing extra."""
+
     try:
         # The optional dependency is imported only when the Redis queue is selected.
         from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
@@ -1233,7 +1269,11 @@ def _redis_processing_queue(runtime: RuntimeConfig, _database: AsyncDatabase) ->
         if error.name is None or error.name.partition(".")[0] != "redis":
             raise
         raise BuiltinConfigurationError("artifact-processing-redis-queue") from error
-    return RedisArtifactProcessingQueue(cast(SecretStr, runtime.artifact_processing_queue_redis_url).get_secret_value())
+    return RedisArtifactProcessingQueue
+
+
+def _redis_processing_queue(runtime: RuntimeConfig, _database: AsyncDatabase) -> ArtifactProcessingQueue:
+    return _redis_queue_class()(cast(SecretStr, runtime.artifact_processing_queue_redis_url).get_secret_value())
 
 
 # The implementations that runtime.artifact_processing_queue can select.
@@ -2407,15 +2447,35 @@ def _composed_model_settings(
     return settings or None
 
 
+def _validate_processing_queue(config: BuiltinConfig, bindings: Sequence[ArtifactProcessingBinding]) -> None:
+    """Refuse a queue that a Supervisor of this configuration could not open. Nothing here needs storage.
+
+    A queue opens with a built-in or plugin Supervisor. A dedicated Server with neither opens none, so it cannot
+    learn that the Redis extra is missing before the first Generation model declares the Families that schedule.
+    """
+
+    runtime = config.runtime
+    if runtime.artifact_processing_queue != "redis" or runtime.artifact_processing_role == "api":
+        return
+    if bindings or processing_capabilities(config) or runtime.artifact_processing_supervisor_mode == "global":
+        _redis_queue_class()
+
+
 async def preflight_builtin_runtime(
     config: BuiltinConfig,
     *,
     candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
     experience_pipeline: ExperienceCandidatePipeline | None = None,
+    experience_generator: ExperienceGenerator | None = None,
     profile_generator: ProfileGenerator | None = None,
+    skill_generator: SkillGenerator | None = None,
     dream_generator: DreamGenerator | None = None,
+    external_skill_provider: ExternalSkillProvider | None = None,
+    handoff_pipeline: HandoffGenerationPipeline | None = None,
     embedding_model: EmbeddingModel | None = None,
     token_estimator: TokenEstimator | None = None,
+    memory_reranker: MemoryReranker | None = None,
+    decision_model: DecisionModel | None = None,
     decision_request_sanitizer: DecisionRequestProjectionSanitizer | None = None,
     memory_write_gate: MemoryWriteGate | None = None,
     artifact_processing_bindings: Sequence[ArtifactProcessingBinding] = (),
@@ -2423,18 +2483,32 @@ async def preflight_builtin_runtime(
 ) -> None:
     """Validate Runtime composition without opening persistence or making requests.
 
-    What a host would inject into ``open_builtin_runtime`` can be passed here as well. The Processing registration
-    is then checked against the same resources, so this refuses what that open would refuse, before storage
-    records a declaration the runtime cannot start with.
+    What a host would inject into ``open_builtin_runtime`` can be passed here as well. Every check of that open
+    which needs no storage runs here too, so this refuses what the open would refuse, before storage records a
+    declaration the runtime cannot start with.
     """
 
     async with AsyncExitStack() as resources:
+        _validate_protected_inference(
+            config.inference.protection,
+            candidate_pipeline=candidate_pipeline,
+            experience_pipeline=experience_pipeline,
+            experience_generator=experience_generator,
+            profile_generator=profile_generator,
+            skill_generator=skill_generator,
+            dream_generator=dream_generator,
+            handoff_pipeline=handoff_pipeline,
+            embedding_model=embedding_model,
+            memory_reranker=memory_reranker,
+            decision_model=decision_model,
+            memory_write_gate=memory_write_gate,
+        )
         generated_pipelines = await _generation_pipelines(
             config.inference,
             config.runtime,
             resources,
             None,
-            BUILTIN_SOURCE_REGISTRY,
+            source_registry or BUILTIN_SOURCE_REGISTRY,
         )
         if memory_write_gate is None:
             _resolve_memory_write_gate_sanitizer(
@@ -2444,6 +2518,8 @@ async def preflight_builtin_runtime(
             )
         if config.inference.embedding_model is not None:
             await _embedding_models(config.inference, resources, None)
+        if external_skill_provider is None:
+            _external_skill_provider(config.external_skills)
         if config.runtime.schedule_seconds is not None and config.inference.generation_model is None:
             raise BuiltinConfigurationError("scheduled-pipeline")
         if config.runtime.experience_schedule_seconds is not None and config.inference.generation_model is None:
@@ -2470,6 +2546,7 @@ async def preflight_builtin_runtime(
             injected_memory_write_gate=memory_write_gate,
             source_registry=source_registry or BUILTIN_SOURCE_REGISTRY,
         )
+        _validate_processing_queue(config, artifact_processing_bindings)
 
 
 def _validate_generation_endpoint(

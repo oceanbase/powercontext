@@ -28,6 +28,7 @@ from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy import insert, select
 
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.processing_migration import (
     ProcessingSchemaNotReadyError,
@@ -416,6 +417,67 @@ def test_the_redis_queue_without_its_extra_names_the_extra(monkeypatch) -> None:
 
     with pytest.raises(BuiltinConfigurationError, match=r"powercontext\[redis\]"):
         artifact_processing_queue_options(runtime, cast(Any, None))
+
+
+def test_the_preflight_refuses_a_queue_that_a_start_would_fail_to_open(tmp_path: Path, monkeypatch) -> None:
+    # As in an installation without powercontext[redis].
+    for name in [name for name in sys.modules if name == "redis" or name.startswith("redis.")]:
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "powercontext.builtin.runtime.processing_redis_queue", raising=False)
+    queue: dict[str, Any] = {
+        "artifact_processing_queue": "redis",
+        "artifact_processing_queue_redis_url": SecretStr("redis://queue.test"),
+    }
+    database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'server.db'}")
+
+    # A global Server opens the queue for plugin Supervisors. In dedicated mode, the first Generation model gives a
+    # Supervisor Families to schedule, and the queue opens then.
+    for config in (
+        BuiltinConfig(database=database, runtime=RuntimeConfig(**queue)),
+        BuiltinConfig(
+            database=database,
+            runtime=RuntimeConfig(artifact_processing_supervisor_mode="dedicated", **queue),
+            inference=InferenceConfig(generation_model="test"),
+        ),
+    ):
+        with pytest.raises(BuiltinConfigurationError, match=r"powercontext\[redis\]"):
+            asyncio.run(composition.preflight_builtin_runtime(config))
+
+    # A dedicated Server with nothing to schedule opens no queue, so the missing extra is no reason to refuse it.
+    asyncio.run(
+        composition.preflight_builtin_runtime(
+            BuiltinConfig(
+                database=database, runtime=RuntimeConfig(artifact_processing_supervisor_mode="dedicated", **queue)
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "dependency",
+    [
+        "candidate_pipeline",
+        "experience_pipeline",
+        "experience_generator",
+        "profile_generator",
+        "skill_generator",
+        "dream_generator",
+        "handoff_pipeline",
+        "embedding_model",
+        "memory_reranker",
+        "decision_model",
+        "memory_write_gate",
+    ],
+)
+def test_the_preflight_refuses_every_provider_that_enforcing_protection_refuses(dependency: str) -> None:
+    injected: dict[str, Any] = {dependency: object()}
+    enforcing = BuiltinConfig(inference=InferenceConfig(protection=InferenceProtectionConfig(mode="enforcing")))
+
+    # The rule of the open, run before storage records a widening.
+    with pytest.raises(BuiltinConfigurationError, match="owned provider transports"):
+        asyncio.run(composition.preflight_builtin_runtime(enforcing, **injected))
+    # Every other protection mode leaves what a host injects to the open.
+    asyncio.run(composition.preflight_builtin_runtime(BuiltinConfig(), **injected))
 
 
 @pytest.mark.parametrize("missing_profile", [False, True])
