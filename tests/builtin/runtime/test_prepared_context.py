@@ -529,6 +529,71 @@ def test_builder_preserves_order_and_filters_duplicate_or_invalid_hits() -> None
     assert prepared.content_bytes == len(prepared.content.encode("utf-8"))
 
 
+@pytest.mark.parametrize("markdown", [False, True])
+def test_missing_revision_times_stay_unknown_even_with_a_date_in_the_body(markdown):
+    plugin = {"family": "reference", "artifact_id": "undated", "revision": 3}
+    sections: list[dict[str, object]] = [
+        {"family": name, "limit": 1} for name in ("memory", "topic-memory", "experience")
+    ]
+    sections.append({"family": "reference", "limit": 1, "hits": ({"artifact": plugin, "text": "Plugin 2026-04-30"},)})
+    request = PrepareContextRequest.model_validate({
+        "query": "policy",
+        **({"assembly": {"sections": sections}} if markdown else {}),
+    })
+    context = PreparedContextBuilder().build(
+        request=request,
+        scope_id="current",
+        hits=(_hit("undated", "Policy recorded 2026-05-01"),),
+        experience_hits=(_experience_hit(),),
+        topic_memory_hits=(_topic_hit(),),
+    )
+    assert context.content and "2026-05-01" in context.content
+    assert ("Plugin 2026-04-30" in context.content) is markdown
+    for label in ("revision_created_at", "published_at", "source_effective_at"):
+        assert label not in context.content and label.replace("_", " ").capitalize() not in context.content
+
+
+@pytest.mark.parametrize("markdown", [False, True])
+def test_revision_times_and_citation_fit_with_utf8_body_or_drop_together(markdown):
+    text = "🙂" * 40
+    hit = replace(
+        _hit("dated", text), revision_created_at=datetime(2026, 6, 1, tzinfo=UTC), source_effective_at="2026-05-01"
+    )
+
+    def render(limit, candidate=hit):
+        request = PrepareContextRequest.model_validate({
+            "query": "policy",
+            "max_bytes": limit,
+            **({"assembly": {}} if markdown else {}),
+        })
+        context = PreparedContextBuilder().build(request=request, scope_id="current", hits=(candidate,))
+        assert context.content_bytes == len((context.content or "").encode()) <= limit
+        return context.content
+
+    full = render(8000)
+    assert full and text in full
+    size = len(full.encode())
+    assert render(size) == full
+    # The shortest deliverable emoji prefix is 16 four-byte characters plus the ellipsis.
+    minimum = full.replace(text, "🙂" * 16 + "…")
+    minimum = minimum.replace("Truncated: no", "Truncated: yes").replace('"truncated":false', '"truncated":true')
+    floor = len(minimum.encode())
+    assert render(floor - 1) is None
+    assert render(floor) == minimum
+    long_hit = replace(hit, hit=replace(hit.hit, text=text * 20))
+    for content in (render(size - 1), minimum, render(8000, long_hit)):
+        assert content and "🙂…" in content
+        if markdown:
+            assert 'family="atomic-memory", id="dated", revision=3' in content
+            assert "Revision created at: 2026-06-01T00:00:00Z" in content
+            assert "Source effective at: 2026-05-01" in content
+        else:
+            (item,) = json.loads(content.splitlines()[-2])["items"]
+            assert item["citation"] == {"artifact_ref": hit.hit.artifact_ref.model_dump(mode="json")}
+            assert item["revision_created_at"] == "2026-06-01T00:00:00Z"
+            assert item["source_effective_at"] == "2026-05-01"
+
+
 def test_builder_truncates_unicode_and_owns_the_final_output_budget() -> None:
     text = "记忆🙂é" * 400
     request = PrepareContextRequest(query="记忆", max_bytes=800)
@@ -1220,11 +1285,14 @@ def _code_candidates(count: int = 5) -> tuple[PreparedCodeCandidate, ...]:
 
 
 def test_code_context_uses_same_budget_and_separate_origins() -> None:
+    hits = tuple(
+        replace(_hit(str(i), f"History {i}"), revision_created_at=datetime(2026, 6, 1, tzinfo=UTC)) for i in range(8)
+    )
     result = PreparedContextBuilder().build_scopes_result(
         request=PrepareContextRequest(query="budget", include_code=True, max_bytes=8000),
         current_scope_id="scope",
         code_candidates=_code_candidates(),
-        memory_candidates=(PreparedMemoryCandidates("scope", tuple(_hit(str(i), f"History {i}") for i in range(8))),),
+        memory_candidates=(PreparedMemoryCandidates("scope", hits),),
     )
     assert 0 < len(result.code_origins) <= 4
     assert len(result.origins) + len(result.code_origins) <= 8
@@ -1232,6 +1300,7 @@ def test_code_context_uses_same_budget_and_separate_origins() -> None:
     assert result.context.content_bytes <= 8000
     assert result.context.content is not None
     assert "History" in result.context.content
+    assert result.context.content.count('"revision_created_at":"2026-06-01T00:00:00Z"') == len(result.origins)
     assert "snippet_sha256" in result.context.content
     assert result.context.content.count("BEGIN_POWERCONTEXT_CODE_V1") == 1
 

@@ -52,6 +52,7 @@ from powercontext.builtin.artifacts.topic_memory import (
     TopicMemoryDraft,
     TopicMemoryProjection,
     TopicMemoryProjectionError,
+    TopicMemorySearchHit,
     TopicMemorySearchMode,
     TopicMemorySearchRequest,
     TopicMemorySearchResult,
@@ -549,6 +550,7 @@ class TopicMemoryRepository:
         embedding_profile: EmbeddingProfile | None = None,
         admission: AdmissionFloor | None = None,
         artifact_request: TopicArtifactSearchRequest | None = None,
+        include_publication_times: bool = False,
     ) -> TopicMemorySearchResult:
         """Search current complete projections and fuse two or four logical channels.
 
@@ -617,7 +619,11 @@ class TopicMemoryRepository:
                 raise ArtifactSearchContractError(TopicMemory.family, "selected exact Artifact is missing") from error
         return TopicMemorySearchResult(
             mode=used_mode,
-            hits=outcome.hits,
+            hits=(
+                await self._with_publication_times(connection, scope_id, outcome.hits)
+                if include_publication_times and outcome.hits
+                else outcome.hits
+            ),
             artifacts=artifacts,
             matches=tuple(
                 ArtifactSearchMatch(hit.artifact_ref, cast(float, hit.retrieval_score), hit.channel_scores)
@@ -633,6 +639,28 @@ class TopicMemoryRepository:
                 rejected=outcome.rejected,
             ),
         )
+
+    async def _with_publication_times(
+        self, connection: AsyncConnection, scope_id: str, hits: tuple[TopicMemorySearchHit, ...]
+    ) -> tuple[TopicMemorySearchHit, ...]:
+        """Read only fused revisions in the search snapshot, without consulting current heads."""
+        table = TOPIC_MEMORY_REVISION_PUBLICATIONS_TABLE
+        keys = [(hit.artifact_ref.artifact_id, hit.artifact_ref.revision) for hit in hits]
+        rows = await connection.execute(
+            select(table.c.artifact_id, table.c.revision, table.c.published_at).where(
+                table.c.scope_id == scope_id,
+                table.c.family == TopicMemory.family,
+                tuple_(table.c.artifact_id, table.c.revision).in_(keys),
+            )
+        )
+        times = {(row.artifact_id, row.revision): row.published_at for row in rows}
+        result = []
+        for hit, key in zip(hits, keys, strict=True):
+            published = times.get(key)
+            if not isinstance(published, datetime):
+                raise TopicMemoryStorageInvariantError("missing-publication", (scope_id, hit.artifact_ref))
+            result.append(hit.model_copy(update={"published_at": _aware_utc(published)}))
+        return tuple(result)
 
     async def _activate(
         self,

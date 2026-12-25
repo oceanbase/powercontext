@@ -1259,6 +1259,7 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
     artifact_search.register(contexts.list_skills)
     topic_memory_searcher = TopicMemorySearcher(
         search=contexts.search_topic_memories,
+        prepare_search=partial(contexts.search_topic_memories, include_publication_times=True),
         embedding_model=embedding_model,
         observer=observer,
         capabilities=contexts.topic_memory_index.capabilities,

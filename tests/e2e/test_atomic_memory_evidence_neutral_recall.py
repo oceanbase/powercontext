@@ -116,6 +116,18 @@ def test_source_declarations_preserve_recall_and_consumers(migration_backend: Mi
                 assert prepared.status == "ready" and prepared.content is not None
                 items = json.loads(prepared.content.splitlines()[-2])["items"]
                 assert tuple((item["citation"]["artifact_ref"], item["content"]) for item in items) == recalled
+                # The two Scopes publish independently. Verify each timestamp before comparing the full render.
+                records = runtime.records.for_scope(scope_id)
+                normalized = prepared.content.replace(scope_id, "scope")
+                for item in items:
+                    ref = item["citation"]["artifact_ref"]
+                    exact = await records.get_artifact_revision(ref["family"], ref["artifact_id"], ref["revision"])
+                    assert exact.created_at is not None
+                    created_at = exact.created_at.isoformat().replace("+00:00", "Z")
+                    assert item["revision_created_at"] == created_at
+                    normalized = normalized.replace(
+                        f'"revision_created_at":"{created_at}"', '"revision_created_at":"<verified>"'
+                    )
                 citation = HandoffArtifactCitation(artifact_ref=page.hits[-1].hit.artifact_ref)
                 handoffs = runtime.handoff.for_scope(scope_id)
                 finalized = await handoffs.finalize(
@@ -126,7 +138,7 @@ def test_source_declarations_preserve_recall_and_consumers(migration_backend: Mi
                 assert finalized.content.state[0].citations == (citation,)
                 assert finalized.content.next_action is not None
                 assert finalized.content.next_action.citations == (citation,)
-                arms.append((page.hits, public, prepared.content.replace(scope_id, "scope"), finalized.content))
+                arms.append((page.hits, public, normalized, finalized.content))
         assert arms[0] == arms[1]
 
     asyncio.run(scenario())

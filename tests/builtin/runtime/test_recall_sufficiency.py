@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import math
 import sqlite3
 import time
@@ -61,6 +62,7 @@ from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFA
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import (
     BuiltinConfig,
+    GetTopicMemoryRequest,
     PrepareContextRequest,
     PreparedContext,
     RuntimeConfig,
@@ -2692,6 +2694,11 @@ def test_expansion_keeps_only_the_highest_retrieved_topic_revision(tmp_path, mon
                 for item in prepared.receipt.selected
                 if item.kind == "topic-memory" and (address := item.artifact_address)
             ] == [(scope, topic.artifact_id, 2)]
+            items = json.loads(prepared.content.splitlines()[-2])["items"]
+            (item,) = [item for item in items if item["kind"] == "topic-memory"]
+            ref = ArtifactRef(family="topic-memory", artifact_id=topic.artifact_id, revision=2)
+            exact = await runtime.topic_memory.for_scope(scope).get(GetTopicMemoryRequest(artifact=ref))
+            assert item["published_at"] == exact.published_at.isoformat().replace("+00:00", "Z")
             original = await records.get_artifact_revision("topic-memory", topic.artifact_id, 1)
             assert original.content["summary"] == "Ask the operator"
 
@@ -2743,5 +2750,8 @@ def test_expansion_keeps_only_the_highest_retrieved_experience_revision_in_a_ref
                 for item in prepared.receipt.selected
                 if item.kind == "experience" and (address := item.artifact_address)
             ] == [(shared, experience.artifact_id, 2)]
+            exact = await records.get_artifact_revision("experience", experience.artifact_id, 2)
+            assert exact.created_at
+            assert f"Revision created at: {exact.created_at.isoformat().replace('+00:00', 'Z')}" in prepared.content
 
     asyncio.run(scenario())

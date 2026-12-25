@@ -31,6 +31,7 @@ from typing import Any, cast
 import pytest
 from sqlalchemy import select
 
+from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.topic_memory import (
@@ -46,6 +47,7 @@ from powercontext.builtin.persistence.tables import RECALL_EFFORT_DAILY_TABLE
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import (
     BuiltinConfig,
+    GetTopicMemoryRequest,
     PrepareContextRequest,
     PreparedContext,
     RuntimeConfig,
@@ -687,6 +689,8 @@ def test_parallel_prepare_keeps_topic_citation_when_a_write_precedes_the_atomic_
                     )
                     committed.set()
 
+            atomic = await records.get_artifact_revision("atomic-memory", fact.artifact_id, 1)
+            assert atomic.created_at
             for prepared, revision, expected, absent in (
                 (pending.result(), 1, "Ask the operator", "Roll back automatically"),
                 (await context.prepare(request), 2, "Roll back automatically", "Ask the operator"),
@@ -694,6 +698,13 @@ def test_parallel_prepare_keeps_topic_citation_when_a_write_precedes_the_atomic_
                 assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
                 assert "new policy is active" in prepared.content
                 assert f'family="atomic-memory", id="{fact.artifact_id}", revision=1' in prepared.content
+                assert (
+                    f"Revision created at: {atomic.created_at.isoformat().replace('+00:00', 'Z')}" in prepared.content
+                )
+                ref = ArtifactRef(family="topic-memory", artifact_id=topic.artifact_id, revision=revision)
+                exact = await runtime.topic_memory.for_scope(scope).get(GetTopicMemoryRequest(artifact=ref))
+                published = exact.published_at.isoformat().replace("+00:00", "Z")
+                assert f"Published at: {published}" in prepared.content
                 assert expected in prepared.content and absent not in prepared.content
                 assert f'family="topic-memory", id="{topic.artifact_id}", revision={revision}' in prepared.content
                 assert [

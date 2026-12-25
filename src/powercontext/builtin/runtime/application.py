@@ -2580,6 +2580,7 @@ class ScopedContextApplication:
                         context=_PREPARE_ATOMIC_CONTEXT.get(),
                         _trace=False,
                         _on_query_embedding=on_embedding,
+                        _for_prepare=True,
                     )
                 except (Exception, asyncio.CancelledError) as error:
                     if evidence is not None and started_memory is not None and requested:
@@ -2716,6 +2717,7 @@ class ScopedContextApplication:
                             admission=admission,
                             query_embedding=reuse,
                             allow_embedding=False,
+                            for_prepare=True,
                             # Atomic recall may still be checking access. Pin the
                             # Scope decision to the topic read's own snapshot.
                             execution_context=_PREPARE_ATOMIC_CONTEXT.get(),
@@ -2723,6 +2725,7 @@ class ScopedContextApplication:
                     else:
                         result = await topic.search(
                             request,
+                            _for_prepare=True,
                             admission=admission,
                             query_embedding=reuse,
                             embedding_timeout_seconds=embedding_budget.remaining,
@@ -4631,6 +4634,7 @@ class ScopedTopicMemoryApplication:
         embedding_timeout_seconds: float | None = None,
         allow_embedding: bool = True,
         execution_context: ArtifactSearchExecutionContext | None = None,
+        _for_prepare: bool = False,
     ) -> TopicMemorySearchResult:
         searcher = self._searcher_for(request)
         async with self._runtime._scoped_operation(
@@ -4641,6 +4645,7 @@ class ScopedTopicMemoryApplication:
                 self.scope_id,
                 request.query,
                 limit=request.limit,
+                for_prepare=_for_prepare,
                 admission=admission,
                 query_embedding=query_embedding,
                 embedding_timeout_seconds=embedding_timeout_seconds,
