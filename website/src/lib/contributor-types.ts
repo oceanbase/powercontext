@@ -19,12 +19,16 @@ export type LanguageKey = Language;
 export type Evidence = { id: string; kind: 'issue' | 'pull' | 'commit'; title: string; date: string };
 export const CONTRIBUTOR_ROLES = ['PMC', 'Maintainer', 'Active Committer', 'Contributor'] as const;
 export type ContributorRole = (typeof CONTRIBUTOR_ROLES)[number];
+/** The keyword a card carries for one year; `icon` names the small mark drawn beside it. */
+export type AnnualKeyword = { year: number; zh: string; en: string; icon: 'snowflake' | 'pine' | 'sparkle' };
 export type Contributor = {
   login: string; serial: string; nickname: Record<LanguageKey, string>; role: ContributorRole;
   github: boolean; since: string; motif: string; aliases: string[];
   /** Seed of the card seal: `commit:<sha>` of the first commit, else the first `issue:<id>` / `pull:<id>`; `:<login>` is appended when shared. */
   seal: string;
   total: number; latest: Evidence[]; highlights: Evidence[];
+  /** Present only where the page asks for it; derived, never part of the snapshot. */
+  annual?: AnnualKeyword;
 };
 export function profilePath(lang: LanguageKey, login: string) {
   return `/${lang}/contributor/${encodeURIComponent(login)}/`;

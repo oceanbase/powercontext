@@ -46,6 +46,7 @@ import type {
   WriteOutcome,
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
+import { pasteInto } from "./paste";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -174,7 +175,8 @@ test("searches, saves and reads exact records in the active native space", async
     </TooltipProvider>,
   );
 
-  await user.type(
+  await pasteInto(
+    user,
     screen.getByRole("textbox", { name: "Search memories" }),
     "existing",
   );
@@ -189,7 +191,8 @@ test("searches, saves and reads exact records in the active native space", async
   );
 
   await user.click(screen.getByRole("button", { name: "Record memory" }));
-  await user.type(
+  await pasteInto(
+    user,
     screen.getByRole("textbox", { name: "Memory content" }),
     "New memory",
   );
@@ -274,7 +277,8 @@ test("copies exact native Memory content and citation", async () => {
     </TooltipProvider>,
   );
 
-  await user.type(
+  await pasteInto(
+    user,
     screen.getByRole("textbox", { name: "Search memories" }),
     "body",
   );
@@ -360,7 +364,11 @@ test("copies exact native Memory content and citation", async () => {
       ],
     })
     .mockResolvedValueOnce(first);
-  await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "查找");
+  await pasteInto(
+    user,
+    screen.getByRole("textbox", { name: "搜索记忆" }),
+    "查找",
+  );
   await user.click(await screen.findByRole("button", { name: "另一条结果" }));
   await user.click(await screen.findByRole("button", { name: "复制内容" }));
   expect(screen.getByText("已复制内容")).toBeTruthy();
@@ -436,7 +444,7 @@ test("keeps a confirmed write receipt when its automatic detail read is forbidde
     </TooltipProvider>,
   );
   await user.click(screen.getByRole("button", { name: "Record memory" }));
-  await user.type(screen.getByLabelText("Memory content"), "New memory");
+  await pasteInto(user, screen.getByLabelText("Memory content"), "New memory");
   await user.click(
     screen.getByRole("button", { name: "Save to current space" }),
   );
@@ -530,7 +538,11 @@ test.each([
     );
 
     await user.click(screen.getByRole("button", { name: "Record memory" }));
-    await user.type(screen.getByLabelText("Memory content"), "Remember this");
+    await pasteInto(
+      user,
+      screen.getByLabelText("Memory content"),
+      "Remember this",
+    );
     await user.click(
       screen.getByRole("button", { name: "Save to current space" }),
     );
@@ -756,7 +768,8 @@ test.each([
     const { rerender } = render(<Workspace state={connectedState} />);
     async function submitMemory() {
       await user.click(screen.getByRole("button", { name: "Record memory" }));
-      await user.type(
+      await pasteInto(
+        user,
         screen.getByLabelText("Memory content"),
         "Shared wording",
       );
@@ -929,7 +942,11 @@ test.each([false, true])(
       <Workspace state={deploymentState("connection-a", 1, "server-a")} />,
     );
     await user.click(screen.getByRole("button", { name: "Record memory" }));
-    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    await pasteInto(
+      user,
+      screen.getByLabelText("Memory content"),
+      "Shared wording",
+    );
     await user.click(
       screen.getByRole("button", { name: "Save to current space" }),
     );
@@ -959,7 +976,11 @@ test.each([false, true])(
       <Workspace state={deploymentState("connection-alias", 2, "server-a")} />,
     );
     await user.click(screen.getByRole("button", { name: "Record memory" }));
-    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    await pasteInto(
+      user,
+      screen.getByLabelText("Memory content"),
+      "Shared wording",
+    );
     expect(
       (
         screen.getByRole("button", {
@@ -974,7 +995,11 @@ test.each([false, true])(
       <Workspace state={deploymentState("connection-a", 3, "server-b")} />,
     );
     await user.click(screen.getByRole("button", { name: "Record memory" }));
-    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    await pasteInto(
+      user,
+      screen.getByLabelText("Memory content"),
+      "Shared wording",
+    );
     const saveOnReplacement = screen.getByRole("button", {
       name: "Save to current space",
     }) as HTMLButtonElement;
@@ -1478,7 +1503,8 @@ test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and 
     </StrictMode>,
   );
 
-  await user.type(
+  await pasteInto(
+    user,
     screen.getByRole("textbox", { name: "Search memories" }),
     "wording",
   );
@@ -1501,7 +1527,7 @@ test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and 
   expect(onDraftChange).not.toHaveBeenCalledWith(true);
 
   await user.clear(textarea);
-  await user.type(textarea, "Corrected memory wording");
+  await pasteInto(user, textarea, "Corrected memory wording");
   expect(onDraftChange).toHaveBeenLastCalledWith(true);
 
   // Attempting to close a dirty edit dialog prompts discard confirmation.
@@ -1613,7 +1639,8 @@ test("offers reload latest on 409/412 edit conflict and surfaces 403 permission 
     </TooltipProvider>,
   );
 
-  await user.type(
+  await pasteInto(
+    user,
     screen.getByRole("textbox", { name: "Search memories" }),
     "Stale",
   );
@@ -1719,7 +1746,8 @@ test("forgets an Atomic Memory after explicit confirmation and handles stale con
     </StrictMode>,
   );
 
-  await user.type(
+  await pasteInto(
+    user,
     screen.getByRole("textbox", { name: "Search memories" }),
     "Outdated",
   );
@@ -1833,7 +1861,11 @@ test.each(["change_atomic_memory_lifecycle", "get_atomic_memory_state"])(
       </TooltipProvider>,
     );
 
-    await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "中文");
+    await pasteInto(
+      user,
+      screen.getByRole("textbox", { name: "搜索记忆" }),
+      "中文",
+    );
     await user.click(
       await screen.findByRole("button", { name: /中文\s*记忆内容/ }),
     );
@@ -1873,7 +1905,11 @@ test.each(["change_atomic_memory_lifecycle", "get_atomic_memory_state"])(
         <MemoryWorkspace state={readOnlyState} language="zh" />
       </TooltipProvider>,
     );
-    await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "中文");
+    await pasteInto(
+      user,
+      screen.getByRole("textbox", { name: "搜索记忆" }),
+      "中文",
+    );
     await user.click(
       await screen.findByRole("button", { name: /中文\s*记忆内容/ }),
     );
@@ -1989,7 +2025,8 @@ test("blocks duplicate forget on unknown outcome and avoids false success on sta
     </TooltipProvider>,
   );
 
-  await user.type(
+  await pasteInto(
+    user,
     screen.getByRole("textbox", { name: "Search memories" }),
     "Uncertain",
   );
@@ -2186,7 +2223,11 @@ test("an uncertain edit blocks the same revision but allows identical text on an
     await user.click(await screen.findByRole("button", { name: "Edit" }));
     const dialog = within(screen.getByRole("dialog"));
     await user.clear(dialog.getByLabelText("Memory content"));
-    await user.type(dialog.getByLabelText("Memory content"), "identical text");
+    await pasteInto(
+      user,
+      dialog.getByLabelText("Memory content"),
+      "identical text",
+    );
     return dialog;
   }
   const first = await edit("first");
@@ -2206,7 +2247,7 @@ test("an uncertain edit blocks the same revision but allows identical text on an
   await answerConfirmation(user, true);
   await user.click(screen.getByRole("button", { name: "Record memory" }));
   const add = within(screen.getByRole("dialog"));
-  await user.type(add.getByLabelText("Memory content"), "identical text");
+  await pasteInto(user, add.getByLabelText("Memory content"), "identical text");
   expect(
     add.getByRole<HTMLButtonElement>("button", {
       name: "Save to current space",
@@ -2308,7 +2349,8 @@ test("a search pending during forget cannot restore the forgotten result", async
     }),
   );
   await waitFor(() => expect(forget).toHaveBeenCalled());
-  await user.type(
+  await pasteInto(
+    user,
     screen.getByRole("textbox", { name: "Search memories" }),
     "first",
   );
@@ -2385,7 +2427,7 @@ test.each([false, true])(
     if (keep) await user.click(checkbox);
     const editor = screen.getByLabelText("Memory content");
     await user.clear(editor);
-    await user.type(editor, "Tuesday");
+    await pasteInto(user, editor, "Tuesday");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(replace).toHaveBeenCalledWith(
       context.generation,
