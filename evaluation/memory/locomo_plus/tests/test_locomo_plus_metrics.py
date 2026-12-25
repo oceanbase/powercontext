@@ -402,7 +402,7 @@ def test_reference_shape_replay_rebuilds_both_reports(tmp_path: Path) -> None:
     observations_path.write_text(frozen_rows, encoding="utf-8")
     (tmp_path / "run.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    result = subprocess.run(  # noqa: S603
+    result = subprocess.run(
         [sys.executable, "-m", "evaluation.memory.locomo_plus", "replay", "--run-directory", str(tmp_path)],
         cwd=Path(__file__).resolve().parents[4],
         capture_output=True,
@@ -782,7 +782,7 @@ def test_outcome_cells_replay_rebuilds_reports_and_preserves_historical_scores(t
     observations_path = tmp_path / "observations.jsonl"
     observations_path.write_text(frozen_rows, encoding="utf-8")
 
-    result = subprocess.run(  # noqa: S603
+    result = subprocess.run(
         [sys.executable, "-m", "evaluation.memory.locomo_plus", "replay", "--run-directory", str(tmp_path)],
         cwd=Path(__file__).resolve().parents[4],
         capture_output=True,
