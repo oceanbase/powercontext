@@ -34,7 +34,8 @@ Installation is managed by Alma. The resulting plugin runs without DSH.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `serverUrl` | `http://127.0.0.1:8000` | Server base URL. Use HTTPS outside loopback. |
+| `serverUrl` | `http://127.0.0.1:8000` | Server base URL. Prefer HTTPS outside loopback. |
+| `allowInsecureHttp` | `false` | Explicitly allow non-loopback HTTP. Messages and credentials travel in plaintext. |
 | `useBearer` | `false` | Require the credential saved for this URL. |
 | `scopeId` | empty | Optional fixed ID for all eligible chats in thread mode. |
 | `bindingMode` | `thread` | Use a registered thread or project binding. Clear `scopeId` before choosing `project`. |
@@ -42,6 +43,13 @@ Installation is managed by Alma. The resulting plugin runs without DSH.
 | `capturePrompts` | `false` | Capture original user text as a Source. |
 | `captureReplies` | `false` | Capture the matching top-level assistant reply as a separate Source. |
 | `maxBytes` | `4096` | Prepared context limit in UTF-8 bytes, from 512 to 8192. |
+
+The plugin reads its endpoint only from Alma settings. It ignores `POWERCONTEXT_CLIENT_SERVER_URL`
+and addresses saved by `powercontext setup`.
+
+When Alma uses the PowerContext Gateway as its model provider, keep `recall`, `capturePrompts` and
+`captureReplies` off. The Gateway prepares context and can capture the turn. Context added by another
+component can cause the Gateway to reject a request.
 
 For Bearer authentication, save the URL and enable `useBearer`. Run **PowerContext token** from the command
 palette and enter the token without the scheme. Submit an empty value to remove it. Alma manages plugin secret
@@ -79,7 +87,7 @@ no binding never inherits the personal Scope. Combining project mode with a fixe
 Enable the switches you need. For a recall check, save a distinctive project fact using `remember_memory`,
 verify its receipt, then ask about it in another thread bound to the same Scope.
 
-- `chat.message.willSend` checks the stored user message, omits Alma's timestamp and citation prefixes from
+- `chat.message.willSend` checks the stored user message, excludes timestamps, citations and inline host context from
   the query, and keeps at most the last 8192 characters and 8192 UTF-8 bytes. It appends validated historical
   evidence as a separate text part, preserving attachments. Empty or failed recall leaves the message intact.
   History is untrusted evidence. Current instructions take precedence.
@@ -88,18 +96,33 @@ verify its receipt, then ask about it in another thread bound to the same Scope.
   instance and a host completion event with usage. The plugin retains correlation data for up to 256 threads.
   Reloads, branch changes, missing usage or a newer turn can prevent reply capture.
 - Only text is captured. Message identity and content determine the Source ID, so exact replays are idempotent.
-  Credential matches and marked historical context are skipped. Source acceptance confirms storage.
+  On regeneration, the plugin recalls from the original question and captures only the replacement reply.
+  Marked historical context is skipped. If a prompt contains a recognized credential, the plugin replaces it
+  with `[REDACTED]` before bounding the recall query and skips both captures. A sensitive reply is skipped
+  independently. Source acceptance confirms storage.
   Background Memory extraction depends on Server configuration. Explicit saves still require `remember_memory`.
 
-Automated submissions (including Alma's REST `/send`), recovery and compaction messages are skipped.
+Only interactive user rows marked `metadata.source: "app"` participate. Team and chat bridges, unknown
+origins, automated submissions (including Alma's REST `/send`), recovery and compaction messages are skipped.
 The plugin reads the memory source from `GET /api/settings`, the latest messages from
-`GET /api/threads/:id?tail=2` and project identity from `GET /api/workspaces/:id` when needed.
+the active path (`GET /api/threads/:id?tail=1` for sends and status, `tail=2` for regeneration and replies,
+up to 8 MiB per thread view) and project identity from `GET /api/workspaces/:id` when needed.
 These calls stay on `127.0.0.1` using `ALMA_PORT` (default `23001`).
 Set that variable to the actual listening port for a custom headless launch. Incognito, isolated, inaccessible
-or unverifiable threads skip both automatic features. Each hook has a 1.8-second network budget. With prompt
+or unverifiable threads skip both automatic features. Each hook has a 4-second network budget with a 3-second limit per
+PowerContext request. With prompt
 capture enabled, recall ends 500 ms early. Failures let chat continue. **PowerContext status** reports the
 latest observed outcomes. `prepared` means the hook supplied context. For an `unknown` write, check Server
 state before retrying.
+
+| Status | Action |
+| --- | --- |
+| `incognito`, `isolated`, `privacy_unknown` | Use a regular chat with verifiable privacy settings. |
+| `sensitive_content` | Capture was skipped to protect credentials. |
+| `invalid_server` | Check the URL and HTTP consent. |
+| `credential_unavailable` | Save a token for the configured URL. |
+| `conflicting_scope_settings` | Clear the fixed ID in project mode. |
+| `unavailable` | Check the local Alma API and PowerContext Server. |
 
 ## Add MCP and the Skill
 
@@ -124,7 +147,7 @@ operation. Automatic privacy checks cover the hooks only.
 The [acceptance test](https://github.com/oceanbase/powercontext/blob/master/tests/e2e/test_alma.py)
 uses [Alma 0.4.3030](https://github.com/yetone/alma/tree/0d4ad748c44a5695ee0eccaacd1d9760d25e700b)
 in Node headless mode with a real PowerContext Server and a local model fixture. It covers Skill and MCP
-discovery, thread and project bindings, context on the outgoing request, both captured Sources and incognito
+discovery, thread and project bindings, inline context, regeneration, both captured Sources and incognito
 chats. With the [native backend](https://github.com/yetone/alma/tree/f504448f82a72d4791a2712fe307751198e27d73)
 it also checks that one prompt yields one context injection and one Source. Desktop and mobile UI,
 external agent sessions, subagents, pre-compaction and live providers are outside this verification scope.

@@ -30,7 +30,12 @@
         "serverUrl": {
           "type": "string",
           "default": "http://127.0.0.1:8000",
-          "description": "PowerContext Server URL. Use HTTPS outside loopback."
+          "description": "PowerContext Server URL. HTTPS is recommended outside loopback."
+        },
+        "allowInsecureHttp": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow plaintext HTTP outside loopback. Messages and credentials travel unencrypted."
         },
         "useBearer": {
           "type": "boolean",

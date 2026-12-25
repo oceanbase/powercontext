@@ -1234,6 +1234,46 @@ jobs:
       - name: Verify DSH guidance adapter requests and results
         run: uv run pytest tests/test_integration_guidance_evaluation.py::test_dsh_controlled_native_handoff_uses_only_mcp_tools_and_preserves_complete_carriers
 
+  alma-package:
+    needs: [quality, tests]
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').alma) }}
+    timeout-minutes: 15
+    runs-on: powercontext-ci-light
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up the Python environment
+        uses: ./.github/actions/setup-python-env
+        with:
+          shared-cache: 'true'
+
+      - name: Set up project tools
+        uses: ./.github/actions/setup-mise
+
+      - name: Restore shared JavaScript build tooling
+        id: pnpm-cache
+        uses: ./.github/actions/cache-pnpm
+        with:
+          working-directory: integrations/dsh/plugins/powercontext
+          cache-dependency-glob: integrations/dsh/plugins/powercontext/pnpm-lock.yaml
+          save-cache: 'false'
+
+      - name: Install locked dependencies and build the Alma plugin
+        run: make alma-build
+
+      - name: Save dependency downloads before testing
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.pnpm-cache.outputs.cache-path }}
+          key: ${{ steps.pnpm-cache.outputs.cache-key }}
+
+      - name: Type-check and test the Alma package with an authenticated Server
+        run: make alma-test -o alma-build
+
   cindy-package:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').cindy) }}
@@ -2041,6 +2081,7 @@ jobs:
       - hermes-skills
       - hermes-host
       - dsh-package
+      - alma-package
       - cindy-package
       - pi-package
       - opencode-package

@@ -39,7 +39,7 @@ function fixture(t, settings) {
     if (path.startsWith('/api/workspaces/')) return Response.json(api.workspace)
     if (path.startsWith('/api/threads/')) {
       local.push({ url, init })
-      return Response.json(alma.thread)
+      return alma.threadView(url)
     }
     const body = JSON.parse(init.body)
     requests.push({ path, body, headers: new Headers(init.headers) })
@@ -80,7 +80,7 @@ test('appends evidence once, retains multipart input and captures original text 
 test('Alma sent-at and citation prefixes stay in the model view only', async t => {
   const { hooks, thread, sources, requests } = fixture(t)
   const original = { type: 'text', text: 'Almaprobe' }
-  thread.messages = [{ id: 'row', threadId: thread.id, message: { id: 'ui', role: 'user', parts: [original] } }]
+  thread.messages = [{ id: 'row', threadId: thread.id, metadata: { source: 'app' }, message: { id: 'ui', role: 'user', parts: [original] } }]
   const parts = [{ type: 'text', text: '[Message sent-at: host time]' }, original]
   const output = {}
   await hooks.get('chat.message.willSend')({ threadId: thread.id, parts, content: parts.map(p => p.text).join('\n') }, output)
@@ -134,9 +134,14 @@ test('project keys distinguish regular, worktree, personal and unresolvable work
 test('automated, recovery, compaction and subagent messages are not user submissions', async t => {
   const { thread, hooks, requests } = fixture(t)
   const parts = [{ type: 'text', text: 'Job' }]
-  for (const fields of [{ metadata: { automated: true } }, { metadata: { source: 'heartbeat' } },
-    { metadata: { isRecoveryInjected: true } }, { metadata: { isCompactionIndicator: true } }, { parentToolCallId: 't' }]) {
-    thread.messages = [{ id: 'row', threadId: thread.id, message: { id: 'ui', role: 'user', parts }, ...fields }]
+  for (const fields of [
+    { metadata: { source: 'app', automated: true } },
+    { metadata: { source: 'heartbeat' } },
+    { metadata: { source: 'app', isRecoveryInjected: true } },
+    { metadata: { source: 'app', isCompactionIndicator: true } },
+    { parentToolCallId: 't' },
+  ]) {
+    thread.messages = [{ id: 'row', threadId: thread.id, metadata: { source: 'app' }, message: { id: 'ui', role: 'user', parts }, ...fields }]
     await hooks.get('chat.message.willSend')({ threadId: thread.id, parts, content: 'Job' }, {})
   }
   assert.deepEqual(requests, [])
@@ -169,12 +174,13 @@ test('credentials stay bound to the configured endpoint and never reach Alma or 
   assert.equal(requests.length, 3)
   assert.ok(requests.every(r => r.headers.get('authorization') === 'Bearer ' + token))
   await send('hidden ' + token)
+  assert.equal(requests.at(-1).body.query, 'hidden [REDACTED]')
   settings.serverUrl = 'https://other.example'
   await send()
   settings.serverUrl = 'http://other.example'
   settings.useBearer = false
   await send()
-  assert.equal(requests.length, 3)
+  assert.equal(requests.length, 5)
   assert.ok(!JSON.stringify([local, notifications]).includes(token))
 })
 
@@ -189,8 +195,15 @@ test('shared privacy cases, echoed context and sensitive replies', async t => {
     }
     requests.length = 0
     await send(prompt)
-    assert.equal(requests.length === 0, sensitive, id)
+    assert.equal(sources().length, sensitive ? 0 : 1, id)
+    const query = requests.find(r => r.path === '/v1/context/prepare')?.body.query
+    if (sensitive) assert.ok(query?.includes('[REDACTED]'), id)
+    else assert.equal(query, prompt.trim(), id)
   }
+  requests.length = 0
+  await send('How do bearer tokens expire?')
+  await send('Rename ghs_x to ghs_y in the docs')
+  assert.equal(sources().length, 2)
   requests.length = 0
   const result = await send()
   await reply('Authorization: Bearer example')
@@ -255,4 +268,83 @@ test('recall deadline leaves time to capture original text', async t => {
   api.prepare = ({ signal }) => delay(5000, null, { signal })
   assert.deepEqual(await send(), {})
   assert.equal(sources()[0].content, 'Almaprobe')
+})
+
+test('inline host context stays out of recall and capture, and only app submissions participate', async t => {
+  const { thread, hooks, sources, requests, commands } = fixture(t, { scopeId: 'project' })
+  const original = 'Why did the rollback fail?'
+  const row = {
+    threadId: thread.id, message: { id: 'ui', role: 'user', parts: [{ type: 'text', text: original }] },
+    metadata: { source: 'app' },
+  }
+  thread.messages = [row]
+  const content = 'Alma ephemeral context\n\n' + original
+  const parts = [{ type: 'text', text: content }]
+  const send = async () => {
+    const output = {}
+    await hooks.get('chat.message.willSend')({ threadId: thread.id, parts, content }, output)
+    return output
+  }
+  assert.deepEqual((await send()).parts[0], parts[0])
+  assert.equal(requests[1].body.query, original)
+  assert.equal(sources()[0].content, original)
+  requests.length = 0
+  for (const source of ['team', 'discord', 'telegram-group', 'feishu', 'weixin', 'dingtalk', 'loop', undefined]) {
+    row.metadata = { source }
+    assert.deepEqual(await send(), {})
+  }
+  row.metadata = { source: 'app', automated: true }
+  assert.deepEqual(await send(), {})
+  assert.deepEqual(requests, [])
+  assert.equal((await commands.get('status')()).prompt, 'accepted')
+  thread.isIncognito = true
+  assert.equal((await commands.get('status')()).scope, 'incognito')
+})
+
+test('a delayed previous completion cannot consume a newer pending reply', async t => {
+  const { hooks, send, reply, thread, sources } = fixture(t)
+  await send('new question')
+  const previous = { role: 'assistant', id: 'previous', parts: [{ type: 'text', text: 'old' }] }
+  thread.messages.unshift({ threadId: thread.id, message: previous })
+  await hooks.get('chat.message.didReceive')({ threadId: thread.id, message: previous })
+  await reply('new answer')
+  assert.deepEqual(sources().map(s => s.content), ['new question', 'new answer'])
+})
+
+test('regenerate recalls, ignores the previous completion and captures only the replacement', async t => {
+  const { hooks, send, reply, thread, sources } = fixture(t)
+  await send()
+  await reply('old')
+  const [question, old] = thread.messages
+  const output = {}
+  await hooks.get('chat.message.willSend')({
+    threadId: thread.id, content: 'Almaprobe', parts: question.message.parts,
+  }, output)
+  assert.equal(output.parts.length, 2)
+  await hooks.get('chat.message.didReceive')({ threadId: thread.id, message: old.message })
+  const message = { id: 'new-id', role: 'assistant', parts: [{ type: 'text', text: 'new' }] }
+  thread.messages[1] = { threadId: thread.id, message }
+  await hooks.get('chat.message.didReceive')({ threadId: thread.id, message })
+  assert.deepEqual(sources().map(s => s.content), ['Almaprobe', 'old', 'new'])
+})
+
+test('configuration diagnostics distinguish transport consent, authentication and conflicting scopes', async t => {
+  const { settings, commands, requests, thread, send, reply, sources } = fixture(t, { serverUrl: 'http://lan.example' })
+  const status = commands.get('status')
+  assert.equal((await status()).scope, 'invalid_server')
+  assert.deepEqual(requests, [])
+  settings.allowInsecureHttp = true
+  assert.equal((await status()).scope, 'project')
+  settings.useBearer = true
+  assert.equal((await status()).scope, 'credential_unavailable')
+  settings.useBearer = false
+  settings.bindingMode = 'project'
+  thread.workspaceId = null
+  settings.scopeId = 'project'
+  assert.equal((await status()).scope, 'conflicting_scope_settings')
+  settings.scopeId = ''
+  await send('Deploy fails with password=temporary-fixture')
+  assert.equal((await status()).prompt, 'sensitive_content')
+  await reply('Here is a response')
+  assert.deepEqual(sources(), [])
 })

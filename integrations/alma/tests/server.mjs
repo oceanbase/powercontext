@@ -19,11 +19,11 @@ import { host } from './host.mjs'
 
 const { activate } = process.argv[2] === 'bundle' ? await import('../dist/powercontext/main.mjs') : await import('../src/main.ts')
 const { url, token, scope } = JSON.parse(readFileSync(0, 'utf8'))
-const { send, reply, commands, context, thread, plugin } = host(activate, { serverUrl: url, useBearer: true })
+const { send, reply, commands, context, thread, threadView, plugin } = host(activate, { serverUrl: url, useBearer: true })
 const request = globalThis.fetch
 globalThis.fetch = (target, init) => {
   if (new URL(target).pathname === '/api/settings') return Promise.resolve(Response.json({}))
-  if (new URL(target).pathname.startsWith('/api/threads/')) return Promise.resolve(Response.json(thread))
+  if (new URL(target).pathname.startsWith('/api/threads/')) return Promise.resolve(threadView(target))
   return request(target, init)
 }
 context.ui.showInputBox = async () => token

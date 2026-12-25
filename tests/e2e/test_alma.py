@@ -71,6 +71,16 @@ def _contents(client: httpx.Client, scope: str) -> list[str]:
     return [row["content"] for row in items if row["source_id"].startswith(("alma:", "alma-user-prompt:"))]
 
 
+def _wait_for_sources(client: httpx.Client, scope: str, expected: list[str]) -> None:
+    # Alma dispatches its completion hook asynchronously after the turn finishes.
+    deadline = time.monotonic() + 30
+    contents = _contents(client, scope)
+    while len(contents) < len(expected) and time.monotonic() < deadline:
+        time.sleep(0.2)
+        contents = _contents(client, scope)
+    assert contents == expected
+
+
 def test_alma_scoped_recall_and_idempotent_capture(tmp_path: Path) -> None:
     """Simulate Alma callbacks and the thread view only. Exercise a real authenticated Server."""
     node = shutil.which("node")
@@ -157,18 +167,21 @@ def _alma(root: Path, home: Path, server_url: str) -> Iterator[httpx.Client]:
                 process.wait()
 
 
-def _send(alma: httpx.Client, thread: str, model: str, text: str) -> None:
+def _send(alma: httpx.Client, thread: str, model: str, text: str, *, retry: str | None = None) -> None:
     from websockets.sync.client import connect
 
     # The REST /send endpoint marks its submissions as automated. Use the composer's protocol.
     message = {"role": "user", "parts": [{"type": "text", "text": text}]}
-    data = {"threadId": thread, "model": model, "tools": [], "userMessage": message}
+    submission = (
+        {"retryOfMessageId": retry} if retry else {"userMessage": message, "ephemeralContext": "Host-only note"}
+    )
+    data = {"threadId": thread, "model": model, "tools": [], **submission}
     with connect(f"ws://127.0.0.1:{alma.base_url.port}/ws/threads", proxy=None) as ws:
         ws.send(json.dumps({"type": "generate_response", "data": data}))
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             view = alma.get(f"threads/{thread}?tail=2").raise_for_status().json()
-            if len(view["messages"]) == 2 and not view["isGenerating"]:
+            if len(view["messages"]) == 2 and view["messages"][-1]["id"] != retry and not view["isGenerating"]:
                 return
             time.sleep(0.2)
         pytest.fail("Alma did not finish the turn")
@@ -190,6 +203,15 @@ def _check_project_binding(
     pc.put("/v1/scope-bindings", json={"key": binding, "scope_id": scope}).raise_for_status()
     assert alma.post("plugins/execute-command", json=command).json()["result"]["scope"] == scope
 
+    expected = [*_contents(pc, scope), "Project Almaprobe", "Synthetic operation complete."]
+    _send(alma, thread, model_id, "Project Almaprobe")
+    _wait_for_sources(pc, scope, expected)
+    previous = alma.get(f"threads/{thread}?tail=1").json()["messages"][0]["id"]
+    start = len(model.requests)
+    _send(alma, thread, model_id, "Project Almaprobe", retry=previous)
+    assert any(FACT in json.dumps(body["messages"]) for body in model.requests[start:] if body.get("stream"))
+    _wait_for_sources(pc, scope, [*expected, "Synthetic operation complete."])
+
     # Hosts with their own PowerContext backend take over the same project. Keep the plugin enabled.
     picker = alma.post("memories/powercontext/scopes", json={"serverUrl": str(pc.base_url)})
     if picker.status_code == 404:
@@ -199,10 +221,11 @@ def _check_project_binding(
     memory = {"source": "powercontext", "enabled": True, "autoRetrieve": True, "powerContext": native}
     alma.put("settings", json={"memory": memory}).raise_for_status()
     assert alma.post("plugins/execute-command", json=command).json()["result"]["backend"] == "native"
+    thread = alma.post("threads", json=options).raise_for_status().json()["id"]
     _send(alma, thread, model_id, "Native Almaprobe")
     requests = [json.dumps(body["messages"]) for body in model.requests if body.get("stream")]
     assert any("Native Almaprobe" in request and request.count(FACT) == 1 for request in requests)
-    assert _contents(pc, scope) == ["Almaprobe", "Synthetic operation complete.", "Native Almaprobe"]
+    assert _contents(pc, scope) == [*expected, "Synthetic operation complete.", "Native Almaprobe"]
 
 
 def test_alma_native_turn(tmp_path: Path) -> None:
@@ -243,11 +266,12 @@ def test_alma_native_turn(tmp_path: Path) -> None:
         command = {"commandId": "powercontext.status", "args": []}
         assert alma.post("plugins/execute-command", json=command).json()["result"]["scope"] == scope
         _send(alma, thread, model_id, "Almaprobe")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and len(_contents(pc, scope)) < 2:
-            time.sleep(0.2)
-        assert any(FACT in json.dumps(body["messages"]) for body in model.requests if body.get("stream"))
-        assert _contents(pc, scope) == ["Almaprobe", "Synthetic operation complete."]
+        _wait_for_sources(pc, scope, ["Almaprobe", "Synthetic operation complete."])
+        assert any(
+            FACT in json.dumps(body["messages"]) and "Host-only note" in json.dumps(body["messages"])
+            for body in model.requests
+            if body.get("stream")
+        )
         # Replay the native payload. PowerContext rejects a reused ID with different content or metadata.
         row = alma.get(f"threads/{thread}?tail=2").json()["messages"][0]
         prompt = row["message"]["id"]

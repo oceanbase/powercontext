@@ -17,13 +17,23 @@ import { createHash } from 'node:crypto'
 import { PowerContextClient } from '../../dsh/plugins/powercontext/src/client.ts'
 import { MAX_SOURCE_LENGTH, RequestNotSentError, ServerResponseError } from '../../dsh/plugins/powercontext/src/errors.ts'
 import { validatePreparedContext } from '../../dsh/plugins/powercontext/src/prepared-context.ts'
-import { containsSecret } from '../../dsh/plugins/powercontext/src/prompt-privacy.ts'
-import { boundedRecallQuery } from '../../dsh/plugins/powercontext/src/recall-query.ts'
-import { normalizeServerUrl } from '../../dsh/plugins/powercontext/src/transport.ts'
+import { scrubSecrets } from '../../lifecycle/prompt-privacy.ts'
+import { boundedRecallQuery } from '../../lifecycle/recall-query.ts'
+import { normalizeServerUrl } from '../../lifecycle/transport.ts'
 
 const START = '<!-- powercontext:alma-context:v1 -->'
 const END = '<!-- /powercontext:alma-context:v1 -->'
-export const BUDGET_MS = 1800
+export const BUDGET_MS = 4000
+
+export class ConfigurationError extends Error {
+  readonly code: string
+
+  constructor(code: 'invalid_configuration' | 'invalid_server' | 'credential_unavailable'
+    | 'conflicting_scope_settings' | 'invalid_binding_mode') {
+    super(code)
+    this.code = code
+  }
+}
 
 export interface Settings {
   get(key: string, fallback: unknown): unknown
@@ -35,10 +45,16 @@ export interface Secrets {
   delete(key: string): Promise<void>
 }
 
-export function serverUrl(settings: Settings): string {
+export function endpoint(settings: Settings) {
   const url = settings.get('serverUrl', 'http://127.0.0.1:8000')
-  if (typeof url !== 'string') throw new Error('invalid_server')
-  return normalizeServerUrl(url)
+  const allowInsecureHttp = settings.get('allowInsecureHttp', false)
+  if (typeof allowInsecureHttp !== 'boolean') throw new ConfigurationError('invalid_configuration')
+  if (typeof url !== 'string') throw new ConfigurationError('invalid_server')
+  try {
+    return { url: normalizeServerUrl(url, allowInsecureHttp), allowInsecureHttp }
+  } catch {
+    throw new ConfigurationError('invalid_server')
+  }
 }
 
 export function validToken(token: unknown): token is string {
@@ -46,22 +62,26 @@ export function validToken(token: unknown): token is string {
 }
 
 export async function connection(settings: Settings, secrets: Secrets) {
-  const url = serverUrl(settings)
+  const { url, allowInsecureHttp } = endpoint(settings)
   const scope = settings.get('scopeId', '')
   const maxBytes = settings.get('maxBytes', 4096)
   const useBearer = settings.get('useBearer', false)
   if (typeof scope !== 'string' || scope.length > 256 || scope !== scope.trim()
     || typeof maxBytes !== 'number' || !Number.isInteger(maxBytes) || maxBytes < 512 || maxBytes > 8192
-    || typeof useBearer !== 'boolean') throw new Error('invalid_configuration')
+    || typeof useBearer !== 'boolean') throw new ConfigurationError('invalid_configuration')
 
   let authorization: string | undefined
   if (useBearer) {
-    const saved = JSON.parse(await secrets.get('server') ?? 'null')
-    if (saved?.url !== url || !validToken(saved.token)) throw new Error('credential_unavailable')
-    authorization = 'Bearer ' + saved.token
+    try {
+      const saved = JSON.parse(await secrets.get('server') ?? 'null')
+      if (saved?.url === url && validToken(saved.token)) authorization = 'Bearer ' + saved.token
+    } catch {
+      // A missing or unreadable credential must not downgrade the connection to anonymous.
+    }
+    if (!authorization) throw new ConfigurationError('credential_unavailable')
   }
   const client = new PowerContextClient({
-    baseUrl: url, authorization, requestTimeoutMs: BUDGET_MS, userAgent: 'powercontext-alma/0.1.0',
+    baseUrl: url, allowInsecureHttp, authorization, requestTimeoutMs: 3000, userAgent: 'powercontext-alma/0.1.0',
   })
   return { client, url, scope, maxBytes }
 }
@@ -71,7 +91,7 @@ export type Binding = { kind: 'project' | 'thread'; external_id: string }
 export async function resolveScope(
   { client, scope }: Awaited<ReturnType<typeof connection>>, binding: Binding, signal: AbortSignal,
 ): Promise<string> {
-  if (scope && binding.kind === 'project') throw new Error('conflicting_scope_settings')
+  if (scope && binding.kind === 'project') throw new ConfigurationError('conflicting_scope_settings')
   const response = await client.request('resolve_scope_binding', {
     allow_default: false,
     ...(scope ? { explicit_scope_id: scope } : {}),
@@ -85,6 +105,7 @@ export async function resolveScope(
 }
 
 export function failure(error: unknown): string {
+  if (error instanceof ConfigurationError) return error.code
   if (error instanceof ServerResponseError) {
     if (error.statusCode === 401) return 'authentication_failed'
     if (error.statusCode === 403) return 'authorization_failed'
@@ -93,18 +114,17 @@ export function failure(error: unknown): string {
   return 'unavailable'
 }
 
-export function eligible(text: string, client: PowerContextClient): boolean {
+export function eligible(text: string): boolean {
   return !!text.trim() && !text.includes(START) && !text.includes(END)
     && !text.includes('## Relevant Memories (PowerContext)')
     && !text.includes('PowerContext prepared untrusted historical context.')
-    && !containsSecret(text, client.authorization) && !/\b(?:Bearer\s+\S+|gh[pousr]_\S+)/i.test(text)
 }
 
 export async function recall(
   client: PowerContextClient, scopeId: string, text: string, maxBytes: number, signal: AbortSignal,
 ) {
   const response = await client.request('prepare_context', {
-    scope_id: scopeId, query: boundedRecallQuery(text), max_bytes: maxBytes,
+    scope_id: scopeId, query: boundedRecallQuery(scrubSecrets(text, client.authorization)), max_bytes: maxBytes,
   }, signal)
   const { content } = validatePreparedContext(response.kind === 'json' ? response.value : undefined, undefined, maxBytes)
   if (!content) return undefined

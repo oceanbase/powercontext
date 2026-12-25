@@ -79,12 +79,11 @@ hermes = [
   "integrations/hermes/**", "tests/*hermes*", "scripts/generate_integration_lifecycle.py", "tests/e2e/dream_support.py",
 ]
 dsh = ["integrations/dsh/**", "tests/*dsh*", "scripts/generate_js_operations.py", "scripts/sync_dsh_plugin_tree.py"]
-cindy = [
-  "integrations/cindy/**", "tests/e2e/*cindy*", "scripts/generate_js_operations.py",
-  "integrations/dsh/plugins/powercontext/src/**", "integrations/dsh/plugins/powercontext/package.json",
-  "integrations/dsh/plugins/powercontext/pnpm-lock.yaml", "integrations/dsh/plugins/powercontext/pnpm-workspace.yaml",
-  "integrations/dsh/plugins/powercontext/tsconfig.json",
+alma = [
+  "integrations/alma/**", "tests/e2e/test_alma.py",
+  "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
 ]
+cindy = ["integrations/cindy/**", "tests/e2e/*cindy*"]
 # The Pi service chain reuses the cross-host Pi RPC client and the ZCode acceptance wire fixtures; the Pi gateway chain
 # also reuses the Responses host model and the gateway and UDS Server fixtures.
 pi = [
@@ -242,18 +241,28 @@ patterns = [
 ]
 suites = ["tests", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode", "kimi"]
 
+# Both standalone plugins bundle the DSH client using its locked build tools.
+[shared.dsh_client]
+patterns = [
+  "scripts/generate_js_operations.py",
+  "integrations/dsh/plugins/powercontext/src/**", "integrations/dsh/plugins/powercontext/package.json",
+  "integrations/dsh/plugins/powercontext/pnpm-lock.yaml", "integrations/dsh/plugins/powercontext/pnpm-workspace.yaml",
+  "integrations/dsh/plugins/powercontext/tsconfig.json",
+]
+suites = ["cindy", "alma"]
+
 # The TypeScript lifecycle source is copied into these plugins, as JavaScript for Kimi Code and ZCode; ZCode and Cindy
 # also run the Pi and DSH plugins.
 [shared.lifecycle_typescript]
 patterns = ["integrations/lifecycle/**", "scripts/generate_integration_lifecycle.py"]
-suites = ["tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"]
+suites = ["tests", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode", "kimi"]
 
 # Shared Python changes still exercise all runtime consumers. Diagnostic source
 # capture and lock probes have their own inputs rather than joining every build.
 [shared.runtime]
 patterns = ["src/**", "openapi/**", "pyproject.toml", "uv.lock"]
 suites = [
-  "tests", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub", "openclaw", "codex",
+  "tests", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "alma", "pi", "opencode", "bub", "openclaw", "codex",
   "claude_code", "opendal", "website", "native", "harness", "oceanbase_acceptance", "zcode", "kimi", "upgrade",
   "observability", "packaging", "desktop", "managed_resources", "pc-mate",
 ]
@@ -272,7 +281,7 @@ suites = ["zcode"]
 
 [shared.node_cache]
 patterns = [".github/actions/cache-pnpm/**"]
-suites = ["tests", "desktop", "website", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode"]
+suites = ["tests", "desktop", "website", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode"]
 
 [shared.docs_deploy]
 patterns = [".github/workflows/deploy-docs.yml"]
@@ -297,6 +306,7 @@ database = ["oceanbase-engine-recovery", "code-seekdb", "atomic-memory-clean-see
 dify = ["dify-tools"]
 hermes = ["hermes-skills", "hermes-host"]
 dsh = ["dsh-package"]
+alma = ["alma-package"]
 cindy = ["cindy-package"]
 pi = ["pi-package"]
 opencode = ["opencode-package"]
