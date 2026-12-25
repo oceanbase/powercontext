@@ -160,6 +160,16 @@ class TextRegion:
     polygon: tuple[tuple[float, float], ...]  # unrotated canvas coordinates
     spans_columns: bool = False
     glyph_centers: tuple[tuple[str, float], ...] = ()
+    ink_band: tuple[float, float] | None = None  # bottom and top in unrotated page coordinates
+
+    def fit_to_ink(self, geometry: PageGeometry) -> TextRegion:
+        if self.ink_band is None:
+            return self
+        bottom, top = self.ink_band
+        x1, y1 = geometry.canonical(self.polygon[0][0], bottom)
+        x2, y2 = geometry.canonical(self.polygon[2][0], top)
+        box = (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+        return replace(self, box=box, ink_band=None)
 
 
 class NativeOcrRequired(ValueError):
@@ -362,7 +372,7 @@ def _spanning_body(ordered, gaps):
     return None
 
 
-def _reading_order(regions):
+def _reading_order(regions, *, geometry=None):
     """Whitespace cuts handle columns without depending on Python's call stack."""
     pending, result = [(regions, False)], []
     while pending:
@@ -381,6 +391,12 @@ def _reading_order(regions):
                 gaps.append((region.box[1] - edge, index))
             edge = max(edge, region.box[3])
         if not gaps:
+            # Font ascenders and descenders can overlap across readable lines.
+            # Retry this group once with the painted bands, keeping the original
+            # polygons for locators and OCR. Actual overprints still have no cut.
+            if geometry is not None and any(r.ink_band is not None for r in regions):
+                pending.append(([r.fit_to_ink(geometry) for r in regions], within_column))
+                continue
             raise ValueError("Overlapping reading regions")  # noqa: TRY003
         # Read vertically separated lines in a detected column top to bottom.
         # A common horizontal coordinate also rules out a gutter.
@@ -426,7 +442,14 @@ def _unicode_characters(textpage, *, allow_unreliable=False):
         # PDFium substitutes U+0002 for a visible hyphen at the end of a line.
         if codepoint == 0x02 and raw.FPDFText_IsHyphen(textpage, first) == 1:
             codepoint = ord("-")
-        yield first, chr(codepoint)
+        value = chr(codepoint)
+        # Some ToUnicode maps use radical symbols for ordinary Han characters.
+        # Only fold one-to-one equivalents, preserving other compatibility forms.
+        if 0x2E80 <= codepoint <= 0x2FDF:
+            equivalent = unicodedata.normalize("NFKC", value)
+            if len(equivalent) == 1 and unicodedata.name(equivalent, "").startswith("CJK UNIFIED IDEOGRAPH-"):
+                value = equivalent
+        yield first, value
 
 
 def _clip_character_box(box, bounds, *, padding=0.0):
@@ -537,6 +560,7 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 )
     unverified = set()
     composited = set()
+    ink_bands = {}
     for ordinal, obj in enumerate(objects):
         if obj.type != raw.FPDF_PAGEOBJ_TEXT:
             continue
@@ -547,6 +571,12 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                 raise NativeOcrRequired("Composited text requires visual verification")  # noqa: TRY003
             composited.add(object_id)
         left, bottom, right, top = obj.get_bounds()
+        # Unlike the font's loose character boxes, PDFium's text object
+        # bounds include the actual glyph extents and the stroke width.
+        if math.isfinite(bottom) and math.isfinite(top):
+            low, high = max(bottom, geometry.bounds[1]), min(top, geometry.bounds[3])
+            if low < high:
+                ink_bands[object_id] = (low, high)
         # Form visibility may be inherited from its parent. Overlapping text
         # cannot borrow another object's pixels as evidence of its own paint.
         if obj.container is not None or any(
@@ -610,8 +640,15 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
             if partial_glyph and text_pixels is None:
                 raise NativeOcrRequired("Cropped glyph requires visual verification")  # noqa: TRY003
             polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
+            band = ink_bands.get(object_id, (bottom, top))
             if text_pixels is not None and not value.isspace():
                 height, width = text_pixels.shape
+                # A loose font box can reach a neighbor even when the two
+                # lines share no paint. Keep expanded stroke checks at crops.
+                if not partial_glyph:
+                    low, high = max(ink_box[1], band[0]), min(ink_box[3], band[1])
+                    if low < high:
+                        ink_box = (ink_box[0], low, ink_box[2], high)
                 x1, y1, x2, y2 = geometry.raster_bounds((ink_box[:2], ink_box[2:]), width, height)
                 painted = text_pixels[y1:y2, x1:x2].any()
                 if partial_glyph and not painted:
@@ -626,7 +663,7 @@ def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=No
                     continue
                 if partial_glyph or object_id in composited:
                     boxes_to_verify[object_id][index] = (x1, y1, x2, y2)
-            chars.append((object_id, index, TextRegion(value, (left, -top, right, -bottom), polygon)))
+            chars.append((object_id, index, TextRegion(value, (left, -top, right, -bottom), polygon, ink_band=band)))
         if text_pixels is not None:
             for object_id in boxes_to_verify.keys() - unreliable:
                 if _glyph_ink_is_ambiguous(
@@ -692,8 +729,10 @@ def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
                 glyph_centers = (
                     tuple((char.text, (char.box[0] + char.box[2]) / 2) for char in group) if allow_unreliable else ()
                 )
-                regions.append(TextRegion(value.strip(), box, polygon, glyph_centers=glyph_centers))
-    return _reading_order(regions)
+                bands = [char.ink_band for char in group if not char.text.isspace()]
+                ink_band = (min(b[0] for b in bands), max(b[1] for b in bands))
+                regions.append(TextRegion(value.strip(), box, polygon, glyph_centers=glyph_centers, ink_band=ink_band))
+    return _reading_order(regions, geometry=geometry)
 
 
 def paragraph_blocks(regions, geometry, page):

@@ -14,6 +14,7 @@
 
 """Exercise PDF bytes through the shared adapter, reader and chunker."""
 
+import asyncio
 import io
 import sys
 from contextlib import closing
@@ -76,6 +77,47 @@ def test_native_pdf_restores_reading_order_paragraphs_and_source_pages():
     chunks = content.chunk_document(document, {"max_chars": 80, "overlap": 10})
     assert {chunk["source_locator"]["page"] for chunk in chunks} == {0, 2}
     assert all(0 <= v <= 1 for b in document.blocks for p in page_geometry(b).canonical_polygon for v in p)
+
+
+@pytest.mark.parametrize("leading", [13, 14])
+def test_readable_native_lines_can_share_font_leading(leading):
+    # Helvetica metrics vary by platform. At 13 pt even the narrower font
+    # boxes overlap, while the rendered lines still have a clear gap.
+    commands = (
+        f"BT /F1 12 Tf {leading} TL 30 210 Td (Daily backups run at noon.) Tj T* (Restore the latest copy.) Tj ET"
+    )
+    document = parse_pdf(pdf_bytes([commands]))
+
+    assert [block.text for block in document.blocks] == ["Daily backups run at noon.\nRestore the latest copy."]
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_tightly_set_native_columns_survive_visual_verification_when_ocr_misses_them(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: ())
+    source = pdf_bytes([
+        "BT /F1 12 Tf 13 TL 220 210 Td (Manual review.) Tj T* (Extra runs.) Tj ET "
+        "BT /F1 12 Tf 13 TL 30 210 Td (Daily backups run at noon.) Tj T* (Restore the latest copy.) Tj ET "
+        "100 20 20 80 re f"
+    ])
+
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == [
+        "Daily backups run at noon.\nRestore the latest copy.",
+        "Manual review.\nExtra runs.",
+    ]
+    assert {w.feature for w in document.pages[0].warnings} == {"pdf_visual_content"}
+
+
+@pytest.mark.parametrize("paint,leading", [("", 7), ("1 Tr 5 w", 12)])
+def test_distinct_baselines_do_not_make_overprinted_lines_readable(paint, leading):
+    commands = f"BT /F1 12 Tf {paint} {leading} TL 30 210 Td (pppppp) Tj T* (HHHHHH) Tj ET"
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(pdf_bytes([commands]))
+    assert caught.value.report is not None and caught.value.report.code == "pdf_layout_ambiguous"
 
 
 @pytest.mark.parametrize(("top", "bottom"), [(1, 0), (2, 0), (0, 1), (0, 2), (2, 2)])
@@ -416,6 +458,42 @@ def test_utf16_pdfium_indices_do_not_drop_supplementary_unicode():
     result = parse_pdf(pdf_bytes(["BT /F1 12 Tf 30 450 Td <41424344> Tj ET"], to_unicode=cmap))
     assert result.blocks[0].text == "Aé😀中"
     assert read_parsed_document(serialize_parsed_document(result)) == result
+
+
+def test_native_cjk_radicals_remain_searchable_without_normalizing_other_symbols(tmp_path):
+    from pc_knowledge_base.store import Store
+
+    from powercontext.builtin.plugins.storage import SQLitePluginStorage
+
+    # The first two radicals stand for 用 and 人. The supplement also has
+    # equivalents for 母 and 龟, but no unified ideograph for ⺀.
+    value = "⽤于测试和⼈工智能，⺟⻳⺀²Ａ"  # noqa: RUF001 - intentionally full-width punctuation
+    expected = "用于测试和人工智能，母龟⺀²Ａ"  # noqa: RUF001
+    mapping = b" ".join(f"<{i:02X}> <{ord(char):04X}>".encode() for i, char in enumerate(value, 65))
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def "
+        b"/CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange "
+        b"%d beginbfchar %s endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
+        % (len(value), mapping)
+    )
+    source = pdf_bytes([text("ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(value)], 30, 450)], to_unicode=cmap)
+    document = read_parsed_document(serialize_parsed_document(parse_pdf(source)))
+    chunks = content.chunk_document(document, {"max_chars": 80, "overlap": 0})
+
+    async def search():
+        storage = SQLitePluginStorage(tmp_path / "pdf.db")
+        try:
+            store = Store(storage, 2)
+            await store.initialize()
+            await store.prepare("scope", "doc", "result", chunks, [[1.0, 0.0]])
+            for query in ("人工智能", "用于"):
+                rows = await store.candidates(["scope"], query, [], "fts", 10)
+                assert [row["text"] for row in rows] == [expected]
+        finally:
+            await storage.aclose()
+
+    asyncio.run(search())
 
 
 def native_and_scan(commands):
