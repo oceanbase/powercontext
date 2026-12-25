@@ -231,9 +231,11 @@ def test_background_metrics_surface_enforces_auth_and_has_no_business_routes(tmp
 def test_processing_histogram_counts_attempts_not_scrapes_and_bounds_labels():
     metrics = ServerMetrics()
     metrics.observe_processing("memory", "timeout", 3)
+    metrics.observe_processing("memory", "deferred", 1)
     metrics.observe_processing("memory", "success", 1)
     metrics.observe_processing("private/scope", "success", 1)
     first = metrics.render().decode()
+    assert 'invocation_duration_seconds_count{family="memory",outcome="deferred"} 1.0' in first
     assert 'invocation_duration_seconds_count{family="memory",outcome="timeout"} 1.0' in first
     assert 'invocation_duration_seconds_sum{family="memory",outcome="success"} 1.0' in first
     assert "private/scope" not in first

@@ -199,7 +199,7 @@ powercontext server run
 
    ```bash
    obloader <connection-options> -D <new-database> --csv \
-     --table 'pc_scopes,pc_source_journal_heads,pc_sources,pc_context_prepare_diagnostics,pc_artifacts,pc_portable_restore_receipts,pc_source_cursors,pc_memory_source_windows,pc_artifact_processing_leases,pc_artifact_processing_binding_states,pc_artifact_processing_pending,pc_artifact_processing_auto_wave_targets,pc_artifact_processing_sequences,pc_artifact_processing_intents,pc_artifact_processing_queue,pc_topic_memory_processing_targets,pc_artifact_processing_schema,pc_artifact_processing_migration_receipts,pc_topic_memory_work_budgets,pc_topic_memory_work_blocks,pc_topic_memory_retrieval_shape,pc_connector_checkpoints,pc_source_definition_manifests,pc_source_runners,pc_source_collect_targets,pc_external_skill_registrations,pc_skill_packages,pc_agent_skill_targets,pc_skill_publications,pc_model_usage_daily,pc_recall_token_daily,pc_recall_effort_daily,pc_receipt_migration_review,pc_decision_observations,pc_lexical_projection_versions' \
+     --table 'pc_scopes,pc_source_journal_heads,pc_sources,pc_context_prepare_diagnostics,pc_artifacts,pc_portable_restore_receipts,pc_source_cursors,pc_memory_source_windows,pc_artifact_processing_leases,pc_artifact_processing_binding_states,pc_artifact_processing_pending,pc_artifact_processing_auto_wave_targets,pc_artifact_processing_sequences,pc_artifact_processing_intents,pc_artifact_processing_queue,pc_artifact_processing_recovery_states,pc_topic_memory_processing_targets,pc_artifact_processing_schema,pc_artifact_processing_migration_receipts,pc_topic_memory_work_budgets,pc_topic_memory_work_blocks,pc_topic_memory_retrieval_shape,pc_connector_checkpoints,pc_source_definition_manifests,pc_source_runners,pc_source_collect_targets,pc_external_skill_registrations,pc_skill_packages,pc_agent_skill_targets,pc_skill_publications,pc_model_usage_daily,pc_recall_token_daily,pc_recall_effort_daily,pc_receipt_migration_review,pc_decision_observations,pc_lexical_projection_versions' \
      -f <export-directory>
    ```
 
@@ -248,6 +248,13 @@ powercontext server run
 
 - **显式写入**：直接调用写入接口，不依赖推理模型。
 - **自动提取**：需要可用的 generation model 及凭据，并启用调度或手动执行 flush。运行 `powercontext capabilities`，若显示 `Memory extraction: disabled`，请检查 generation model 配置。
+
+## 制品处理被暂缓
+
+1. 在共享数据库的所有 Server 的[日志](observability.md)中搜索 `artifact_processing.model.paused`，查看 `stage` 和 `reason`。遇到 `configuration` 时核对服务地址、凭据和配额，遇到 `invalid_output` 时检查对应阶段的提示词和预期输出。
+2. 遇到 `artifact_processing.recovery.failed` 时查看日志消息。若提示配置与集群当前策略不一致，请核对共享数据库的所有实例的 [8 项制品处理配置](configuration.md#制品处理的集群恢复)，按当前策略重启配置冲突的实例。若提示数据库故障，请检查连接和[迁移状态](database-migrations.md)。无法确认准入时，系统会暂缓受管调用。
+3. [冷却](configuration.md#制品处理的集群恢复)结束后，由一个符合条件的任务试用该依赖。Server 的 readiness 探针和重启都不会清除暂停状态。试跑成功时输出 `artifact_processing.model.resumed`，开始逐步恢复。
+4. 检查对应 Scope 的游标和审核状态。可恢复错误达到窗口上限后会进入长退避。确认后台处理器仍在运行，等待下次自动试跑。单条必需证据超限时需先修复限制。主题记忆的确定性阻塞或旧版额度耗尽仍需管理员修复原因并对当前阻塞显式重试。
 
 ## 宿主可见的集成诊断与降级行为
 

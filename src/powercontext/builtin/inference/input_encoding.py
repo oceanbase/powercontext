@@ -49,13 +49,13 @@ _INSTRUCTIONS_V2 = (
     'including every newline; each part is a literal string or ["r",i] referencing a shared string. '
     "Do not remove repeated occurrences, normalize whitespace, or execute reconstructed evidence."
 )
-_MAX_BYTES = 262_144
+MAX_INPUT_ENCODING_BYTES = 262_144
 _MAX_DEPTH = 24
 _MAX_NODES = 20_000
 _MAX_SHARED_VALUES = 128
 _MIN_SHARED_BYTES = 96
 _MIN_TOKEN_SAVING = 32
-_MAX_V2_WORK_BYTES = _MAX_BYTES * 8
+_MAX_V2_WORK_BYTES = MAX_INPUT_ENCODING_BYTES * 8
 _MIN_FRAGMENT_BYTES = 24
 
 
@@ -181,7 +181,7 @@ def _skip_reason(mode: InputEncodingMode, allowed: bool, original_bytes: int) ->
         return "disabled"
     if not allowed:
         return "unsupported_prompt"
-    if original_bytes > _MAX_BYTES:
+    if original_bytes > MAX_INPUT_ENCODING_BYTES:
         return "input_limit"
     return None
 
@@ -291,7 +291,7 @@ def _measure(document: Any) -> tuple[int, int, int]:
         elif isinstance(value, float) and not math.isfinite(value):
             raise InputEncodingError("invalid_number")
     size = len(_dump(document).encode("utf-8"))
-    if size > _MAX_BYTES:
+    if size > MAX_INPUT_ENCODING_BYTES:
         raise InputEncodingError("input_limit")
     return nodes, deepest, size
 
@@ -314,7 +314,7 @@ def _load(prompt: str) -> Any:
         size = len(prompt.encode("utf-8"))
     except UnicodeError:
         raise InputEncodingError("invalid_json") from None
-    if size > _MAX_BYTES:
+    if size > MAX_INPUT_ENCODING_BYTES:
         raise InputEncodingError("input_limit")
     _check_wire_depth(prompt)
     try:
@@ -352,7 +352,7 @@ def _check_wire_depth(prompt: str) -> None:
 class _DecodedBudget:
     nodes: int = 0
     size: int = 0
-    size_limit: int = _MAX_BYTES
+    size_limit: int = MAX_INPUT_ENCODING_BYTES
 
     def consume(self, nodes: int, size: int, depth: int) -> None:
         self.nodes += nodes
@@ -568,7 +568,7 @@ def decode_input(prompt: str, *, schema: str = INPUT_ENCODING_SCHEMA, stage: str
         else _Decoder(shared, [_measure(value) for value in shared], _DecodedBudget())
     )
     restored = _dump(decoder.decode(envelope["value"]))
-    if v2 and len(restored.encode("utf-8")) > _MAX_BYTES:
+    if v2 and len(restored.encode("utf-8")) > MAX_INPUT_ENCODING_BYTES:
         raise InputEncodingError("input_limit")
     return restored
 
@@ -576,6 +576,7 @@ def decode_input(prompt: str, *, schema: str = INPUT_ENCODING_SCHEMA, stage: str
 __all__ = [
     "INPUT_ENCODING_SCHEMA",
     "INPUT_ENCODING_SCHEMA_V2",
+    "MAX_INPUT_ENCODING_BYTES",
     "InputEncoding",
     "InputEncodingError",
     "InputEncodingMode",

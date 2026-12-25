@@ -48,6 +48,7 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingStage,
     classify_processing_error,
 )
+from powercontext.builtin.processing_policy import WindowLimits
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingWorkerOutcome
 from powercontext.builtin.runtime.composition import (
     BuiltinConfigurationError,
@@ -673,11 +674,10 @@ def test_unsupported_worker_provider_fails_when_binding_is_assembled(provider):
         _artifact_processing_bindings(config, cast(Any, None), ())
 
 
-def test_embedding_shares_exhausted_generation_budget_and_other_scope_can_progress(monkeypatch):
+def test_embedding_shares_exhausted_generation_budget_and_other_scope_can_progress():
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryProbe
     from powercontext.builtin.inference import EmbeddingResult
-    from powercontext.builtin.persistence import topic_memory_budget
 
     async def scenario():
         manager, profile, _, topics = await _repositories()
@@ -685,7 +685,6 @@ def test_embedding_shares_exhausted_generation_budget_and_other_scope_can_progre
             sources, assignment = await _capture(profile)
             # A small allowance reaches the embedding boundary without a long
             # synthetic model run. The default hard ceilings are tested above.
-            monkeypatch.setattr(topic_memory_budget, "MAX_TOPIC_MEMORY_WORK_REQUESTS", 2)
             calls = 0
 
             class Embedding:
@@ -709,6 +708,7 @@ def test_embedding_shares_exhausted_generation_budget_and_other_scope_can_progre
                 sources=sources,
                 topics=topics,
                 stages=stages,
+                limits=WindowLimits(requests=2),
                 embedding_model=Embedding(),
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
@@ -872,10 +872,9 @@ def test_single_request_admission_rejection_does_not_reset_the_work_ledger():
 
 
 @pytest.mark.parametrize("allowance", [4, 5])
-def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled_charge(monkeypatch, allowance):
+def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled_charge(allowance):
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryProbe
-    from powercontext.builtin.persistence import topic_memory_budget
 
     async def scenario():
         manager, profile, _, topics = await _repositories()
@@ -883,7 +882,6 @@ def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled
         try:
             sources, assignment = await _capture(profile)
             assignment = replace(assignment, source_through=2, wave_target=2)
-            monkeypatch.setattr(topic_memory_budget, "MAX_TOPIC_MEMORY_WORK_REQUESTS", allowance)
             probes = (
                 TopicMemoryProbe(query="first probe", evidence_ids=("evidence-0001",)),
                 TopicMemoryProbe(query="second probe", evidence_ids=("evidence-0002",)),
@@ -906,6 +904,7 @@ def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled
                 sources=sources,
                 topics=topics,
                 stages=stages,
+                limits=WindowLimits(requests=allowance),
                 embedding_model=CancelledEmbedding(),
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
@@ -923,6 +922,38 @@ def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled
                 assert reserved["tokens"] == 250_000 + sum(stages.estimator.estimate(probe.query) for probe in probes)
                 assert await _row(profile) == reserved
             await _assert_unpublished(profile, topics)
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def test_paused_deployment_preserves_the_window_and_its_attempts():
+    from powercontext.builtin.runtime.processing_recovery import Invocation, ProcessingPaused
+
+    async def scenario():
+        manager, profile, _, topics = await _repositories()
+        try:
+            sources, assignment = await _capture(profile)
+            fake = _FastProbe("unavailable")
+            processor = _processor(profile, sources, topics, fake)
+            with pytest.raises(RuntimeError, match="provider unavailable"):
+                await processor.process(assignment)
+            before = await _row(profile)
+            assert before["attempts"] == 1
+            fake.failure = None
+            with Invocation(frozenset({("generation", "")})).bind(), pytest.raises(ProcessingPaused):
+                await processor.process(assignment)
+            assert await _row(profile) == before
+            assert fake.calls == 1
+            await _assert_unpublished(profile, topics)
+            # Zero probes need neither reconciliation nor embedding. Neither
+            # dependency can prevent committing the valid empty result.
+            processor._stage_contracts = {"probe": "probe", "reconcile": "optional"}
+            with Invocation(frozenset({("generation", "optional"), ("embedding", "")})).bind():
+                await processor.process(assignment)
+            assert (await _cursor(profile)).cursor.sequence == 1
+            assert await _row(profile) is None
         finally:
             await manager.__aexit__(None, None, None)
 

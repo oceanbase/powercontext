@@ -334,11 +334,15 @@ def test_capture_coverage_cost_obeys_existing_budget_and_window_reduction(tmp_pa
                         metadata={**sample["metadata"], KEY: sample["coverage"]},
                     )
                 )
-            with pytest.raises(InvalidInferenceOutputError, match="atomic-memory-input-budget"):
-                await contexts.process_memory("window", 2)
-            assert (await context.triggers.cursor()).sequence == 0
-            assert (await contexts.process_memory("window", 2)).source_count == 1
+            first = await contexts.process_memory("window", 2)
+            assert first.source_count == first.current_cursor == 1
+            assert (await context.triggers.cursor()).sequence == 1
             assert (await contexts.process_memory("window", 2)).current_cursor == 2
+            assert [item.source_ref.source_id for request in extractor.requests for item in request.evidence] == [
+                "turn-0",
+                "turn-1",
+            ]
+            assert all(estimate(request) <= covered + 10 for request in extractor.requests)
             assert all(
                 isinstance(item.content, dict) and item.content["metadata"][KEY] == sample["coverage"]
                 for request in extractor.requests

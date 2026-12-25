@@ -527,7 +527,9 @@ def test_each_report_category_is_stored_in_its_own_structure_and_added_fields_ar
             SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
             profile.database.transaction() as connection,
         ):
-            for scope, report in (("failed", _failure(2, 1, "worker")), ("blocked", blocked)):
+            failed = _failure(2, 1, "worker")
+            retry = failed.model_copy(update={"window_retry_at": at + timedelta(minutes=5)})
+            for scope, report in (("failed", failed), ("retry", retry), ("blocked", blocked)):
                 await intents.request(connection, scope, BINDING)
                 await intents.claim(connection, scope, BINDING, "worker", at + timedelta(hours=1))
                 await intents.release(connection, scope, BINDING, "worker", report=report)
@@ -539,12 +541,14 @@ def test_each_report_category_is_stored_in_its_own_structure_and_added_fields_ar
                 "version": 1,
                 "failures": 2,
                 "failed_at": "2026-01-01T12:00:00",
+                "window_retry_at": None,
                 "request_generation": 1,
                 "error_code": "worker_timeout",
                 "stage": "worker",
                 "worker_id": "worker",
                 "trace_id": None,
             }
+            assert (await stored(connection, "retry"))["window_retry_at"] == "2026-01-01T12:05:00"
             assert await stored(connection, "blocked") == {
                 "category": "blocked",
                 "version": 1,
@@ -554,6 +558,17 @@ def test_each_report_category_is_stored_in_its_own_structure_and_added_fields_ar
                 "stage": "topic_memory",
                 "failure": {**(await stored(connection, "failed")), "failures": 3},
             }
+
+            # Older v1 reports predate window backoff.
+            legacy = await stored(connection, "failed")
+            del legacy["window_retry_at"]
+            await connection.execute(
+                update(table)
+                .where(table.c.scope_id == "failed", table.c.binding_name == BINDING)
+                .values(last_report=json.dumps(legacy).encode())
+            )
+            row = await intents.schedule(connection, "failed", BINDING)
+            assert row is not None and row.report == failed
 
             # A field added without a new version is one that readers may ignore.
             payload = {**(await stored(connection, "blocked")), "remediation": "administrator_retry"}

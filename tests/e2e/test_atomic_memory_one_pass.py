@@ -204,6 +204,78 @@ def test_one_pass_uses_the_bound_reconciliation_system_prompt(tmp_path: Path, mo
         assert user_guidance not in instructions
 
 
+def _managed_one_pass_runtime(tmp_path, monkeypatch, respond):
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.runtime import InferenceConfig, open_builtin_runtime
+
+    async def open_model(*args, **kwargs):
+        model = FunctionModel(respond)
+        return model, model
+
+    monkeypatch.setattr("powercontext.builtin.runtime.composition._open_pydantic_ai_model", open_model)
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'prompt-recovery.db'}"),
+        inference=InferenceConfig(generation_model="test:prompt"),
+        runtime=RuntimeConfig(atomic_memory_processing_mode="one_pass", atomic_memory_related_mode="fts"),
+    )
+    return open_builtin_runtime(config, dispatch_processing=False)
+
+
+@pytest.mark.parametrize(("prompt_key", "failed_turn"), [("atomic_memory.reconcile", 1), ("atomic_memory.extract", 2)])
+def test_invalid_one_pass_replies_pause_only_the_combined_prompt(tmp_path, monkeypatch, prompt_key, failed_turn):
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+
+    from powercontext.builtin.runtime import CaptureSource
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+    from powercontext.builtin.scope import ScopeDraft
+
+    guidance = "Retain exact rollout quantities."
+    calls = []
+
+    def respond(messages, info) -> ModelResponse:
+        reconciling = any(
+            isinstance(part, UserPromptPart) and "existing_memories" in part.content
+            for message in messages
+            for part in message.parts
+        )
+        turn = 2 if reconciling else 1
+        calls.append(turn)
+        reply = '{"items":[]}' if turn == 1 else '{"operations":[]}'
+        if guidance in info.instructions and turn == failed_turn:
+            reply = "invalid"
+        return ModelResponse(parts=[TextPart(reply)])
+
+    async def scenario() -> None:
+        async with _managed_one_pass_runtime(tmp_path, monkeypatch, respond) as runtime:
+
+            async def flush(name, *, custom):
+                assert runtime.scopes is not None and runtime.atomic_memory is not None
+                scope = await runtime.scopes.create(ScopeDraft(title=name, summary="Rollout", idempotency_key=name))
+                await runtime.sources.for_scope(scope.scope_id).capture(
+                    CaptureSource(source_id="budget", content=BUDGET_100, metadata={})
+                )
+                if custom:
+                    content = PromptContent(
+                        schema_version="powercontext.prompt.v1", mode="custom", instructions=guidance, demonstrations=()
+                    )
+                    await runtime.records.for_scope(scope.scope_id).create_artifact(
+                        "prompt", ArtifactWrite(content=content.model_dump(mode="json"), prompt_key=prompt_key)
+                    )
+                return await runtime.atomic_memory.for_scope(scope.scope_id).flush(limit=1)
+
+            for i in range(5):
+                with pytest.raises(InvalidInferenceOutputError):
+                    await flush(f"custom-{i}", custom=True)
+            assert calls.count(failed_turn) == 10  # Five failures including one correction each.
+            assert (await flush("default", custom=False)).current_cursor == 1
+            with pytest.raises(ProcessingPaused):
+                await flush("still-paused", custom=True)
+            assert calls.count(failed_turn) == 11
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("recovery", ["clear", "restore"])
 def test_missing_deployment_entry_blocks_dispatch_and_recovers(tmp_path: Path, recovery: str) -> None:
     key = "atomic_memory.reconcile"
@@ -483,17 +555,88 @@ def test_two_operations_revising_one_shown_memory_are_rejected(tmp_path: Path) -
     assert rejected is None and texts == {f"{NOTES} {BUDGET_200} {OWNER}"}
 
 
-def test_conflicting_decisions_for_one_rechecked_item_do_not_overwrite_each_other(tmp_path: Path) -> None:
-    def conflicting(listed: dict[str, Any]) -> dict[str, Any]:
-        (entry,) = listed["recheck"]
-        (notes,) = entry["existing_memories"]
-        return {"operations": [_write("revise", text, notes["id"], id=entry["id"]) for text in (BUDGET_200, OWNER)]}
+def test_conflicting_decisions_leave_the_memory_unchanged_and_pause_only_recheck(tmp_path, monkeypatch):
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 
-    texts, rejected = _published(
-        tmp_path, _facts("unrelated"), {"operations": [_write("create", f"{NOTES} {BUDGET_200}")]}, conflicting
-    )
-    assert rejected is not None
-    assert texts == {NOTES}
+    from powercontext.builtin.runtime import CaptureSource, processing_recovery
+    from powercontext.builtin.scope import ScopeDraft
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock
+
+    clock = RecoveryClock(monkeypatch)
+    calls = []
+
+    def respond(messages, info) -> ModelResponse:
+        message = next(
+            part.content for message in reversed(messages) for part in message.parts if isinstance(part, UserPromptPart)
+        )
+        shown = json.loads(message.split("\n", 1)[0])
+        if "recheck" in shown:
+            calls.append("recheck")
+            (entry,) = shown["recheck"]
+            (notes,) = entry["existing_memories"]
+            reply = {
+                "operations": [_write("revise", text, notes["id"], id=entry["id"]) for text in (BUDGET_200, OWNER)]
+            }
+        elif "existing_memories" in shown:
+            calls.append("reconcile")
+            reply = {"operations": [_write("create", f"{NOTES} {BUDGET_200}")]}
+        else:
+            calls.append("extract")
+            reply = _facts("unrelated")
+        return ModelResponse(parts=[TextPart(json.dumps(reply))])
+
+    async def scenario() -> None:
+        async with _managed_one_pass_runtime(tmp_path, monkeypatch, respond) as runtime:
+
+            async def prepare(name, *, seed=True):
+                assert runtime.scopes is not None and runtime.atomic_memory is not None
+                scope = await runtime.scopes.create(ScopeDraft(title=name, summary="Rollout", idempotency_key=name))
+                memory = runtime.atomic_memory.for_scope(scope.scope_id)
+                if seed:
+                    await runtime.records.for_scope(scope.scope_id).create_artifact(
+                        "atomic-memory", ArtifactWrite(content={"kind": "fact", "text": NOTES})
+                    )
+                    assert (await memory.flush(limit=1)).current_cursor == 1
+                await runtime.sources.for_scope(scope.scope_id).capture(
+                    CaptureSource(source_id="budget", content=f"{BUDGET_200} {OWNER}", metadata={})
+                )
+                return memory
+
+            for i in range(5):
+                memory = await prepare(f"conflict-{i}")
+                with pytest.raises(InvalidInferenceOutputError) as rejected:
+                    await memory.flush(limit=1)
+                assert rejected.value.operation == "atomic-memory-recheck-conflict"
+                assert await _texts(memory) == {NOTES}
+                assert (await memory.cursor()).sequence == 1
+
+            sixth = await prepare("sixth")
+            with pytest.raises(processing_recovery.ProcessingPaused):
+                await sixth.flush(limit=1)
+            assert calls.count("recheck") == 5
+            assert calls[-2:] == ["extract", "reconcile"]
+            assert await _texts(sixth) == {NOTES}
+            assert (await sixth.cursor()).sequence == 1
+
+            # Both the window that triggered the pause and one that encountered it keep their remaining attempts.
+            sent = len(calls)
+            for window in (memory, sixth):
+                for _ in range(3):
+                    with pytest.raises(processing_recovery.ProcessingPaused):
+                        await window.flush(limit=1)
+                assert len(calls) == sent
+
+            # A window without rechecks cannot clear the pause when the cooldown expires.
+            clock.advance(31)
+            plain = await prepare("plain", seed=False)
+            assert (await plain.flush(limit=1)).current_cursor == 1
+            with pytest.raises(InvalidInferenceOutputError):
+                await sixth.flush(limit=1)
+            with pytest.raises(processing_recovery.ProcessingPaused):
+                await sixth.flush(limit=1)
+            assert calls.count("recheck") == 6
+
+    asyncio.run(scenario())
 
 
 def test_two_rechecked_memories_revising_one_memory_are_rejected(tmp_path: Path) -> None:

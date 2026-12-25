@@ -408,8 +408,8 @@ five minutes. Click a count for matching failure logs. A 401 establishes authent
 credential; distinguish 403, invalid parameters and 5xx errors. MCP failures do not receive fabricated HTTP statuses.
 Processing-stall alerts open historical block evidence for the matching instance and family. The range covers at
 least the last 24 hours or the earlier observed pending start, capped at 30 days. Compare historical evidence with
-current processing state. `window_attempt_limit` explains why further attempts stopped, not why earlier attempts
-failed. Alert `activeAt` starts the rule's pending condition; it is not the original error time. The guide opens
+current processing state. `window_attempt_limit` indicates a pause after the regular attempts ran out. Check
+the logs for the cause of the failures. Alert `activeAt` starts the rule's pending condition; it is not the original error time. The guide opens
 inside the local service dashboard without depending on a remote GitHub branch file.
 
 The latest-log panel finds the most recent event in 24 hours for the selected instance and role, independently of

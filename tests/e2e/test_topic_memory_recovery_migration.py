@@ -128,6 +128,41 @@ def _apply(runner):
     return runner.apply(plan_id=runner.plan().plan_id, accepted=True, maintenance_confirmed=True)
 
 
+def test_upgrade_complete_v1_budget_retains_manual_retry_evidence(tmp_path):
+    path = tmp_path / "completed-v1.db"
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}")
+    with closing(sqlite3.connect(path)) as connection, connection:
+        for shape in ("blocks_v1", "budget_v1"):
+            for statement in recovery_statements(shape, "sqlite"):
+                connection.execute(statement)
+        connection.execute(
+            "INSERT INTO pc_topic_memory_work_budgets "
+            "(scope_id,binding_name,source_after,source_through,attempt_id,attempts,requests,tokens,failure_code,"
+            "started_at,finished_at,last_error_code) VALUES "
+            "('scope-a',?,0,3,'attempt-a',3,6,4200,'','2026-10-01 12:00:00','2026-10-01 12:00:01','timeout')",
+            (BINDING,),
+        )
+        connection.execute(
+            "INSERT INTO pc_topic_memory_work_blocks "
+            "(scope_id,binding_name,source_after,source_through,target_source_through,attempt_id,block_id,attempts,"
+            "requests,tokens,error_code,blocked_at) VALUES "
+            "('scope-a',?,0,3,3,'attempt-a','block-a',3,6,4200,'window_attempt_limit','2026-10-01 12:00:02')",
+            (BINDING,),
+        )
+    runner = TopicMemoryRecoveryMigrationRunner(config)
+    assert runner.plan().state == "migration_required"
+    assert _apply(runner).changed
+    assert runner.verify().state == "ready"
+    assert not _apply(runner).changed
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute(
+            "SELECT attempt_id,attempts,requests,tokens,last_error_code,window_policy FROM pc_topic_memory_work_budgets"
+        ).fetchall() == [("attempt-a", 3, 6, 4200, "timeout", None)]
+        assert connection.execute(
+            "SELECT block_id,attempt_id,retried_at FROM pc_topic_memory_work_blocks"
+        ).fetchall() == [("block-a", "attempt-a", None)]
+
+
 @pytest.mark.parametrize("revision", ["s1401", "unknown-future"])
 def test_topic_bundle_refuses_managed_server_storage_before_backup_or_writes(tmp_path, revision):
     path = tmp_path / "managed-topic.db"

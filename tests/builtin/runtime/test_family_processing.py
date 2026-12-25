@@ -466,6 +466,41 @@ def test_spawned_family_restores_trusted_identity_and_persists_noop_ack(tmp_path
     asyncio.run(scenario())
 
 
+def test_experience_worker_starts_generation_deadline_after_pipeline_setup(monkeypatch, tmp_path):
+    from powercontext.builtin.runtime import composition
+    from powercontext.builtin.runtime.config import GenerationOperationBudgetConfig
+
+    class Pipeline(ExperiencePipeline):
+        timeout_seconds = 0.1
+
+    async def slow_setup(*_args, **_kwargs):
+        await asyncio.sleep(2 * Pipeline.timeout_seconds)
+        return None, None, Pipeline()
+
+    monkeypatch.setattr(composition, "_generation_pipelines", slow_setup)
+
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'experience-setup.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_operation_budgets={
+                    "experience.incubate": GenerationOperationBudgetConfig(timeout_seconds=Pipeline.timeout_seconds)
+                },
+            ),
+        )
+        async with open_builtin_contexts(config) as parent:
+            _, assignment = await prepare(parent, "experience")
+            result = await _run_family_worker(FamilyWorkerSpec(config=config), assignment)
+            assert result.outcome == ArtifactProcessingWorkerOutcome.SUCCEEDED
+            async with parent.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, assignment.scope_id, assignment.binding_name)
+                assert cursor is not None and cursor.cursor.sequence == 1
+                assert await connection.scalar(select(func.count()).select_from(CANDIDATE_HEADS_TABLE)) == 1
+
+    asyncio.run(scenario())
+
+
 def test_profile_worker_rejects_a_different_vector_profile_without_opening_embedding_provider(tmp_path):
     class Embedding:
         profile = EmbeddingProfile(

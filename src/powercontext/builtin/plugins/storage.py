@@ -130,6 +130,10 @@ class ServerModels:
     def __init__(self, embedding: Any, generation: Any, inference: Any) -> None:
         self._embedding = embedding
         self._generation = generation
+        if generation is not None:
+            from powercontext.builtin.inference.request_accounting import watch_provider_retries
+
+            watch_provider_retries(generation)
         self._inference = inference
 
     @property
@@ -164,6 +168,9 @@ class ServerModels:
             UserPromptPart,
         )
 
+        from powercontext.builtin.inference.processing_calls import generation_contract, processing_model_call
+        from powercontext.builtin.inference.pydantic_ai import processing_provider_failure
+
         history: list[ModelMessage] = []
         pending: list[ModelRequestPart] = []
         for message in messages:
@@ -181,8 +188,13 @@ class ServerModels:
         settings: dict[str, Any] = dict(self._inference.generation_model_settings)
         if max_tokens is not None:
             settings["max_tokens"] = max_tokens
-        async with asyncio.timeout(self._inference.generation_timeout_seconds):
-            response = await model_request(self._generation, history, model_settings=cast(Any, settings))
+        async with processing_model_call(
+            "generation",
+            lambda: generation_contract("plugin.generate", None, ChatMessage, str, None),
+            lambda error: processing_provider_failure(error, static_parameters=max_tokens is None),
+        ):
+            async with asyncio.timeout(self._inference.generation_timeout_seconds):
+                response = await model_request(self._generation, history, model_settings=cast(Any, settings))
         return "".join(part.content for part in response.parts if isinstance(part, TextPart))
 
 

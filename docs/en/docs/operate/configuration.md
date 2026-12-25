@@ -355,14 +355,15 @@ Business writes still share database resources with the consumer. SQLite admits 
 holding its lock past the business busy timeout can make that business write report `database is locked`. Configure
 `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` for the deployment's contention budget independently of usage flushing.
 
-Topic Workers enforce a durable allowance per unadvanced Scope Cursor: 3 attempts, 512 reserved provider requests,
-and 64,000,000 estimated token-capacity units across all retries. A Window admits at most 4,194,304 canonical evidence
-characters including metadata; nested input is also bounded. Exhaustion preserves Sources, Cursor, Pending, and the
-same-Scope tail, and stops further provider calls. Flush and restart do not reset it; inspect
-`pc_topic_memory_work_budgets` and structured errors for operator remediation. A head conflict, where a concurrent
-replace or Dream moves a Topic head after the Worker read it, does not spend an attempt: the Worker records
-`head_conflict` as that attempt's last error, rereads the head and recomputes. Its reserved requests and token capacity
-stay charged, so a head that keeps moving stops at `window_provider_budget_exceeded` instead of retrying indefinitely.
+Topic Workers use the shared window limits. The first attempt at a Scope Cursor records the configured allowance
+(defaults are 3 regular attempts, 512 reserved provider requests and 64,000,000 estimated token-capacity units).
+A Window admits at most 4,194,304 canonical evidence characters including metadata. Nested input is also bounded.
+If a concurrent replace or Dream moves the Topic head, the Worker records `head_conflict`, rereads the head and
+recomputes without spending a regular attempt. Reserved requests and tokens still count.
+
+Recoverable failures pause attempts for 5, 10, 20, then 30 minutes. A request or token limit requires a 30-minute
+pause before replenishing capacity. Flush and restart preserve the counters in `pc_topic_memory_work_budgets`.
+For deterministic errors and legacy blocks, see [Topic Memory recovery](../workflows/topic-memory.md#inspect-and-retry-blocked-processing).
 
 Topic generation accepts `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `presence_penalty`, `frequency_penalty`,
 `timeout`, `openai_reasoning_effort`, `openai_text_verbosity`, `service_tier`, `openai_service_tier`,
@@ -625,6 +626,64 @@ inspection and download, exact import, usage recording, and external Skill scan/
 Experience incubation has its own Supervisor binding and persisted Source cursor. Each invocation inspects a
 finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
 `"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+
+### Cluster recovery for Artifact processing
+
+Core automatically coordinates recovery through the shared database, including in a single Server deployment.
+The defaults work without an additional queue service. Before upgrading, stop all writers, follow the
+[database migration guide](database-migrations.md), then start every Server on the same version.
+
+Generation, embedding, and the optional Gateway prefix extraction route recover independently. Servers sharing the
+same dependency configuration contribute to one failure history. Using different endpoint aliases, model settings,
+or credentials can split that history. For loopback addresses, the hostname also distinguishes deployments.
+A pause affects only managed processing calls to the matching dependency.
+When prefix extraction is paused, Atomic Memory can still use ordinary extraction.
+
+All managed consumers use the same eight `RuntimeConfig` settings. On the Server, prefix the uppercase field name
+with `POWERCONTEXT_SERVER_RUNTIME_`. Durations must be positive and finite. Counts must be positive integers.
+
+| RuntimeConfig field | Default | Meaning |
+| --- | --- | --- |
+| `artifact_processing_recovery_window_seconds` | `60` | Observation window for consecutive failures, in seconds |
+| `artifact_processing_recovery_failure_threshold` | `5` | Consecutive failures of the same kind, from 1 to 128 |
+| `artifact_processing_recovery_min_scopes` | `3` | Minimum distinct Scopes in that sequence, at most the failure threshold |
+| `artifact_processing_recovery_initial_cooldown_seconds` | `30` | Initial pause in seconds, at most the maximum cooldown |
+| `artifact_processing_recovery_max_cooldown_seconds` | `1800` | Maximum cooldown in seconds when recovery fails |
+| `artifact_processing_max_window_attempts` | `3` | Regular attempts per Source window before long backoff |
+| `artifact_processing_max_window_requests` | `512` | Request reservations per Source window between refills |
+| `artifact_processing_max_window_reserved_tokens` | `64000000` | Token reservations per Source window between refills |
+
+Atomic Memory, Topic Memory, Experience, and Profile each track work by Scope, binding, and the cursor before the window. The default allowance is 3 regular attempts including the first, 512 request reservations, and 64,000,000 reserved tokens. New Sources, smaller windows, ordinary flushes, and Worker changes keep the same counters. Topic Memory reserves worst-case capacity for a stage before running it. The other three consumers charge managed generation requests, Gateway prefix calls, and embedding batches before dispatch. A correction consumes another request in the same attempt. These reservations measure capacity and can exceed billed usage.
+
+For example, three timeouts at cursor 24 leave the next Source at 25. After at least 5 minutes, one eligible attempt can retry the window. Subsequent failures wait at least 10, 20, then 30 minutes, with later waits capped at 30 minutes. Exhausting the request or token allowance requires a 30-minute wait before refilling that allowance. A refill uses the current cluster request and token limits while preserving attempt counts, the backoff schedule, and cumulative usage. The database clock determines eligibility. The scheduler, a dependency pause, or a pending review can delay the next attempt further. A manual operation observes the same gate. Automatic recovery requires an active processor and pending work.
+
+For a cluster with one active Scope, the following settings let two consecutive service failures in 60 seconds
+from that Scope pause the affected deployment for all Scopes. All other values keep their defaults.
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_RECOVERY_FAILURE_THRESHOLD=2
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_RECOVERY_MIN_SCOPES=1
+```
+
+**Use the same eight values on all instances sharing the database.** Core checks the settings when admitting
+managed calls and processing their reports. With ongoing traffic it renews the shared policy every 30 seconds.
+A mismatch defers managed calls on the conflicting instance and logs `artifact_processing.recovery.failed`.
+To change settings, stop managed processing on all instances, wait 60 seconds after the last renewal, then restart
+all instances with the new values. An idle cluster can accept a new policy after the same interval.
+
+| Condition with the defaults | Effect |
+| --- | --- |
+| The last 5 confirmed calls within 60 seconds fail for the same reason across at least 3 Scopes | Pause the affected dependency for repeated service failures or rate limits. Repeated invalid output pauses only the matching stage and contract |
+| A confirmed dependency configuration error | Pause the affected deployment immediately |
+| A valid `Retry-After` | Persist the delay for that Scope and dependency, up to a fixed 1,800 seconds. A longer applicable delay takes precedence over the group cooldown |
+| The initial 30-second cooldown expires | Admit one eligible task across the cluster to try that dependency. Wait for real work without sending a separate probe |
+| The trial succeeds | Admit up to 2, 4, then 8 tasks across the cluster in successive 10-second windows. Advance only after observing success, then restore normal Worker limits |
+| The trial fails or is inconclusive, the same group fails again during gradual recovery, or a Worker report is lost | Pause again and double the cooldown, up to 1,800 seconds |
+
+A restart preserves shared recovery state. Existing task backoff, review rules, and attempt budgets still apply.
+With the defaults, fewer than three active Scopes cannot trigger a shared pause by repeated failures.
+Confirmed dependency configuration errors and per-Scope delays still apply.
+See [Troubleshooting](troubleshoot.md#artifact-processing-is-deferred).
 
 ### Processing in several processes
 

@@ -44,6 +44,7 @@ from powercontext.builtin.artifacts.profile.models import (
     SourceWindow,
     normalize_profile_markdown,
 )
+from powercontext.builtin.inference.usage import generation_deadline
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -60,16 +61,20 @@ from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
     observe_processing_failure,
 )
+from powercontext.builtin.processing_policy import DEFAULT_WINDOW_LIMITS, WindowLimits
 from powercontext.builtin.records import BaseValueConflictError, BaseValueNotFoundError
+from powercontext.builtin.runtime.window_processing import WindowDispatch
 from powercontext.builtin.scope.errors import ScopeNotFoundError
 from powercontext.builtin.scope.repository import ScopeRepository
-from powercontext.builtin.source_eligibility import is_generation_eligible
+from powercontext.builtin.source_eligibility import is_memory_evidence
+from powercontext.builtin.source_window import can_reduce_window
 from powercontext.builtin.sources import SourceCursor
 from powercontext.errors import RevisionConflictError
 
 if TYPE_CHECKING:
     from powercontext.builtin.artifacts.prompt.service import PromptService
     from powercontext.builtin.runtime.processing_execution import ScopeInvocation
+from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery, reject_generated_output
 
 
 class ProfileGenerationInput(BaseModel):
@@ -98,49 +103,40 @@ async def _generate_within_budget(
 ) -> tuple[tuple[Any, ...], int, str | None]:
     """Generate from as much of the window as the configured budget admits.
 
-    A rejected request halves the window and retries, so the run keeps the Profile it
-    already has and leaves the remaining Sources unconsumed. A single Source that
-    does not fit on its own is still rejected instead of being silently skipped.
+    Estimate a complete prefix before generation. If the final request still
+    exceeds its allowance before dispatch, halve the window and retry. A single
+    Source that does not fit is rejected and remains at the cursor.
     """
 
-    timeout = getattr(generator, "timeout_seconds", None)
-    deadline = asyncio.timeout(timeout)
-    try:
-        async with deadline:
-            return await _generate_profile_prefix(generator, window, previous_content)
-    except TimeoutError as error:
-        if not deadline.expired():
-            raise
-        from powercontext.builtin.inference import InferenceTimeoutError
-
-        raise InferenceTimeoutError("profile.generate", timeout or 0) from error
+    async with generation_deadline("profile.generate", getattr(generator, "timeout_seconds", None)):
+        return await _generate_profile_prefix(generator, window, previous_content)
 
 
 async def _generate_profile_prefix(generator, window, previous_content):
     from powercontext.builtin.inference import InferenceBudgetExceededError
 
-    candidates = window
+    rendered = tuple(item.value.model_dump_json() if is_memory_evidence(item.value) else None for item in window)
+
+    def request(size):
+        return ProfileGenerationInput(
+            previous_content=previous_content, sources=tuple(value for value in rendered[:size] if value is not None)
+        )
+
+    budget = getattr(generator, "window_budget", None)
+    count = len(window) if budget is None else budget.fitting_prefix(len(window), request)
     while True:
-        eligible = tuple(item for item in candidates if is_generation_eligible(item.value))
-        if not eligible:
+        candidates = window[:count]
+        value = request(count)
+        if not value.sources:
             return (), candidates[-1].journal_position, None
         try:
-            markdown = await generator.generate(
-                ProfileGenerationInput(
-                    previous_content=previous_content,
-                    sources=tuple(item.value.model_dump_json() for item in eligible),
-                )
-            )
+            markdown = await generator.generate(value)
         except InferenceBudgetExceededError as error:
-            if (
-                len(candidates) <= 1
-                or error.requests_sent
-                or error.decision.phase not in {"selection", "initial_dispatch"}
-                or error.decision.dimension not in {"input_tokens", "context_tokens"}
-            ):
+            if count <= 1 or not can_reduce_window(error):
                 raise
-            candidates = candidates[: max(1, len(candidates) // 2)]
+            count //= 2
             continue
+        eligible = tuple(item for index, item in enumerate(candidates) if rendered[index] is not None)
         return eligible, candidates[-1].journal_position, markdown
 
 
@@ -156,6 +152,7 @@ class RelationalProfileService:
         prompt_service: PromptService | None = None,
         id_factory: Callable[[str], str] | None = None,
         max_sources: int = 32,
+        window_limits: WindowLimits = DEFAULT_WINDOW_LIMITS,
     ):
         if not 1 <= max_sources <= 32:
             raise ValueError("profile window size must be between 1 and 32")  # noqa: TRY003
@@ -168,9 +165,11 @@ class RelationalProfileService:
         self.generator = generator
         self.generator_factory: Callable[[], Awaitable[ProfileGenerator | None]] | None = None
         self._prompt_service = prompt_service
+        self.model_recovery: ProcessingRecovery | None = None
         self.operation_context: Callable[[], AbstractAsyncContextManager[Any]] = nullcontext
         self.scheduled_runner: Callable[[str, int], Awaitable[ProfileFlushResult]] | None = None
         self.max_sources = max_sources
+        self.window_limits = window_limits
         self.id_factory = id_factory or (lambda kind: f"{kind}_{uuid4().hex}")
 
     async def get_policy(self, scope_id: str) -> ProfilePolicy:
@@ -240,25 +239,19 @@ class RelationalProfileService:
         processing: ScopeInvocation | None = None,
         authorize_commit: Callable[[AsyncConnection, Profile | None], Awaitable[None]] | None = None,
     ) -> ProfileFlushResult:
-        async with self.operation_context():
-            if self._prompt_service is None:
-                return await self._flush(
-                    scope_id,
-                    high_watermark=high_watermark,
-                    authorize_snapshot=authorize_snapshot,
-                    on_commit=on_commit,
-                    processing=processing,
-                    authorize_commit=authorize_commit,
-                )
-            async with self._prompt_service.bind(scope_id, "profile.generate"):
-                return await self._flush(
-                    scope_id,
-                    high_watermark=high_watermark,
-                    authorize_snapshot=authorize_snapshot,
-                    on_commit=on_commit,
-                    processing=processing,
-                    authorize_commit=authorize_commit,
-                )
+        async with (
+            self.model_recovery.invocation(scope_id) if self.model_recovery is not None else nullcontext(),
+            self.operation_context(),
+            self._prompt_service.bind(scope_id, "profile.generate") if self._prompt_service else nullcontext(),
+        ):
+            return await self._flush(
+                scope_id,
+                high_watermark=high_watermark,
+                authorize_snapshot=authorize_snapshot,
+                on_commit=on_commit,
+                processing=processing,
+                authorize_commit=authorize_commit,
+            )
 
     async def _flush(  # noqa: C901
         self,
@@ -305,7 +298,17 @@ class RelationalProfileService:
         if authorize_snapshot is not None:
             await authorize_snapshot(current)
         through = window[-1].journal_position
-        evidence = tuple(item for item in window if is_generation_eligible(item.value))
+        budget = WindowDispatch(
+            self.database,
+            scope_id=scope_id,
+            binding_name=PROFILE_SOURCE_WINDOW_BINDING,
+            source_after=after,
+            source_through=through,
+            cursor_generation=None if cursor is None else cursor.generation,
+            claim_token=None if processing is None else processing.assignment.worker_id,
+            limits=self.window_limits,
+        )
+        evidence = tuple(item for item in window if is_memory_evidence(item.value))
         markdown = None
         if evidence:
             generator = self.generator
@@ -317,48 +320,46 @@ class RelationalProfileService:
 
                 raise GenerationCapabilityUnavailableError("profile")
             previous_content = None if current is None else current.content.content
-            evidence, through, markdown = await _generate_within_budget(generator, window, previous_content)
-            if markdown is not None:
-                try:
-                    markdown = normalize_profile_markdown(markdown)
-                except ValueError as error:
-                    from powercontext.builtin.inference import InvalidInferenceOutputError
+            async with budget.track():
+                evidence, through, markdown = await _generate_within_budget(generator, window, previous_content)
+                if markdown is not None:
+                    try:
+                        markdown = normalize_profile_markdown(markdown)
+                    except ValueError as error:
+                        from powercontext.builtin.inference import InvalidInferenceOutputError
 
-                    raise attach_diagnostics(
-                        InvalidInferenceOutputError("profile-generate", "invalid Markdown"),
-                        ProcessingDiagnostics(
-                            stage=ProcessingStage.BUSINESS_VALIDATION,
-                            reason=ProcessingFailureReason.INVALID_OUTPUT,
-                            input_item_count=len(evidence),
-                            failure_location="profile-generate-markdown",
-                            cause_exception_type=type(error).__name__,
-                        ),
-                    ) from error
-                if current is not None and current.content.content == markdown:
-                    markdown = None
+                        reject_generated_output()
+                        raise attach_diagnostics(
+                            InvalidInferenceOutputError("profile-generate", "invalid Markdown"),
+                            ProcessingDiagnostics(
+                                stage=ProcessingStage.BUSINESS_VALIDATION,
+                                reason=ProcessingFailureReason.INVALID_OUTPUT,
+                                input_item_count=len(evidence),
+                                failure_location="profile-generate-markdown",
+                                cause_exception_type=type(error).__name__,
+                            ),
+                        ) from error
+                    if current is not None and current.content.content == markdown:
+                        markdown = None
         async with observe_processing_failure(
             "profile", "profile.commit_generated", scope_id, storage_location="profile-generation-storage"
         ):
             try:
                 async with self.database.transaction() as connection:
+                    await budget.lock_cursor(connection)
                     if processing is not None:
                         await processing.guard(connection)
                     locked = await self.policies.get(connection, scope_id, for_update=True)
-                    actual_cursor = await self.cursors.load(
-                        connection, scope_id, PROFILE_SOURCE_WINDOW_BINDING, for_update=True
-                    )
                     actual = await self.latest(connection, scope_id)
-                    if (
-                        locked != policy
-                        or actual_cursor != cursor
-                        or (None if actual is None else actual.as_ref())
-                        != (None if current is None else current.as_ref())
+                    if locked != policy or (None if actual is None else actual.as_ref()) != (
+                        None if current is None else current.as_ref()
                     ):
                         raise BaseValueConflictError("profile_processing", (scope_id,))  # noqa: TRY301
                     if authorize_commit is not None:
                         await authorize_commit(connection, current)
                     # CAS also serializes SQLite, whose SELECT FOR UPDATE is a no-op.
                     updated = await self.policies.update(connection, policy)
+                    await budget.complete(connection)
                     refs = tuple(item.ref for item in evidence)
                     parents = () if current is None else (current.as_ref(),)
                     artifacts = (*parents, *prompt_refs)

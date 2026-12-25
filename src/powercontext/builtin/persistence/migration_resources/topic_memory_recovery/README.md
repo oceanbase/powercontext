@@ -1,9 +1,14 @@
-# Topic Memory recovery v1
+# Topic Memory recovery
 
 `schema.json` freezes the recognized budget/attempt layouts, target budget/block layout,
 and conversion SQL for `powercontext.topic-memory-recovery.v1`. The bundle checksum binds
 these bytes to the reviewed plan and recovery point. Released resources are immutable;
 future formats require another revision and explicit compatibility rules.
+
+`powercontext.topic-memory-recovery.v2` binds the original resource and `budget-v2.json`.
+It recognizes a completed v1 layout and adds nullable `window_policy` without
+rewriting its counters, blocks or receipts. A completed v1 journal remains valid
+for the same database configuration. An unfinished v1 plan requires its original runner.
 
 The offline runner reuses database-maintenance locks and backup providers. It verifies
 consumed allowance and converted terminal evidence before removing the attempts table.

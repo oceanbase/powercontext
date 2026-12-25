@@ -65,9 +65,21 @@ with a Generation model require a persistent, file-backed database rather than a
 
 ## Inspect and retry blocked processing
 
-After processing exhausts its allowance, the same Scope's later Sources remain pending. The Supervisor stops launching
-Workers for that frontier and periodically checks metadata. Other Scopes can continue. A flush or restart does not
-grant more allowance.
+A blocked Scope keeps its pending Sources and Cursor. The Supervisor checks metadata without launching another
+Worker for that window. Other Scopes can continue. A flush or restart preserves the counters and the waiting period.
+
+New windows retain the [configured limits](../operate/configuration.md) in effect at the first attempt, even if
+another Server takes over. Recovery depends on the reason for the block.
+
+- After the regular attempts run out (three by default), a recoverable error allows one more attempt after five
+  minutes. Each further failure increases the wait to 10, then 20, then 30 minutes. It stays at 30 minutes thereafter.
+- Reaching the request or token allowance, or failing to fit the next reservation, requires a 30-minute wait.
+  The next attempt uses the current request and token limits for its new allowance. Cumulative counters retain earlier charges.
+- Deterministic input failures such as `source_complexity_limit` and exhausted legacy windows without a recorded
+  policy require an explicit retry.
+
+For example, with default limits and remaining request and token capacity, a third failure at 10:00 allows the
+scheduler to try once at or after 10:05. If that attempt fails at 10:06, the next opportunity is 10:16.
 
 Inspect the current Cursor, Source head, target and block with `scope.read` permission:
 
@@ -76,7 +88,7 @@ powercontext --json topic-memory status --scope-id "$SCOPE_ID"
 ```
 
 The state is `idle`, `pending`, or `blocked`. A block contains its exact `block_id`, attempted range, retained target,
-attempt/request/token counters, terminal `error_code`, `last_error_code`, and UTC `blocked_at`. An active third attempt
+attempt/request/token counters, blocking `error_code`, `last_error_code`, and UTC `blocked_at`. An active attempt
 remains pending because it can still finish. For legacy budgets, `blocked_at` is the first observation time and an
 unknown last error is null.
 `source_through` is the exact selected end, or null when unknown; `budget_source_through` separately preserves cumulative
@@ -88,8 +100,9 @@ remain available indefinitely, without automatic expiry.
 Existing databases require the explicit [Topic recovery migration](../operate/database-migrations.md#topic-memory-recovery-bundle).
 Normal startup checks the format before business writes and does not migrate it.
 
-Correct the cause, then copy the returned block ID into `BLOCK_ID`. A Scope administrator can explicitly grant one
-new bounded allowance and request processing:
+If even one call reserves more than the entire window allowance, waiting will lead to another rejection. Raise
+the configured limit first. After fixing this or any other cause, a Scope administrator can copy the returned
+block ID into `BLOCK_ID` and request an immediate retry with a fresh allowance.
 
 ```bash
 powercontext --json topic-memory retry --scope-id "$SCOPE_ID" --block-id "$BLOCK_ID"
@@ -99,16 +112,15 @@ powercontext --json topic-memory block --scope-id "$SCOPE_ID" --block-id "$BLOCK
 Retry requires `scope.admin`. Its `accepted` response means the request committed; it does not promise generation
 success. These reads require `scope.read`, which the `scope.admin` role does not include. Repeating the same ID returns
 the original acceptance even after processing is disabled, and cannot reset a later attempt. An unretried block
-that no longer owns the current frontier returns HTTP 409. Cursor, target and Sources are retained; the original block
-and its retry timestamp remain readable after progress resumes. Normal flushes and restarts retain their existing
-budget behavior. Each explicitly accepted retry grants the same three-attempt and provider ceilings.
+that has already been superseded by another attempt, including an automatic retry, returns HTTP 409. The Cursor,
+target, Sources and original block remain available. An explicit retry grants a fresh allowance using the limits
+in effect when the next attempt starts.
 
 A manual replace or Dream can move a Topic head while a Worker is generating against it. The Worker's publication then
 fails its head check and writes nothing; the Worker records `head_conflict` as the attempt's last error, and the next
-attempt rereads the head and recomputes. Such an attempt does not count toward the three-attempt ceiling, but its
-provider reservations do. A head that keeps moving therefore ends with `window_provider_budget_exceeded`. That
-reason is usually also the block's `last_error_code`, because the ceiling is crossed during an attempt; a low
-`attempts` count shows that recomputations after head conflicts, not failed attempts, used the budget.
+attempt rereads the head and recomputes. These conflicts do not spend regular attempts. Provider reservations
+still count, so repeated conflicts can trigger the 30-minute `window_provider_budget_exceeded` wait even when
+`attempts` is low.
 
 The equivalent Python Client SDK methods are `get_topic_memory_processing_status`,
 `get_topic_memory_processing_block`, and `retry_topic_memory_processing`. Their HTTP routes are
@@ -169,8 +181,8 @@ These conservative checks do not verify every assertion or guarantee semantic qu
 
 A rejected proposal fails the entire Window. Existing heads, search projections and the cursor remain unchanged;
 the worker records `invalid_topic_placeholder` or `invalid_topic_coordination_content` and may retry within the
-existing attempt and provider budgets. Exhaustion retains the Sources and pending frontier for operator remediation.
-Repeated flushes and restarts do not replenish that budget. Rejection is not a successful no-op.
+configured attempt and provider budgets. Once these run out, the Worker retains the Sources and pending
+frontier and follows the recovery schedule above. Repeated flushes and restarts do not replenish the budget.
 
 Admission applies to automatic generation, including custom Prompts. Direct generic Artifact writes retain their
 structural validation. Existing revisions are not scanned, deleted or rewritten automatically; inspect exact

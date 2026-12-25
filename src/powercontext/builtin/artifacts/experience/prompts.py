@@ -14,7 +14,7 @@
 
 """Versioned instructions owned by the Experience Artifact Family."""
 
-EXPERIENCE_INCUBATION_INSTRUCTIONS_VERSION = "powercontext.experience.incubate.v2"
+EXPERIENCE_INCUBATION_INSTRUCTIONS_VERSION = "powercontext.experience.incubate.v3"
 EXPERIENCE_GENERATION_INSTRUCTIONS_VERSION = "powercontext.experience.generate.v2"
 
 EXPERIENCE_INCUBATION_INSTRUCTIONS = f"""
@@ -34,8 +34,11 @@ Rules:
 - Keep distinct judgments separate and do not return near-duplicate candidates.
 - Never allocate Candidate identity, Artifact identity, Revision identity, approval, publication, or execution.
 - Return an empty candidate list when the evidence does not support a reusable judgment.
-- When the judgment is a recurring failure, add a failure block. Its recall_cue names the recognizable situation in one
-  short line: it must not restate the outcome, and it must be reusable as the exact key a later Task Outcome matches on.
+- For a recurring failure, copy failure.signature.recall_cue verbatim from a Task Outcome cited by this candidate.
+  Use checks[].name for a failed, timed_out, or unavailable check, or observations[].text when the Task Outcome
+  is failed or blocked. The chosen item must have basis="verified" and non-empty evidence.
+- Omit failure if no eligible text fits the recall_cue limit. Keep the reusable lesson without inventing, shortening,
+  or paraphrasing a cue.
 - Give every failure block one repair_surface and one verification: condition states when the risk condition has
   appeared again, and check_subject names a check that can actually be run.
 """.strip()

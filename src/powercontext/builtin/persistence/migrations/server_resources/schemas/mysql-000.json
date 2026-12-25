@@ -1,0 +1,506 @@
+{
+  "format": "powercontext.mysql-state-layouts.v1",
+  "revisions": {
+    "000": {
+      "statements": [
+        "CREATE TABLE pc_artifact_processing_recovery_states (\n\ttarget_key VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tgeneration BIGINT NOT NULL, \n\tstate MEDIUMBLOB NOT NULL, \n\tupdated_at DATETIME(6) NOT NULL, \n\tPRIMARY KEY (target_key)\n)",
+        "CREATE INDEX ix_pc_processing_recovery_updated ON pc_artifact_processing_recovery_states (updated_at, target_key)",
+        "ALTER TABLE pc_topic_memory_work_budgets ADD COLUMN window_policy MEDIUMBLOB"
+      ],
+      "changes": [
+        {
+          "pc_artifact_processing_recovery_states": {
+            "columns": {
+              "target_key": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "state": {
+                "type": [
+                  "mediumblob",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "updated_at": {
+                "type": [
+                  "datetime",
+                  [
+                    "6"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "target_key",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {}
+          }
+        },
+        {
+          "pc_artifact_processing_recovery_states": {
+            "columns": {
+              "target_key": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "state": {
+                "type": [
+                  "mediumblob",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "updated_at": {
+                "type": [
+                  "datetime",
+                  [
+                    "6"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "target_key",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {
+              "ix_pc_processing_recovery_updated": {
+                "columns": [
+                  [
+                    "updated_at",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "target_key",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_topic_memory_work_budgets": {
+            "columns": {
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "binding_name": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "source_after": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "source_through": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "attempt_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "36"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "attempts": {
+                "type": [
+                  "int",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "requests": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "tokens": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "failure_code": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": null,
+                "extra": []
+              },
+              "attempt_source_through": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "started_at": {
+                "type": [
+                  "datetime",
+                  []
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "finished_at": {
+                "type": [
+                  "datetime",
+                  []
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "supervisor_group": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "supervisor_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "holder_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "36"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "last_error_code": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": null,
+                "extra": []
+              },
+              "window_policy": {
+                "type": [
+                  "mediumblob",
+                  []
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "scope_id",
+                null,
+                "asc"
+              ],
+              [
+                "binding_name",
+                null,
+                "asc"
+              ],
+              [
+                "source_after",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {
+              "ck_pc_topic_budget_window": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "source_after"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    ">",
+                    [
+                      "column",
+                      "source_through"
+                    ],
+                    [
+                      "column",
+                      "source_after"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_topic_budget_usage": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    "and",
+                    [
+                      "binary",
+                      ">",
+                      [
+                        "column",
+                        "attempts"
+                      ],
+                      [
+                        "number",
+                        0
+                      ]
+                    ],
+                    [
+                      "binary",
+                      ">=",
+                      [
+                        "column",
+                        "requests"
+                      ],
+                      [
+                        "number",
+                        0
+                      ]
+                    ]
+                  ],
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "tokens"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_topic_budget_attempt_range": {
+                "expression": [
+                  "binary",
+                  "or",
+                  [
+                    "is_null",
+                    [
+                      "column",
+                      "attempt_source_through"
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "and",
+                    [
+                      "binary",
+                      ">",
+                      [
+                        "column",
+                        "attempt_source_through"
+                      ],
+                      [
+                        "column",
+                        "source_after"
+                      ]
+                    ],
+                    [
+                      "binary",
+                      "<=",
+                      [
+                        "column",
+                        "attempt_source_through"
+                      ],
+                      [
+                        "column",
+                        "source_through"
+                      ]
+                    ]
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {}
+          }
+        }
+      ]
+    }
+  }
+}

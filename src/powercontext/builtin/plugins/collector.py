@@ -47,6 +47,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
 )
 from powercontext.builtin.runtime.processing_execution import InvocationAlreadyHandled, ScopeInvocation
+from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
 from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 from powercontext.plugins import CollectRequest, CollectResult, CollectTarget, PluginContext, SourcePlugin
 from powercontext.sources import ConnectorBinding
@@ -171,7 +172,7 @@ async def execute_collect(  # noqa: C901 - one collection from target selection 
                         for target_id, outcome in result.targets.items()
                         if outcome.error_code is None
                     }
-            except InvocationAlreadyHandled:
+            except (InvocationAlreadyHandled, ProcessingPaused):
                 raise
             except Exception as error:
                 # The whole collection failed: record it on every target of this call, so they rotate behind

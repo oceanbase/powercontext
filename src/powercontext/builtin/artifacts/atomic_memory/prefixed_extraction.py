@@ -31,6 +31,8 @@ reads the agent's prefix and the earlier turns from the prompt cache.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeGuard
 
@@ -38,7 +40,12 @@ import httpx
 from pydantic import ValidationError
 
 from powercontext.builtin.artifacts.prompt.service import current_prompt
-from powercontext.builtin.inference import InferenceError, InvalidInferenceOutputError, TokenEstimator
+from powercontext.builtin.inference import (
+    InferenceError,
+    InferenceUnavailableError,
+    InvalidInferenceOutputError,
+    TokenEstimator,
+)
 from powercontext.builtin.inference.models import (
     ConversationReply,
     ConversationTurn,
@@ -46,6 +53,13 @@ from powercontext.builtin.inference.models import (
     InferenceUsage,
     combine_inference_usage,
 )
+from powercontext.builtin.inference.processing_calls import (
+    CallResult,
+    processing_model_call,
+    retry_after_seconds,
+    transient_failure,
+)
+from powercontext.builtin.inference.window_reservations import reserve_dispatch
 from powercontext.limits import MAX_SCOPE_ID_LENGTH
 
 if TYPE_CHECKING:
@@ -136,6 +150,35 @@ def _scope_headers(scope_id: str | None) -> dict[str, str]:
     return {}
 
 
+@asynccontextmanager
+async def _prefix_response(
+    client: httpx.AsyncClient, body: dict[str, Any], scope_id: str | None, input_tokens: int
+) -> AsyncIterator[dict[str, Any]]:
+    """Protect the optional route independently from the normal generation deployment."""
+    failure: tuple[CallResult, float | None] | None = None
+    try:
+        async with processing_model_call("gateway", lambda: "", lambda _: failure):
+            await reserve_dispatch(input_tokens + body.get("max_output_tokens", 0))
+            response = await client.post(EXTRACT_PATH, json=body, headers=_scope_headers(scope_id))
+            payload = _json_object(response)
+            if response.status_code != httpx.codes.OK:
+                reason = _refusal_reason(payload)
+                # The route also returns policy refusals, upstream errors and indeterminate
+                # sends. Only an explicit route outage or throttle is shared across Scopes.
+                status = response.status_code
+                decision = payload.get("decision")
+                if reason == "gateway_error" and (
+                    (status in (429, 503) and decision is None)
+                    or (status == 503 and decision == "gateway_shutdown")
+                    or (status == 502 and decision == "not_sent")
+                ):
+                    failure = transient_failure(status, retry_after_seconds(response.headers.get("Retry-After")))
+                raise PrefixedExtractionUnavailable(reason)
+            yield payload
+    except (InferenceUnavailableError, httpx.HTTPError) as error:
+        raise PrefixedExtractionUnavailable("gateway_unavailable") from error
+
+
 @dataclass(frozen=True)
 class GatewayPrefixedExtractor:
     """Generate extraction output through the gateway's prefixed extraction route."""
@@ -167,23 +210,18 @@ class GatewayPrefixedExtractor:
         body: dict[str, Any] = {"handle": handle, "instruction": instruction}
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
-        try:
-            response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(value.scope_id))
-        except httpx.HTTPError as error:
-            raise PrefixedExtractionUnavailable("gateway_unavailable") from error
-        payload = _json_object(response)
-        if response.status_code != httpx.codes.OK:
-            raise PrefixedExtractionUnavailable(_refusal_reason(payload))
-        usage = _usage(payload.get("usage"), payload.get("model"))
-        try:
-            output = AtomicMemoryExtractionOutput.model_validate_json(_unfenced(payload["text"]))
-        except (KeyError, TypeError, ValidationError) as error:
-            failure = InvalidInferenceOutputError(
-                "atomic-memory-extract", "prefixed output does not match the extraction schema"
-            )
-            failure.usage = usage
-            raise failure from error
-        return GenerationResult(output=output, usage=usage)
+        input_tokens = cached + uncached + self.estimator.estimate(instruction)
+        async with _prefix_response(self.client, body, value.scope_id, input_tokens) as payload:
+            usage = _usage(payload.get("usage"), payload.get("model"))
+            try:
+                output = AtomicMemoryExtractionOutput.model_validate_json(_unfenced(payload["text"]))
+            except (KeyError, TypeError, ValidationError) as error:
+                failure = InvalidInferenceOutputError(
+                    "atomic-memory-extract", "prefixed output does not match the extraction schema"
+                )
+                failure.usage = usage
+                raise failure from error
+            return GenerationResult(output=output, usage=usage)
 
 
 def prefixed_instruction(
@@ -342,17 +380,13 @@ class GatewayPrefixedConversation:
             body["continuation"] = [{"role": role, "text": text} for role, text in continuation]
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
-        try:
-            response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(start.scope_id))
-        except httpx.HTTPError as error:
-            raise PrefixedExtractionUnavailable("gateway_unavailable") from error
-        payload = _json_object(response)
-        if response.status_code != httpx.codes.OK:
-            raise PrefixedExtractionUnavailable(_refusal_reason(payload))
-        text = payload.get("text")
-        if not isinstance(text, str):
-            raise PrefixedExtractionUnavailable("gateway_error")
-        return text, _usage(payload.get("usage"), payload.get("model"))
+        input_tokens = start.cached_tokens + start.uncached_tokens + self.estimator.estimate(instruction)
+        input_tokens += sum(self.estimator.estimate(message) for _, message in continuation)
+        async with _prefix_response(self.client, body, start.scope_id, input_tokens) as payload:
+            text = payload.get("text")
+            if not isinstance(text, str):
+                raise PrefixedExtractionUnavailable("gateway_error")
+            return text, _usage(payload.get("usage"), payload.get("model"))
 
 
 def _messages(history: tuple[object, ...]) -> list[tuple[str, str]]:
@@ -381,7 +415,7 @@ def _refusal_reason(payload: dict[str, Any]) -> str:
     # The gateway passes a released provider error through unchanged, such as an OpenAI rate-limit object.
     if isinstance(error, dict):
         return "provider_error"
-    if payload.get("decision") in {"block", "withhold"}:
+    if payload.get("decision") in ("block", "withhold"):
         return "check_rejected"
     return "gateway_error"
 

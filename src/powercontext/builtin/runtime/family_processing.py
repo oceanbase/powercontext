@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -47,14 +46,9 @@ from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
 from powercontext.errors import RevisionConflictError
 
 if TYPE_CHECKING:
-    from powercontext.builtin.artifacts.experience.incubation import (
-        ExperienceCandidateInput,
-        ExperienceCandidatePipeline,
-    )
     from powercontext.builtin.authz.worker import WorkerSecurity
     from powercontext.builtin.dream.generation import DreamGenerator
     from powercontext.builtin.runtime.relational import RelationalContexts
-    from powercontext.sources import Source
 
 
 FAMILY_BINDINGS = {
@@ -80,19 +74,6 @@ def run_family_worker(
     spec: FamilyWorkerSpec, assignment: ArtifactProcessingWorkAssignment, /
 ) -> ArtifactProcessingWorkerCompletion:
     return asyncio.run(_run_family_worker(spec, assignment))
-
-
-class _LazyExperienceIncubation:
-    def __init__(self, load: Callable[[], Awaitable[ExperienceCandidatePipeline | None]]) -> None:
-        self._load = load
-        self._pipeline: ExperienceCandidatePipeline | None = None
-
-    async def incubate(self, sources: tuple[Source, ...], /) -> tuple[ExperienceCandidateInput, ...]:
-        if self._pipeline is None:
-            self._pipeline = await self._load()
-            if self._pipeline is None:
-                raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
-        return await self._pipeline.incubate(sources)
 
 
 async def _run_family_worker(  # noqa: C901 - assign resources to one child lifecycle
@@ -152,7 +133,6 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
             return experience
 
         memory = None
-        experience = _LazyExperienceIncubation(load_experience) if uses_generation and family == "experience" else None
         decision_model = None
         memory_write_gate = None
         embedding = None
@@ -176,7 +156,7 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
                 ("atomic_memory.extract", None, uses_generation or None),
                 ("atomic_memory.reconcile", None, uses_generation or None),
             ),
-            "experience": (("experience.incubate", None, experience),),
+            "experience": (("experience.incubate", None, uses_generation or None),),
             "profile": (("profile.generate", None, uses_generation or None),),
         }
         prompts = (
@@ -190,7 +170,6 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
             open_builtin_contexts(
                 config,
                 candidate_pipeline=memory,
-                experience_pipeline=experience,
                 embedding_model=_usage_reporting_embedding_model(embedding),
                 decision_model=decision_model,
                 memory_write_gate=memory_write_gate,
@@ -206,6 +185,8 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
         if family == "profile":
             contexts.profiles.generator_factory = load_profile if uses_generation else None
             contexts.profiles.max_sources = config.runtime.profile_max_sources_per_window
+        elif family == "experience" and uses_generation:
+            contexts.experience_pipeline_factory = load_experience
         elif family == "memory" and uses_generation and not config.runtime.memory_write_gate_enabled:
             contexts.atomic_memory_processor.pipeline_factory = load_memory
         security = None

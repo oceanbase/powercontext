@@ -250,7 +250,11 @@ powercontext server db-migrate verify --bundle atomic-projection --env-file .env
 
 ## Topic Memory 恢复 bundle
 
-`--bundle topic-memory-recovery` 执行版本化的 `powercontext.topic-memory-recovery.v1` 转换，识别旧预算与旧 attempts 表布局，保留已消费额度、终止阻塞与回执。
+完整 Server 通过 `--bundle server` 升级。接在 `v1_6_4` 后的草案 `000` 新增集群恢复表 `pc_artifact_processing_recovery_states`、清理索引和 `pc_topic_memory_work_budgets.window_policy` 可空列。已有窗口的计数和人工恢复规则保留，新的内置记忆窗口使用共享配置。
+
+独立恢复包也识别完整的 v1 结构，升级只为预算表增加同一可空列。尚未完成的 v1 维护需先使用原版本完成。
+
+`--bundle topic-memory-recovery` 执行版本化的 `powercontext.topic-memory-recovery.v2` 转换，识别旧预算与旧 attempts 表布局，保留已消费额度、终止阻塞与回执。
 
 该 bundle 仅校验登记的 Topic 对象与共享处理 lease fencing，输出 `server_ready=false`。
 

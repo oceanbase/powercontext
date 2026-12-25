@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A collection that fails after another invocation took its Scope over leaves the target status alone."""
+"""Deferred and superseded collections leave the target status alone."""
 
 from __future__ import annotations
 
@@ -31,14 +31,15 @@ from powercontext.builtin.plugins import collector
 from powercontext.builtin.plugins.executor import PluginWorkerSpec
 from powercontext.builtin.plugins.manifest import load_plugin
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
+from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
 from tests.processing_claims import claim_intent, expire_claim
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "source_plugins"
 SUCCESSOR = "successor"
 
 
-@pytest.mark.parametrize("successor", ["running", "finished"])
-def test_late_collection_failure_leaves_the_successors_target_status(tmp_path, monkeypatch, successor):
+@pytest.mark.parametrize("outcome", ["successor_running", "successor_finished", "paused"])
+def test_deferred_or_superseded_collection_preserves_target_status(tmp_path, monkeypatch, outcome):
     directory = tmp_path / "plugins" / "tickets"
     shutil.copytree(EXAMPLES / "tickets", directory)
     manifest, _ = load_plugin(directory)
@@ -61,16 +62,19 @@ def test_late_collection_failure_leaves_the_successors_target_status(tmp_path, m
                 )
                 # An earlier collection left more to collect, which keeps the target ahead in the rotation.
                 await targets.record_status(connection, "scope", target.target_id, SERVER_RUNNER, has_more=True)
+                previous = await targets.target(connection, "scope", target.target_id)
                 await intents.request(connection, "scope", binding)
                 await claim_intent(connection, "scope", binding, "old-worker")
 
             class Collector:
                 async def collect(self, request):
+                    if outcome == "paused":
+                        raise ProcessingPaused(("generation", ""))
                     # Another invocation takes the Scope over while this one collects, then this one fails.
                     async with database.transaction() as connection:
                         await expire_claim(connection, "scope", binding)
                         await claim_intent(connection, "scope", binding, SUCCESSOR)
-                        if successor == "finished":
+                        if outcome == "successor_finished":
                             await intents.acknowledge(connection, "scope", binding, 1, claim_token=SUCCESSOR)
                     raise RuntimeError
 
@@ -97,10 +101,11 @@ def test_late_collection_failure_leaves_the_successors_target_status(tmp_path, m
                 manifest=manifest.model_dump(mode="json"),
                 storage_root=str(tmp_path / "plugin-storage"),
             )
-            with pytest.raises(RuntimeError):
+            with pytest.raises(ProcessingPaused if outcome == "paused" else RuntimeError):
                 await collector.execute_collect(spec, assignment, database=database)
             table = SOURCE_COLLECT_TARGETS_TABLE
             async with database.transaction() as connection:
+                assert await targets.target(connection, "scope", target.target_id) == previous
                 stored = (
                     await connection.execute(
                         select(table.c.has_more, table.c.consecutive_failures, table.c.last_error_code).where(

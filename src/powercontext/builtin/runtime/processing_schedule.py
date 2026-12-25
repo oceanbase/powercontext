@@ -68,4 +68,5 @@ def next_attempt_at(
     delay = retry_delay_seconds(
         scope_id, report.failures, base_seconds=base_seconds, cap_seconds=cap_seconds, jitter=jitter
     )
-    return report.failed_at + timedelta(seconds=delay)
+    normal = report.failed_at + timedelta(seconds=delay)
+    return normal if report.window_retry_at is None else max(normal, report.window_retry_at)

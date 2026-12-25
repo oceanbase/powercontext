@@ -250,7 +250,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 ### Topic 处理额度与模型参数白名单
 
-- **持久化 Window 额度**：Topic Worker 对未推进 Cursor 强制执行跨重试总预算：最多 **3 次尝试**、**512 次预留 provider 请求**、**64,000,000 估算 token 容量单位**；单 Window 规范证据上限 4,194,304 字符。并发 replace/Dream 导致的 `head_conflict` 不计入尝试次数，但仍计入请求与 token 预算（最终停在 `window_provider_budget_exceeded`）。耗尽后保留现场，flush 与重启不重置，运维可查 `pc_topic_memory_work_budgets` 排查。
+- Topic Worker 使用**通用窗口额度**，在同一 Scope 的 Cursor 上首次尝试时记录当前配置。默认允许 3 次常规尝试、512 次预留 Provider 请求和 64,000,000 估算 token 容量单位。单窗口规范证据（含元数据）上限为 4,194,304 字符，嵌套输入也受限制。并发 replace 或 Dream 推进 Topic head 时，Worker 记录 `head_conflict`，重新读取并计算。冲突不消耗常规尝试次数，已预留的请求数和 token 仍计入额度。
+- **常规尝试次数耗尽后**，可恢复错误依次等待 5、10、20、30 分钟，之后每次等待 30 分钟。请求数或 token 达上限后等待 30 分钟再补充容量。`flush` 和重启都会保留 `pc_topic_memory_work_budgets` 中的计数。确定性错误和旧窗口阻塞的处理方法见 [Topic Memory 恢复](../workflows/topic-memory.md#查询并恢复阻塞的处理)。
 - **允许的模型参数与 Provider**：Topic 禁用 SDK transport 重试与自动 continuation。支持的前缀为 `openai`、`openai-chat`、`openai-responses`、`anthropic`、`azure`、`azure-responses`、`deepseek`、`openrouter` 与本地 `test`。
   - **Generation 允许标量**：`max_tokens`、`temperature`、`top_p`、`top_k`、`seed`、`presence_penalty`、`frequency_penalty`、`timeout`、`openai_reasoning_effort`、`openai_text_verbosity`、`service_tier`、`openai_service_tier`、`anthropic_service_tier`、`anthropic_effort`。
   - **`openai-chat` 例外**：`extra_body` 仅允许 `{"chat_template_kwargs":{"enable_thinking":false}}`（严格布尔值，无额外字段）；其余 `extra_body`、background、隐藏历史与 native tools 会使 Topic 不可用（配置自动调度时启动失败）。
@@ -305,6 +306,49 @@ powercontext server run
 ```
 
 `OPENAI_API_KEY` 等凭据由对应推理 provider 从环境变量读取，请勿放入命令行参数、文档或 Memory。定时提取需同时配置 generation 模型与间隔；显式 Memory 写入不依赖这两项。
+
+### 制品处理的集群恢复
+
+Core 通过共享数据库自动协调恢复，单 Server 部署也使用同一机制。使用默认值即可运行，无需额外的队列服务。升级前停止所有写入者，按照[数据库迁移指南](database-migrations.md)完成迁移，再用同一版本启动所有 Server。
+
+生成、向量化和可选的 Gateway 前缀提取路由分别恢复。多个 Server 使用相同依赖配置时共享一份故障记录。访问地址别名、模型设置或凭据不同可能导致分开统计。使用回环地址时还会按主机名区分部署。暂停仅影响调用该依赖的受管制品处理操作。前缀提取暂停时，原子记忆仍可使用普通提取路径。
+
+所有受管消费链共用以下 8 项 `RuntimeConfig` 配置。Server 环境变量名由 `POWERCONTEXT_SERVER_RUNTIME_` 加上大写字段名组成。时长必须是有限的正数，计数必须是正整数。
+
+| RuntimeConfig 字段 | 默认值 | 含义 |
+| --- | --- | --- |
+| `artifact_processing_recovery_window_seconds` | `60` | 连续失败必须落在这段时间内，单位为秒 |
+| `artifact_processing_recovery_failure_threshold` | `5` | 同类故障的连续次数，范围为 1 到 128 |
+| `artifact_processing_recovery_min_scopes` | `3` | 连续失败至少涉及多少个不同的 Scope，不能超过连续失败次数阈值 |
+| `artifact_processing_recovery_initial_cooldown_seconds` | `30` | 首次冷却秒数，不能超过最长冷却时间 |
+| `artifact_processing_recovery_max_cooldown_seconds` | `1800` | 恢复失败时的最长冷却秒数 |
+| `artifact_processing_max_window_attempts` | `3` | 每个 Source 窗口进入长退避前的常规尝试次数 |
+| `artifact_processing_max_window_requests` | `512` | 每个 Source 窗口每轮可预留的请求次数上限 |
+| `artifact_processing_max_window_reserved_tokens` | `64000000` | 每个 Source 窗口每轮可预留的 token 数上限 |
+
+原子记忆、主题记忆、经验和画像分别按 Scope、绑定和窗口起始游标记录消耗。默认允许 3 次常规尝试（含首次）、预留 512 次请求和 64,000,000 个 token。追加 Source、缩窗、普通 flush 和更换 Worker 都不会清零。主题记忆在阶段开始前按最坏情况预留容量。其余三类在发送受管生成请求、Gateway 前缀请求或向量化批次前扣减额度。同一次尝试内的纠正会再占用请求额度。这些数值用于限制可用容量，可能高于实际计费量。
+
+例如，游标在 24，连续 3 次超时后，第 25 条仍是下一条待处理记录。至少等待 5 分钟后，允许一次符合条件的尝试重新处理该窗口。继续失败则依次至少等待 10、20、30 分钟，之后每次等待 30 分钟。请求数或 token 额度用尽后，需等待 30 分钟才能补充该额度。补充时采用集群当前的请求和 token 上限，保留原有尝试次数、退避进度和累计消耗。数据库时间决定最早试跑时刻，调度退避、依赖暂停或待审可能推迟实际执行。手动处理经过相同检查。自动试跑需要有待处理的工作和正在运行的处理器。
+
+例如，只有一个活跃 Scope 的集群可以采用以下配置，其他参数保持默认值。这个 Scope 在 60 秒内连续 2 次遇到服务不可用时，整个集群都会暂停调用受影响的部署。
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_RECOVERY_FAILURE_THRESHOLD=2
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_RECOVERY_MIN_SCOPES=1
+```
+
+**共享数据库的所有实例应使用相同的 8 项配置。** Core 在受管调用准入和处理调用报告时检查配置，持续有流量时每 30 秒续期一次。配置冲突的实例会暂缓受管调用并记录 `artifact_processing.recovery.failed`。调整配置时，先停止所有实例的受管处理，等最后一次续期过去 60 秒，再用新配置统一启动。集群闲置达到同一时长后也能接受新配置。
+
+| 默认配置下的条件 | 处理方式 |
+| --- | --- |
+| 60 秒内最近 5 次已确认的调用均因同一原因失败，涉及至少 3 个 Scope | 服务故障或限流反复出现时暂停对应依赖。输出反复不合规时只暂停匹配的阶段和契约 |
+| 明确的依赖配置错误 | 立即暂停对应部署 |
+| 有效的 `Retry-After` | 按 Scope 和依赖持久化等待时间，上限固定为 1,800 秒。适用的等待时间超过该组冷却时间时，以较长者为准 |
+| 首次冷却 30 秒结束 | 集群只放行一个符合条件的任务试用该依赖。没有真实任务时等待，不另发探测请求 |
+| 试跑成功 | 按连续的 10 秒窗口，在集群内依次最多放行 2、4、8 个任务。每阶段观察到成功后才能增加放行量，最后恢复正常 Worker 上限 |
+| 试跑失败或结果不明确、逐步恢复期间同一组再次出现故障，或 Worker 报告丢失 | 再次暂停，冷却时间翻倍，最长 1,800 秒 |
+
+重启后保留共享恢复状态。原有任务退避、审核规则和尝试额度继续生效。默认配置下，活跃 Scope 不足 3 个时，连续失败无法触发集群熔断。明确的依赖配置错误和单个 Scope 的等待规则仍然生效。排查步骤见[诊断与恢复](troubleshoot.md#制品处理被暂缓)。
 
 ### 多进程处理
 

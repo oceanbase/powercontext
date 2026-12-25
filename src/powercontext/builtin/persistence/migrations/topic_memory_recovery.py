@@ -45,6 +45,7 @@ from powercontext.builtin.persistence.topic_memory_recovery_schema import (
     ATTEMPTS,
     BLOCKS,
     BUDGET,
+    BUDGET_RESOURCE,
     LEASES,
     OBJECTS,
     RESOURCE,
@@ -74,7 +75,15 @@ _BUDGET_CORE = (
     "tokens",
     "failure_code",
 )
-_CURRENT = ("started_at", "finished_at", "supervisor_group", "supervisor_generation", "holder_id", "last_error_code")
+_CURRENT = (
+    "started_at",
+    "finished_at",
+    "supervisor_group",
+    "supervisor_generation",
+    "holder_id",
+    "last_error_code",
+    "window_policy",
+)
 _SAME_ATTEMPT = " AND ".join(
     f"b.{name}=a.{name}" for name in ("scope_id", "binding_name", "source_after", "attempt_id")
 )
@@ -106,7 +115,7 @@ _BACKUP_OBJECTS = (
 
 
 def _resource_checksum() -> str:
-    return hashlib.sha256(RESOURCE.read_bytes()).hexdigest()
+    return hashlib.sha256(RESOURCE.read_bytes() + BUDGET_RESOURCE.read_bytes()).hexdigest()
 
 
 def _canonical(row: Mapping[Any, Any]) -> dict[str, Any]:
@@ -183,7 +192,7 @@ def _validate_source(connection: Connection) -> None:
 
 
 def _mysql_steps() -> list[str]:
-    target = recovery_statements("budget_v1", "mysql")[0]
+    target = recovery_statements("budget_v2", "mysql")[0]
     fields = ("attempt_source_through", *_CURRENT)
     additions = [
         f"ALTER TABLE {BUDGET} ADD COLUMN {line.strip().rstrip(',')}"
@@ -207,6 +216,14 @@ def _prefix(connection: Connection, source: str) -> int:
             if recovery_matches(actual, expected, "mysql"):
                 return number
         raise MigrationError("recovery_required", "Empty initialization is not a registered DDL prefix.")
+    if source == "budget-v1":
+        if (layout := recovery_layout(connection)) in {"budget-v1", "ready"}:
+            return int(layout == "ready")
+        raise MigrationError("recovery_required", "Unexpected budget upgrade layout.")
+    return _legacy_prefix(actual, source)
+
+
+def _legacy_prefix(actual: dict[str, Any], source: str) -> int:
     old = copy.deepcopy(recovery_shape("budget_v0", "mysql"))
     if source == "attempts-v0":
         old.update(recovery_shape("attempts_v0", "mysql"))
@@ -215,7 +232,7 @@ def _prefix(connection: Connection, source: str) -> int:
     old.update(recovery_shape("blocks_v1", "mysql"))
     if recovery_matches(actual, old, "mysql"):
         return 1
-    target = recovery_shape("budget_v1", "mysql")[BUDGET]
+    target = recovery_shape("budget_v2", "mysql")[BUDGET]
     for number, name in enumerate(("attempt_source_through", *_CURRENT), 2):
         old[BUDGET]["columns"][name] = target["columns"][name]
         if recovery_matches(actual, old, "mysql"):
@@ -330,7 +347,8 @@ class TopicMemoryRecoveryMigrationRunner:
             not required <= evidence.keys()
             or any(not isinstance(evidence[name], str) for name in required)
             or evidence["database_id"] != identity.database_id
-            or evidence["source"] not in {"empty", "atomic-maintenance-sqlite-v1", "budget-v0", "attempts-v0"}
+            or evidence["source"]
+            not in {"empty", "atomic-maintenance-sqlite-v1", "budget-v0", "attempts-v0", "budget-v1"}
             or evidence["state"] not in {"preparing", "active", "complete"}
             or evidence["backup_policy"] not in {"auto", "manual", "skip"}
             or (
@@ -364,10 +382,23 @@ class TopicMemoryRecoveryMigrationRunner:
             )
         evidence = self._evidence(identity)
         active = evidence is not None and evidence.get("state") != "complete"
-        if evidence and (
-            evidence.get("revision") != self.revision
-            or evidence.get("checksum") != self.checksum
-            or evidence.get("configuration") != self.configuration
+        # Completed journals from the released bundle can accompany a v1
+        # database. An in-flight upgrade must finish with its original resources.
+        previous_complete = (
+            evidence is not None
+            and not active
+            and evidence["revision"] == "powercontext.topic-memory-recovery.v1"
+            and evidence["checksum"] == hashlib.sha256(RESOURCE.read_bytes()).hexdigest()
+            and evidence["configuration"] == self.configuration
+        )
+        if (
+            evidence
+            and not previous_complete
+            and (
+                evidence.get("revision") != self.revision
+                or evidence.get("checksum") != self.checksum
+                or evidence.get("configuration") != self.configuration
+            )
         ):
             raise MigrationError(
                 "recovery_required", "Keep the original Topic migration resources, configuration and evidence."
@@ -389,7 +420,13 @@ class TopicMemoryRecoveryMigrationRunner:
             _validate_source(connection)
         schema = recovery_inventory(connection, include_leases=True) if connection is not None else {}
         costs = _budgets(connection) if connection is not None else _row_digest(())
-        source_blocks = _row_digest(_imported_blocks(connection)) if connection is not None else _row_digest(())
+        source_blocks = (
+            _blocks(connection)
+            if connection is not None and layout == "budget-v1"
+            else _row_digest(_imported_blocks(connection))
+            if connection is not None
+            else _row_digest(())
+        )
         state = (
             "recovery_required"
             if active
@@ -535,10 +572,10 @@ class TopicMemoryRecoveryMigrationRunner:
                 "backup_policy": backup_policy,
                 "window": uuid4().hex,
                 "budgets": _budgets(connection),
-                "blocks": _row_digest(_imported_blocks(connection)),
+                "blocks": _blocks(connection) if source == "budget-v1" else _row_digest(_imported_blocks(connection)),
                 "source_schema": digest(recovery_inventory(connection, include_leases=True)),
                 "target_schema": digest({
-                    **recovery_shape("budget_v1", connection.dialect.name),
+                    **recovery_shape("budget_v2", connection.dialect.name),
                     **recovery_shape("blocks_v1", connection.dialect.name),
                 }),
             }
@@ -580,21 +617,34 @@ class TopicMemoryRecoveryMigrationRunner:
                 raise MigrationError("backup_required", "Keep the original verified recovery point.")
         return evidence
 
+    @staticmethod
+    def _initialize(connection, evidence, path, verify):
+        actual = recovery_inventory(connection)
+        for shape in recovery_resource()["initialization"]:
+            name = next(iter(recovery_shape(shape, connection.dialect.name)))
+            if name not in actual:
+                verify()
+                evidence["ddl_step"] = shape
+                _write_record(path, evidence)
+                for statement in recovery_statements(shape, connection.dialect.name):
+                    connection.exec_driver_sql(statement)
+                if connection.dialect.name == "mysql":
+                    connection.commit()
+
     def _expand(self, connection, evidence, path, verify):
         if evidence["source"] in {"empty", "atomic-maintenance-sqlite-v1"}:
-            actual = recovery_inventory(connection)
-            for shape in recovery_resource()["initialization"]:
-                name = next(iter(recovery_shape(shape, connection.dialect.name)))
-                if name not in actual:
-                    verify()
-                    evidence["ddl_step"] = shape
-                    _write_record(path, evidence)
-                    for statement in recovery_statements(shape, connection.dialect.name):
-                        connection.exec_driver_sql(statement)
-                    if connection.dialect.name == "mysql":
-                        connection.commit()
+            self._initialize(connection, evidence, path, verify)
+        elif evidence["source"] == "budget-v1":
+            if recovery_layout(connection) == "budget-v1":
+                verify()
+                evidence["ddl_step"] = "window-policy"
+                _write_record(path, evidence)
+                kind = "BLOB" if connection.dialect.name == "sqlite" else "MEDIUMBLOB"
+                connection.exec_driver_sql(f"ALTER TABLE {BUDGET} ADD COLUMN window_policy {kind}")
+                if connection.dialect.name == "mysql":
+                    connection.commit()
         elif connection.dialect.name == "sqlite" and recovery_layout(connection) != "ready":
-            ddl = recovery_statements("budget_v1", "sqlite")[0].replace(BUDGET, BUDGET + "_upgrade", 1)
+            ddl = recovery_statements("budget_v2", "sqlite")[0].replace(BUDGET, BUDGET + "_upgrade", 1)
             connection.exec_driver_sql(ddl)
             columns = ",".join(_BUDGET_CORE)
             connection.exec_driver_sql(f"INSERT INTO {BUDGET}_upgrade ({columns}) SELECT {columns} FROM {BUDGET}")

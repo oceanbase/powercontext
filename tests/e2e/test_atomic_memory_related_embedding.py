@@ -60,11 +60,13 @@ from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.inference import (
     EmbeddingResult,
     GenerationResult,
+    InferenceBudgetExceededError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     character_token_estimator,
 )
 from powercontext.builtin.inference.minimax import MiniMaxEmbeddingModel
+from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
@@ -714,10 +716,234 @@ class _EmbeddingEndpoint:
             raise httpx2.ReadTimeout("Embedding deadline expired", request=request)  # noqa: TRY003
         if failure == "unavailable":
             return httpx2.Response(503, json={"error": "temporarily unavailable"})
-        vectors = [[1.0, 0.0, 0.0] for _ in body["texts"]]
+        vector = [1.0, 0.0] if failure == "wrong-dimension" else [1.0, 0.0, 0.0]
+        vectors = [vector for _ in body["texts"]]
         return httpx2.Response(
             200, json={"vectors": vectors, "total_tokens": len(vectors), "base_resp": {"status_code": 0}}
         )
+
+
+def _managed_related_runtime(tmp_path, monkeypatch, client, generations, *, mode="vector", **settings):
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.runtime import InferenceConfig, open_builtin_runtime
+
+    def respond(messages, info):
+        generations.append("extract")
+        fact = {"kind": "fact", "text": ORIGINAL, "description": "Preference", "evidence_ids": ["source:1"]}
+        return ModelResponse(parts=[TextPart(json.dumps({"candidates": [fact]}))])
+
+    async def open_model(*args, **kwargs):
+        model = FunctionModel(respond)
+        return model, model
+
+    monkeypatch.setattr("powercontext.builtin.runtime.composition._open_pydantic_ai_model", open_model)
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'related.db'}"),
+        runtime=RuntimeConfig(
+            atomic_memory_related_mode=mode, artifact_processing_families=(), dream_enabled=False, **settings
+        ),
+        inference=InferenceConfig(generation_model="test"),
+    )
+    return open_builtin_runtime(config, embedding_model=_minimax(client), dispatch_processing=False)
+
+
+async def _capture_preference(runtime):
+    from powercontext.builtin.runtime import CaptureSource
+    from powercontext.builtin.scope import ScopeDraft
+
+    scope = await runtime.scopes.create(ScopeDraft(title="Coffee", summary="Preferences", idempotency_key="coffee"))
+    await runtime.sources.for_scope(scope.scope_id).capture(
+        CaptureSource(source_id="preference", content=ORIGINAL, metadata={})
+    )
+    return scope.scope_id
+
+
+def test_query_retry_after_defers_generation_without_spending_the_last_attempt(tmp_path, monkeypatch):
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock
+
+    clock = RecoveryClock(monkeypatch)
+    generations = []
+    endpoint = _EmbeddingEndpoint()
+    failures = iter([httpx2.Response(503), httpx2.Response(429, headers={"Retry-After": "8"})])
+
+    def respond(request):
+        return next(failures, None) or endpoint.respond(request)
+
+    async def scenario():
+        async with (
+            httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client,
+            _managed_related_runtime(tmp_path, monkeypatch, client, generations) as runtime,
+        ):
+            memory = runtime.atomic_memory.for_scope(await _capture_preference(runtime))
+            for _ in range(2):
+                with pytest.raises(InferenceUnavailableError):
+                    await memory.flush()
+            with pytest.raises(ProcessingPaused):
+                await memory.flush()
+            assert len(generations) == 2
+            assert (await memory.cursor()).sequence == 0
+            clock.advance(8)
+            assert (await memory.flush()).current_cursor == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("query_failure", "document_failure", "error_type"),
+    [("unavailable", None, InferenceUnavailableError), (None, "wrong-dimension", AtomicMemoryIndexError)],
+)
+def test_switch_to_fts_preserves_the_last_attempt_until_document_embedding_recovers(
+    tmp_path, monkeypatch, query_failure, document_failure, error_type
+):
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock
+
+    clock = RecoveryClock(monkeypatch)
+    generations = []
+    endpoint = _EmbeddingEndpoint()
+    endpoint.query_failure = query_failure
+    endpoint.document_failure = document_failure
+    settings = {"artifact_processing_recovery_failure_threshold": 2, "artifact_processing_recovery_min_scopes": 1}
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(endpoint.respond)) as client:
+            async with _managed_related_runtime(tmp_path, monkeypatch, client, generations, **settings) as runtime:
+                scope = await _capture_preference(runtime)
+                memory = runtime.atomic_memory.for_scope(scope)
+                for _ in range(2):
+                    with pytest.raises(error_type):
+                        await memory.flush()
+                assert len(generations) == 2
+            async with _managed_related_runtime(
+                tmp_path, monkeypatch, client, generations, mode="fts", **settings
+            ) as runtime:
+                memory = runtime.atomic_memory.for_scope(scope)
+                with pytest.raises(ProcessingPaused):
+                    await memory.flush()
+                assert len(generations) == 2
+                assert (await memory.cursor()).sequence == 0
+                endpoint.document_failure = None
+                clock.advance(31)
+                assert (await memory.flush()).current_cursor == 1
+                assert len(endpoint.query_requests) == 2
+                assert len(endpoint.document_requests) == (3 if document_failure else 1)
+
+    asyncio.run(scenario())
+
+
+def test_switch_to_fts_skips_a_deferred_query_but_still_embeds_the_document(tmp_path, monkeypatch):
+    from powercontext.builtin.inference.processing_calls import embedding_contract
+    from powercontext.builtin.runtime.processing_recovery import Group, Invocation, ProcessingPaused
+
+    generations = []
+    endpoint = _EmbeddingEndpoint()
+    paused: frozenset[Group] = frozenset({("embedding", embedding_contract(PROFILE, "query"))})
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(endpoint.respond)) as client:
+            async with _managed_related_runtime(tmp_path, monkeypatch, client, generations) as runtime:
+                scope = await _capture_preference(runtime)
+                with Invocation(paused).bind(), pytest.raises(ProcessingPaused):
+                    await runtime.atomic_memory.for_scope(scope).flush()
+                assert len(generations) == 1
+            async with _managed_related_runtime(tmp_path, monkeypatch, client, generations, mode="fts") as runtime:
+                memory = runtime.atomic_memory.for_scope(scope)
+                document: Group = ("embedding", embedding_contract(PROFILE, "document"))
+                with Invocation(paused | {document}).bind(), pytest.raises(ProcessingPaused):
+                    await memory.flush()
+                assert len(generations) == 1
+                with Invocation(paused).bind():
+                    assert (await memory.flush()).current_cursor == 1
+            assert not endpoint.query_requests and len(endpoint.document_requests) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("max_requests", [1, 2])
+def test_source_window_charges_query_and_publication_embeddings_together(tmp_path, max_requests):
+    endpoint = _EmbeddingEndpoint()
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'embeddings.db'}"),
+        runtime=RuntimeConfig(
+            atomic_memory_related_mode="vector", artifact_processing_max_window_requests=max_requests
+        ),
+    )
+
+    async def scenario():
+        async with (
+            httpx2.AsyncClient(transport=httpx2.MockTransport(endpoint.respond)) as client,
+            open_builtin_contexts(config, embedding_model=_minimax(client), candidate_pipeline=_pipeline()) as contexts,
+        ):
+            context = await contexts.get("project")
+            memory = contexts.atomic_memory.for_scope("project")
+            await contexts.records.create_source("project", "content", ORIGINAL)
+            if max_requests == 1:
+                with pytest.raises(InferenceBudgetExceededError) as failure:
+                    await context.triggers.flush(limit=1)
+                assert failure.value.decision.stage == "window_provider_budget_exceeded"
+                assert (await context.triggers.cursor()).sequence == 0
+                assert not (await memory.list()).items
+                assert not endpoint.document_requests
+            else:
+                assert (await context.triggers.flush(limit=1)).current_cursor == 1
+                assert len((await memory.list()).items) == 1
+                assert [body["texts"] for body in endpoint.document_requests] == [[f"fact\n{ORIGINAL}"]]
+            assert [body["texts"] for body in endpoint.query_requests] == [[ORIGINAL]]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("provider", ["minimax", "pydantic-ai"])
+def test_embedding_trial_keeps_sent_batches_when_the_next_reservation_fails(tmp_path, monkeypatch, provider):
+    from pydantic_ai import Embedder
+    from pydantic_ai.embeddings import TestEmbeddingModel
+
+    from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
+    from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock, model_call
+
+    clock = RecoveryClock(monkeypatch)
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'trial.db'}"),
+        runtime=RuntimeConfig(atomic_memory_related_mode="vector", artifact_processing_max_window_requests=1),
+    )
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(_EmbeddingEndpoint().respond)) as client:
+            model = (
+                MiniMaxEmbeddingModel(
+                    base_url="https://api.minimaxi.com/v1",
+                    model="embo-01",
+                    profile=PROFILE,
+                    http_client=client,
+                    batch_size=1,
+                )
+                if provider == "minimax"
+                else PydanticAIEmbeddingModel(
+                    embedder=Embedder(TestEmbeddingModel(dimensions=3)), profile=PROFILE, batch_size=1
+                )
+            )
+            async with open_builtin_contexts(config, embedding_model=model, candidate_pipeline=_pipeline()) as contexts:
+                context = await contexts.get("project")
+                for text in (ORIGINAL, EQUIVALENT):
+                    await contexts.records.create_source("project", "content", text)
+                recovery = ProcessingRecovery(contexts.database, config.inference, config.runtime)
+                async with recovery.invocation("other"):
+                    await model_call("configuration", kind="embedding")
+                clock.advance(30)
+                with pytest.raises(InferenceBudgetExceededError) as failure:
+                    async with recovery.invocation("project"):
+                        await context.triggers.flush(limit=2)
+                assert failure.value.usage is not None
+                assert failure.value.usage.requests == failure.value.requests_sent == 1
+                assert (await context.triggers.cursor()).sequence == 0
+                # An incomplete trial that reached the provider restarts the cooldown.
+                assert await recovery.waiting("other", ("embedding", ""))
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("query_failure", [None, "unavailable"])
@@ -1201,6 +1427,68 @@ def test_related_recall_does_not_recompare_a_published_origin_it_revised(tmp_pat
         (second, 1),
     ]
     assert [item.artifact.content.text for item in items] == [first]
+
+
+@pytest.mark.parametrize("input_type", ["query", "document"])
+def test_related_fts_fallback_defers_a_paused_embedding_before_reconciliation(tmp_path, input_type):
+    from powercontext.builtin.artifacts.prompt import PromptRegistry
+    from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+    from powercontext.builtin.inference.processing_calls import embedding_contract
+    from powercontext.builtin.runtime.processing_recovery import Group, Invocation, ProcessingPaused
+
+    endpoint = _EmbeddingEndpoint()
+    recorder = _RecordingCreateReconciler()
+    prompts = PromptRegistry(
+        builtin_prompt_definitions(), supported=frozenset({"atomic_memory.extract", "atomic_memory.reconcile"})
+    )
+
+    def respond(request):
+        # Only the first document batch compares candidates. Publication needs working embeddings.
+        if endpoint.document_requests:
+            endpoint.document_failure = None
+        return endpoint.respond(request)
+
+    async def scenario():
+        async with (
+            httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client,
+            open_builtin_contexts(
+                _config(tmp_path, fallback=True),
+                embedding_model=_minimax(client),
+                candidate_pipeline=replace(_pipeline(), reconciler=recorder),
+                prompt_registry=prompts,
+            ) as contexts,
+        ):
+            context = await contexts.get("project")
+            memory = contexts.atomic_memory.for_scope("project")
+            for name in ("first", "second"):
+                await contexts.records.capture_source("project", "content", name, ORIGINAL, {})
+            group: Group = ("embedding", embedding_contract(PROFILE, input_type))
+            with Invocation(frozenset({group})).bind(), pytest.raises(ProcessingPaused) as paused:
+                await context.triggers.flush(limit=2)
+            assert paused.value.group == group
+            assert not recorder.inputs
+            assert bool(endpoint.query_requests) == (input_type == "document")
+            assert not endpoint.document_requests
+            assert (await context.triggers.cursor()).sequence == 0
+            assert not (await memory.list()).items
+
+            # A deferred document batch must not re-send the query on another flush.
+            sent = len(endpoint.query_requests)
+            with Invocation(frozenset({group})).bind(), pytest.raises(ProcessingPaused) as paused:
+                await context.triggers.flush(limit=2)
+            assert paused.value.requested == group
+            assert len(endpoint.query_requests) == sent and not endpoint.document_requests
+
+            # An actual provider outage still permits lexical matching on retry.
+            if input_type == "query":
+                endpoint.query_failure = "unavailable"
+            else:
+                endpoint.document_failure = "unavailable"
+            assert (await context.triggers.flush(limit=2)).current_cursor == 2
+            (comparison,) = recorder.inputs
+            assert len(comparison.related) == 1
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("failure", [ValueError("query implementation defect"), asyncio.CancelledError()])

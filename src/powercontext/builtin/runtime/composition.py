@@ -99,11 +99,15 @@ from powercontext.builtin.persistence.sqlite.topic_memory_index import (
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES, PORTABLE_RESTORE_RECEIPTS_TABLE
 from powercontext.builtin.persistence.tag_schema import ensure_topic_memory_tag_schema
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
-from powercontext.builtin.persistence.topic_memory_budget import record_topic_memory_work_failure
+from powercontext.builtin.persistence.topic_memory_budget import (
+    record_source_window_failure,
+    record_topic_memory_work_failure,
+)
 from powercontext.builtin.persistence.topic_memory_index import (
     CompositeTopicMemoryIndex,
     TopicMemoryIndex,
 )
+from powercontext.builtin.processing_policy import WindowLimits
 from powercontext.builtin.runtime._scope_cache import ScopeCacheObserver
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
@@ -144,6 +148,7 @@ from powercontext.builtin.runtime.processing_contracts import (
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
 from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, InMemoryArtifactProcessingQueue
+from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery
 from powercontext.builtin.runtime.processing_registry import (
     canonical_processing_manifest,
     dream_operations,
@@ -888,6 +893,7 @@ async def open_builtin_runtime(  # noqa: C901
                     authorize_candidate=dream_candidate_authorizer,
                 ),
                 generation_concurrency=config.runtime.generation_concurrency,
+                model_recovery=ProcessingRecovery(contexts.database, config.inference, config.runtime),
                 experience_recall=contexts.search_experience_outcome,
                 artifact_search=artifact_search,
                 skill_recall=contexts.search_skills,
@@ -939,6 +945,7 @@ async def open_builtin_runtime(  # noqa: C901
                 config,
                 contexts,
                 processing_bindings,
+                model_recovery=runtime._model_recovery,
                 tracing=tracing,
                 dispatch_processing=dispatch_processing,
                 recovery=_archive_recovery,
@@ -946,6 +953,7 @@ async def open_builtin_runtime(  # noqa: C901
             )
         )
         contexts.profiles.operation_context = runtime._operation
+        contexts.profiles.model_recovery = runtime._model_recovery
         if config.handoff_report.enabled:
             from powercontext.builtin.handoff_report.adapters import RuntimeHandoffReadAdapter
             from powercontext.builtin.handoff_report.application import HandoffReportApplication
@@ -1127,7 +1135,11 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 if family == "topic-memory"
                 else None,
                 worker_model_usage_observer=worker_model_usage_observer,
-                work_failure=record_topic_memory_work_failure if family == "topic-memory" else None,
+                work_failure=record_topic_memory_work_failure
+                if family == "topic-memory"
+                else record_source_window_failure
+                if family in {"memory", "profile", "experience"}
+                else None,
                 worker_provider_observer=worker_provider_observer,
             )
         )
@@ -1210,6 +1222,7 @@ async def _open_artifact_processing_supervisor(
     contexts: RelationalContexts,
     bindings: Sequence[ArtifactProcessingBinding],
     *,
+    model_recovery: ProcessingRecovery | None = None,
     tracing: RuntimeTracing | None = None,
     dispatch_processing: bool = True,
     recovery: bool = False,
@@ -1227,21 +1240,21 @@ async def _open_artifact_processing_supervisor(
     )
     async with AsyncExitStack() as resources:
         supervisors = []
+        model_recovery = model_recovery or ProcessingRecovery(contexts.database, config.inference, config.runtime)
         for name, group in groups:
-            supervisor = await resources.enter_async_context(
-                ArtifactProcessingSupervisor(
-                    database=contexts.database,
-                    bindings=group,
-                    supervisor_group=name,
-                    lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
-                    leases=contexts.repositories.processing_leases,
-                    binding_states=contexts.repositories.processing_binding_states,
-                    **artifact_processing_queue_options(config.runtime, contexts.database),
-                    tracing=tracing,
-                    processing_observer=processing_observer,
-                )
+            supervisor = ArtifactProcessingSupervisor(
+                database=contexts.database,
+                bindings=group,
+                supervisor_group=name,
+                model_recovery=model_recovery,
+                lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
+                leases=contexts.repositories.processing_leases,
+                binding_states=contexts.repositories.processing_binding_states,
+                **artifact_processing_queue_options(config.runtime, contexts.database),
+                tracing=tracing,
+                processing_observer=processing_observer,
             )
-            supervisors.append(supervisor)
+            supervisors.append(await resources.enter_async_context(supervisor))
         yield ArtifactProcessingSupervisors(tuple(supervisors))
 
 
@@ -1380,6 +1393,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                 atomic_memory_preview_signing_key_id=config.runtime.atomic_memory_preview_signing_key_id,
                 atomic_memory_preview_ttl_seconds=config.runtime.atomic_memory_preview_ttl_seconds,
                 atomic_memory_restore_retry_budget=config.runtime.atomic_memory_restore_retry_budget,
+                window_limits=WindowLimits.from_runtime(config.runtime),
                 atomic_memory_processing_config=AtomicMemoryProcessingConfig.from_runtime(config.runtime),
                 experience_index=experience_index,
                 candidate_pipeline=candidate_pipeline,
@@ -1483,6 +1497,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             atomic_memory_preview_signing_key_id=config.runtime.atomic_memory_preview_signing_key_id,
             atomic_memory_preview_ttl_seconds=config.runtime.atomic_memory_preview_ttl_seconds,
             atomic_memory_restore_retry_budget=config.runtime.atomic_memory_restore_retry_budget,
+            window_limits=WindowLimits.from_runtime(config.runtime),
             atomic_memory_processing_config=AtomicMemoryProcessingConfig.from_runtime(config.runtime),
             experience_index=experience_index,
             candidate_pipeline=candidate_pipeline,
@@ -1701,6 +1716,7 @@ async def _dream_generator(
                 limits=limits,
                 model_settings=model_settings,
                 name=f"artifact_dreaming_{spec.operation}",
+                operation=f"artifact_dreaming_{spec.operation}",
                 # Anthropic's native schema cannot express the recursive JSON in Prompt demonstrations.
                 prefer_native_output=not (provider == "anthropic" and spec.operation == "revise_prompt"),
             )
@@ -1720,6 +1736,7 @@ async def _dream_generator(
                 limits=limits,
                 model_settings=model_settings,
                 name="artifact_dreaming",
+                operation="artifact_dreaming",
             )
         ),
     )
@@ -1815,6 +1832,7 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
         PydanticAIStructuredGenerator,
         probe_pydantic_ai_model,
     )
+    from powercontext.builtin.source_window import SourceWindowBudget
 
     generated_profile: ProfileGenerator | None = None
     generated_memory: AtomicMemoryGenerationPipeline | None = None
@@ -1879,6 +1897,13 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                     )
                 ),
                 timeout_seconds=settings.generation_limits("profile.generate").timeout_seconds,
+                window_budget=SourceWindowBudget(
+                    memory_estimator,
+                    settings.generation_budget("profile.generate").allowed_input_tokens,
+                    PROFILE_INSTRUCTIONS,
+                    prompt_key="profile.generate",
+                    output_type=ProfileGenerationOutput,
+                ),
             )
         if worker_family in {None, "memory"}:
             from powercontext.builtin.artifacts.atomic_memory.extraction import (
@@ -1991,35 +2016,45 @@ async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference reso
                 LLMExperienceCandidatePipeline,
             )
 
+            incubation_limits = settings.generation_limits("experience.incubate")
+            incubation_renderer = (
+                partial(
+                    render_input,
+                    stage="experience.incubate",
+                    schema=INPUT_ENCODING_SCHEMA_V2,
+                    mode=settings.input_encoding_mode("experience.incubate"),
+                    estimator=memory_estimator,
+                    policy=input_policy,
+                )
+                if settings.input_encoding_mode("experience.incubate") != "off"
+                else None
+            )
             experience_generator = PydanticAIStructuredGenerator(
                 model=generation_model,
                 instructions=EXPERIENCE_INCUBATION_INSTRUCTIONS,
                 input_type=ExperienceIncubationInput,
                 output_type=ExperienceIncubationOutput,
-                limits=settings.generation_limits("experience.incubate"),
+                limits=incubation_limits,
                 model_settings=generation_request_settings,
                 name="experience_incubation",
                 prompt_key="experience.incubate",
                 output_check=ExperienceIncubationInput.check_citations,
                 budget=settings.generation_budget("experience.incubate"),
                 operation="experience.incubate",
-                input_renderer=(
-                    partial(
-                        render_input,
-                        stage="experience.incubate",
-                        schema=INPUT_ENCODING_SCHEMA_V2,
-                        mode=settings.input_encoding_mode("experience.incubate"),
-                        estimator=memory_estimator,
-                        policy=input_policy,
-                        observe=True,
-                    )
-                    if settings.input_encoding_mode("experience.incubate") != "off"
-                    else None
-                ),
+                input_renderer=partial(incubation_renderer, observe=True) if incubation_renderer is not None else None,
             )
             generated_incubation = LLMExperienceCandidatePipeline(
-                UsageReportingStructuredGenerator(experience_generator)
+                UsageReportingStructuredGenerator(experience_generator),
+                window_budget=SourceWindowBudget(
+                    memory_estimator,
+                    settings.generation_budget("experience.incubate").allowed_input_tokens,
+                    EXPERIENCE_INCUBATION_INSTRUCTIONS,
+                    prompt_key="experience.incubate",
+                    output_type=ExperienceIncubationOutput,
+                    renderer=incubation_renderer,
+                ),
             )
+            generated_incubation.timeout_seconds = incubation_limits.timeout_seconds
 
     if full_runtime and generation_model is not None and generation_provider_model is not None:
         from powercontext.builtin.artifacts.experience import (

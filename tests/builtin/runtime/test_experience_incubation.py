@@ -20,7 +20,7 @@ import pytest
 
 from powercontext.builtin.artifacts.experience import ExperienceCandidateInput, ExperienceContent
 from powercontext.builtin.artifacts.experience.incubation import MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS
-from powercontext.builtin.inference import InferenceUnavailableError
+from powercontext.builtin.inference import InferenceTimeoutError, InferenceUnavailableError
 from powercontext.builtin.inference.budget import hard_limit_decision
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -330,5 +330,100 @@ def test_incubation_budget_rejection_does_not_advance_the_cursor() -> None:
             assert retried.candidate_count == 1
             assert len(inbox.candidates) == 1
             assert [tuple(s.name for s in call) for call in pipeline.calls] == [("task-1",), ("task-1",)]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("dimension", "requests_sent", "phase", "reducible"),
+    [
+        ("input_tokens", 0, "selection", True),
+        ("context_tokens", 0, "initial_dispatch", True),
+        ("input_tokens", 1, "initial_dispatch", False),
+        ("input_tokens", 0, "retry_dispatch", False),
+        ("output_tokens", 0, "selection", False),
+    ],
+)
+def test_only_presend_input_rejections_can_reduce_an_experience_window(
+    dimension, requests_sent, phase, reducible
+) -> None:
+    class Pipeline(_TaskOutcomePipeline):
+        async def incubate(self, sources: tuple[Source, ...], /) -> tuple[ExperienceCandidateInput, ...]:
+            if len(sources) > 1:
+                decision = hard_limit_decision(
+                    operation="experience.incubate",
+                    dimension=dimension,
+                    estimated_value=11,
+                    limit_value=10,
+                    unit="tokens",
+                )
+                error = InferenceBudgetExceededError(decision.model_copy(update={"phase": phase}))
+                error.requests_sent = requests_sent
+                raise error
+            return await super().incubate(sources)
+
+    async def scenario() -> None:
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()), experience_pipeline=Pipeline()
+        ) as runtime:
+            scope = await _create_scope(runtime, "prefix-admission")
+            sources = runtime.sources.for_scope(scope)
+            await sources.capture(CaptureSource(source_id="first", content="One", metadata={"kind": "task-outcome"}))
+            await runtime.records.for_scope(scope).create_artifact(
+                "atomic-memory",
+                ArtifactWrite(content={"kind": "working_note", "text": "Only lineage"}),
+            )
+            await sources.capture(CaptureSource(source_id="second", content="Two", metadata={"kind": "task-outcome"}))
+            consumer = runtime.experience.for_scope(scope)
+            if not reducible:
+                with pytest.raises(InferenceBudgetExceededError):
+                    await consumer.incubate()
+                assert (await consumer.incubate(limit=1)).previous_cursor == 0
+                return
+            first = await consumer.incubate()
+            second = await consumer.incubate()
+            assert (first.previous_cursor, first.current_cursor, first.high_watermark) == (0, 2, 3)
+            assert (second.previous_cursor, second.current_cursor) == (2, 3)
+            assert first.source_count == second.source_count == 1
+            assert not (await consumer.incubate()).processed
+            inbox = await runtime.review.for_scope(scope).list(ListCandidatesRequest(family="experience"))
+            assert sorted(item.sources[0].source_id for item in inbox.candidates) == ["first", "second"]
+
+    asyncio.run(scenario())
+
+
+def test_incubation_reselection_does_not_renew_the_deadline() -> None:
+    class SlowPipeline(_TaskOutcomePipeline):
+        timeout_seconds = 0.1
+
+        async def incubate(self, sources: tuple[Source, ...], /) -> tuple[ExperienceCandidateInput, ...]:
+            await asyncio.sleep(0.07)
+            if len(sources) > 1:
+                raise InferenceBudgetExceededError(
+                    hard_limit_decision(
+                        operation="experience.incubate",
+                        dimension="input_tokens",
+                        estimated_value=11,
+                        limit_value=10,
+                        unit="tokens",
+                    )
+                )
+            return await super().incubate(sources)
+
+    async def scenario() -> None:
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()), experience_pipeline=SlowPipeline()
+        ) as runtime:
+            scope = await _create_scope(runtime, "incubation-timeout")
+            await runtime.sources.for_scope(scope).capture_many(
+                tuple(
+                    CaptureSource(source_id=f"task-{index}", content="Result", metadata={"kind": "task-outcome"})
+                    for index in range(2)
+                )
+            )
+            with pytest.raises(InferenceTimeoutError):
+                await runtime.experience.for_scope(scope).incubate()
+            inbox = await runtime.review.for_scope(scope).list(ListCandidatesRequest(family="experience"))
+            assert not inbox.candidates
 
     asyncio.run(scenario())

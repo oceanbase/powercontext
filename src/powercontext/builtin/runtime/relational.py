@@ -46,6 +46,7 @@ from powercontext.builtin.artifacts.experience import (
     ExperienceSearchHit,
     ExperienceSearchOutcome,
 )
+from powercontext.builtin.artifacts.experience.incubation import incubation_case_limit, smaller_incubation_prefix
 from powercontext.builtin.artifacts.handoff import (
     ActivateHandoff,
     Handoff,
@@ -117,10 +118,12 @@ from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorize
 from powercontext.builtin.evidence.resolver import AuthorizationContext, EvidenceAuthorizer, EvidenceResolver
 from powercontext.builtin.inference import (
     EmbeddingModel,
+    InferenceBudgetExceededError,
     InferenceUsage,
     InvalidInferenceOutputError,
     TokenEstimator,
 )
+from powercontext.builtin.inference.usage import generation_deadline
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTargetRepository
 from powercontext.builtin.persistence.artifact_governance import (
     ArtifactGovernance,
@@ -184,8 +187,11 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingFailureReason,
     ProcessingStage,
     attach_diagnostics,
+    diagnostics_of,
 )
+from powercontext.builtin.processing_policy import DEFAULT_WINDOW_LIMITS, WindowLimits
 from powercontext.builtin.publication import ArtifactPublicationApplication
+from powercontext.builtin.review.errors import InvalidCandidateError
 from powercontext.builtin.review.generation import (
     GeneratedCandidateResult,
     GenerationCapabilityUnavailableError,
@@ -193,7 +199,12 @@ from powercontext.builtin.review.generation import (
     SkillGenerationOrigin,
 )
 from powercontext.builtin.review.models import Candidate
-from powercontext.builtin.review.service import CandidateCommitHook, ReviewService
+from powercontext.builtin.review.service import (
+    FAILURE_EVIDENCE_REQUIRED,
+    CandidateCommitHook,
+    ReviewService,
+    matching_failure_items,
+)
 from powercontext.builtin.runtime._model_usage import _ModelUsageRecorder
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication
 from powercontext.builtin.runtime.atomic_memory_processing import (
@@ -210,6 +221,7 @@ from powercontext.builtin.runtime.models import (
     SubmitSourceObservation,
 )
 from powercontext.builtin.runtime.prepared_context import PreparedContextBuild
+from powercontext.builtin.runtime.processing_recovery import current_invocation, reject_generated_output
 from powercontext.builtin.runtime.protocols import (
     BuiltinTriggers,
     RuntimeSpan,
@@ -220,9 +232,10 @@ from powercontext.builtin.runtime.recall import RecallTokenRecorder, RelationalR
 from powercontext.builtin.runtime.recurrence import RelationalRecurrenceLedger
 from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
+from powercontext.builtin.runtime.window_processing import WindowDispatch
 from powercontext.builtin.scope import ScopeApplication
 from powercontext.builtin.scope.subject_sources import SubjectSourceService
-from powercontext.builtin.source_eligibility import is_generation_eligible, require_source_eligible
+from powercontext.builtin.source_eligibility import require_source_eligible
 from powercontext.builtin.sources import (
     BUILTIN_SOURCE_REGISTRY,
     EXTERNAL_SKILL_SNAPSHOT_SOURCE_ADAPTER,
@@ -329,11 +342,13 @@ class _ScopedServices:
     """Centralize relational service wiring for one scope."""
 
     database: AsyncDatabase
+    window_limits: WindowLimits
     scope_id: str
     repositories: _Repositories
     experience_index: ExperienceIndex
     candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None
     experience_pipeline: ExperienceCandidatePipeline | None
+    experience_pipeline_factory: Callable[[], Awaitable[ExperienceCandidatePipeline | None]] | None
     experience_generator: ExperienceGenerator | None
     skill_generator: SkillGenerator | None
     handoff_pipeline: HandoffGenerationPipeline | None
@@ -425,7 +440,6 @@ class _ScopedServices:
         from powercontext.builtin.authz.errors import AccessDeniedError, AccessUnavailableError
         from powercontext.builtin.evidence.models import EvidenceResolutionError
         from powercontext.builtin.persistence.candidates import store_candidate_provenance
-        from powercontext.builtin.review.errors import InvalidCandidateError
 
         eligible = (
             self.auto_approve_experience
@@ -549,6 +563,7 @@ class RelationalContexts:
         atomic_memory_preview_signing_key_id: str = "atomic-memory-v1",
         atomic_memory_preview_ttl_seconds: int = 300,
         atomic_memory_restore_retry_budget: int = 3,
+        window_limits: WindowLimits = DEFAULT_WINDOW_LIMITS,
         atomic_memory_processing_config: AtomicMemoryProcessingConfig | None = None,
         experience_index: ExperienceIndex | None = None,
         candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
@@ -720,6 +735,7 @@ class RelationalContexts:
             assignment_reader=self._read_prompt_assignment,
             assignment_writer=self._write_prompt_assignment,
         )
+        self.window_limits = window_limits
         self.atomic_memory_processor = AtomicMemorySourceWindowProcessor(
             self.atomic_memory,
             self.repositories.sources,
@@ -727,6 +743,7 @@ class RelationalContexts:
             pipeline=candidate_pipeline,
             prompts=self.prompts,
             config=atomic_memory_processing_config,
+            window_limits=window_limits,
             memory_write_gate=memory_write_gate,
             decision_observations=self.repositories.decision_observations,
             decision_observation_retention_days=decision_observation_retention_days,
@@ -771,6 +788,7 @@ class RelationalContexts:
             self.repositories.candidates,
             id_factory=id_factory,
             prompt_service=self.prompts,
+            window_limits=window_limits,
         )
         self.subject_sources = SubjectSourceService(database, self.repositories.sources)
         self.tags = RelationalTagService(
@@ -809,7 +827,7 @@ class RelationalContexts:
         self._candidate_pipeline = candidate_pipeline
         self.memory_extraction = candidate_pipeline is not None
         self._experience_pipeline = experience_pipeline
-        self.experience_incubation = experience_pipeline is not None
+        self.experience_pipeline_factory: Callable[[], Awaitable[ExperienceCandidatePipeline | None]] | None = None
         self._experience_generator = experience_generator
         self.experience_generation = experience_generator is not None
         self._skill_generator = skill_generator
@@ -827,6 +845,10 @@ class RelationalContexts:
         self._handoff_artifact_id = handoff_artifact_id
         self._tracing = tracing
         self._scope_states: dict[str, _ScopeState] = {}
+
+    @property
+    def experience_incubation(self) -> bool:
+        return self._experience_pipeline is not None or self.experience_pipeline_factory is not None
 
     @property
     def handoff_artifact_id(self) -> str:
@@ -1716,7 +1738,7 @@ class RelationalContexts:
             services = replace(
                 services, auto_approve_experience=automatic_approval, approval_security=approval_security
             )
-        if services.experience_pipeline is None:
+        if not self.experience_incubation:
             raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
         return await _RelationalExperienceIncubator(
             services=services,
@@ -1762,11 +1784,13 @@ class RelationalContexts:
         scope = validate_scope_id(scope_id)
         return _ScopedServices(
             database=self.database,
+            window_limits=self.window_limits,
             scope_id=scope,
             repositories=self.repositories,
             experience_index=self.experience_index,
             candidate_pipeline=self._candidate_pipeline,
             experience_pipeline=self._experience_pipeline,
+            experience_pipeline_factory=self.experience_pipeline_factory,
             experience_generator=self._experience_generator,
             skill_generator=self._skill_generator,
             handoff_pipeline=self._handoff_pipeline,
@@ -2038,38 +2062,60 @@ class _RelationalExperienceIncubator:
                     candidate_count=0,
                 )
 
-            pipeline = self._services.experience_pipeline
-            if pipeline is None:
-                raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
             action = transition.actions[0]
-            eligible_rows = tuple(row for row in rows if is_generation_eligible(row.value))
+            budget = WindowDispatch(
+                self._services.database,
+                scope_id=self._services.scope_id,
+                binding_name=EXPERIENCE_INCUBATION_CURSOR_NAME,
+                source_after=action.after,
+                source_through=action.through,
+                cursor_generation=None if state_row is None else state_row.generation,
+                claim_token=None if processing is None else processing.assignment.worker_id,
+                limits=self._services.window_limits,
+            )
+            if rows:
+                # Cold model setup uses the worker timeout. Only generation and
+                # its prefix reselections share the operation deadline.
+                pipeline = self._services.experience_pipeline
+                if pipeline is None and self._services.experience_pipeline_factory is not None:
+                    pipeline = await self._services.experience_pipeline_factory()
+                if pipeline is None:
+                    raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
+                async with (
+                    budget.track(),
+                    generation_deadline("experience.incubate", getattr(pipeline, "timeout_seconds", None)),
+                ):
+                    eligible_rows, plans, through = await _incubate_experience_prefix(pipeline, rows, action)
+            else:
+                eligible_rows, plans, through = (), (), action.through
             if not eligible_rows:
                 async with commit_lock, self._services.database.transaction() as connection:
+                    await budget.lock_cursor(connection)
                     if processing is not None:
                         await processing.guard(connection)
+                    await budget.complete(connection)
                     await self._services.repositories.cursors.save(
                         connection,
                         self._services.scope_id,
                         EXPERIENCE_INCUBATION_CURSOR_NAME,
-                        transition.state,
+                        SourceCursor(sequence=through),
                         expected_generation=None if state_row is None else state_row.generation,
                     )
                     if processing is not None:
-                        await processing.complete(connection, remaining_work=action.through < high_watermark)
+                        await processing.complete(connection, remaining_work=through < high_watermark)
                 return ExperienceIncubationResult(
                     previous_cursor=action.after,
                     high_watermark=high_watermark,
-                    current_cursor=action.through,
+                    current_cursor=through,
                     source_count=0,
                     candidate_count=0,
                 )
-            plans = await pipeline.incubate(tuple(row.value for row in eligible_rows))
             selection = current_prompt("experience.incubate")
             prompt_refs = () if selection is None or selection.artifact is None else (selection.artifact,)
-            _validate_experience_plans(plans, eligible_rows)
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:
+                await budget.lock_cursor(connection)
                 if processing is not None:
                     await processing.guard(connection)
                 review = self._services.review(connection)
@@ -2091,11 +2137,12 @@ class _RelationalExperienceIncubator:
                     )
                     candidate_ids.append(candidate.candidate_id)
                     candidates.append(candidate)
+                await budget.complete(connection)
                 await self._services.repositories.cursors.save(
                     connection,
                     self._services.scope_id,
                     EXPERIENCE_INCUBATION_CURSOR_NAME,
-                    transition.state,
+                    SourceCursor(sequence=through),
                     expected_generation=None if state_row is None else state_row.generation,
                 )
                 if on_commit is not None:
@@ -2104,11 +2151,11 @@ class _RelationalExperienceIncubator:
                     for candidate in candidates:
                         await self._services.approve_generated(connection, candidate)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=action.through < high_watermark)
+                    await processing.complete(connection, remaining_work=through < high_watermark)
             return ExperienceIncubationResult(
                 previous_cursor=action.after,
                 high_watermark=high_watermark,
-                current_cursor=action.through,
+                current_cursor=through,
                 source_count=len(eligible_rows),
                 candidate_count=len(candidate_ids),
                 candidate_ids=tuple(candidate_ids),
@@ -2127,17 +2174,69 @@ class _RelationalExperienceIncubator:
         )
 
 
+async def _incubate_experience_prefix(
+    pipeline: ExperienceCandidatePipeline,
+    rows: tuple[StoredSource, ...],
+    action: ProcessSourceWindow,
+) -> tuple[tuple[StoredSource, ...], tuple[ExperienceCandidateInput, ...], int]:
+    """Select one complete prefix before allocating any Candidate or recurrence state."""
+
+    sources = tuple(row.value for row in rows)
+    count = incubation_case_limit(sources, getattr(pipeline, "window_budget", None))
+    while count:
+        invocation = current_invocation.get()
+        previous = invocation.calls[-1] if invocation and invocation.calls else None
+        try:
+            plans = await pipeline.incubate(sources[:count])
+            _validate_experience_plans(plans, rows[:count])
+        except (InvalidInferenceOutputError, InvalidCandidateError) as error:
+            details = diagnostics_of(error)
+            # Only attribute this generation's rejected evidence, never a
+            # preceding call, input projection or Candidate publication.
+            if (
+                details is not None
+                and details.failure_location == "experience-incubate-evidence"
+                and invocation is not None
+                and invocation.calls
+                and invocation.calls[-1] is not previous
+            ):
+                reject_generated_output()
+            raise
+        except InferenceBudgetExceededError as error:
+            cut = smaller_incubation_prefix(sources[:count], error)
+            if cut is None or rows[cut].journal_position <= action.after + 1:
+                raise
+            count = cut
+        else:
+            break
+    else:
+        plans = ()
+    # Generation reads omit lineage-only Sources. The next excluded row,
+    # not the number of eligible rows, determines the journal boundary.
+    through = action.through if count == len(rows) else rows[count].journal_position - 1
+    return rows[:count], plans, through
+
+
 def _validate_experience_plans(
     plans: tuple[ExperienceCandidateInput, ...],
     rows: tuple[StoredSource, ...],
 ) -> None:
-    available = {(row.ref.source_type, row.ref.source_id) for row in rows}
-    if any((source.source_type, source.source_id) not in available for plan in plans for source in plan.sources):
+    available = {(row.ref.source_type, row.ref.source_id): row for row in rows}
+    for plan in plans:
+        if any((source.source_type, source.source_id) not in available for source in plan.sources):
+            error = InvalidInferenceOutputError(
+                "experience-incubate", "pipeline cited a Source outside the current incubation window"
+            )
+        else:
+            # Check only the cited Task Outcomes here. Review resolves their
+            # nested references at commit, when proof may no longer be available.
+            failure = plan.proposal.failure
+            cited = (available[source.source_type, source.source_id] for source in plan.sources)
+            if failure is None or any(matching_failure_items(cited, failure.signature.recall_cue)):
+                continue
+            error = InvalidCandidateError("evidence", FAILURE_EVIDENCE_REQUIRED)
         raise attach_diagnostics(
-            InvalidInferenceOutputError(
-                "experience-incubate",
-                "pipeline cited a Source outside the current incubation window",
-            ),
+            error,
             ProcessingDiagnostics(
                 stage=ProcessingStage.BUSINESS_VALIDATION,
                 reason=ProcessingFailureReason.INVALID_OUTPUT,

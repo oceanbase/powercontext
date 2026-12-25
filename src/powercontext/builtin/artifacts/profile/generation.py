@@ -17,6 +17,7 @@
 
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
 from powercontext.builtin.inference import StructuredGenerator
+from powercontext.builtin.source_window import SourceWindowBudget
 
 PROFILE_INSTRUCTIONS_VERSION = "powercontext.profile.generate.v2"
 
@@ -82,8 +83,10 @@ class LLMProfileGenerator:
         generator: StructuredGenerator[ProfileGenerationInput, ProfileGenerationOutput],
         *,
         timeout_seconds: float | None = None,
+        window_budget: SourceWindowBudget | None = None,
     ):
         self._generator = generator
+        self.window_budget = window_budget
         self.timeout_seconds = timeout_seconds
 
     async def generate(self, value: ProfileGenerationInput, /) -> str | None:

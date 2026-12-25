@@ -3310,6 +3310,250 @@ def test_r3_supervisor_drives_processor_and_clears_explicit_pending(tmp_path) ->
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("first_pause", ["query", "deployment", "document"])
+def test_topic_window_rechecks_the_deferred_embedding_when_pause_scope_changes(first_pause) -> None:
+    from dataclasses import replace
+
+    from powercontext.builtin.inference.processing_calls import embedding_contract
+    from powercontext.builtin.runtime.processing_recovery import Group, Invocation, ProcessingPaused
+
+    class Embedding:
+        profile = EmbeddingProfile(profile_id="paused", model="fixture", dimension=2)
+
+        async def embed(self, texts, /):
+            return EmbeddingResult(vectors=tuple((1.0, 0.0) for _ in texts))
+
+    async def scenario() -> None:
+        manager, profile, sources, topics = await _repositories(embedding_profile=Embedding.profile)
+        try:
+            async with profile.database.transaction() as connection:
+                note = NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body="automation")
+                await sources.add(connection, "scope-a", note)
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+
+            probe = TopicMemoryProbe(query="automation", evidence_ids=("evidence-0001",))
+            probes = _RepeatingGenerator(TopicMemoryProbeOutput(probes=(probe,)))
+            proposal = TopicMemoryProposal(content=_content("automation"), evidence_ids=probe.evidence_ids)
+            output = TopicMemoryGlobalOutput(proposals=(proposal,) if first_pause == "document" else ())
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=replace(
+                    _stages(probe=None, global_output=None), probe=probes, global_evolver=_RepeatingGenerator(output)
+                ),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                embedding_model=Embedding(),
+            )
+            query: Group = ("embedding", embedding_contract(Embedding.profile, "query"))
+            document: Group = ("embedding", embedding_contract(Embedding.profile, "document"))
+            deployment: Group = ("embedding", "")
+            first = {"query": query, "document": document, "deployment": deployment}[first_pause]
+            for group in (first, query if first == deployment else deployment, first):
+                with Invocation(frozenset({group})).bind(), pytest.raises(ProcessingPaused) as paused:
+                    await processor.process(_assignment())
+                assert paused.value.group == group
+                row = await _budget_row(profile)
+                assert row is not None and row["attempts"] == 1
+                assert len(probes.inputs) == 1
+
+            # A document-only pause must not hold a recovered query that needs no indexing.
+            remaining = frozenset() if first == document else frozenset({document})
+            with Invocation(remaining).bind():
+                assert (await processor.process(_assignment())).outcome.value == "succeeded"
+            assert await _budget_row(profile) is None
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("invalid_type", ["query", "db"])
+def test_topic_retry_checks_the_invalid_embedding_stage_before_repeating_probe(monkeypatch, invalid_type):
+    from dataclasses import replace
+
+    import httpx2
+
+    from powercontext.builtin.inference.minimax import MiniMaxEmbeddingModel
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, ProcessingRecovery
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock
+
+    clock = RecoveryClock(monkeypatch)
+    embedding = EmbeddingProfile(profile_id="topic", model="fixture", dimension=3)
+
+    async def scenario():
+        def respond(request):
+            body = json.loads(request.content)
+            vector = [1.0, 0.0] if failing and body["type"] == invalid_type else [1.0, 0.0, 0.0]
+            return httpx2.Response(200, json={"vectors": [vector for _ in body["texts"]]})
+
+        manager, profile, sources, topics = await _repositories(embedding_profile=embedding)
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            try:
+                async with profile.database.transaction() as connection:
+                    note = NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body="automation")
+                    await sources.add(connection, "scope-a", note)
+                    await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+                probe = TopicMemoryProbe(query="automation", evidence_ids=("evidence-0001",))
+                probes = _RepeatingGenerator(TopicMemoryProbeOutput(probes=(probe,)))
+                proposal = TopicMemoryProposal(content=_content("automation"), evidence_ids=probe.evidence_ids)
+                output = _RepeatingGenerator(TopicMemoryGlobalOutput(proposals=(proposal,)))
+                processor = TopicMemoryProcessor(
+                    database=profile.database,
+                    sources=sources,
+                    topics=topics,
+                    stages=replace(_stages(probe=None, global_output=None), probe=probes, global_evolver=output),
+                    publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                    embedding_model=MiniMaxEmbeddingModel(
+                        base_url="https://embedding.test", model=embedding.model, profile=embedding, http_client=client
+                    ),
+                )
+                recovery = ProcessingRecovery(
+                    profile.database,
+                    runtime=RuntimeConfig(
+                        artifact_processing_recovery_failure_threshold=2, artifact_processing_recovery_min_scopes=1
+                    ),
+                )
+                failing = True
+                for _ in range(2):
+                    async with recovery.invocation("scope-a"):
+                        with pytest.raises(InvalidInferenceOutputError):
+                            await processor.process(_assignment())
+
+                failing = False
+                async with recovery.invocation("scope-a"):
+                    with pytest.raises(ProcessingPaused):
+                        await processor.process(_assignment())
+                assert len(probes.inputs) == 2
+                row = await _budget_row(profile)
+                assert row is not None and row["attempts"] == 2
+
+                clock.advance(31)
+                async with recovery.invocation("scope-a"):
+                    assert (await processor.process(_assignment())).outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+                assert await _budget_row(profile) is None
+            finally:
+                await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def test_paused_embedding_preserves_topic_windows_across_queue_turnover_and_flush(tmp_path, monkeypatch) -> None:
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, ProcessingRecovery
+    from powercontext.builtin.runtime.topic_memory_scope import topic_memory_processing_block
+    from tests.builtin.runtime.recovery_helpers import RecoveryClock, model_call
+
+    clock = RecoveryClock(monkeypatch)
+
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'deferred.db'}")
+        manager, profile, sources, topics = await _repositories(config)
+        try:
+            binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+            scopes = ("scope-a", "scope-b")
+            pending = ArtifactProcessingPendingRepository()
+            intents = ArtifactProcessingIntentRepository()
+            async with profile.database.transaction() as connection:
+                for scope in scopes:
+                    note = NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body=scope)
+                    source = await sources.add(connection, scope, note)
+                    await pending.raise_source(connection, scope, binding, source.journal_position)
+                    await pending.request_flush(connection, scope, binding)
+                    await intents.request(connection, scope, binding)
+
+            probe = TopicMemoryProbe(query="automation", evidence_ids=("evidence-0001",))
+            probes = _RepeatingGenerator(TopicMemoryProbeOutput(probes=(probe,)))
+            embedding = AsyncMock(profile=EmbeddingProfile(profile_id="paused", model="fixture", dimension=2))
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=replace(_stages(probe=None, global_output=None), probe=probes),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                embedding_model=embedding,
+            )
+            selector = TopicMemoryWindowSelector(
+                profile.database, sources, character_token_estimator(), context_window_tokens=10_000
+            )
+            launcher = _ProcessorLauncher(TopicMemoryScopeProcessor(profile.database, processor, selector))
+            registration = ArtifactProcessingBinding(
+                binding, "topic-memory", launcher, max_workers=1, work_block=topic_memory_processing_block
+            )
+            outcomes: asyncio.Queue[str] = asyncio.Queue()
+            supervisor = ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(registration,),
+                lease_mode="single-process",
+                queue_limit=1,
+                scan_interval_seconds=0.03,
+                pop_interval_seconds=0.01,
+                processing_observer=lambda _, outcome, _duration: outcomes.put_nowait(outcome),
+            )
+            async with supervisor._model_recovery.invocation("outage"):
+                await model_call("configuration", kind="embedding", contract="query")
+            async with supervisor, asyncio.timeout(_PROCESSING_SETUP_TIMEOUT_SECONDS):
+                assert await outcomes.get() == "deferred"
+                assert await outcomes.get() == "deferred"
+                # Reflush B at its original cursor. A later empty Scope marks progress past both windows.
+                async with profile.database.transaction() as connection:
+                    await pending.request_flush(connection, "scope-b", binding)
+                    await intents.request(connection, "scope-b", binding)
+                    await intents.request(connection, "healthy", binding)
+                supervisor.wake(binding)
+                while (outcome := await outcomes.get()) != "success":
+                    assert outcome == "deferred"
+
+            assert len(probes.inputs) == 2
+            assert not embedding.mock_calls
+            budgets = TOPIC_MEMORY_WORK_BUDGETS_TABLE.c
+            async with profile.database.transaction() as connection:
+                rows = await connection.execute(select(budgets.scope_id, budgets.attempts, budgets.requests))
+                assert sorted(rows) == [(scope, 1, 2) for scope in scopes]
+                healthy = await intents.schedule(connection, "healthy", binding)
+                assert healthy is not None and healthy.handled_generation == 1
+                for scope in scopes:
+                    schedule = await intents.schedule(connection, scope, binding)
+                    assert schedule is not None and schedule.handled_generation == 0
+                    assert schedule.report is None and schedule.claim_token is None
+                    assert await pending.load(connection, scope, binding) is not None
+                    assert await SourceCursorRepository().load(connection, scope, binding) is None
+
+            # A fresh executor on the same database must also wait for the deployment to recover.
+            peer = ProcessingRecovery(profile.database)
+            async with peer.invocation("new-executor"):
+                with pytest.raises(ProcessingPaused):
+                    await model_call(kind="embedding", contract="query")
+            clock.advance(30)
+            async with peer.invocation("trial"):
+                await model_call(kind="embedding", contract="query")
+            probes.output = TopicMemoryProbeOutput(probes=())
+            completed: asyncio.Queue[str] = asyncio.Queue()
+            async with (
+                ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(registration,),
+                    lease_mode="single-process",
+                    processing_observer=lambda _, outcome, _duration: completed.put_nowait(outcome),
+                ),
+                asyncio.timeout(_PROCESSING_SETUP_TIMEOUT_SECONDS),
+            ):
+                for _ in scopes:
+                    assert await completed.get() == "success"
+            async with profile.database.transaction() as connection:
+                for scope in scopes:
+                    cursor = await SourceCursorRepository().load(connection, scope, binding)
+                    assert cursor is not None and cursor.cursor.sequence == 1
+                    assert await pending.load(connection, scope, binding) is None
+                assert (await connection.execute(select(budgets.scope_id))).first() is None
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 def test_worker_spec_pickle_and_repr_do_not_expose_secret() -> None:
     secret = "r5-secret-sentinel"  # noqa: S105
     spec = TopicMemoryWorkerSpec(
@@ -3907,6 +4151,104 @@ def test_reduction_uses_its_stage_allowance_without_resetting_work_or_losing_evi
                 2 * (stages.input_tokens_limit + transcript_reserve)
                 + len(reducer.inputs) * (1_200 + transcript_reserve)
             )
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "stage,error",
+    [
+        ("reduce", "invalid_reduction"),
+        ("temporary", "invalid_temporary"),
+        ("global", "invalid_evidence"),
+        ("global", "invalid_plan"),
+        ("planner", "invalid_plan"),
+        ("commit", "invalid_evidence"),
+    ],
+)
+def test_rejected_generation_pauses_only_its_contract(stage: str, error: str) -> None:
+    from dataclasses import replace
+
+    from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryReductionOutput
+    from powercontext.builtin.inference.processing_calls import processing_model_call
+    from powercontext.builtin.runtime.processing_recovery import ProcessingRecovery
+
+    class Stage:
+        def __init__(self, name, output):
+            self.name = name
+            self.output = output
+
+        async def generate(self, value, /):
+            async with processing_model_call("generation", lambda: self.name, lambda _: None):
+                result = GenerationResult(output=self.output)
+            # A Global adapter can reject the typed result before Planner runs.
+            if self.name == stage == "global" and error == "invalid_plan":
+                raise TopicMemoryGenerationError(error)
+            return result
+
+    async def reject_commit(_connection):
+        raise TopicMemoryGenerationError("invalid_evidence")
+
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            evidence = ("evidence-0001",)
+            probe = TopicMemoryProbe(query="durable", evidence_ids=evidence)
+            probes = (probe,)
+            if stage == "reduce":
+                probes += tuple(TopicMemoryProbe(query=c * 700, evidence_ids=evidence) for c in "ab")
+            proposal = TopicMemoryProposal(content=_content("durable"), evidence_ids=evidence)
+            out_of_window = proposal.model_copy(update={"evidence_ids": ("missing",)})
+            plan = TopicMemoryPlanItem(probe_ids=("missing" if stage == "planner" else "probe-0001",))
+            stages = TopicMemoryStageSet(
+                probe=Stage("probe", TopicMemoryProbeOutput(probes=probes)),
+                reducer=Stage("reduce", TopicMemoryReductionOutput(covered_indices=(999,), probe=probe)),
+                global_evolver=Stage(
+                    "global",
+                    TopicMemoryGlobalOutput(
+                        ambiguous=stage in {"planner", "temporary"},
+                        proposals=(out_of_window,) if stage == "global" else (),
+                    ),
+                ),
+                planner=Stage("planner", TopicMemoryPlannerOutput(items=(plan,))),
+                temporary=Stage(
+                    "temporary",
+                    # A single valid item already needs reduction. The second one
+                    # must still be rejected against the Temporary contract.
+                    TopicMemoryTemporaryOutput(proposals=(proposal, out_of_window)),
+                ),
+                evolver=_QueueGenerator(),
+                reconciler=_QueueGenerator(),
+                estimator=TokenEstimator(character_token_estimator().profile, len),
+                input_tokens_limit=1_400,
+                stage_input_tokens_limits={"evolve": 1},
+            )
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+            )
+            recovery = ProcessingRecovery(profile.database)
+            for scope in ("a", "b", "c", "d", "e"):
+                async with profile.database.transaction() as connection:
+                    await sources.add(
+                        connection,
+                        scope,
+                        NoteSource(name="note", materialization=SourceMaterialization.CAPTURED, body="durable"),
+                    )
+                    await hold_claim(connection, scope, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+                async with recovery.invocation(scope):
+                    with pytest.raises(TopicMemoryGenerationError, match=error):
+                        await processor.process(
+                            replace(_assignment(), scope_id=scope),
+                            commit_hook=reject_commit if stage == "commit" else None,
+                        )
+            for contract in ("probe", "global", "planner", "temporary", "reduce"):
+                assert await recovery.waiting("other", ("generation", contract)) is (contract == stage)
         finally:
             await manager.__aexit__(None, None, None)
 

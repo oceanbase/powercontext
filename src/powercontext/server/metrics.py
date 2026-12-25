@@ -420,7 +420,16 @@ class ServerMetrics:
         with suppress(Exception):
             if len(family) > MAX_ARTIFACT_FAMILY_LENGTH or re.fullmatch(r"[a-z][a-z0-9-]*", family) is None:
                 return
-            if outcome not in {"success", "failure", "blocked", "cancelled", "conflict", "timeout", "leadership_lost"}:
+            if outcome not in {
+                "success",
+                "failure",
+                "blocked",
+                "deferred",
+                "cancelled",
+                "conflict",
+                "timeout",
+                "leadership_lost",
+            }:
                 return
             if math.isfinite(duration) and duration >= 0:
                 self.processing_duration.labels(family=family, outcome=outcome).observe(duration)

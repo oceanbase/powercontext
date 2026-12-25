@@ -102,6 +102,7 @@ from powercontext.builtin.review.models import Candidate, CandidateStatus
 from powercontext.builtin.review.service import ReviewService
 from powercontext.builtin.runtime.processing_contracts import processing_error_code
 from powercontext.builtin.runtime.processing_execution import InvocationAlreadyHandled, ScopeInvocation
+from powercontext.builtin.runtime.processing_recovery import ProcessingPaused, reject_generated_output
 from powercontext.builtin.tags import TagPreconditionError
 
 DreamPermission = Literal["read", "contribute", "write", "write_tags"]
@@ -304,6 +305,7 @@ class DreamService:
                 if intent.requested_generation == work.claimed_request_generation:
                     await self.intents.request(connection, work.scope_id, work.binding_name)
                 return False
+            pending = record
             record = await self.repository.claim(
                 connection, record, model_config_id=None if self.generator is None else self.generator.config_id
             )
@@ -318,6 +320,14 @@ class DreamService:
             async with deadline:
                 await self._execute(record)
         except (ArtifactProcessingClaimLostError, InvocationAlreadyHandled):
+            raise
+        except ProcessingPaused:
+            # Admission happens after evidence resolution and candidate reuse. No provider call
+            # started. Restore the prior allowance and deadline under the new ownership fence.
+            async with self._transaction() as connection:
+                await self.repository.checkpoint(
+                    connection, pending.model_copy(update={"generation": record.generation})
+                )
             raise
         except (InferenceTimeoutError, InferenceUnavailableError) as error:
             self._log_attempt_failure(record, error)
@@ -471,6 +481,7 @@ class DreamService:
         except DreamError as error:
             if error.code != "invalid_generation_output":
                 raise
+            reject_generated_output()
             raise attach_diagnostics(
                 error,
                 ProcessingDiagnostics(
@@ -881,6 +892,10 @@ def _supported_plan(record: DreamRecord, plan: DreamPlan, resolved: ResolvedEvid
             catalog=record.run.operation == "revise_tags",
         )
     except EvidenceResolutionError as error:
+        # Only reject IDs against the evidence supplied to the model. The commit
+        # rechecks evidence separately and can fail for reasons outside generation.
+        if error.code == "invalid_generation_output":
+            reject_generated_output()
         if error.code != "needs_evidence":
             raise
         return DreamPlan(

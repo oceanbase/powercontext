@@ -16,14 +16,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
-from powercontext.builtin.inference.errors import InferenceError
+from powercontext.builtin.inference.errors import InferenceError, InferenceTimeoutError
 from powercontext.builtin.inference.models import (
     MAX_INPUT_ENCODINGS,
     EmbeddingResult,
@@ -54,8 +55,14 @@ class _UsageBinding:
         return self.embedding_purpose
 
 
-_BINDING: ContextVar[_UsageBinding | None] = ContextVar("powercontext_usage_binding", default=None)
+@dataclass(slots=True)
+class _GenerationDeadline:
+    timer: asyncio.Timeout
+    usage: InferenceUsage | None = None
 
+
+_BINDING: ContextVar[_UsageBinding | None] = ContextVar("powercontext_usage_binding", default=None)
+_GENERATION_DEADLINE: ContextVar[_GenerationDeadline | None] = ContextVar("generation_deadline", default=None)
 _APPROVED_USAGE: ContextVar[list[InferenceUsage] | None] = ContextVar("protected_approved_usage", default=None)
 _INPUT_ENCODINGS: ContextVar[list[InputEncodingReport] | None] = ContextVar("inference_input_encodings", default=None)
 _CALL_INPUT_ENCODINGS: ContextVar[list[InputEncodingReport] | None] = ContextVar(
@@ -71,6 +78,14 @@ def collect_approved_usage() -> Iterator[list[InferenceUsage]]:
     token = _APPROVED_USAGE.set(values)
     try:
         yield values
+    except asyncio.CancelledError:
+        # A window timeout can cancel a correction before the adapter maps its
+        # own timeout. Keep only completed responses from this exchange.
+        deadline = _GENERATION_DEADLINE.get()
+        reports = _CALL_INPUT_ENCODINGS.get()
+        if values and reports is not None and deadline is not None and deadline.timer.expired():
+            deadline.usage = _with_input_encodings(approved_usage(values), reports)
+        raise
     finally:
         _APPROVED_USAGE.reset(token)
 
@@ -164,6 +179,30 @@ async def _report(operation: ModelUsageOperation, usage: InferenceUsage) -> None
             )
 
 
+@asynccontextmanager
+async def generation_deadline(operation: str, seconds: float | None) -> AsyncIterator[None]:
+    """Share a deadline across window reselections and preserve confirmed usage on expiry."""
+
+    if seconds is None:
+        yield
+        return
+    deadline = _GenerationDeadline(asyncio.timeout(seconds))
+    token = _GENERATION_DEADLINE.set(deadline)
+    try:
+        async with deadline.timer:
+            yield
+    except TimeoutError as error:
+        if not deadline.timer.expired():
+            raise
+        failure = InferenceTimeoutError(operation, seconds)
+        if deadline.usage is not None:
+            failure.usage = deadline.usage
+            await _report(ModelUsageOperation.GENERATION, deadline.usage)
+        raise failure from error
+    finally:
+        _GENERATION_DEADLINE.reset(token)
+
+
 class UsageReportingStructuredGenerator(Generic[InputT, OutputT]):
     """Report scoped generation usage, including known usage on failed attempts."""
 
@@ -233,6 +272,7 @@ __all__ = [
     "bind_usage_reporter",
     "collect_approved_usage",
     "collect_input_encodings",
+    "generation_deadline",
     "record_approved_usage",
     "record_input_encoding",
 ]

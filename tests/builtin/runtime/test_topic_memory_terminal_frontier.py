@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from functools import partial
 
 import pytest
@@ -25,6 +26,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGe
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS
 from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_REQUESTS,
@@ -210,8 +212,9 @@ def test_three_actual_failures_are_counted_once_before_terminal_waiting(tmp_path
         try:
             await _capture(profile, sources, 1)
 
-            async def unavailable(_count):
-                raise TopicMemoryGenerationError("probe_unavailable")
+            async def unavailable(count):
+                if count <= 3:
+                    raise TopicMemoryGenerationError("probe_unavailable")
 
             probe = _Probe(unavailable)
             processor = _processor(profile, sources, topics, probe)
@@ -247,6 +250,16 @@ def test_three_actual_failures_are_counted_once_before_terminal_waiting(tmp_path
                 intent, cursor, pending, targets = await _state(profile)
                 assert cursor == 0 and pending.source_through == 1 and targets
                 assert intent.handled_generation == 0
+
+                # Once the durable retry delay expires, a single new claim can finish the same intent.
+                async with profile.database.transaction() as connection:
+                    earlier = await database_utc_now(connection) - timedelta(minutes=5)
+                    await connection.execute(update(BUDGETS).values(started_at=earlier, finished_at=earlier))
+                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                assert len(launcher.assignments) == len(probe.inputs) == 4
+                intent, cursor, pending, targets = await _state(profile)
+                assert intent.handled_generation == cursor == 1
+                assert pending is None and not targets
         finally:
             await manager.__aexit__(None, None, None)
 

@@ -37,6 +37,7 @@ from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.memory.models import EmbeddingProfile
 from powercontext.builtin.inference.budget import EmbeddingBudget, plan_embedding_batches
 from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
     InferenceConfigurationError,
     InferenceError,
     InferenceTimeoutError,
@@ -51,6 +52,14 @@ from powercontext.builtin.inference.observability import (
     observe_http_client,
 )
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
+from powercontext.builtin.inference.processing_calls import (
+    CallResult,
+    embedding_contract,
+    processing_model_call,
+    retry_after_seconds,
+    transient_failure,
+)
+from powercontext.builtin.inference.window_reservations import reserve_embedding_batch
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -139,9 +148,14 @@ class MiniMaxEmbeddingModel:
         if not texts:
             return EmbeddingResult(vectors=())
 
-        with self._provider_observations.operation():
+        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
+        input_type = "query" if embedding_type == _MINIMAX_QUERY_TYPE else "document"
+        async with processing_model_call(
+            "embedding", lambda: embedding_contract(self.profile, input_type), _processing_failure
+        ):
             try:
-                result = await self._embed_batches(texts, embedding_type=embedding_type)
+                with self._provider_observations.operation():
+                    result = await self._embed_batches(batches, embedding_type=embedding_type)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -151,13 +165,13 @@ class MiniMaxEmbeddingModel:
                 raise mapped from error
             return result
 
-    async def _embed_batches(self, texts: tuple[str, ...], *, embedding_type: str) -> EmbeddingResult:
-        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
+    async def _embed_batches(self, batches: tuple[tuple[str, ...], ...], *, embedding_type: str) -> EmbeddingResult:
         vectors: list[tuple[float, ...]] = []
         requests = 0
         input_tokens: int | None = 0
         for batch in batches:
             try:
+                await reserve_embedding_batch(self._budget, batch)
                 rows, tokens = await asyncio.wait_for(
                     self._embed_one(batch, embedding_type=embedding_type), timeout=self._timeout
                 )
@@ -169,6 +183,8 @@ class MiniMaxEmbeddingModel:
                 if mapped is not None and requests:
                     prior = InferenceUsage(requests=requests, input_tokens=input_tokens)
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
+                    if isinstance(mapped, InferenceBudgetExceededError):
+                        mapped.requests_sent += prior.requests
                 if mapped is not None and mapped is not error:
                     raise mapped from error
                 raise
@@ -253,6 +269,17 @@ def is_minimax_embedding(base_url: str | None, model: str | None) -> bool:
 
 
 __all__ = ["MiniMaxEmbeddingModel", "is_minimax_embedding"]
+
+
+def _processing_failure(error: Exception) -> tuple[CallResult, float | None] | None:
+    """Ignore ambiguous native business errors and node-local transport failures."""
+    if isinstance(error, InvalidInferenceOutputError):
+        return "invalid_output", None
+    cause = error.__cause__
+    if not isinstance(cause, httpx2.HTTPStatusError):
+        return None
+    delay = retry_after_seconds(cause.response.headers.get("Retry-After"))
+    return transient_failure(cause.response.status_code, delay)
 
 
 def _map_embedding_error(error: Exception, timeout: float) -> InferenceError | None:

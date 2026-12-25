@@ -73,7 +73,7 @@ class _OneSourceSelector(TopicMemoryWindowSelector):
         return await super().select(scope_id, source_after, min(source_after + 1, source_ceiling))
 
 
-def _processor(profile, sources, topics, probe, *, commit_authorizer=None, intents=None):
+def _processor(profile, sources, topics, probe, *, commit_authorizer=None, intents=None, limits=None):
     stages = TopicMemoryStageSet(
         probe=probe,
         global_evolver=probe,
@@ -89,6 +89,7 @@ def _processor(profile, sources, topics, probe, *, commit_authorizer=None, inten
         sources=sources,
         topics=topics,
         stages=stages,
+        limits=limits,
         publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics, commit_authorizer=commit_authorizer),
     )
     return TopicMemoryScopeProcessor(

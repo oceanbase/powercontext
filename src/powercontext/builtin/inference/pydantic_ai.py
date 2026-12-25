@@ -20,8 +20,8 @@ import asyncio
 import logging
 import re
 import sys
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, replace
@@ -33,8 +33,10 @@ from typing_extensions import override
 from powercontext._logging import log_safely
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.memory.models import EmbeddingProfile
+from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
 from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.inference.budget import (
+    GENERATION_OPERATIONS,
     EffectiveRequestBudget,
     EmbeddingBudget,
     plan_embedding_batches,
@@ -63,8 +65,17 @@ from powercontext.builtin.inference.observability import (
     current_provider_observer,
     provider_name,
 )
-from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange
+from powercontext.builtin.inference.processing_calls import (
+    CallResult,
+    bounded_retry_after,
+    embedding_contract,
+    generation_contract,
+    processing_model_call,
+    transient_failure,
+)
+from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange, watch_provider_retries
 from powercontext.builtin.inference.usage import approved_usage, collect_approved_usage
+from powercontext.builtin.inference.window_reservations import reserve_embedding_batch
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -112,9 +123,14 @@ try:
     from pydantic_ai.exceptions import (
         ConcurrencyLimitExceeded,
         ModelAPIError,
+        ModelConnectionError,
         ModelContextWindowExceededError,
         ModelHTTPError,
+        ModelQuotaExceededError,
+        ModelRateLimitError,
         ModelRequestRejectedError,
+        ModelServerError,
+        ModelUnavailableError,
         UnexpectedModelBehavior,
         UsageLimitExceeded,
         UserError,
@@ -265,12 +281,30 @@ _response_evidence: ContextVar[_GenerationResponseEvidence | None] = ContextVar(
 )
 
 
-@contextmanager
-def _collect_response_evidence() -> Iterator[_GenerationResponseEvidence]:
+@asynccontextmanager
+async def _generation_call(
+    provider: ProviderObservationSource,
+    operation: str,
+    input_type: type,
+    output_type: type,
+    selections: tuple[ResolvedPrompt | None, ...],
+    stage: str | None = None,
+) -> AsyncIterator[_GenerationResponseEvidence]:
+    """Apply processing admission before starting provider observations or an Agent run."""
     evidence = _GenerationResponseEvidence()
     token = _response_evidence.set(evidence)
     try:
-        yield evidence
+        async with (
+            processing_model_call(
+                "generation",
+                lambda: generation_contract(operation, stage, input_type, output_type, *selections),
+                lambda error: processing_provider_failure(error, evidence),
+            )
+            if operation in _PROCESSING_OPERATIONS or operation.startswith("artifact_dreaming")
+            else nullcontext()
+        ):
+            with provider.operation():
+                yield evidence
     finally:
         _response_evidence.reset(token)
 
@@ -298,12 +332,96 @@ def _response_diagnostics(response: ModelResponse) -> ProcessingDiagnostics | No
     return None
 
 
+# A rejected input, ambiguous permission error, or bare HTTP status must never
+# disable a deployment. Only use bounded, machine-readable provider facts.
+_CONFIGURATION_CODES = frozenset({
+    "invalid_api_key",
+    "invalid_api_key_error",
+    "authentication_error",
+    "invalid_authentication",
+    "insufficient_quota",
+    "billing_error",
+    "billing_hard_limit_reached",
+    "quota_exceeded",
+    "model_not_found",
+    "deployment_not_found",
+    "DeploymentNotFound",
+})
+_PROCESSING_OPERATIONS = GENERATION_OPERATIONS - {"memory.rerank", "memory.write-gate", "prompt_demonstrations"}
+
+
+def _confirmed_configuration_error(error: ModelAPIError, *, static_parameters: bool) -> bool:
+    if isinstance(error, ModelQuotaExceededError) and not isinstance(error, ModelHTTPError):
+        return True
+    body = error.body
+    if isinstance(body, dict):
+        body = body.get("error", body)
+    codes = (error.provider_error_code, error.provider_error_type)
+    if isinstance(body, dict):
+        codes += (body.get("code"), body.get("type"))
+        # A provider may reject a per-input tool or field. Only a named, static
+        # setting is evidence that the deployment itself cannot serve this call.
+        if (
+            static_parameters
+            and "unsupported_parameter" in codes
+            and body.get("param")
+            in (
+                "temperature",
+                "max_tokens",
+                "max_completion_tokens",
+                "top_p",
+                "top_k",
+                "dimensions",
+            )
+        ):
+            return True
+    return any(isinstance(code, str) and code in _CONFIGURATION_CODES for code in codes)
+
+
+def processing_provider_failure(
+    error: Exception, evidence: _GenerationResponseEvidence | None = None, *, static_parameters: bool = True
+) -> tuple[CallResult, float | None] | None:
+    """Identify provider facts across normalized adapters and direct plugin calls."""
+    if isinstance(error, InvalidInferenceOutputError):
+        diagnostics = diagnostics_of(error)
+        if (diagnostics is not None and diagnostics.reason is ProcessingFailureReason.USAGE_LIMIT) or (
+            evidence is not None and evidence.latest is None
+        ):
+            return None
+        return "invalid_output", None
+
+    # Structured adapters normalize provider failures. Direct plugin calls keep
+    # the original exception. Never traverse an arbitrary chain of local errors.
+    provider = (
+        error.__cause__ if isinstance(error, (InferenceUnavailableError, PydanticAIConfigurationError)) else error
+    )
+    if not isinstance(provider, ModelAPIError) or provider.in_stream:
+        return None
+    if isinstance(provider, ModelConnectionError):
+        # Connection failures can be specific to a node even when several Scopes are affected.
+        return None
+    status = provider.status_code if isinstance(provider, ModelHTTPError) else None
+    if status in {408, 504}:
+        return None
+    if _looks_like_context_overflow(provider):
+        # A confirmed rejection interrupts an outage streak without proving recovery.
+        return "input_rejected", bounded_retry_after(provider.retry_after)
+    if _confirmed_configuration_error(provider, static_parameters=static_parameters):
+        return "configuration", bounded_retry_after(provider.retry_after)
+    if isinstance(provider, ModelRateLimitError):
+        status = 429
+    elif isinstance(provider, (ModelUnavailableError, ModelServerError)):
+        status = 503
+    return transient_failure(status, provider.retry_after)
+
+
 class _ResponseDiagnosticsModel(WrapperModel):
     """Capture terminal response metadata while preserving the continuation policy."""
 
     def __init__(self, wrapped: Model, *, allow_continuations: bool) -> None:
         super().__init__(wrapped)
         self._allow_continuations = allow_continuations
+        watch_provider_retries(wrapped)
         # Only this adapter distinguishes an explicit cache-read zero from the SDK's default zero.
         chat_adapter = sys.modules.get("powercontext.builtin.inference.openai_chat")
         self._tracks_missing_cache_reads = isinstance(
@@ -467,6 +585,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
         self._limits = InferenceLimits() if limits is None else limits
         self._receipt_model = model
         self._input_type = input_type
+        self._output_type = output_type
         self._output_fields = (
             frozenset(output_type.model_fields)
             if isinstance(output_type, type) and issubclass(output_type, BaseModel)
@@ -568,11 +687,18 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
         except (PydanticSerializationError, PydanticUserError, ValidationError, UnicodeError) as error:
             raise PydanticAIConfigurationError("serialize") from error
 
-        with self._provider_observations.operation(), _collect_response_evidence() as evidence:
+        selection = None if self._prompt_key is None else current_prompt(self._prompt_key)
+        async with _generation_call(
+            self._provider_observations,
+            self._exchange_operation,
+            self._input_type,
+            self._output_type,
+            (selection,),
+            self._stage,
+        ) as evidence:
             run_usage = RunUsage()
             raw_usage: list[InferenceUsage] = []
             try:
-                selection = None if self._prompt_key is None else current_prompt(self._prompt_key)
                 # Agent.override uses task-local state; concurrent Scopes never mutate a shared Agent.
                 # A deployment system prompt replaces the built-in instructions even when Auto selects no Artifact.
                 override = (
@@ -698,7 +824,7 @@ class PydanticAIConversationGenerator:
             if self._budget is None
             else budgeted_exchange(self._budget, operation=self._exchange_operation)
         )
-        with self._provider_observations.operation(), self._agent.override(instructions=value.instructions), exchange:
+        with self._agent.override(instructions=value.instructions), exchange:
             result, usage = await _run_bounded(
                 lambda run_usage, usage_limits: self._agent.run(
                     value.message,
@@ -709,6 +835,9 @@ class PydanticAIConversationGenerator:
                     metadata=None if value.metadata is None else dict(value.metadata),
                 ),
                 self._limits,
+                self._provider_observations,
+                self._exchange_operation,
+                value.stage,
             )
         history = tuple(result.all_messages())
         reply = ConversationReply(output=cast(OutputT, result.output), history=history, transcript=_transcript(history))
@@ -730,13 +859,23 @@ def _transcript(messages: Sequence[ModelMessage], /) -> tuple[str, ...]:
 
 
 async def _run_bounded(
-    run: Callable[[RunUsage, UsageLimits], Awaitable[Any]], limits: InferenceLimits, /
+    run: Callable[[RunUsage, UsageLimits], Awaitable[Any]],
+    limits: InferenceLimits,
+    provider: ProviderObservationSource,
+    operation: str,
+    stage: str | None,
+    /,
 ) -> tuple[Any, InferenceUsage]:
     """Run one Agent call within the limits and map its failures, keeping the usage known so far."""
 
     run_usage = RunUsage()
     raw_usage: list[InferenceUsage] = []
-    with _collect_response_evidence() as evidence:
+    # All turns of one-pass Atomic Memory share the combined instructions.
+    keys = ("atomic_memory.extract", "atomic_memory.reconcile")
+    selections = tuple(current_prompt(key) for key in keys) if operation in keys else (current_prompt(operation),)
+    async with _generation_call(
+        provider, operation, ConversationTurn, ConversationReply, selections, stage
+    ) as evidence:
         try:
             with collect_approved_usage() as raw_usage:
                 result = await asyncio.wait_for(
@@ -790,6 +929,7 @@ class PydanticAIEmbeddingModel:
         if not profile.profile_id.strip() or not profile.model.strip() or not profile.normalization.strip():
             raise PydanticAIConfigurationError("profile-identifiers")
         self._embedder = embedder
+        watch_provider_retries(embedder.model)
         self._provider_observations = ProviderObservationSource(
             provider_name(embedder.model.system), "embedding", current_provider_observer()
         )
@@ -822,9 +962,14 @@ class PydanticAIEmbeddingModel:
         if not texts:
             return EmbeddingResult(vectors=())
 
-        with self._provider_observations.operation():
+        # Reject invalid options and oversized inputs before claiming a recovery trial.
+        batches = self._plan_batches(texts)
+        async with processing_model_call(
+            "embedding", lambda: embedding_contract(self.profile, input_type), processing_provider_failure
+        ):
             try:
-                result = await self._embed_batches(texts, input_type=input_type)
+                with self._provider_observations.operation():
+                    result = await self._embed_batches(batches, input_type=input_type)
             except asyncio.CancelledError:
                 raise
             except InvalidInferenceOutputError:
@@ -848,19 +993,22 @@ class PydanticAIEmbeddingModel:
 
             return result
 
-    async def _embed_batches(
-        self, texts: tuple[str, ...], *, input_type: Literal["document", "query"]
-    ) -> EmbeddingResult:
-        # The pinned Embedder stores its defaults privately; use its own merge rule, including an active model override.
+    def _plan_batches(self, texts: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+        # The pinned Embedder stores its defaults privately. Use its merge rule, including model overrides.
         settings = merge_embedding_settings(self._embedder._get_model().settings, self._embedder._settings)
         extra_body = (settings or {}).get("extra_body")
         if isinstance(extra_body, Mapping) and "input" in extra_body:
             raise PydanticAIConfigurationError("embedding-input-override")
-        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
+        return plan_embedding_batches(self._budget, texts, self._batch_size)
+
+    async def _embed_batches(
+        self, batches: tuple[tuple[str, ...], ...], *, input_type: Literal["document", "query"]
+    ) -> EmbeddingResult:
         vectors: list[tuple[float, ...]] = []
         usage = InferenceUsage(requests=0)
         for batch in batches:
             try:
+                await reserve_embedding_batch(self._budget, batch)
                 with collect_approved_usage() as raw_usage:
                     result = await asyncio.wait_for(
                         self._embedder.embed(batch, input_type=input_type),
@@ -879,6 +1027,8 @@ class PydanticAIEmbeddingModel:
                 mapped = _map_error(error, operation="embed", timeout_seconds=self._limits.timeout_seconds)
                 if mapped is not None and usage.requests:
                     mapped.usage = usage if mapped.usage is None else combine_inference_usage(usage, mapped.usage)
+                    if isinstance(mapped, InferenceBudgetExceededError):
+                        mapped.requests_sent += usage.requests
                 if mapped is not None and mapped is not error:
                     raise mapped from error
                 raise
@@ -1133,8 +1283,7 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
         # words, so the body-based check keeps classifying a limit Pydantic AI did not tag as one.
         reason = (
             ProcessingFailureReason.CONTEXT_OVERFLOW
-            if isinstance(error, ModelContextWindowExceededError)
-            or (isinstance(error, ModelHTTPError) and _looks_like_context_overflow(error))
+            if _looks_like_context_overflow(error)
             else ProcessingFailureReason.CONFIGURATION
         )
         return attach_diagnostics(
@@ -1230,17 +1379,21 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
     return None
 
 
-def _looks_like_context_overflow(error: ModelHTTPError) -> bool:
+def _looks_like_context_overflow(error: ModelAPIError) -> bool:
     """Classify only when the provider's own response names a context limit."""
 
-    if error.status_code not in {400, 413, 422}:
+    if isinstance(error, ModelContextWindowExceededError):
+        return True
+    if not isinstance(error, ModelHTTPError) or error.status_code not in {400, 413, 422}:
         return False
+    limit_codes = ("context_length_exceeded", "context_window_exceeded")
+    if error.provider_error_code in limit_codes:
+        return True
     details = error.body
     if isinstance(details, dict):
         details = details.get("error", details)
     if isinstance(details, dict):
-        code = details.get("code")
-        if isinstance(code, str) and code in {"context_length_exceeded", "context_window_exceeded"}:
+        if details.get("code") in limit_codes:
             return True
         details = details.get("message")
     if not isinstance(details, str):

@@ -16,19 +16,26 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from powercontext.builtin.artifacts.experience.models import ExperienceContent
 from powercontext.builtin.artifacts.generation import require_candidate_citations
-from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, StructuredGenerator
+from powercontext.builtin.inference import (
+    GenerationResult,
+    InferenceBudgetExceededError,
+    InvalidInferenceOutputError,
+    StructuredGenerator,
+)
+from powercontext.builtin.inference.budget import hard_limit_decision
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
     ProcessingStage,
     attach_diagnostics,
 )
+from powercontext.builtin.source_window import SourceWindowBudget
 from powercontext.builtin.sources import CONTENT_SOURCE_NAME, ContentSource
 from powercontext.sources import Source, SourceRef
 
@@ -108,11 +115,16 @@ class ExperienceCandidatePipeline(Protocol):
 class LLMExperienceCandidatePipeline:
     """Map schema-valid model proposals back to exact Task Outcome Sources."""
 
+    timeout_seconds: float | None = None
+
     def __init__(
         self,
         generator: StructuredGenerator[ExperienceIncubationInput, ExperienceIncubationOutput],
+        *,
+        window_budget: SourceWindowBudget | None = None,
     ) -> None:
         self._generator = generator
+        self.window_budget = window_budget
 
     async def incubate(self, sources: tuple[Source, ...], /) -> tuple[ExperienceCandidateInput, ...]:
         incubation_input, evidence, narrative_ids = _incubation_input(sources)
@@ -146,6 +158,51 @@ class LLMExperienceCandidatePipeline:
         return tuple(candidates)
 
 
+def _is_task_outcome(source: Source) -> TypeGuard[ContentSource]:
+    return isinstance(source, ContentSource) and source.metadata.get("kind") == TASK_OUTCOME_SOURCE_KIND
+
+
+def incubation_case_limit(sources: tuple[Source, ...], budget: SourceWindowBudget | None = None) -> int:
+    """Keep whole Task Outcomes and count intervening records in the Source cursor."""
+    count = 0
+    limit = len(sources)
+    for index, source in enumerate(sources):
+        if _is_task_outcome(source):
+            count += 1
+            if count > MAX_EXPERIENCE_INCUBATION_SOURCES or (
+                budget is not None and len(source.content) > MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS
+            ):
+                limit = max(1, index)
+                break
+    if budget is None:
+        return limit
+
+    def request(size: int) -> ExperienceIncubationInput | None:
+        value, _, _ = _incubation_input(sources[:size])
+        return value
+
+    return budget.fitting_prefix(limit, request)
+
+
+def smaller_incubation_prefix(sources: tuple[Source, ...], error: InferenceBudgetExceededError) -> int | None:
+    """Return the first excluded Source index for a confirmed pre-send rejection."""
+
+    decision = error.decision
+    if (
+        error.requests_sent
+        or decision.operation != "experience.incubate"
+        or decision.phase not in {"selection", "initial_dispatch"}
+    ):
+        return None
+    if decision.dimension in {"input_tokens", "context_tokens"}:
+        return len(sources) // 2
+    if decision.dimension == "input_bytes":
+        for index, source in enumerate(sources):
+            if _is_task_outcome(source) and len(source.content) > MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS:
+                return index
+    return None
+
+
 def _incubation_input(
     sources: tuple[Source, ...],
 ) -> tuple[ExperienceIncubationInput | None, dict[str, SourceRef], set[str]]:
@@ -153,16 +210,13 @@ def _incubation_input(
     evidence: dict[str, SourceRef] = {}
     narrative_ids: set[str] = set()
     for source in sources:
-        if not isinstance(source, ContentSource) or source.metadata.get("kind") != TASK_OUTCOME_SOURCE_KIND:
+        if not _is_task_outcome(source):
             continue
         evidence_id = f"source:{CONTENT_SOURCE_NAME}/{source.name}"
         if len(source.content) > MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS:
             # Keeping the whole case boundary matters more than admitting a cut-down
             # Task Outcome: truncation would let the generator reason about a case it
             # only partially received.
-            from powercontext.builtin.inference import InferenceBudgetExceededError
-            from powercontext.builtin.inference.budget import hard_limit_decision
-
             raise InferenceBudgetExceededError(
                 hard_limit_decision(
                     operation="experience.incubate",
@@ -207,10 +261,19 @@ def _validated_output(result: GenerationResult[ExperienceIncubationOutput]) -> E
             "generator returned an invalid output tree",
         ) from error
     if output.has_unexpected_fields():
-        raise InvalidInferenceOutputError(
-            "experience-incubate", "unexpected output fields; cite evidence_ids only on individual candidates"
-        )
+        raise _invalid_citation(detail="unexpected output fields; cite evidence_ids only on individual candidates")
     return output
+
+
+def _invalid_citation(detail: str) -> InvalidInferenceOutputError:
+    return attach_diagnostics(
+        InvalidInferenceOutputError("experience-incubate", detail),
+        ProcessingDiagnostics(
+            stage=ProcessingStage.BUSINESS_VALIDATION,
+            reason=ProcessingFailureReason.INVALID_OUTPUT,
+            failure_location="experience-incubate-evidence",
+        ),
+    )
 
 
 def _selected_sources(values: tuple[str, ...], evidence: dict[str, SourceRef]) -> tuple[SourceRef, ...]:
@@ -220,17 +283,7 @@ def _selected_sources(values: tuple[str, ...], evidence: dict[str, SourceRef]) -
         try:
             source = evidence[evidence_id]
         except KeyError:
-            raise attach_diagnostics(
-                InvalidInferenceOutputError(
-                    "experience-incubate",
-                    "candidate cited evidence outside the current Task Outcome window",
-                ),
-                ProcessingDiagnostics(
-                    stage=ProcessingStage.BUSINESS_VALIDATION,
-                    reason=ProcessingFailureReason.INVALID_OUTPUT,
-                    failure_location="experience-incubate-evidence",
-                ),
-            ) from None
+            raise _invalid_citation(detail="candidate cited evidence outside the current Task Outcome window") from None
         key = (source.source_type, source.source_id)
         if key not in seen:
             seen.add(key)

@@ -1260,11 +1260,9 @@ def test_wizard_skill_selection_accepts_dream_derivation(
         asyncio.run(scenario(settings))
 
 
-async def seed(runtime: BuiltinRuntime):
+async def seed(runtime: BuiltinRuntime, *, key: str = "dream"):
     assert runtime.scopes is not None
-    scope = await runtime.scopes.create(
-        ScopeDraft(title="Dream test", summary="Bounded evidence", idempotency_key="dream")
-    )
+    scope = await runtime.scopes.create(ScopeDraft(title="Dream test", summary="Bounded evidence", idempotency_key=key))
     captured = await runtime.sources.for_scope(scope.scope_id).capture(
         CaptureSource(
             source_id="write-test",
@@ -1549,25 +1547,49 @@ def test_review_rechecks_memory_and_revision_omission_preserves_citations(databa
     asyncio.run(scenario())
 
 
-def test_unknown_model_evidence_fails_without_a_candidate(database: DatabaseConfig) -> None:
+@pytest.mark.parametrize("invalid", ["evidence", "intent"])
+def test_invalid_dream_plan_fails_without_a_candidate_and_pauses_generation(database: DatabaseConfig, invalid) -> None:
+    from powercontext.builtin.inference.processing_calls import processing_model_call
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+
+    class ManagedGenerator(Generator):
+        async def generate(self, value):
+            async with processing_model_call("generation", lambda: value.operation, lambda _: None):
+                result = await super().generate(value)
+                if invalid == "intent":
+                    # A refinement is well-formed, but this run has no target to refine.
+                    result.output = result.output.model_copy(update={"intent": "refine"})
+                return result
+
     async def scenario() -> None:
+        generator = ManagedGenerator(unknown_id=invalid == "evidence")
         async with open_builtin_runtime(
             config(database),
             candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()),
-            dream_generator=Generator(unknown_id=True),
+            dream_generator=generator,
         ) as runtime:
-            scope, _, citation = await seed(runtime)
-            accepted = await runtime.dream.for_scope(scope).create(
-                CreateDreamRunRequest(
-                    operation="refine_experience",
-                    artifacts=(citation,),
-                    idempotency_key="invalid",
+            for index in range(5):
+                scope, _, citation = await seed(runtime, key=f"dream-{index}")
+                accepted = await runtime.dream.for_scope(scope).create(
+                    CreateDreamRunRequest(
+                        operation="refine_experience",
+                        artifacts=(citation,),
+                        idempotency_key="invalid",
+                    )
                 )
+                await process_pending(runtime)
+                run = await runtime.dream.for_scope(scope).get(GetDreamRunRequest(run_id=accepted.run_id))
+                assert (run.status, run.error) == ("failed", "invalid_generation_output")
+                assert (await runtime.review.for_scope(scope).list(ListCandidatesRequest())).candidates == ()
+            service = runtime.dream.for_scope(scope)
+            next_run = await service.create(
+                CreateDreamRunRequest(operation="refine_experience", artifacts=(citation,), idempotency_key="next")
             )
-            await process_pending(runtime)
-            run = await runtime.dream.for_scope(scope).get(GetDreamRunRequest(run_id=accepted.run_id))
-            assert (run.status, run.error) == ("failed", "invalid_generation_output")
-            assert (await runtime.review.for_scope(scope).list(ListCandidatesRequest())).candidates == ()
+            with pytest.raises(ProcessingPaused):
+                await process_pending(runtime)
+            pending = await service.get(GetDreamRunRequest(run_id=next_run.run_id))
+            assert (pending.status, pending.usage.model_calls) == ("queued", 0)
+            assert len(generator.inputs) == 5
 
     asyncio.run(scenario())
 
@@ -3551,5 +3573,43 @@ def test_source_positions_share_one_root_without_losing_their_locations(database
             assert len(run.input_manifest.root_groups) == 1
             assert all(ref in run.input_manifest.root_groups[0].sources for ref in refs)
             assert run.input_manifest.root_groups[0].independence == "unknown"
+
+    asyncio.run(scenario())
+
+
+def test_deferred_dream_retains_original_allowance_and_deadline(tmp_path):
+    from powercontext.builtin.runtime.processing_recovery import ProcessingPaused
+
+    class PausedGenerator(Generator):
+        paused = True
+
+        async def generate(self, value):
+            if self.paused:
+                raise ProcessingPaused(("generation", ""))
+            return await super().generate(value)
+
+    async def scenario():
+        generator = PausedGenerator()
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'paused.db'}")
+        async with open_builtin_runtime(
+            config(database), candidate_pipeline=atomic_memory_pipeline(MemoryPipeline()), dream_generator=generator
+        ) as runtime:
+            scope, _, citation = await seed(runtime)
+            service = runtime.dream.for_scope(scope)
+            accepted = await service.create(
+                CreateDreamRunRequest(operation="refine_experience", artifacts=(citation,), idempotency_key="deferred")
+            )
+            with pytest.raises(ProcessingPaused):
+                await process_pending(runtime)
+            request = GetDreamRunRequest(run_id=accepted.run_id)
+            pending = await service.get(request)
+            assert pending.status == "queued"
+            assert pending.started_at is None
+            assert pending.attempt_count == pending.usage.model_calls == 0
+            generator.paused = False
+            await process_pending(runtime)
+            complete = await service.get(request)
+            assert complete.status == "succeeded"
+            assert complete.attempt_count == complete.usage.model_calls == 1
 
     asyncio.run(scenario())

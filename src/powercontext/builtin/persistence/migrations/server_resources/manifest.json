@@ -68,6 +68,10 @@
     "v1_6_4": [
       "schemas/sqlite-v1_6_4.json",
       "schemas/mysql-v1_6_4.json"
+    ],
+    "000": [
+      "schemas/sqlite-000.json",
+      "schemas/mysql-000.json"
     ]
   },
   "sqlite_baselines": {
@@ -121,6 +125,9 @@
     ],
     "v1_6_4": [
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
+    ],
+    "000": [
+      "ca4499259609240413af1aa635dbcfd081a95b7e8dd4d33db0396445d7ab304f"
     ]
   },
   "affected_objects": [
@@ -152,6 +159,8 @@
     "pc_artifact_processing_leases",
     "pc_artifact_processing_migration_receipts",
     "pc_artifact_processing_pending",
+    "pc_artifact_processing_recovery_states",
+    "pc_artifact_processing_queue",
     "pc_artifact_processing_schema",
     "pc_artifact_processing_sequences",
     "pc_artifact_publications",
@@ -442,6 +451,11 @@
       "source_collection",
       "portable_storage",
       "atomic_memory_evidence_projection"
+    ],
+    "000": [
+      "source_collection",
+      "portable_storage",
+      "atomic_memory_evidence_projection"
     ]
   },
   "retained_fingerprints": {
@@ -468,7 +482,8 @@
     "schemas/mysql-v1_6_0.json",
     "schemas/mysql-v1_5_0_006.json",
     "schemas/mysql-v1_6_3.json",
-    "schemas/mysql-v1_6_4.json"
+    "schemas/mysql-v1_6_4.json",
+    "schemas/mysql-000.json"
   ],
   "mysql_history": "mysql",
   "mysql_schema_extensions": {

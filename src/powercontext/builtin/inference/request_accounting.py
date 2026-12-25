@@ -47,9 +47,15 @@ from powercontext.builtin.inference.budget import (
     admit_request,
     raise_if_rejected,
 )
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceConfigurationError
+from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
+    InferenceConfigurationError,
+    ProcessingPaused,
+)
 from powercontext.builtin.inference.model_payload import PrivacyProtocol, contains_opaque_content
+from powercontext.builtin.inference.processing_calls import record_retry_after
 from powercontext.builtin.inference.tokens import TokenEstimator, resolve_token_estimator
+from powercontext.builtin.inference.window_reservations import reserve_dispatch
 
 #: Request parameters that end up in the provider body.
 _SENT_PARAMETER_FIELDS = (
@@ -262,13 +268,14 @@ def estimate_http_request(body: dict[str, Any], *, estimator: TokenEstimator) ->
     )
 
 
-def _require_admission(exchange: _RequestExchange, estimate: RequestEstimate) -> None:
+async def _require_admission(exchange: _RequestExchange, estimate: RequestEstimate) -> None:
     decision = admit_request(
         exchange.budget, estimate, operation=exchange.operation, stage=exchange.stage, phase=exchange.phase
     )
     exchange.decisions.append(decision)
     try:
         raise_if_rejected(decision)
+        await reserve_dispatch(estimate.estimated_input_tokens + exchange.budget.output_reserve_tokens)
     except InferenceBudgetExceededError as error:
         error.requests_sent = exchange.sent_requests
         raise
@@ -295,7 +302,7 @@ async def admit_http_request(request: httpx2.Request) -> None:
 
     try:
         await _admit_http_request(request)
-    except (InferenceBudgetExceededError, InferenceConfigurationError) as error:
+    except (InferenceBudgetExceededError, InferenceConfigurationError, ProcessingPaused) as error:
         # Both SDKs propagate their own base errors without treating them as a
         # connection failure. The inference adapter restores the original cause.
         raise _admission_rejected_error("budget-admission-rejected") from error
@@ -322,7 +329,7 @@ async def _admit_http_request(request: httpx2.Request) -> None:
     if not outputs or any(not isinstance(value, int) or isinstance(value, bool) or value < 1 for value in outputs):
         raise InferenceConfigurationError("budget-output-limit-required")
     _require_output_limit(exchange, max(outputs))
-    _require_admission(exchange, estimate_http_request(body, estimator=exchange.estimator))
+    await _require_admission(exchange, estimate_http_request(body, estimator=exchange.estimator))
     exchange.sent_requests += 1
 
 
@@ -351,7 +358,7 @@ def _require_output_limit(exchange: _RequestExchange, output: int) -> None:
         raise error
 
 
-def admit_claude_cli_request(prompt: bytes, max_tokens: int | None) -> None:
+async def admit_claude_cli_request(prompt: bytes, max_tokens: int | None) -> None:
     """Admit the final text transcript before starting a Claude Code generation process.
 
     This bounds Core's CLI input and output cap; Claude Code owns its internal provider requests and retries.
@@ -363,7 +370,7 @@ def admit_claude_cli_request(prompt: bytes, max_tokens: int | None) -> None:
     if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 1:
         raise InferenceConfigurationError("budget-output-limit-required")
     _require_output_limit(exchange, max_tokens)
-    _require_admission(
+    await _require_admission(
         exchange,
         RequestEstimate(
             estimated_input_tokens=exchange.estimator.estimate(prompt.decode("utf-8")),
@@ -372,6 +379,23 @@ def admit_claude_cli_request(prompt: bytes, max_tokens: int | None) -> None:
         ),
     )
     exchange.sent_requests += 1
+
+
+def _provider_http_client(model: object) -> httpx2.AsyncClient | None:
+    # Pydantic AI embedding models store their provider privately.
+    provider = getattr(model, "provider", None) or getattr(model, "_provider", None)
+    sdk = getattr(provider, "client", None)
+    client = getattr(sdk, "_client", None)
+    if not isinstance(client, httpx2.AsyncClient):
+        client = getattr(getattr(sdk, "_api_client", None), "_async_httpx_client", None)
+    return client if isinstance(client, httpx2.AsyncClient) else None
+
+
+def watch_provider_retries(model: object) -> None:
+    """Install one task-local hook even when several adapters share a client."""
+    client = _provider_http_client(model)
+    if client is not None and record_retry_after not in client.event_hooks["response"]:
+        client.event_hooks["response"].append(record_retry_after)
 
 
 class BudgetedModel(WrapperModel):
@@ -390,13 +414,9 @@ class BudgetedModel(WrapperModel):
         while isinstance(inner, WrapperModel):
             inner = inner.wrapped
         self._cli_accounting = isinstance(inner, ClaudeCliModel)
-        provider = self.wrapped.provider
-        sdk = None if provider is None else provider.client
-        client = getattr(sdk, "_client", None)
-        if not isinstance(client, httpx2.AsyncClient):
-            client = getattr(getattr(sdk, "_api_client", None), "_async_httpx_client", None)
-        self._http_accounting = isinstance(client, httpx2.AsyncClient)
-        if isinstance(client, httpx2.AsyncClient):
+        client = _provider_http_client(self.wrapped)
+        self._http_accounting = client is not None
+        if client is not None:
             if admit_http_request not in client.event_hooks["request"]:
                 client.event_hooks["request"].append(admit_http_request)
         elif not self._cli_accounting and self.wrapped.system not in {"test", "function"}:
@@ -410,7 +430,7 @@ class BudgetedModel(WrapperModel):
             return InstrumentedModel(cls(model.wrapped), model.instrumentation_settings)
         return cls(model)
 
-    def _admit(
+    async def _admit(
         self,
         messages: list[ModelMessage],
         model_settings: ModelSettings | None,
@@ -431,7 +451,7 @@ class BudgetedModel(WrapperModel):
         if not self._http_accounting and not self._cli_accounting:
             settings, parameters = self.wrapped.prepare_request(model_settings, model_request_parameters)
             estimate = estimate_outbound_request(messages, settings, parameters, estimator=exchange.estimator)
-            _require_admission(exchange, estimate.model_copy(update={"scope": "complete_request"}))
+            await _require_admission(exchange, estimate.model_copy(update={"scope": "complete_request"}))
             exchange.sent_requests += 1
 
     @override
@@ -441,7 +461,7 @@ class BudgetedModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        self._admit(messages, model_settings, model_request_parameters)
+        await self._admit(messages, model_settings, model_request_parameters)
         return await self.wrapped.request(messages, model_settings, model_request_parameters)
 
     @override
@@ -453,7 +473,7 @@ class BudgetedModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncGenerator[StreamedResponse]:
-        self._admit(messages, model_settings, model_request_parameters)
+        await self._admit(messages, model_settings, model_request_parameters)
         async with self.wrapped.request_stream(
             messages, model_settings, model_request_parameters, run_context
         ) as response_stream:
@@ -467,4 +487,5 @@ __all__ = [
     "estimate_http_request",
     "estimate_outbound_request",
     "render_outbound_request",
+    "watch_provider_retries",
 ]
