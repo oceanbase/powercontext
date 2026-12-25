@@ -91,7 +91,8 @@ Submit to `POST /v1/atomic-memory/search`:
 ```
 
 `mode` accepts `text`, `vector` or `hybrid` and defaults to `text`. Vector and hybrid modes require an available,
-matching Embedding profile. Search returns active memories only. Each `hits[].memory` contains the content, exact
+matching Embedding profile; without one, they return HTTP `422` with `error.code: "artifact_search_not_supported"`.
+Search returns active memories only. Each `hits[].memory` contains the content, exact
 Artifact reference and state version; the hit also has `score` and `matched_by`. Preserve `memory.artifact` for citations.
 Ordinary vector search on seekdb and OceanBase uses native approximate nearest-neighbor retrieval, with Scope, kind
 and tag eligibility inside the candidate query before its limit. ANN can omit exact nearest neighbors; tune and measure

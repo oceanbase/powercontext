@@ -104,7 +104,7 @@ Atomic Memory 将每条事实、偏好或决策保存为独立 Artifact：正文
 
 检索模式与行为如下：
 
-- **模式与前提**：`mode` 支持 `text`、`vector`、`hybrid`（默认 `text`）；向量与混合模式要求已配置匹配的 Embedding profile。
+- **模式与前提**：`mode` 支持 `text`、`vector`、`hybrid`（默认 `text`）；向量与混合模式要求已配置匹配的 Embedding profile，否则返回 HTTP `422`，`error.code` 为 `artifact_search_not_supported`。
 - **结果范围**：仅返回 `active` 记忆。`hits[].memory` 包含正文、精确 Artifact 引用和状态版本，并附带 `score` 与 `matched_by`；引用结果时请保留 `memory.artifact`。
 - **后端向量实现**：seekdb 与 OceanBase 使用原生近似最近邻（ANN）检索，Scope、`kind` 和 `tag` 过滤在截断条数前执行；SQLite 使用按 Scope 分区的 sqlite-vec 精确 KNN。
 - **向量完整性核查**：服务启动时核查向量部署完整性；普通 Top-K 查询校验选中结果，抽取阶段的完整阈值枚举与精确恢复探测则要求范围内向量完整，且在所有后端保持精确。

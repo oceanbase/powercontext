@@ -42,6 +42,7 @@ from powercontext.artifacts import (
     ArtifactRef,
     ArtifactSearchContractError,
     ArtifactSearchMatch,
+    ArtifactSearchUnsupported,
 )
 from powercontext.artifacts.search import ArtifactSearchExecutionContext
 from powercontext.builtin.artifacts.atomic_memory.errors import (
@@ -1099,7 +1100,7 @@ class ScopedAtomicMemory:
             return mode, None, None, 0, None
         model = application.embedding_model
         if profile is None or model is None or model.profile != profile:
-            raise AtomicMemoryIndexError("embedding-profile", "Requested vector retrieval is unavailable")
+            raise ArtifactSearchUnsupported("atomic-memory", field="mode")
         if reuse is not None and reusable:
             return mode, reuse.query_vector, reuse, 0, None
         try:
