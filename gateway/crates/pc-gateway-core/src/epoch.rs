@@ -69,8 +69,19 @@ pub struct EpochTransition {
 #[derive(Debug)]
 pub enum EpochError {
     Conflict,
+    StaleGeneration,
     Unavailable,
     Malformed,
+}
+
+impl EpochError {
+    fn from_status(status: u16) -> Self {
+        match status {
+            409 => Self::Conflict,
+            412 => Self::StaleGeneration,
+            _ => Self::Unavailable,
+        }
+    }
 }
 
 impl EpochClient {
@@ -244,9 +255,9 @@ impl EpochClient {
         {
             Ok(execution) if execution == guard.execution => Ok(guard),
             Ok(_) => Err(EpochError::Conflict),
-            Err(EpochError::Conflict) => {
+            Err(error @ (EpochError::Conflict | EpochError::StaleGeneration)) => {
                 guard.cleanup.take();
-                Err(EpochError::Conflict)
+                Err(error)
             }
             Err(error) => Err(error),
         }
@@ -324,11 +335,8 @@ impl EpochTransport {
             .private_request("POST", &format!("{PATH}{path}"), body, &self.token)
             .await
             .map_err(|_| EpochError::Unavailable)?;
-        if status == 409 {
-            return Err(EpochError::Conflict);
-        }
         if !(200..300).contains(&status) {
-            return Err(EpochError::Unavailable);
+            return Err(EpochError::from_status(status));
         }
         serde_json::from_slice(&response).map_err(|_| EpochError::Malformed)
     }
@@ -341,8 +349,7 @@ impl EpochTransport {
             .map_err(|_| EpochError::Unavailable)?;
         match status {
             204 => Ok(()),
-            409 => Err(EpochError::Conflict),
-            _ => Err(EpochError::Unavailable),
+            _ => Err(EpochError::from_status(status)),
         }
     }
 }
@@ -374,6 +381,10 @@ struct ProcessGeneration {
 }
 
 impl EpochGuard {
+    pub(crate) fn handle(&self) -> &str {
+        &self.execution.handle
+    }
+
     pub async fn preparing(&self) -> Result<(), EpochError> {
         self.transport
             .advance(&self.session, &self.execution, "preparing")
@@ -455,7 +466,7 @@ impl Drop for EpochGuard {
 impl From<GateError> for EpochError {
     fn from(error: GateError) -> Self {
         match error {
-            GateError::GateRejected(rejection) if rejection.status == 409 => Self::Conflict,
+            GateError::GateRejected(rejection) => Self::from_status(rejection.status),
             _ => Self::Unavailable,
         }
     }

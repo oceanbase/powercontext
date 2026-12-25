@@ -25,7 +25,7 @@ use crate::disambiguation::{
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixStore};
-use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
+use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, TurnKey, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
 use crate::turn_message::{is_text_part, last_user_index, text_part};
@@ -378,8 +378,20 @@ where
         model: &str,
         exceeds: bool,
     ) -> bool {
+        self.omit_turn_guidance_with_epoch(scope, id, anchor, model, exceeds, None)
+    }
+
+    pub fn omit_turn_guidance_with_epoch(
+        &self,
+        scope: &str,
+        id: &str,
+        anchor: u64,
+        model: &str,
+        exceeds: bool,
+        epoch: Option<&crate::EpochGuard>,
+    ) -> bool {
         self.replays
-            .omit_guidance(scope, id, anchor, model, exceeds)
+            .omit_guidance(|| TurnKey::new(scope, id, anchor, epoch), model, exceeds)
     }
 
     pub fn capture_stats(&self) -> CaptureStats {
@@ -693,17 +705,21 @@ where
             CallPurpose::Disambiguation => (None, None, 1),
         };
 
-        let conversation = call.conversation_id.clone();
-        let identity = conversation.as_deref().or(replay_identity);
+        let identity = call.conversation_id.as_deref().or(replay_identity);
         let turn = identity.and_then(|id| {
             let anchor = match guidance_anchor {
                 Some(anchor) => anchor,
                 None if call.inject_context => message_anchor(&pristine_request)?,
                 None => return None,
             };
-            Some((id, anchor))
+            Some(TurnKey::new(
+                &call.scope_id,
+                id,
+                anchor,
+                execution.epoch.as_ref(),
+            ))
         });
-        let replay = turn.filter(|_| call.inject_context);
+        let replay = turn.as_ref().filter(|_| call.inject_context);
         let mut refreshed = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
@@ -718,11 +734,9 @@ where
                 .then_some(evidence),
         };
         let independent = self.independent();
-        let mut branch = turn.filter(|_| independent).map(|(id, anchor)| {
+        let mut branch = turn.as_ref().filter(|_| independent).map(|key| {
             self.replays.branch(
-                &call.scope_id,
-                id,
-                anchor,
+                key,
                 (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
                 call.live
                     .as_ref()
@@ -777,8 +791,8 @@ where
                 // Never truncate an image, user text or tool output to fit optional recall.
                 call.request = pristine_request.clone();
                 call.prepared_contexts.clear();
-                if let Some((id, anchor)) = replay {
-                    self.replays.omit(&call.scope_id, id, anchor);
+                if let Some(key) = replay {
+                    self.replays.omit(key);
                 }
                 if let Ok(original) = renderer.render(&call.request, None) {
                     payload = original;
@@ -881,8 +895,8 @@ where
                         refreshed = true;
                         recall.reprepare = true;
                         evidence.record_context_refresh();
-                        if let Some((conversation, anchor)) = replay {
-                            self.replays.forget(&call.scope_id, conversation, anchor);
+                        if let Some(key) = replay {
+                            self.replays.forget(key);
                         }
                         call.request = pristine_request.clone();
                         call.prepared_contexts.clear();
@@ -1346,15 +1360,12 @@ where
         &self,
         call: &mut ManagedCall,
         policy: &mut RecallPolicy<'_>,
-        replay: Option<(&str, u64)>,
+        replay: Option<&TurnKey>,
         renderer: &R,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
     ) {
-        let cached = replay.and_then(|(conversation, anchor)| {
-            self.replays
-                .get(&call.scope_id, conversation, anchor, now_ms())
-        });
+        let cached = replay.and_then(|key| self.replays.get(key, now_ms()));
         if cached.is_none() && !policy.allows_prepare() {
             self.turn_counters.record_skipped_prepare();
             recording.prepare_skipped();
@@ -1429,7 +1440,7 @@ where
                     }
                 };
                 match replay {
-                    Some((conversation, anchor)) => {
+                    Some(key) => {
                         let now = now_ms();
                         let expires = if self.independent() {
                             // A deployment-authorized turn snapshot ends with the user turn.
@@ -1441,13 +1452,7 @@ where
                                 .and_then(parse_rfc3339_ms)
                                 .map_or(now + MAX_REPLAY_MS, |at| at.min(now + MAX_REPLAY_MS))
                         };
-                        self.replays.put_if_absent(
-                            &call.scope_id,
-                            conversation,
-                            anchor,
-                            prepared,
-                            expires,
-                        )
+                        self.replays.put_if_absent(key, prepared, expires)
                     }
                     None => prepared,
                 }
@@ -1823,6 +1828,9 @@ pub fn epoch_outcome(error: crate::EpochError) -> ManagedOutcome {
             code: Some("epoch_conflict".into()),
             reason_codes: vec!["epoch_conflict".into()],
         },
+        crate::EpochError::StaleGeneration => {
+            ManagedOutcome::GatePaused("gateway_restart_required".into())
+        }
         crate::EpochError::Unavailable | crate::EpochError::Malformed => {
             ManagedOutcome::GatePaused("epoch_state_unavailable".into())
         }

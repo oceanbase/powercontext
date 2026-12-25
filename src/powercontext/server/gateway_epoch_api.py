@@ -85,6 +85,10 @@ def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None
         if state_token is None or not hmac.compare_digest(state_token, token):
             raise HTTPException(403, "Gateway state channel required")
 
+    def require_generation(generation: str) -> None:
+        if generation != store.generation:
+            raise HTTPException(412, "Gateway generation changed")
+
     async def session(request: Request, command: SessionRequest) -> Session:
         principal = current_principal()
         access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
@@ -96,8 +100,7 @@ def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None
             ResourceRef.scope(command.scope_id),
             context=AccessAuditContext(transport="http", operation="gateway_epoch", request_id=current_request_id()),
         )
-        if command.generation != store.generation:
-            raise HTTPException(409, "Gateway generation changed")
+        require_generation(command.generation)
         return Session(
             request.app.state.server_info.server_id,
             f"{principal.type}:{principal.id}",
@@ -185,8 +188,7 @@ def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None
         return asdict(epoch)
 
     async def cleanup_epochs(request: Request, command: Annotated[GenerationRequest, Body()]) -> Response:
-        if command.generation != store.generation:
-            raise HTTPException(409, "Gateway generation changed")
+        require_generation(command.generation)
         await store.cleanup()
         return Response(status_code=204)
 

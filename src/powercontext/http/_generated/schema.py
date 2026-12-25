@@ -17419,6 +17419,6 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "close",
             "cleanup",
         ],
-        "errors": {"conflict": 409, "unavailable": 503},
+        "errors": {"conflict": 409, "stale_generation": 412, "unavailable": 503},
     },
 }

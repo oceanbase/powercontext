@@ -47,6 +47,7 @@ x-powercontext-gateway-epoch-private:
     - cleanup
   errors:
     conflict: 409
+    stale_generation: 412
     unavailable: 503
 security:
   - BearerAuth: []

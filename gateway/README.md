@@ -56,7 +56,11 @@ The Gateway binds each call to the resolved Epoch, claims its sole execution own
 
 Requests marked `X-PowerContext-Turn: internal`, including compaction and summaries, must carry the Session's conversation identity and acquire the same Epoch as ordinary turns. A missing identity or a busy Epoch returns `409 epoch_conflict` before provider dispatch. If the supplied session headers yield no valid identity, the Gateway returns `400 invalid_epoch_context`.
 
-After a restart, use `resolve` with the current process generation to retrieve the handle and version of an `unknown` Epoch, even after expiry. The adapter must use that version to explicitly close or invalidate the Epoch before opening a replacement. Resolving an expired Epoch does not allow another model call.
+The in-memory turn cache includes the resolved Epoch handle. Tool continuations and retries can reuse a prepared block and binding across execution versions within that Epoch. Opening a replacement or transitioning to a successor starts a separate cache partition, even for identical history.
+
+Core rotates the process generation on startup. If Core restarts while the Gateway is running, Core rejects stale state commands with HTTP 412. The Gateway returns HTTP 503 with `decision: gate_paused` and `detail: gateway_restart_required`. Stop the old Gateway, confirm it has exited, then start a new Gateway against the ready Core. The Session adapter can then read the new generation with `GET /process`.
+
+Use `resolve` with the current process generation to retrieve the handle and version of an `unknown` Epoch, even after expiry. The adapter must use that version to explicitly close or invalidate the Epoch before opening a replacement. Resolving an expired Epoch does not allow another model call.
 
 Epoch calls disable early streaming and optional context-disambiguation calls. With Epoch coordination enabled, the Gateway retains no extraction prefixes and returns `404 prefix_extraction_disabled` on `/gateway/v1/extract` even if `PC_GATEWAY_PREFIX_EXTRACTION=on`. Core uses normal extraction instead of making a second model call outside the Session's execution guard.
 

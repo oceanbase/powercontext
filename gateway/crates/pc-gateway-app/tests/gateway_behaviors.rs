@@ -86,6 +86,7 @@ struct Peers {
     stall_next: AtomicBool,
     fixed_preparation: Mutex<bool>,
     captures: Mutex<Vec<Value>>,
+    epoch: Mutex<(&'static str, u64)>,
     fail_epoch_step: Mutex<Option<&'static str>>,
     epoch_unknown: tokio::sync::Notify,
     deny: Option<(&'static str, &'static str)>,
@@ -360,6 +361,7 @@ impl Gateway {
         let peers = Arc::new(Peers {
             replies: Mutex::new(replies.into()),
             deny,
+            epoch: Mutex::new(("epoch", 1)),
             ..Default::default()
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -371,12 +373,16 @@ impl Gateway {
         let router = Router::new()
             .route("/_powercontext/private/gateway-epochs/process", post(|| async { Json(json!({"generation":"current"})) }))
             .route("/_powercontext/private/gateway-epochs/cleanup", post(|| async { axum::http::StatusCode::NO_CONTENT }))
-            .route("/_powercontext/private/gateway-epochs/resolve", post(|| async { Json(json!({
-                "handle": "epoch", "version": 1, "execution_state": "idle",
-                "compatibility": json!(["openai-chat", "chat", "gpt-4o-mini", "epoch-v1"]).to_string()
-            })) }))
+            .route("/_powercontext/private/gateway-epochs/resolve", post(|State(peers): State<Arc<Peers>>| async move {
+                let (handle, version) = *peers.epoch.lock().unwrap();
+                Json(json!({
+                    "handle": handle, "version": version, "execution_state": "idle",
+                    "compatibility": json!(["openai-chat", "chat", "gpt-4o-mini", "epoch-v1"]).to_string()
+                }))
+            }))
             .route("/_powercontext/private/gateway-epochs/acquire", post(|Json(command): Json<Value>| async move { Json(json!({
-                "handle": command["handle"], "version": 2, "owner": command["owner"], "process_generation": command["generation"]
+                "handle": command["handle"], "version": command["version"].as_u64().unwrap() + 1,
+                "owner": command["owner"], "process_generation": command["generation"]
             })) }))
             .route("/_powercontext/private/gateway-epochs/advance", post(advance_epoch))
             .route("/v1/access/me", axum::routing::get(|| async {
@@ -2467,6 +2473,49 @@ async fn codex_omits_unsupported_options_before_send_check() {
         }
         assert_eq!(checked, expected, "before_send body for {subscription:?}");
         assert!(gateway.peers.sent.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn epoch_replay_reuses_a_binding_only_within_the_same_handle() {
+    let turns = [("first", 1, 1), ("first", 3, 1), ("replacement", 1, 2)];
+    let gateway = Gateway::start_with_target_support(
+        turns
+            .iter()
+            .map(|_| Reply::fixture("fantasy_chat_simple", 0))
+            .collect(),
+        None,
+        &[
+            ("PC_GATEWAY_STATE_TOKEN", "test-state"),
+            ("PC_GATEWAY_INJECTION", "on"),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        true,
+        false,
+    )
+    .await;
+    let body = request("chat", "simple", false);
+    for (handle, version, preparation) in turns {
+        *gateway.peers.epoch.lock().unwrap() = (handle, version);
+        let response = gateway.post_turn(&body).await;
+        assert_eq!(response.status(), 200);
+        response.bytes().await.unwrap();
+        let checks = gateway.peers.checks.lock().unwrap();
+        let send = checks
+            .iter()
+            .rev()
+            .find(|call| call["phase"] == "before_send")
+            .unwrap();
+        assert_eq!(
+            send["prepared_contexts"][0]["binding"],
+            format!("reuse-{preparation}")
+        );
+        let sent = gateway.peers.sent.lock().unwrap();
+        let payload: Value = serde_json::from_slice(&sent.last().unwrap().1).unwrap();
+        assert_eq!(
+            payload["messages"][1]["content"],
+            format!("Prepared context {preparation}\n\nSay 'Hello' in Portuguese.")
+        );
     }
 }
 

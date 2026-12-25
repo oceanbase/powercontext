@@ -27,7 +27,7 @@ import signal
 import socket
 import subprocess
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -413,6 +413,44 @@ def test_internal_requests_share_the_session_epoch(tmp_path, short_tmp_path, gat
                 provider.release.set()
                 provider.shutdown()
                 worker.join()
+
+
+def test_epoch_gateway_requires_restart_after_core_restarts(tmp_path, short_tmp_path, gateway_binary):
+    epoch_key = "disposable-epoch-key"
+    protocol = "openai-chat"
+    uds = short_tmp_path / "core.sock"
+    path, body = _model_request(protocol)
+    headers = {"Authorization": f"Bearer {_KEY}", "X-PowerContext-Conversation-ID": "session"}
+    settings = {"PC_GATEWAY_STATE_TOKEN": epoch_key}
+    with _Provider(protocol) as provider, ExitStack() as gateway:
+        endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+        worker = Thread(target=provider.serve_forever)
+        worker.start()
+        try:
+            with _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=epoch_key) as (_, scope):
+                _, client, _ = gateway.enter_context(
+                    _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings)
+                )
+                missing = client.post(path, headers=headers, json=body)
+                assert missing.status_code == 409, missing.text
+                assert missing.json()["code"] == "epoch_conflict"
+
+            with _lifecycle_core(tmp_path, uds, endpoint, protocol, epoch_key=epoch_key) as (core, current_scope):
+                assert current_scope == scope
+                _open_session_epoch(core, scope, protocol, epoch_key)
+                stale = client.post(path, headers=headers, json=body)
+                assert stale.status_code == 503, stale.text
+                assert stale.json() == {"decision": "gate_paused", "detail": "gateway_restart_required"}
+                assert provider.sends == 0
+
+                gateway.close()
+                with _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, restarted, _):
+                    response = restarted.post(path, headers=headers, json=body)
+                    assert response.status_code == 201, response.text
+                    assert provider.sends == 1
+        finally:
+            provider.shutdown()
+            worker.join()
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])

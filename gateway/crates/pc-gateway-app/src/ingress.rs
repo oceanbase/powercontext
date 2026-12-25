@@ -933,43 +933,7 @@ async fn ingress_model(
     let guidance_anchor = identity
         .filter(|_| track_guidance)
         .and_then(|_| pc_gateway_core::message_anchor(&canonical));
-    let omitted = match identity.zip(guidance_anchor) {
-        Some((id, anchor)) => channel.executor.omit_turn_guidance(
-            scope_id,
-            id,
-            anchor,
-            &canonical.model,
-            exceeds_limit,
-        ),
-        None => exceeds_limit,
-    };
-    if omitted {
-        if exceeds_limit {
-            tracing::warn!("optional guidance and memory omitted at the model input limit");
-        }
-        drop(canonical);
-        canonical = match parse_request(&body, format, None) {
-            Ok((request, _, _)) => request,
-            Err(error) => return error.into_response(),
-        };
-        canonical.model = upstream_model.clone();
-        if native_stream {
-            canonical.stream = client_stream;
-        }
-    }
-    drop(body);
-
-    let inject_context = !internal
-        && !omitted
-        && injects(
-            &format,
-            injection,
-            state.inject_responses,
-            conversation.is_some() || history_id.is_some(),
-        );
-    if injection_enabled && !inject_context && !omitted {
-        tracing::warn!("context injection skipped: no conversation identity");
-    }
+    let unguided_body = track_guidance.then_some(body);
     if let Some(conversation_id) = &conversation {
         telemetry.bind_session(scope_id, conversation_id);
     }
@@ -998,6 +962,42 @@ async fn ingress_model(
     } else {
         None
     };
+    let omitted = match identity.zip(guidance_anchor) {
+        Some((id, anchor)) => channel.executor.omit_turn_guidance_with_epoch(
+            scope_id,
+            id,
+            anchor,
+            &canonical.model,
+            exceeds_limit,
+            epoch.as_ref(),
+        ),
+        None => exceeds_limit,
+    };
+    if let Some(body) = unguided_body.filter(|_| omitted) {
+        if exceeds_limit {
+            tracing::warn!("optional guidance and memory omitted at the model input limit");
+        }
+        drop(canonical);
+        canonical = match parse_request(&body, format, None) {
+            Ok((request, _, _)) => request,
+            Err(error) => return error.into_response(),
+        };
+        canonical.model = upstream_model.clone();
+        if native_stream {
+            canonical.stream = client_stream;
+        }
+    }
+    let inject_context = !internal
+        && !omitted
+        && injects(
+            &format,
+            injection,
+            state.inject_responses,
+            conversation.is_some() || history_id.is_some(),
+        );
+    if injection_enabled && !inject_context && !omitted {
+        tracing::warn!("context injection skipped: no conversation identity");
+    }
     let mut call = ManagedCall {
         live: None,
         epoch,
