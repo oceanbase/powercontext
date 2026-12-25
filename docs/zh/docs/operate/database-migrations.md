@@ -124,6 +124,8 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 累积修订 `000` 为 `pc_artifact_processing_leases` 增加可空列 `recovery_state TEXT`。已有调度租约保留原任期，新列为 SQL `NULL`，无需回填。每个共享依赖使用独立的 `dep:v1:` 键。Processing 模式切换、原子记忆和主题记忆维护仅撤销 `global` 和 `artifact:<family>` 的调度租约，包括已停用的组。若旧记录占用保留的 `dep:` 键空间，迁移会在写入前停止。所有实例须使用同一版表结构，不支持新旧版本混跑或原地降级。
 
+即使使用内存队列，依赖中断时也可能在 `pc_artifact_processing_queue` 中留下延期副本。其 `binding_name` 以一个空格和 `deferred:v1:` 开头。只有这些记录用 `report_generation` 编码同时覆盖请求与报告的版本。任务能否执行仍由意图记录决定。调度器会批量清理过期副本。普通消息沿用原格式，无需回填。
+
 即使继续使用默认的内存队列或选择 Redis，已有受管数据库也需要完成整库迁移。请停止所有写入，[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
 
 两条已登记来源路径均从 `v1_6_4` 升级到 `000`。CI 升级验收选择 1.3.0 基线。

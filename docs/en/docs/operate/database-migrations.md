@@ -201,6 +201,12 @@ maintenance revoke only `global` and `artifact:<family>` scheduling terms, inclu
 If a legacy row occupies the reserved `dep:` namespace, migration stops before writing. Keep all instances
 on the same schema. Mixing versions or downgrading in place is unsupported.
 
+A dependency interruption can leave a deferred copy in `pc_artifact_processing_queue` even with the in-memory
+queue. Its `binding_name` begins with a space followed by `deferred:v1:`. Only these rows use
+`report_generation` to encode a version covering both the request and the report. The intent row still determines
+whether the task can run. The scheduler retires obsolete copies in batches. Ordinary messages keep their format
+and need no backfill.
+
 Existing managed databases require the full Server migration even if you keep the default in-memory queue or use Redis.
 Stop all writers, [back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
