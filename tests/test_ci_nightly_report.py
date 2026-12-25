@@ -241,6 +241,9 @@ def test_sync_nightly_issue_creates_date_titled_tracker_on_first_failure(monkeyp
         if "/issues?state=closed" in path:
             assert not paginate
             return [{"number": 98, "body": "Manual closed issue without tracker marker"}]
+        if "/actions/workflows/master.yml/runs" in path:
+            assert not paginate
+            return {"workflow_runs": []}
         pytest.fail(f"Unexpected api call: {path}")
 
     def fake_write(method, path, payload):
@@ -360,6 +363,8 @@ def test_sync_nightly_issue_does_not_close_newer_failure_on_delayed_green_rerun(
             return [list(open_issues)]
         if "/issues?state=closed" in path:
             return []
+        if "/actions/workflows/master.yml/runs" in path:
+            return {"workflow_runs": []}
         if "/issues/100/comments" in path:
             return [list(comments_store)]
         pytest.fail(f"Unexpected api call: {path}")
@@ -467,6 +472,7 @@ class _TrackerStore:
         self.open_issues: list[dict[str, Any]] = []
         self.closed_issues: list[dict[str, Any]] = []
         self.comments: dict[int, list[dict[str, Any]]] = {}
+        self.green_runs: list[dict[str, Any]] = []
         self._next_number = 100
 
     def api(self, path: str, *, paginate: bool = False) -> Any:
@@ -476,6 +482,9 @@ class _TrackerStore:
         if "/issues?state=closed" in path:
             assert not paginate
             return list(reversed(self.closed_issues))
+        if "/actions/workflows/master.yml/runs" in path:
+            assert not paginate
+            return {"workflow_runs": list(self.green_runs)}
         if "/comments" in path:
             assert paginate
             number = int(path.split("/issues/")[1].split("/")[0])
@@ -538,3 +547,47 @@ def test_sync_nightly_issue_does_not_reopen_closed_failure_on_report_rerun(monke
     assert store.writes == []
     assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=506, attempt=2)) == "created"
     assert [issue["number"] for issue in store.open_issues] == [102]
+
+
+def test_sync_nightly_issue_skips_stale_failure_when_newer_green_run_had_no_open_tracker(monkeypatch):
+    store = _TrackerStore()
+    monkeypatch.setattr(ci_nightly_report, "api", store.api)
+    monkeypatch.setattr(ci_nightly_report, "api_write", store.api_write)
+
+    # Green scheduled run 600:1 completes with no open tracker -> noop_green writes no issue.
+    store.green_runs.append({
+        "id": 600,
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "event": "schedule",
+    })
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=600, attempt=1, conclusion="success")) == (
+        "noop_green"
+    )
+    assert store.writes == []
+
+    # A late failure report for 599:1 sees green 600:1 via the Actions API and must NOT create an issue.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=599, attempt=1)) == "skipped_stale_failure"
+    assert store.writes == []
+    assert store.open_issues == []
+
+    # When 600:2 succeeds with no open tracker, a late failure for 600:1 is also superseded and skipped.
+    store.green_runs[0]["run_attempt"] = 2
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=600, attempt=2, conclusion="success")) == (
+        "noop_green"
+    )
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=600, attempt=1)) == "skipped_stale_failure"
+    assert store.writes == []
+    assert store.open_issues == []
+
+    # An incomplete report for 600:2 itself (equal to latest green, not strictly older) still opens a tracker.
+    incomplete_same = _make_report(run_id=600, attempt=2, conclusion="success", errors=["Incomplete jobs pagination"])
+    assert ci_nightly_report.sync_nightly_issue(incomplete_same) == "created"
+    assert [issue["number"] for issue in store.open_issues] == [100]
+
+    # Once 600:2's complete report closes #100, a genuinely newer failure 601:1 opens a fresh tracker #101.
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=600, attempt=2, conclusion="success")) == "closed"
+    assert store.open_issues == []
+    assert ci_nightly_report.sync_nightly_issue(_make_report(run_id=601, attempt=1)) == "created"
+    assert [issue["number"] for issue in store.open_issues] == [101]

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 BEIJING = timezone(timedelta(hours=8))
+MAIN_WORKFLOW = "master.yml"
 TRACKER_LABEL = "ci:nightly-failure"
 TRACKER_LABEL_COLOR = "b60205"
 TRACKER_LABEL_DESCRIPTION = "Automated tracking for scheduled Nightly Main CI failures"
@@ -349,6 +350,19 @@ def find_recent_closed_tracker_issues(repository: str, *, limit: int = 20) -> li
     return sorted(issues, key=lambda item: int(item["number"]), reverse=True)
 
 
+def latest_green_scheduled_run(repository: str, *, limit: int = 20) -> tuple[int, int] | None:
+    response = api(
+        f"repos/{repository}/actions/workflows/{MAIN_WORKFLOW}/runs?event=schedule&status=success&per_page={limit}"
+    )
+    runs = response.get("workflow_runs", []) if isinstance(response, dict) else []
+    green_attempts = [
+        (int(run["id"]), int(run.get("run_attempt") or 1))
+        for run in runs
+        if run.get("status") == "completed" and run.get("conclusion") == "success" and run.get("event") == "schedule"
+    ]
+    return max(green_attempts) if green_attempts else None
+
+
 def _issue_texts(repository: str, issue: dict[str, Any]) -> list[str]:
     texts = [issue.get("body") or ""]
     pages = api(f"repos/{repository}/issues/{issue['number']}/comments?per_page=100", paginate=True)
@@ -378,12 +392,13 @@ def _latest_recorded_run(markers: list[tuple[str, int, int]], *, kind: str | Non
     return max(runs) if runs else None
 
 
-def _superseded_by_closed_tracker(repository: str, current: tuple[int, int]) -> bool:
+def _superseded_failure(repository: str, current: tuple[int, int]) -> bool:
     for closed_issue in find_recent_closed_tracker_issues(repository)[:3]:
         watermark = _latest_recorded_run(_recorded_markers(_issue_texts(repository, closed_issue)))
         if watermark is not None and current <= watermark:
             return True
-    return False
+    latest_green = latest_green_scheduled_run(repository)
+    return latest_green is not None and current < latest_green
 
 
 def _close_superseded_trackers(
@@ -438,7 +453,7 @@ def sync_nightly_issue(report: dict[str, Any], *, source_event: str = "") -> str
         )
         return "commented"
 
-    if _superseded_by_closed_tracker(repository, current):
+    if _superseded_failure(repository, current):
         return "skipped_stale_failure"
 
     ensure_tracker_label(repository)
