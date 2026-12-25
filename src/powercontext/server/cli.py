@@ -20,7 +20,7 @@ import asyncio
 import json
 import signal
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from sqlite3 import SQLITE_CANTOPEN
@@ -128,6 +128,52 @@ diagnostics_app = typer.Typer(
 app.add_typer(diagnostics_app, name="diagnostics")
 
 
+@asynccontextmanager
+async def _diagnostics_database(settings: ServerSettings, *, dry_run: bool):
+    """Open the database needed by cleanup without initializing storage for previews."""
+
+    if not dry_run:
+        # Match the deployed runtime's retrieval shape; a default BuiltinConfig would validate a
+        # hybrid-ready database as fts-only and fail before cleanup inspects any rows.
+        config = BuiltinConfig(
+            code=settings.code,
+            runtime=settings.runtime,
+            database=settings.database,
+            handoff_report=settings.handoff_report,
+            inference=settings.inference,
+            external_skills=settings.external_skills,
+        )
+        # open_builtin_contexts does not construct the deployment embedding model,
+        # so a hybrid database would still be validated as fts-only. The runtime
+        # opener supplies it; dispatch_processing keeps this an offline command.
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+            yield runtime.primary_database
+        return
+
+    database = settings.database
+    try:
+        if isinstance(database, SQLiteConfig):
+            if not database.is_persistent:
+                raise typer.BadParameter("cleanup --dry-run requires a persistent database")  # noqa: TRY003
+            async with SQLiteProfile.open_readonly(database) as profile:
+                yield profile.database
+        elif isinstance(database, OceanBaseConfig):
+            async with OceanBaseProfile.open_existing(database, tables=()) as profile:
+                yield profile.database
+        elif isinstance(database, SeekDBConfig):
+            async with SeekDBProfile.open_existing(database, tables=()) as profile:
+                yield profile.database
+        else:
+            raise typer.BadParameter("unsupported cleanup database")  # noqa: TRY003
+    except OperationalError as error:
+        code = getattr(error.orig, "sqlite_errorcode", None)
+        if isinstance(database, SQLiteConfig) and isinstance(code, int) and code & 0xFF == SQLITE_CANTOPEN:
+            raise typer.BadParameter("cleanup --dry-run requires an existing readable SQLite database") from error  # noqa: TRY003
+        raise
+    except (MissingDatabaseError, DatabaseAccessError, DatabaseCreationError) as error:
+        raise typer.BadParameter(str(error)) from error
+
+
 @diagnostics_app.command("cleanup")
 def diagnostics_cleanup(
     older_than_days: Annotated[
@@ -157,23 +203,8 @@ def diagnostics_cleanup(
         )
 
         async def cleanup():
-            # Match the deployed runtime's retrieval shape; a default BuiltinConfig would validate a
-            # hybrid-ready database as fts-only and fail before cleanup inspects any rows.
-            config = BuiltinConfig(
-                code=settings.code,
-                runtime=settings.runtime,
-                database=settings.database,
-                handoff_report=settings.handoff_report,
-                inference=settings.inference,
-                external_skills=settings.external_skills,
-            )
-            # open_builtin_contexts does not construct the deployment embedding model,
-            # so a hybrid database would still be validated as fts-only. The runtime
-            # opener supplies it; dispatch_processing keeps this an offline command.
-            async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
-                return await PrepareDiagnosticsRetention(chunk_size).sweep(
-                    runtime.primary_database, policy, dry_run=dry_run
-                )
+            async with _diagnostics_database(settings, dry_run=dry_run) as database:
+                return await PrepareDiagnosticsRetention(chunk_size).sweep(database, policy, dry_run=dry_run)
 
         report = asyncio.run(cleanup())
     typer.echo(json.dumps(asdict(report), sort_keys=True))

@@ -464,6 +464,26 @@ def test_large_dry_run_uses_a_bounded_boundary(tmp_path: Path) -> None:
         assert asyncio.run(_count(database)) == 0
 
 
+def test_cli_cleanup_dry_run_does_not_create_missing_sqlite_database(tmp_path: Path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from powercontext.cli.app import create_cli
+
+    database_path = tmp_path / "missing.db"
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", "sqlite")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS", "1")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS", "0")
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(create_cli([server_app]), ["server", "diagnostics", "cleanup", "--dry-run"])
+
+    assert result.exit_code != 0
+    assert not database_path.exists()
+    assert not list(tmp_path.glob("missing.db*"))
+
+
 def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) -> None:
     from typer.testing import CliRunner
 
