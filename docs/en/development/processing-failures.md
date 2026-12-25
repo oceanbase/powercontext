@@ -191,6 +191,18 @@ exception messages are logged. Separate recall-token measurements and family-spe
 accounting are outside this coverage. Prompt demonstration generation currently bypasses the shared
 recorder.
 
+## Recall token accounting
+
+A preparation that cannot be counted leaves the prepared context unaffected. The Runtime emits
+`statistics.recall_tokens.estimation_failed` when it cannot read or estimate the evidence, and
+`statistics.recall_tokens.failed` for every other failure. The unit is `statistics`.
+
+`input_item_count` is the number of preparations that the failure leaves out of the recall statistics.
+Add it up over both events to get what a process has lost; work that is unfinished when the process
+ends is not reported. If the outcome of a commit is unknown, the write is not repeated and the count
+covers its whole batch, although the database may have stored it. A flush or shutdown wait that times
+out drops nothing by itself and carries no count.
+
 ## Rollout
 
 1. Shared diagnostics contract, allowlisted fields, Worker propagation, and the Memory / Atomic

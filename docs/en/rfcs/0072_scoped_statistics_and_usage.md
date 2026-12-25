@@ -163,10 +163,13 @@ reports context overhead instead of hiding it.
 Recall estimation and recording are best-effort and must not change the prepared context result.
 
 When returning prepared context, the built-in Runtime submits its final text, exact evidence references, and UTC
-date to a bounded in-process queue. A background consumer resolves lineage, estimates tokens, and writes the daily
-aggregate for each job. Statistics queries wait within a budget for accepted jobs before opening the read
+date to a bounded in-process queue. A background consumer takes the jobs that are already waiting as one bounded
+batch, resolves their lineage in one read transaction, estimates tokens, and adds the combined counts to the daily
+aggregates in one write transaction. Statistics queries wait within a budget for accepted jobs before opening the read
 transaction, and graceful shutdown drains the queue within a budget. Queue saturation, job failure, and process
-exit can lead to undercounting. A statistics read can only wait for jobs accepted by its own process.
+exit can lead to undercounting. A failed attempt drops at most one job and leaves the others for the next attempt,
+unless a commit may already have counted them. If a batch cannot be written, each Scope is written on its own, so that
+a locked Scope costs only its own jobs. A statistics read can only wait for jobs accepted by its own process.
 
 ## Persistence
 

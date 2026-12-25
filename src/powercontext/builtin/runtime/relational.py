@@ -20,7 +20,7 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -216,7 +216,11 @@ from powercontext.builtin.runtime.protocols import (
     RuntimeTracing,
     TraceAttribute,
 )
-from powercontext.builtin.runtime.recall import RecallTokenRecorder, RelationalRecallTokenEstimator
+from powercontext.builtin.runtime.recall import (
+    RecallEstimate,
+    RecallTokenRecorder,
+    RelationalRecallTokenEstimator,
+)
 from powercontext.builtin.runtime.recurrence import RelationalRecurrenceLedger
 from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
@@ -241,7 +245,7 @@ from powercontext.builtin.sources.observation_validation import (
     validate_source_definition_manifest,
     validate_source_observation,
 )
-from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose, RecallTokenMeasurement
+from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
 from powercontext.builtin.triggers import (
     HANDOFF_BOUNDARY_TRIGGER_NAME,
     SOURCE_WINDOW_TRIGGER_NAME,
@@ -1063,23 +1067,22 @@ class RelationalContexts:
 
     async def estimate_recall_tokens(
         self,
-        scope_id: str,
-        build: PreparedContextBuild,
+        builds: Sequence[tuple[str, PreparedContextBuild]],
         /,
-    ) -> RecallTokenMeasurement | None:
-        scope = validate_scope_id(scope_id)
+    ) -> tuple[RecallEstimate, ...] | None:
+        for scope_id, _ in builds:
+            validate_scope_id(scope_id)
         if self._token_estimator is None:
             return None
         # Queued accounting can outlive the request's scope lease. It needs no cached services or locks.
         estimator = RelationalRecallTokenEstimator(
             database=self.database,
-            scope_id=scope,
             sources=self.repositories.sources,
             artifacts=self.repositories.artifacts,
             estimator=self._token_estimator,
             read_timeout_seconds=self._recall_token_read_timeout_seconds,
         )
-        return await estimator.estimate(build)
+        return await estimator.estimate(builds)
 
     async def _read_prompt_assignment(
         self, scope_id: str, connection: AsyncConnection | None = None
