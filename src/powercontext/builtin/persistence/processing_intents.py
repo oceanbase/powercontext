@@ -533,9 +533,11 @@ class ArtifactProcessingIntentRepository:
         if report is not None and claimed_report_generation is not None:
             current_generation = (
                 await connection.execute(
-                    select(table.c.report_generation).where(
-                        table.c.scope_id == scope_id, table.c.binding_name == binding_name
-                    )
+                    # A snapshot may predate a concurrent lift. Read the current
+                    # generation under the row lock already held by require_claim.
+                    select(table.c.report_generation)
+                    .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
+                    .with_for_update()
                 )
             ).scalar_one()
             report_is_current = current_generation == claimed_report_generation
